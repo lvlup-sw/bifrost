@@ -39,39 +39,7 @@ internal static class RawPersistenceRule
         var builder = ImmutableArray.CreateBuilder<Resolved>(scope.Restrictions.Length);
         foreach (var restriction in scope.Restrictions)
         {
-            if (restriction.Symbols.IsEmpty)
-            {
-                problems.Add("rule '" + scope.Id + "' has a restriction that lists no symbols");
-            }
-
-            var patternBuilder = ImmutableArray.CreateBuilder<SymbolPattern>(restriction.Symbols.Length);
-            foreach (var symbolText in restriction.Symbols)
-            {
-                var resolved = SymbolPattern.Resolve(start.Compilation, symbolText);
-                if (resolved is null)
-                {
-                    problems.Add("rule '" + scope.Id + "' names restricted symbol '" + symbolText + "', which does not resolve in this project");
-                }
-                else
-                {
-                    patternBuilder.Add(resolved);
-                }
-            }
-
-            foreach (var owner in restriction.Owners)
-            {
-                if (start.Compilation.GetTypesByMetadataName(owner).IsEmpty
-                    && !TypeNames.BelongsToUnreferencedScopedProject(start.Compilation, scope, owner))
-                {
-                    problems.Add("rule '" + scope.Id + "' names owner type '" + owner + "', which does not resolve in this project");
-                }
-            }
-
-            builder.Add(new Resolved(
-                patternBuilder.ToImmutable(),
-                new HashSet<string>(restriction.Owners, StringComparer.Ordinal),
-                restriction.Owners.IsEmpty ? "no type" : string.Join(" or ", restriction.Owners),
-                restriction.EntryPoint));
+            builder.Add(ResolveRestriction(start.Compilation, restriction, scope, problems));
         }
 
         var restrictions = builder.ToImmutable();
@@ -92,6 +60,43 @@ internal static class RawPersistenceRule
         start.RegisterOperationAction(
             context => Check(context, ((IPropertyReferenceOperation)context.Operation).Property, restrictions, reporter),
             OperationKind.PropertyReference);
+    }
+
+    private static Resolved ResolveRestriction(Compilation compilation, Restriction restriction, RuleScope scope, List<string> problems)
+    {
+        if (restriction.Symbols.IsEmpty)
+        {
+            problems.Add("rule '" + scope.Id + "' has a restriction that lists no symbols");
+        }
+
+        var patternBuilder = ImmutableArray.CreateBuilder<SymbolPattern>(restriction.Symbols.Length);
+        foreach (var symbolText in restriction.Symbols)
+        {
+            var resolved = SymbolPattern.Resolve(compilation, symbolText);
+            if (resolved is null)
+            {
+                problems.Add("rule '" + scope.Id + "' names restricted symbol '" + symbolText + "', which does not resolve in this project");
+            }
+            else
+            {
+                patternBuilder.Add(resolved);
+            }
+        }
+
+        foreach (var owner in restriction.Owners)
+        {
+            if (compilation.GetTypesByMetadataName(owner).IsEmpty
+                && !TypeNames.BelongsToUnreferencedScopedProject(compilation, scope, owner))
+            {
+                problems.Add("rule '" + scope.Id + "' names owner type '" + owner + "', which does not resolve in this project");
+            }
+        }
+
+        return new Resolved(
+            patternBuilder.ToImmutable(),
+            new HashSet<string>(restriction.Owners, StringComparer.Ordinal),
+            restriction.Owners.IsEmpty ? "no type" : string.Join(" or ", restriction.Owners),
+            restriction.EntryPoint);
     }
 
     private static void Check(OperationAnalysisContext context, ISymbol? used, ImmutableArray<Resolved> restrictions, RuleReporter reporter)

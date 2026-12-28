@@ -81,8 +81,38 @@ internal static class BfiCatalog
     /// <summary>The id of the rule against split concurrent map removal, cross-thread volatile bool wake flags, or unordered hash tie-breaking.</summary>
     public const string Bfi018 = "BFI018";
 
+    /// <summary>The id of the rule against control flow deeper than two levels, else after a jump, staircase if or tail-wrapping if.</summary>
+    public const string Bfi019 = "BFI019";
+
+    /// <summary>The id of the rule against raw Npgsql retry, commit, data source, parameter, reader or interpolated SQL plumbing.</summary>
+    public const string Bfi020 = "BFI020";
+
+    /// <summary>The id of the rule against raw ArrayPool rentals, buffer writer clones, unbounded framing loops and UTF-8 digest conversions.</summary>
+    public const string Bfi021 = "BFI021";
+
+    /// <summary>The id of the rule against thread-static or direct JSON writers, ad-hoc canonical JSON and cloned document roots.</summary>
+    public const string Bfi022 = "BFI022";
+
+    /// <summary>The id of the rule against linked or timed cancellation sources and untranslated deadline cancellation.</summary>
+    public const string Bfi023 = "BFI023";
+
+    /// <summary>The id of the rule against open-coded bitset word loops and ad-hoc graph walks over model types.</summary>
+    public const string Bfi024 = "BFI024";
+
+    /// <summary>The id of the rule against raw Roslyn location, nullable, wrapper and attribute-argument plumbing.</summary>
+    public const string Bfi025 = "BFI025";
+
+    /// <summary>The id of the rule against unscoped disposables, inline try/finally teardown and inline loop-and-catch retries.</summary>
+    public const string Bfi026 = "BFI026";
+
     /// <summary>The diagnostic category of every BFI rule.</summary>
     public const string Category = "Bifrost.Conventions";
+
+    /// <summary>
+    /// The invariant of BFI019 to BFI026: U-21, <c>canonical-substrate-and-zero-arrow</c>. Plumbing goes through one
+    /// canonical owner, and control flow stays on the left margin.
+    /// </summary>
+    public const string SubstrateInvariant = "U-21";
 
     /// <summary>Gets the configuration entry, which reports an invalid scope file or exception list.</summary>
     public static BfiRule Configuration { get; } = new(
@@ -187,9 +217,9 @@ internal static class BfiCatalog
     public static BfiRule ReservationAndConnectionScope { get; } = new(
         Bfi011,
         "U-14",
-        "Un-scoped reservation resource or nested pooled connection checkout",
-        "'{0}' leaks a scoped reservation or nests a pooled connection in {1}; use {2} instead",
-        "using var reservation = ... (or immediate transfer) and a single WorkflowConnectionScope",
+        "Unscoped disposable or reservation, or nested pooled connection checkout",
+        "'{0}' leaks a resource or nests a pooled connection in {1}; use {2} instead",
+        "using var, await using var, transfer to a disposable owner, or a single WorkflowConnectionScope",
         implemented: true);
 
     /// <summary>Gets BFI012, the rule for U-15 and U-19.</summary>
@@ -255,6 +285,78 @@ internal static class BfiCatalog
         "value-comparing TryRemove(KeyValuePair.Create(k, expected)), MonotonicWakeSignal, EpochStampedCache, or explicit MaxBy/MinBy/OrderBy",
         implemented: true);
 
+    /// <summary>Gets BFI019, the zero-arrow control flow rule for U-21.</summary>
+    public static BfiRule ZeroArrowControlFlow { get; } = new(
+        Bfi019,
+        SubstrateInvariant,
+        "Control flow deeper than two levels, else after a terminal jump, staircase if or tail-wrapping if",
+        "'{0}' breaks the zero-arrow line of sight in {1}; use {2} instead",
+        "guard clauses, one condition joined with && or a recursive pattern, and a static helper for the inner loop",
+        implemented: true);
+
+    /// <summary>Gets BFI020, the canonical Postgres plumbing rule for U-21.</summary>
+    public static BfiRule CanonicalPostgresPlumbing { get; } = new(
+        Bfi020,
+        SubstrateInvariant,
+        "Raw Npgsql retry loop, commit, data source, parameter, reader or interpolated SQL outside the canonical Postgres owners",
+        "'{0}' is raw Postgres plumbing in {1}; use {2} instead",
+        "PostgresTransientRetry with FencedCommit, BifrostNpgsqlDataSourceDefaults, PgParamBuilder with PooledUnnestColumn<T>, PgRowReader, or PgIdentifier",
+        implemented: true);
+
+    /// <summary>Gets BFI021, the bounded buffer and array pool rule for U-21.</summary>
+    public static BfiRule BoundedBufferAndArrayPool { get; } = new(
+        Bfi021,
+        SubstrateInvariant,
+        "Raw ArrayPool rental, buffer writer clone, unbounded stream or pipe framing loop, UTF-8 SHA-256 conversion or cosine wrapper outside the shared buffer owners",
+        "'{0}' is raw buffer plumbing in {1}; use {2} instead",
+        "PooledArrayLease<T>, ValueByteBuffer, PooledByteBufferWriter, BoundedStreamReader, NdjsonPipeReader, Utf8Sha256, or VectorMath",
+        implemented: true);
+
+    /// <summary>Gets BFI022, the canonical JSON buffer rule for U-21.</summary>
+    public static BfiRule CanonicalJsonBuffer { get; } = new(
+        Bfi022,
+        SubstrateInvariant,
+        "Thread-static or direct Utf8JsonWriter, sorted JSON object properties or a cloned document root outside the canonical JSON owners",
+        "'{0}' is raw JSON buffer plumbing in {1}; use {2} instead",
+        "PooledJsonWriterScope.Rent, CanonicalJsonDigest, or DetachedJson.Parse",
+        implemented: true);
+
+    /// <summary>Gets BFI023, the cancellation and deadline scope rule for U-21.</summary>
+    public static BfiRule CancellationAndDeadlineScope { get; } = new(
+        Bfi023,
+        SubstrateInvariant,
+        "Linked or timed CancellationTokenSource, untranslated deadline token or unfiltered OperationCanceledException rethrow outside DeadlineScope",
+        "'{0}' is raw cancellation or deadline plumbing in {1}; use {2} instead",
+        "DeadlineScope.Start with deadline.Translate(exception), or DeadlineScope.ExecuteAsync",
+        implemented: true);
+
+    /// <summary>Gets BFI024, the bitset and graph walk rule for U-21.</summary>
+    public static BfiRule BitsetAndGraphWalk { get; } = new(
+        Bfi024,
+        SubstrateInvariant,
+        "Open-coded bitset word loop or ad-hoc graph walk over a model type outside the shared collection owners",
+        "'{0}' is an open-coded bitset loop or graph walk in {1}; use {2} instead",
+        "BitMask64.SetBits, BoundedGraphWalk, WorkflowGraphWalk, or DirectedCycleDetector",
+        implemented: true);
+
+    /// <summary>Gets BFI025, the Roslyn helper hygiene rule for U-21.</summary>
+    public static BfiRule RoslynHelperHygiene { get; } = new(
+        Bfi025,
+        SubstrateInvariant,
+        "Raw symbol location index, inline Nullable<T> unwrapping, wrapper-stripping loop or unchecked attribute argument index outside the shared Roslyn helpers",
+        "'{0}' is raw Roslyn plumbing in {1}; use {2} instead",
+        "RoslynUnwrap or RoslynSymbols",
+        implemented: true);
+
+    /// <summary>Gets BFI026, the universal lifecycle and retry ceremony rule for U-21.</summary>
+    public static BfiRule UniversalLifecycleAndRetryCeremony { get; } = new(
+        Bfi026,
+        SubstrateInvariant,
+        "Unscoped disposable, inline try/finally teardown or inline loop-and-catch retry outside a resource primitive or retry policy",
+        "'{0}' is ad-hoc lifecycle or retry ceremony in {1}; use {2} instead",
+        "using var, a [ResourcePrimitive] readonly struct scope, or a [RetryPolicy] driver",
+        implemented: true);
+
     /// <summary>Gets every entry, in id order.</summary>
     public static ImmutableArray<BfiRule> All { get; } = ImmutableArray.Create(
         Configuration,
@@ -275,7 +377,15 @@ internal static class BfiCatalog
         OutcomeAndTransitionShape,
         ContentCheckedReplay,
         RawEndpointMapping,
-        ConcurrentMutationAndOrdering);
+        ConcurrentMutationAndOrdering,
+        ZeroArrowControlFlow,
+        CanonicalPostgresPlumbing,
+        BoundedBufferAndArrayPool,
+        CanonicalJsonBuffer,
+        CancellationAndDeadlineScope,
+        BitsetAndGraphWalk,
+        RoslynHelperHygiene,
+        UniversalLifecycleAndRetryCeremony);
 
     /// <summary>Gets the descriptors of every implemented entry.</summary>
     public static ImmutableArray<DiagnosticDescriptor> Supported { get; } =

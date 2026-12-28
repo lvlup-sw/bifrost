@@ -13,26 +13,39 @@ namespace Bifrost.Analyzers.Tests;
 public sealed partial class CatalogTests
 {
     [Test]
-    public async Task CatalogRegistersBfi000ToBfi018WithUniqueIds()
+    public async Task CatalogRegistersBfi000ToBfi026WithUniqueIds()
     {
         var ids = BfiCatalog.All.Select(rule => rule.Id).ToList();
 
-        await Assert.That(ids).IsEquivalentTo(Enumerable.Range(0, 19).Select(n => "BFI" + n.ToString("000", System.Globalization.CultureInfo.InvariantCulture)).ToList());
+        await Assert.That(ids).IsEquivalentTo(Enumerable.Range(0, 27).Select(n => "BFI" + n.ToString("000", System.Globalization.CultureInfo.InvariantCulture)).ToList());
         await Assert.That(ids.Distinct(StringComparer.Ordinal).Count()).IsEqualTo(ids.Count);
     }
 
     [Test]
-    public async Task AllEighteenScopableRulesAreImplementedInWave2()
+    public async Task AllTwentySixScopableRulesAreRegistered()
     {
-        var expectedScopable = Enumerable.Range(1, 18)
+        var expectedScopable = Enumerable.Range(1, 26)
             .Select(n => "BFI" + n.ToString("000", System.Globalization.CultureInfo.InvariantCulture))
             .ToList();
-        var expectedSupported = Enumerable.Range(0, 19)
+        var expectedSupported = Enumerable.Range(0, 27)
             .Select(n => "BFI" + n.ToString("000", System.Globalization.CultureInfo.InvariantCulture))
             .ToList();
 
         await Assert.That(BfiCatalog.ScopableIds().ToList()).IsEquivalentTo(expectedScopable);
         await Assert.That(new ConventionAnalyzer().SupportedDiagnostics.Select(d => d.Id).ToList()).IsEquivalentTo(expectedSupported);
+    }
+
+    /// <summary>BFI019 to BFI026 enforce U-21, the canonical substrate and zero-arrow invariant.</summary>
+    [Test]
+    public async Task TheSubstrateRulesEnforceTheirOwnInvariant()
+    {
+        var invariants = BfiCatalog.All
+            .Where(rule => string.CompareOrdinal(rule.Id, BfiCatalog.Bfi019) >= 0)
+            .Select(rule => rule.Invariant)
+            .ToList();
+
+        await Assert.That(invariants.Count).IsEqualTo(8);
+        await Assert.That(invariants.Distinct(StringComparer.Ordinal).ToList()).IsEquivalentTo([BfiCatalog.SubstrateInvariant]);
     }
 
     [Test]

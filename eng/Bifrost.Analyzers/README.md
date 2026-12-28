@@ -1,16 +1,16 @@
 # Bifrost.Analyzers
 
-The internal `BFI` analyzer of DR-18. It enforces the engineering convention (U-10 to U-19) in this repository only. It is not a package, and no package contains it.
+The internal `BFI` analyzer of DR-18. It enforces the engineering convention (U-10 to U-19) and the canonical substrate and zero-arrow invariant (U-21) in this repository only. It is not a package, and no package contains it.
 
 ## How it loads
 
-`Directory.Build.targets` imports `Bifrost.Analyzers.targets` for every project under `src/`. The targets file adds:
+`Directory.Build.targets` imports `Bifrost.Analyzers.targets` for every Ring 1, Ring 2 and Ring 3 project: `src/`, `tests/`, `samples/`, `eng/`, `scripts/`, `verification/` and `benchmarks/`. Only the Ring 4 exclusions do not load it, which are this project, the templates, the consumers that build outside the repository, and `benchmarks/engines/postgres-dispatch/ExternalSchedulersBench`; `RepositoryEnrollmentInventoryTests` holds their exact list. The targets file adds:
 
 - a `ProjectReference` to `Bifrost.Analyzers.csproj` with `OutputItemType="Analyzer"`, `ReferenceOutputAssembly="false"` and `PrivateAssets="all"`, so the analyzer runs in the compiler and never enters `lib/` or the package dependencies;
 - `scopes.json` and `eng/conventions/exceptions.json` as `AdditionalFiles`;
 - `AD0001`, `CS8032` and `CS8034` in `WarningsAsErrors`, so an analyzer that throws, cannot be created or cannot be loaded fails the build.
 
-A product project must not replace, remove or silence this reference. `AnalyzerWiringTests` checks that each project under `src/` evaluates the reference and both files and does not set `RunAnalyzers` or `RunAnalyzersDuringBuild` to `false`, that no project names the analyzer to opt out, that a packed product project does not contain the analyzer, that a build with a broken analyzer fails while the intact build passes, and that a probe built with `NoWarn` or a `.globalconfig` severity for a `BFI` id fails with BFI000.
+An enrolled project must not replace, remove or silence this reference. `RepositoryEnrollmentInventoryTests` checks the text of each enrolled project. `AnalyzerWiringTests` checks that each project under `src/` evaluates the reference and both files and does not set `RunAnalyzers` or `RunAnalyzersDuringBuild` to `false`, that no project names the analyzer to opt out, that a packed product project does not contain the analyzer, that a build with a broken analyzer fails while the intact build passes, and that a probe built with `NoWarn` or a `.globalconfig` severity for a `BFI` id fails with BFI000.
 
 ## Rules
 
@@ -20,14 +20,19 @@ A product project must not replace, remove or silence this reference. `AnalyzerW
 |---|---|---|---|
 | BFI000 | U-10 | A missing or invalid `scopes.json` or `exceptions.json`, an active rule whose symbols do not resolve, or a source suppression of a `BFI` id | The two files and the source |
 | BFI001 | U-10 | A restricted persistence symbol used outside its owner | `restrictions`: exact symbols, owner types and the `tables` of each owner |
+| BFI002 | U-11 | A commit, a rollback or a transaction extraction by an enlisted participant | `participants` |
+| BFI003 | U-11 | A direct dispatch, acknowledgement or publication from a staging path | `symbols` and `receipts` |
 | BFI004 | U-13 | An identity parameter typed as a string, an integer or a `Guid`, or a default typed identity, at a protected boundary | `boundaries` and `identityTypes` |
 | BFI005 | U-16 | Ambient time or entropy in deterministic code | `deterministic` types and `symbols` |
+| BFI006 | U-14 | Direct execution or a bypass of a bounded writer in a capacity-managed component | `symbols`, `owners` and `receipts` |
 | BFI007 | U-12 | A durable position without its evidence, discovery or recovery binding, a binding with an empty body, an empty catalog, or a successor matrix that names a position outside its catalog or leaves a position unreached | `[DurablePositionCatalog]`, `[DurablePosition]`, `[DurableSuccessorMatrix]`, `[DurableSuccessor]` and `catalogs` |
+| BFI008 | U-18 | A direct timer, a detached launch, a discard catch or sync-over-async blocking outside the lifecycle owner | `owners` |
 | BFI009 | U-19 | A discard, `default` or catch-all arm over a closed outcome | `[ClosedOutcome]` and `closedOutcomes` |
+| BFI010 | U-15 | A static provider with a missing capability implementation, a duplicate mapping or a missing test binding | `[ProviderCapability]` and `[WorkflowVerb]` |
 
-BFI002, 003, 006, 008 and 010 are in the catalog and come in the second stack. The scope file cannot activate them.
+The catalog also has BFI011 to BFI018, which `scopes.json` activates in the same way. `BfiCatalog.cs` describes each one, and [deterministic-checks.md](../../docs/architecture/invariants/deterministic-checks.md) lists the restrictions that U-21 adds to them. BFI019 to BFI026 have their own section below.
 
-The marker attributes are in `Markers/ConventionMarkers.cs`. A product project that declares positions or closed outcomes compiles that file as internal source: `Bifrost.Analyzers.targets` adds it to each project that `BifrostConventionMarkerProjects` names (today `Bifrost.Durable`), so no product project file changes. A product project may not set that property. The analyzer matches the attributes by their full name.
+The marker attributes are in `Markers/ConventionMarkers.cs`. `Bifrost.Analyzers.targets` adds that file as internal source to each project that `BifrostConventionMarkerProjects` names: `Bifrost`, `Bifrost.Ontology`, `Bifrost.Client`, `Bifrost.Caching.Fusion`, `Bifrost.Schema` and `Bifrost.Contracts`. No product project file changes, and a product project may not set that property. `Bifrost.Durable` and the other friends of `Bifrost` compile no copy: they see the internal attributes of `Bifrost` through `InternalsVisibleTo`. A standalone sample, benchmark or probe gets the file from `src/Shared/Postgres/Consumer.props`. The analyzer matches the attributes by their full name.
 
 ## Scope
 
@@ -55,6 +60,60 @@ BFI001, BFI004, BFI007 and BFI009 are active for `Bifrost.Server` (task 5.12).
 - **BFI009.** The closed outcomes include `Bifrost.Server.LeaseFenceStatus`, the result of the lease-fenced memo, effect and awakeable writes. Each route matches all four members; the catch-all arm that answered an unnamed status with 409 is gone.
 
 `ScopeFileTests` compiles a valid and an invalid fixture of each rule against the real `Bifrost.Durable` and `Bifrost.Server` assemblies. The server fixtures use the assembly name `BifrostServerBench`, to which both projects grant their internals.
+
+## Substrate and zero-arrow rules (BFI019 to BFI026)
+
+U-21 applies to product, test and tool projects. `RepositoryEnrollmentInventoryTests` checks the rule scopes against tracked projects, including explicit assembly names. `ScopeFileTests` checks every rule has a target. The analyzer project cannot load itself during compilation, so `RoslynHelperHygieneRuleTests` runs BFI019 and BFI025 on its source with the repository scopes.
+
+The eight rules share one scope schema, so a rule needs no change to `Configuration/`:
+
+| Key | Value | Read with |
+|---|---|---|
+| `projects` | The assembly names for which the rule is active | The analyzer, before it calls the rule |
+| `owners` | The types that may use what the rule bans, by full metadata name | `scope.Owners` and `TypeNames.EnclosingIn` |
+| `symbols` | Types or members, such as `System.Threading.CancellationTokenSource.CancelAfter` | `scope.Symbols` and `SymbolPattern.ResolveAll` |
+| `restrictions` | Objects with `symbols`, `owners` and an `entryPoint`, as for BFI001, for a ban that has its own owners | `scope.Restrictions` |
+| `lists` | An object of named string arrays | `scope.List("name")` |
+| `settings` | An object of named strings | `scope.Setting("name")` |
+| `entryPoint` | The permitted alternative that the diagnostic names; the catalog text when absent | `scope.EntryPoint` |
+
+A rule declares the names of its `lists` and `settings` beside its code, in the static properties `ListNames` and `SettingNames` of the rule class. The parser rejects every other name, so a misspelled name fails `ScopeFileTests` and the build (BFI000); it cannot leave a list silently empty. A declared list that the file omits is empty, and a declared setting that the file omits is `null`. A read of a name that the rule did not declare throws.
+
+An owner is one exact type from the scope file. A rule adds no exemption by class name, directory or file name. BFI026 recognizes the two source markers `[ResourcePrimitive]` and `[RetryPolicy]`, each on a type only.
+
+Many canonical owners are source-shared: several assemblies compile the same file of `src/Shared/`. `Compilation.GetTypeByMetadataName` returns `null` for a name that more than one assembly declares, so a rule compares such a type by `TypeNames.FullName` or finds it with `BfiSymbolCache.GetTypesByMetadataName`. `BfiSymbolCache.Type(name)` is the cached lookup for a framework type that has no named property; a rule keeps its metadata names in its own file.
+
+### BFI019, `ZeroArrowControlFlowRule`
+
+Each callable has a maximum control-flow depth of two. A guard that exits adds no depth. A nested callback or a LINQ iteration callback counts toward the limit. The rule also rejects an `else` after a jump, stacked single-child `if` statements and a final `if` wrapping multiple statements or nested control flow. Use a guard or extract a static helper. In `Bifrost`, `Bifrost.Durable` and `Bifrost.Server`, pass local state explicitly into lambdas and local functions.
+
+### BFI020, `CanonicalPostgresPlumbingRule`
+
+Every project that references Npgsql must activate BFI020. The compiler checks transitive references and reports BFI000 when a target is missing. Use `PostgresTransientRetry`, `FencedCommit`, `BifrostNpgsqlDataSourceDefaults`, `PgParamBuilder` and `PgRowReader`. Command text accepts constants and identifiers returned by `PgIdentifier`. The rule also reports raw connection opens as BFI011 and direct notification handling as BFI001.
+
+### BFI021, `BoundedBufferAndArrayPoolRule`
+
+Product and tool code uses `PooledArrayLease<T>`, `PooledByteBufferWriter`, bounded stream and frame readers, `Utf8Sha256` and `VectorMath`. The rule reports raw pool calls, duplicate writers, unbounded read loops, pipe framing, UTF-8 hash conversions and duplicate cosine wrappers. Product code also gets BFI012 for raw HTTP ingress and response body reads.
+
+### BFI022, `CanonicalJsonBufferRule`
+
+In product code, use `PooledJsonWriterScope` for writer lifetimes, `CanonicalJsonDigest` for property ordering and `DetachedJson` to detach a parsed root. Thread-static writer and byte-buffer caches belong in the shared owner.
+
+### BFI023, `CancellationAndDeadlineScopeRule`
+
+In product code, use `DeadlineScope` for linked and timed cancellation. Read a timed scope's token inside a `try` with a cancellation handler that uses `deadline.Translate(ex)` on the same scope and caught exception. A bounded cleanup can catch just the timeout with `when (deadline.Translate(ex) is TimeoutException)`. All `SemaphoreSlim.WaitAsync` calls outside the shared gates report BFI018, including calls on parameters and counting semaphores. Use `AsyncMutex` for one caller or `AsyncPermitGate` for bounded concurrency. Detached task stores report BFI008 throughout Ring 1.
+
+### BFI024, `BitsetAndGraphWalkRule`
+
+Use `BitMask64` to enumerate set bits and the shared graph walk and cycle detection helpers for graph and syntax models. Atomic compare-and-swap loops and integer solver worklists remain available.
+
+### BFI025, `RoslynHelperHygieneRule`
+
+The two generators and the internal analyzer share `RoslynUnwrap` for syntax and operation wrappers and `RoslynSymbols` for source locations, nullable types and safe attribute argument reads.
+
+### BFI026, `UniversalLifecycleAndRetryCeremonyRule`
+
+In product code, keep teardown inside disposal or a `[ResourcePrimitive]` type. Guard the catch of a retry loop with the `ShouldRetry` method of `BackoffRetry`, or of `PostgresTransientRetry` for a PostgreSQL transaction. `RetryPolicyInventoryTests` pins the types that carry `[RetryPolicy]`. A catch that falls through is a retry when the attempt can end the loop and the loop backs off, or when the attempt sets a flag of the loop condition. A poll loop with a logging catch is valid. BFI011 also checks disposable acquisitions, including awaited factory results. Use `using var`, `await using var`, a disposable owner's member or an immediate ownership transfer. An argument counts as an ownership transfer, except the request of an HTTP send. This is a known limit: BFI011 does not see a leak when the callee only borrows the argument. A rule that treats arguments as borrowed by default was measured on 2026-12-28 and rejected, because it gave 317 reports in 88 Ring 1 files and no confirmed product leak. Most of those reports were calls to the canonical owners (`ResourceAcquisition`, `ProcessLifetime.Own`, and `PgParamBuilder.Array` over `WrapBorrowed`). A local proves a transfer only while it holds the acquired value: a write that replaces the value, or a user-defined conversion to a scalar, ends the proof. A `[ResourcePrimitive]` that transfers in a `try` body after the acquisition must release in a `finally`, or in every `catch` with one that catches all exceptions. The result of `Interlocked.Exchange` cannot be discarded.
 
 ## Build cost
 

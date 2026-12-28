@@ -22,6 +22,9 @@ public sealed class AnalyzerWiringTests
 
     private const string AnalyzerAssembly = "Bifrost.Analyzers.dll";
 
+    // Rebuilding a negative control must not delete the analyzer another compiler is loading.
+    private const string ProbeBuild = "build Probe.csproj -nologo --artifacts-path .artifacts";
+
     private const string EvaluateArguments = "-nologo -getItem:ProjectReference -getItem:AdditionalFiles -getProperty:RunAnalyzers -getProperty:RunAnalyzersDuringBuild";
 
     private static readonly Regex AnalyzersOff = new(@"""RunAnalyzers(DuringBuild)?""\s*:\s*""false""", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
@@ -146,6 +149,42 @@ public sealed class AnalyzerWiringTests
     }
 
     /// <summary>
+    /// MSBuild evaluates the body of a project before <c>Directory.Build.targets</c>. A value set there may not exclude
+    /// the project or select its ring. The control is a path under a Ring 4 root, which does not load the analyzer.
+    /// </summary>
+    [Test]
+    [Arguments("tests/Probe/", true)]
+    [Arguments("templates/Probe/", false)]
+    public async Task OnlyThePathOfAProjectSelectsItsRing(string projectPath, bool enrolled)
+    {
+        var directory = Directory.CreateTempSubdirectory("bifrost-analyzer-ring-").FullName;
+        try
+        {
+            await File.WriteAllTextAsync(Path.Combine(directory, "Probe.csproj"), $$"""
+                <Project Sdk="Microsoft.NET.Sdk">
+                  <PropertyGroup>
+                    <TargetFramework>net10.0</TargetFramework>
+                    <_BifrostProjectPath>{{projectPath}}</_BifrostProjectPath>
+                    <_BifrostIsRing4Exclusion>true</_BifrostIsRing4Exclusion>
+                    <BifrostConventionRing>Product</BifrostConventionRing>
+                  </PropertyGroup>
+                  <Import Project="{{RepoRoot.File("Directory.Build.targets")}}" />
+                </Project>
+                """);
+
+            var run = await Cli.RunAsync("dotnet", $"msbuild Probe.csproj {EvaluateArguments} -getProperty:BifrostConventionRing", directory);
+
+            await Assert.That(run.ExitCode).IsEqualTo(0).Because(run.Output);
+            await Assert.That(run.Output.Contains("Bifrost.Analyzers.csproj", StringComparison.Ordinal)).IsEqualTo(enrolled).Because(run.Output);
+            await Assert.That(run.Output).Contains($"\"BifrostConventionRing\": \"{(enrolled ? "Test" : string.Empty)}\"").Because(run.Output);
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    /// <summary>
     /// A build setting may not turn a rule off. <c>RunAnalyzers=false</c> stops every analyzer, and the evaluation
     /// check must see it. <c>NoWarn</c> and a <c>.globalconfig</c> severity reach the compiler, and the analyzer must
     /// fail the build with BFI000. The intact probe evaluates clean and builds.
@@ -174,9 +213,9 @@ public sealed class AnalyzerWiringTests
 
             var intactEvaluation = await Cli.RunAsync("dotnet", $"msbuild Probe.csproj {EvaluateArguments}", directory);
             var offEvaluation = await Cli.RunAsync("dotnet", $"msbuild Probe.csproj {EvaluateArguments} -p:RunAnalyzers=false", directory);
-            var intact = await Cli.RunAsync("dotnet", "build Probe.csproj -nologo", directory);
-            var noWarn = await Cli.RunAsync("dotnet", "build Probe.csproj -nologo --no-incremental -p:NoWarn=BFI005", directory);
-            var config = await Cli.RunAsync("dotnet", "build Probe.csproj -nologo --no-incremental -p:SilenceByConfig=true", directory);
+            var intact = await Cli.RunAsync("dotnet", ProbeBuild, directory);
+            var noWarn = await Cli.RunAsync("dotnet", $"{ProbeBuild} --no-incremental -p:NoWarn=BFI005", directory);
+            var config = await Cli.RunAsync("dotnet", $"{ProbeBuild} --no-incremental -p:SilenceByConfig=true", directory);
 
             await Assert.That(intactEvaluation.ExitCode).IsEqualTo(0).Because(intactEvaluation.Output);
             await Assert.That(AnalyzersOff.IsMatch(intactEvaluation.Output)).IsFalse().Because(intactEvaluation.Output);
@@ -206,18 +245,23 @@ public sealed class AnalyzerWiringTests
             await Assert.That(packages).IsNotEmpty();
             foreach (var package in packages)
             {
-                using var archive = ZipFile.OpenRead(package);
-                var entries = archive.Entries.Select(entry => entry.FullName).ToList();
-                await Assert.That(entries).DoesNotContain(entry => entry.EndsWith(AnalyzerAssembly, StringComparison.OrdinalIgnoreCase));
-                var nuspec = archive.Entries.Single(entry => entry.FullName.EndsWith(".nuspec", StringComparison.Ordinal));
-                using var reader = new StreamReader(nuspec.Open());
-                await Assert.That(await reader.ReadToEndAsync()).DoesNotContain("Bifrost.Analyzers");
+                await AssertPackageDoesNotShipAnalyzerAsync(package);
             }
         }
         finally
         {
             Directory.Delete(output, recursive: true);
         }
+    }
+
+    private static async Task AssertPackageDoesNotShipAnalyzerAsync(string package)
+    {
+        using var archive = ZipFile.OpenRead(package);
+        var entries = archive.Entries.Select(entry => entry.FullName).ToList();
+        await Assert.That(entries).DoesNotContain(entry => entry.EndsWith(AnalyzerAssembly, StringComparison.OrdinalIgnoreCase));
+        var nuspec = archive.Entries.Single(entry => entry.FullName.EndsWith(".nuspec", StringComparison.Ordinal));
+        using var reader = new StreamReader(nuspec.Open());
+        await Assert.That(await reader.ReadToEndAsync()).DoesNotContain("Bifrost.Analyzers");
     }
 
     [Test]
@@ -243,8 +287,8 @@ public sealed class AnalyzerWiringTests
                 </Project>
                 """);
 
-            var intact = await Cli.RunAsync("dotnet", "build Probe.csproj -nologo -p:BreakAnalyzer=false", directory);
-            var broken = await Cli.RunAsync("dotnet", "build Probe.csproj -nologo -p:BreakAnalyzer=true --no-incremental", directory);
+            var intact = await Cli.RunAsync("dotnet", $"{ProbeBuild} -p:BreakAnalyzer=false", directory);
+            var broken = await Cli.RunAsync("dotnet", $"{ProbeBuild} -p:BreakAnalyzer=true --no-incremental", directory);
 
             await Assert.That(intact.ExitCode).IsEqualTo(0).Because(intact.Output);
             await Assert.That(broken.ExitCode).IsNotEqualTo(0).Because("a failed analyzer load must fail the build");

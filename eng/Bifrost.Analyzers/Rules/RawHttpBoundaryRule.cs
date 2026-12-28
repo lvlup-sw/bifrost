@@ -7,6 +7,7 @@
 using System;
 using System.Collections.Generic;
 using Bifrost.Analyzers.Configuration;
+using Bifrost.Analyzers.Shared;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.Diagnostics;
 using Microsoft.CodeAnalysis.Operations;
@@ -132,10 +133,7 @@ internal static class RawHttpBoundaryRule
 
     private static bool ReferencesHttpRequestBody(IOperation operation, BfiSymbolCache symbols)
     {
-        while (operation is IConversionOperation conversion)
-        {
-            operation = conversion.Operand;
-        }
+        operation = RoslynUnwrap.AllConversions(operation) ?? operation;
 
         return operation is IPropertyReferenceOperation prop
             && prop.Property.Name == "Body"
