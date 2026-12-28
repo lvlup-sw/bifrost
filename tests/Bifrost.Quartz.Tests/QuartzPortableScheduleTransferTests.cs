@@ -30,6 +30,7 @@ public sealed partial class QuartzWakeTests
         try
         {
             settings.Database = name;
+            settings.NoResetOnClose = false;
             await using var database = BifrostNpgsqlDataSourceDefaults.CreatePooled(settings.ConnectionString);
             await SeedPortableScheduleFixtureAsync(database, ct);
             await SeedPortableDeliveryFixtureAsync(database, ct);
@@ -141,7 +142,7 @@ public sealed partial class QuartzWakeTests
             await Assert.That(error!.SqlState).IsEqualTo(PostgresErrorCodes.CheckViolation);
             foreach (string mutation in new[] { "DELETE FROM", "UPDATE" })
             {
-                await ProcessMutationAsync(ct, writerRole, database, mutation);
+                await AssertRevisionMutationRejectedAsync(ct, writerRole, database, mutation);
             }
 
             await RunFixtureSqlAsync(database, """
@@ -158,7 +159,7 @@ public sealed partial class QuartzWakeTests
             await RunFixtureSqlAsync(admin, $"DROP ROLE {writerRole}, {group}, {historian}", CancellationToken.None);
         }
 
-        static async ValueTask ProcessMutationAsync(
+        static async ValueTask AssertRevisionMutationRejectedAsync(
             CancellationToken ct,
             string writerRole,
             NpgsqlDataSource database,
