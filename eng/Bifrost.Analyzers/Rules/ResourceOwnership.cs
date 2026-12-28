@@ -52,7 +52,7 @@ internal sealed class ResourceOwnership
     {
         var operation = context.Operation;
         if (operation.IsImplicit || operation.Type is not { } type || !this.NeedsScope(type)
-            || this.Transferred(operation) || this.IsBorrowed(operation, context)
+            || this.Transferred(operation, context) || this.IsBorrowed(operation, context)
             || ResourceTransfer.TryProve(operation, context.ContainingSymbol))
         {
             return;
@@ -69,15 +69,141 @@ internal sealed class ResourceOwnership
 
     private bool IsBorrowed(IOperation operation, OperationAnalysisContext context)
     {
+        if (operation is IAwaitOperation awaited && awaited.Type?.Name == "IScheduler")
+        {
+            return IsHostedScheduler(awaited);
+        }
+
         if (operation is not IInvocationOperation invocation)
         {
             return false;
         }
 
         return IsBorrowedService(invocation)
+            || this.IsOptionsReceiver(invocation.TargetMethod, context)
             || ReturnsReceiver(invocation)
             || IsAtomicRead(invocation.TargetMethod)
             || this.IsBorrowingHelper(invocation.TargetMethod.OriginalDefinition, context);
+    }
+
+    // Quartz creates one scheduler per factory. The host shuts it down after all hosted jobs stop.
+    private static bool IsHostedScheduler(IAwaitOperation awaited)
+    {
+        var source = RoslynUnwrap.BuiltInConversions(awaited.Operation);
+        if (source is IInvocationOperation { TargetMethod.Name: "ConfigureAwait", Instance: { } task })
+        {
+            source = RoslynUnwrap.BuiltInConversions(task);
+        }
+
+        return source is IInvocationOperation { TargetMethod: { Name: "GetScheduler" or "LookupScheduler" } method }
+            && method.ContainingType.TypeKind == TypeKind.Interface
+            && TypeNames.FullName(method.ContainingType) == "Quartz.ISchedulerFactory"
+            && awaited.Type is INamedTypeSymbol scheduler && TypeNames.FullName(scheduler) == "Quartz.IScheduler";
+    }
+
+    // Wolverine's configuration calls borrow the host's options. For source extensions require a single
+    // return of the original, unmodified receiver, including chains of calls to another such extension.
+    private bool IsOptionsReceiver(IMethodSymbol method, OperationAnalysisContext context)
+    {
+        if (!IsOptionsExtension(method))
+        {
+            return false;
+        }
+
+        if (this.borrowed.TryGetValue(method, out var known))
+        {
+            return known;
+        }
+
+        return this.borrowed.GetOrAdd(method, ReturnsOriginalOptions(method, context));
+    }
+
+    private static bool IsOptionsExtension(IMethodSymbol method) =>
+        method.IsExtensionMethod && !method.Parameters.IsEmpty
+        && method.ReturnType.Name == "WolverineOptions"
+        && SymbolEqualityComparer.Default.Equals(method.ReturnType, method.Parameters[0].Type)
+        && method.ReturnType is INamedTypeSymbol options && TypeNames.FullName(options) == "Wolverine.WolverineOptions";
+
+    private static bool ReturnsOriginalOptions(IMethodSymbol method, OperationAnalysisContext context)
+    {
+        var visited = new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default);
+        while (visited.Add(method.OriginalDefinition))
+        {
+            if (method.Name == "UseRuntimeCompilation" && method.Parameters.Length == 1
+                && method.ContainingAssembly.Name == "Wolverine.RuntimeCompilation"
+                && method.DeclaringSyntaxReferences.IsEmpty
+                && TypeNames.FullName(method.ContainingType) == "Wolverine.RuntimeCompilationExtensions")
+            {
+                return true;
+            }
+
+            var returned = OptionsReturn(method, context);
+            if (IsReceiverParameter(returned, method))
+            {
+                return true;
+            }
+
+            if (returned is not IInvocationOperation inner || !IsOptionsExtension(inner.TargetMethod)
+                || !IsReceiverParameter(OptionsReceiver(inner), method))
+            {
+                return false;
+            }
+
+            method = inner.TargetMethod;
+        }
+
+        return false;
+    }
+
+    private static IOperation? OptionsReceiver(IInvocationOperation invocation)
+    {
+        foreach (var argument in invocation.Arguments)
+        {
+            if (argument.Parameter?.Ordinal == 0)
+            {
+                return argument.Value;
+            }
+        }
+
+        return invocation.Instance;
+    }
+
+    private static bool IsReceiverParameter(IOperation? operation, IMethodSymbol method) =>
+        operation is not null && RoslynUnwrap.BuiltInConversions(operation) is IParameterReferenceOperation parameter
+            && SymbolEqualityComparer.Default.Equals(parameter.Parameter, method.Parameters[0]);
+
+    private static IOperation? OptionsReturn(IMethodSymbol method, OperationAnalysisContext context)
+    {
+        var token = context.CancellationToken;
+        if (!SymbolEqualityComparer.Default.Equals(method.ContainingAssembly, context.Compilation.Assembly)
+            || RoslynSymbols.SingleDeclaration(method, token) is not MethodDeclarationSyntax declaration)
+        {
+            return null;
+        }
+
+        var model = context.Compilation.GetSemanticModel(declaration.SyntaxTree);
+        var expression = declaration.ExpressionBody?.Expression;
+        if (expression is not null &&
+            (model.AnalyzeDataFlow(expression) is not { Succeeded: true } expressionFlow ||
+                expressionFlow.WrittenInside.Contains(method.Parameters[0], SymbolEqualityComparer.Default)))
+        {
+            return null;
+        }
+
+        if (declaration.Body is { } block)
+        {
+            if (model.AnalyzeControlFlow(block) is not { Succeeded: true, ReturnStatements.Length: 1 } flow
+                || flow.ReturnStatements[0] is not ReturnStatementSyntax onlyReturn
+                || model.AnalyzeDataFlow(block) is not { Succeeded: true } data
+                || data.WrittenInside.Contains(method.Parameters[0], SymbolEqualityComparer.Default))
+            {
+                return null;
+            }
+
+            expression = onlyReturn.Expression;
+        }
+
+        return expression is null ? null : model.GetOperation(expression, token);
     }
 
     // A helper forwarding its caller's DI lookup or transaction connection never creates a second owner.
@@ -263,12 +389,24 @@ internal sealed class ResourceOwnership
     private bool IsInterface(ITypeSymbol type) =>
         type.SpecialType == SpecialType.System_IDisposable || BfiSymbolCache.IsOriginal(type, this.asyncDisposable);
 
-    private bool Transferred(IOperation value)
+    private bool Transferred(IOperation value, OperationAnalysisContext context)
     {
         var current = value;
-        while (CarriesValue(current))
+        while (true)
         {
-            current = current.Parent!;
+            if (CarriesValue(current))
+            {
+                current = current.Parent!;
+                continue;
+            }
+
+            if (current.Parent is not IArgumentOperation { Parameter.Ordinal: 0, Parent: IInvocationOperation call }
+                || !this.IsOptionsReceiver(call.TargetMethod, context))
+            {
+                break;
+            }
+
+            current = call;
         }
 
         return current.Parent switch
