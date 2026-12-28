@@ -72,7 +72,7 @@ internal sealed class ResourcePrimitiveAttribute : System.Attribute
 /// Marks a canonical retry policy struct or driver that owns transient fault classification and
 /// <see cref="System.TimeProvider"/>-driven backoff (BFI020, BFI026).
 /// </summary>
-[System.AttributeUsage(System.AttributeTargets.Class | System.AttributeTargets.Struct | System.AttributeTargets.Method, Inherited = false)]
+[System.AttributeUsage(System.AttributeTargets.Class | System.AttributeTargets.Struct, Inherited = false)]
 internal sealed class RetryPolicyAttribute : System.Attribute
 {
 }

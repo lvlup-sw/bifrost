@@ -14,6 +14,7 @@ using Npgsql;
 using Bifrost.Conventions;
 using Bifrost.Durable.Hosting;
 using Bifrost.Durable.Workflow;
+using Bifrost.Transport;
 
 namespace Bifrost.Durable.Allocation;
 
@@ -21,6 +22,7 @@ namespace Bifrost.Durable.Allocation;
 public static partial class PostgresWorkDispatcherRegistration
 {
     private static readonly TimeSpan ListenerReadyTimeout = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan MaximumDeferredBackoff = TimeSpan.FromSeconds(5);
 
     /// <summary>Registers a keyed <see cref="PostgresWorkDispatcher"/> and starts its continuous drain loop with the host.</summary>
     /// <param name="services">The host service collection.</param>
@@ -145,6 +147,7 @@ public static partial class PostgresWorkDispatcherRegistration
                 resolved.PollDelay,
                 provider.GetKeyedService<DeferredPoolStartup>(pool),
                 provider.GetRequiredService<DurableStartupReadiness>(),
+                provider.GetService<TimeProvider>() ?? TimeProvider.System,
                 provider.GetRequiredService<ILoggerFactory>().CreateLogger<PostgresWorkDispatcher>());
     }
 
@@ -171,6 +174,7 @@ public static partial class PostgresWorkDispatcherRegistration
         TimeSpan retryDelay,
         DeferredPoolStartup? deferred,
         DurableStartupReadiness readiness,
+        TimeProvider clock,
         ILogger<PostgresWorkDispatcher> logger) : BackgroundService, IHostedLifecycleService
     {
         private IAsyncDisposable? wakeScope;
@@ -240,10 +244,9 @@ public static partial class PostgresWorkDispatcherRegistration
             public void Dispose() => startup?.Close();
         }
 
-        [RetryPolicy]
         protected override async Task ExecuteAsync(CancellationToken stoppingToken)
         {
-            var backoff = retryDelay > TimeSpan.FromMilliseconds(50) ? retryDelay : TimeSpan.FromMilliseconds(250);
+            var retry = this.StartRetry();
             while (!stoppingToken.IsCancellationRequested)
             {
                 try
@@ -256,11 +259,10 @@ public static partial class PostgresWorkDispatcherRegistration
                 {
                     return;
                 }
-                catch (Exception error)
+                catch (Exception error) when (retry.ShouldRetry(error))
                 {
                     LogDispatcherFault(logger, pool, error);
-                    await Task.Delay(backoff, stoppingToken);
-                    backoff = this.NextBackoff(backoff);
+                    await retry.DelayNextAsync(stoppingToken);
                 }
             }
         }
@@ -281,10 +283,12 @@ public static partial class PostgresWorkDispatcherRegistration
             await dispatcher.RunAsync(stoppingToken);
         }
 
-        private TimeSpan NextBackoff(TimeSpan current) =>
-            deferred is null
-                ? current
-                : TimeSpan.FromMilliseconds(Math.Min(5000, current.TotalMilliseconds * 2));
+        private BackoffRetry StartRetry()
+        {
+            var initial = retryDelay > TimeSpan.FromMilliseconds(50) ? retryDelay : TimeSpan.FromMilliseconds(250);
+            var maximum = deferred is null || initial > MaximumDeferredBackoff ? initial : MaximumDeferredBackoff;
+            return BackoffRetry.Start(clock, initial, maximum);
+        }
 
         [LoggerMessage(
             EventId = 1205,

@@ -4,6 +4,7 @@
 // </copyright>
 // =============================================================================
 
+using System;
 using System.Collections.Generic;
 using System.Collections.Immutable;
 using Bifrost.Analyzers.Configuration;
@@ -163,10 +164,10 @@ internal static class UniversalLifecycleAndRetryCeremonyRule
     private static void CheckRetry(SyntaxNodeAnalysisContext context, RuleReporter reporter)
     {
         var clause = (CatchClauseSyntax)context.Node;
-        if (clause.Parent is not TryStatementSyntax attempt || !IsInRetryLoop(attempt)
+        if (clause.Parent is not TryStatementSyntax attempt || RetryLoop(attempt) is not { } loop
             || IsPolicy(context.SemanticModel.GetEnclosingSymbol(clause.SpanStart, context.CancellationToken))
             || IsPolicyFilter(context, clause.Filter)
-            || !Retries(context, attempt, clause))
+            || !Retries(context, loop, attempt, clause))
         {
             return;
         }
@@ -180,29 +181,29 @@ internal static class UniversalLifecycleAndRetryCeremonyRule
             "a [RetryPolicy] driver");
     }
 
-    private static bool IsInRetryLoop(TryStatementSyntax attempt)
+    private static StatementSyntax? RetryLoop(TryStatementSyntax attempt)
     {
         for (var current = attempt.Parent; current is not null; current = current.Parent)
         {
             if (current is ForStatementSyntax or WhileStatementSyntax or DoStatementSyntax)
             {
-                return true;
+                return (StatementSyntax)current;
             }
 
             if (current is MemberDeclarationSyntax or AccessorDeclarationSyntax or CommonForEachStatementSyntax
                 or AnonymousFunctionExpressionSyntax or LocalFunctionStatementSyntax)
             {
-                return false;
+                return null;
             }
         }
 
-        return false;
+        return null;
     }
 
     private static bool IsPolicy(ISymbol? member) =>
-        member is not null && (HasPolicy(member) || (member.ContainingType is { } owner && HasPolicy(owner)));
+        member?.ContainingType is { } owner && HasPolicy(owner);
 
-    private static bool HasPolicy(ISymbol symbol) =>
+    private static bool HasPolicy(INamedTypeSymbol symbol) =>
         TypeNames.Attribute(symbol, Policy) is not null
         || TypeNames.Attribute(symbol, "Bifrost.Schema.Conventions.RetryPolicyAttribute") is not null;
 
@@ -224,8 +225,12 @@ internal static class UniversalLifecycleAndRetryCeremonyRule
     /// A return or break on success followed by a fall-through catch retries implicitly. A continue out of the
     /// catch or a backoff before reaching its endpoint is also a retry. Exits of a nested loop are not exits
     /// of the catch, and a catch which always throws, returns or breaks cannot repeat the attempt.
+    /// A catch that falls through also retries when the attempt can end the loop: with a conditional return or
+    /// break while the loop backs off outside the attempt, or with an assignment to a flag of the loop condition.
+    /// A loop that polls or drains has neither, so its logging catch isolates one pass and stays valid.
     /// </summary>
-    private static bool Retries(SyntaxNodeAnalysisContext context, TryStatementSyntax attempt, CatchClauseSyntax clause)
+    private static bool Retries(
+        SyntaxNodeAnalysisContext context, StatementSyntax loop, TryStatementSyntax attempt, CatchClauseSyntax clause)
     {
         var flow = context.SemanticModel.AnalyzeControlFlow(clause.Block);
         if (flow is not { Succeeded: true })
@@ -246,13 +251,97 @@ internal static class UniversalLifecycleAndRetryCeremonyRule
             return false;
         }
 
-        return context.SemanticModel.AnalyzeControlFlow(attempt.Block) is { Succeeded: true, EndPointIsReachable: false }
-            || HasBackoff(clause.Block);
+        return HasBackoff(clause.Block, attempt.Block)
+            || EndsLoop(context, loop, attempt)
+            || SetsLoopFlag(context, loop, attempt.Block);
     }
 
-    private static bool HasBackoff(SyntaxNode node)
+    private static bool EndsLoop(SyntaxNodeAnalysisContext context, StatementSyntax loop, TryStatementSyntax attempt)
+    {
+        if (context.SemanticModel.AnalyzeControlFlow(attempt.Block) is not { Succeeded: true } flow)
+        {
+            return false;
+        }
+
+        if (!flow.EndPointIsReachable)
+        {
+            return true;
+        }
+
+        foreach (var jump in flow.ExitPoints)
+        {
+            if (jump is ReturnStatementSyntax or BreakStatementSyntax)
+            {
+                return HasBackoff(loop, attempt.Block);
+            }
+        }
+
+        return false;
+    }
+
+    private static bool SetsLoopFlag(SyntaxNodeAnalysisContext context, StatementSyntax loop, BlockSyntax attempt)
+    {
+        var condition = loop switch
+        {
+            WhileStatementSyntax repeat => repeat.Condition,
+            DoStatementSyntax repeat => repeat.Condition,
+            ForStatementSyntax repeat => repeat.Condition,
+            _ => null,
+        };
+        if (condition is null)
+        {
+            return false;
+        }
+
+        foreach (var name in condition.DescendantNodesAndSelf())
+        {
+            if (name is IdentifierNameSyntax
+                && context.SemanticModel.GetSymbolInfo(name, context.CancellationToken).Symbol is { } flag
+                && IsBoolean(flag) && Assigns(context, attempt, flag))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool IsBoolean(ISymbol symbol) => symbol switch
+    {
+        ILocalSymbol local => local.Type.SpecialType == SpecialType.System_Boolean,
+        IParameterSymbol parameter => parameter.Type.SpecialType == SpecialType.System_Boolean,
+        IFieldSymbol field => field.Type.SpecialType == SpecialType.System_Boolean,
+        _ => false,
+    };
+
+    private static bool Assigns(SyntaxNodeAnalysisContext context, SyntaxNode node, ISymbol flag)
     {
         if (node is LocalFunctionStatementSyntax or AnonymousFunctionExpressionSyntax)
+        {
+            return false;
+        }
+
+        if (node is AssignmentExpressionSyntax assignment && SymbolEqualityComparer.Default.Equals(
+            context.SemanticModel.GetSymbolInfo(assignment.Left, context.CancellationToken).Symbol, flag))
+        {
+            return true;
+        }
+
+        foreach (var child in node.ChildNodes())
+        {
+            if (Assigns(context, child, flag))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>A wait inside the attempt does not run after its fault, so only a wait outside it is a backoff.</summary>
+    private static bool HasBackoff(SyntaxNode node, BlockSyntax attempt)
+    {
+        if (node == attempt || node is LocalFunctionStatementSyntax or AnonymousFunctionExpressionSyntax)
         {
             return false;
         }
@@ -264,7 +353,7 @@ internal static class UniversalLifecycleAndRetryCeremonyRule
 
         foreach (var child in node.ChildNodes())
         {
-            if (HasBackoff(child))
+            if (HasBackoff(child, attempt))
             {
                 return true;
             }
@@ -273,7 +362,22 @@ internal static class UniversalLifecycleAndRetryCeremonyRule
         return false;
     }
 
-    private static bool IsBackoff(ExpressionSyntax target) =>
-        (target as MemberAccessExpressionSyntax)?.Name.Identifier.ValueText is "Delay" or "DelayAsync" or "DelayNextAsync" or "Sleep" or "Backoff" or "BackoffAsync"
-        || (target as SimpleNameSyntax)?.Identifier.ValueText is "Delay" or "DelayAsync" or "DelayNextAsync" or "Sleep" or "Backoff" or "BackoffAsync";
+    /// <summary>
+    /// A wait names its delay, as in Task.Delay, Thread.Sleep and a helper such as DelayReconnectAsync. A longer name
+    /// that starts with Backoff often reschedules one stored item, so that word counts only on its own.
+    /// </summary>
+    private static bool IsBackoff(ExpressionSyntax target)
+    {
+        var name = target switch
+        {
+            MemberAccessExpressionSyntax access => access.Name,
+            MemberBindingExpressionSyntax binding => binding.Name,
+            _ => target as SimpleNameSyntax,
+        };
+        return name?.Identifier.ValueText is { } text
+            && (text is "Backoff" or "BackoffAsync"
+                || StartsWith(text, "Delay") || StartsWith(text, "TryDelay") || StartsWith(text, "Sleep"));
+    }
+
+    private static bool StartsWith(string text, string prefix) => text.StartsWith(prefix, StringComparison.Ordinal);
 }

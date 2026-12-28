@@ -7,10 +7,10 @@
 using System.Data;
 using System.Text;
 using System.Text.Json;
-using Bifrost.Conventions;
 using Bifrost.Durable.Allocation;
 using Bifrost.Postgres;
 using Bifrost.Services;
+using Bifrost.Transport;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -55,6 +55,7 @@ public sealed partial class PostgresDurableMessageTransport : IDurableTransactio
 {
     private const string AdmissionQueueName = DurableWorkflowRegistration.AdmissionQueue;
     private static readonly TimeSpan ListeningEmptyQueueIdleDelay = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan PollRetryDelay = TimeSpan.FromMilliseconds(250);
 
     private readonly NpgsqlDataSource dataSource;
     private readonly string serviceSchema;
@@ -95,6 +96,8 @@ public sealed partial class PostgresDurableMessageTransport : IDurableTransactio
     }
 
     internal Hosting.DurableWorkerDrain? Drain { private get; init; }
+
+    internal TimeProvider RetryClock { private get; init; } = TimeProvider.System;
 
     internal string[] WakeQueues => [.. this.subscribedQueues];
 
@@ -387,11 +390,11 @@ public sealed partial class PostgresDurableMessageTransport : IDurableTransactio
         protected override Task ExecuteAsync(CancellationToken stoppingToken) => owner.RunLoopAsync(stoppingToken);
     }
 
-    [RetryPolicy]
     private async Task RunLoopAsync(CancellationToken cancellationToken)
     {
         var wakeNotifier = PostgresWakeNotifier.Shared(this.dataSource).Notifier;
         await using var wakeScope = wakeNotifier.AcquireScope();
+        var retry = BackoffRetry.Start(this.RetryClock, PollRetryDelay);
         while (!cancellationToken.IsCancellationRequested)
         {
             try
@@ -402,10 +405,10 @@ public sealed partial class PostgresDurableMessageTransport : IDurableTransactio
             {
                 break;
             }
-            catch (Exception ex)
+            catch (Exception ex) when (retry.ShouldRetry(ex))
             {
                 LogWorkerPollFailure(this.logger, ex);
-                await Task.Delay(TimeSpan.FromMilliseconds(250), cancellationToken);
+                await retry.DelayNextAsync(cancellationToken);
             }
         }
 

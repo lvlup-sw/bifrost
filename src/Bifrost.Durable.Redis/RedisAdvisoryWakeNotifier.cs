@@ -8,6 +8,7 @@ using System.Collections.Concurrent;
 
 using Bifrost.Concurrency;
 using Bifrost.Conventions;
+using Bifrost.Transport;
 using Bifrost.Durable.Allocation;
 
 using Microsoft.Extensions.Logging;
@@ -549,9 +550,9 @@ public sealed partial class RedisAdvisoryWakeNotifier : IPoolWakeNotifier
         }
     }
 
-    [RetryPolicy]
     private async Task ConnectLoopAsync(CancellationToken token)
     {
+        var retry = BackoffRetry.Start(this.timeProvider, this.reconnectDelay);
         while (!this.disposeToken.IsCancellationRequested)
         {
             try
@@ -563,23 +564,12 @@ public sealed partial class RedisAdvisoryWakeNotifier : IPoolWakeNotifier
             {
                 return;
             }
-            catch (Exception ex)
+            catch (Exception ex) when (retry.ShouldRetry(ex))
             {
                 this.MarkRequestedPoolsNeedCatchUp();
                 LogConnectFailure(this.logger, ex);
-                await this.DelayReconnectAsync();
+                _ = await retry.TryDelayNextAsync(this.disposeToken);
             }
-        }
-    }
-
-    private async Task DelayReconnectAsync()
-    {
-        try
-        {
-            await Task.Delay(this.reconnectDelay, this.timeProvider, this.disposeToken);
-        }
-        catch (OperationCanceledException) when (this.disposeToken.IsCancellationRequested)
-        {
         }
     }
 
@@ -701,9 +691,9 @@ public sealed partial class RedisAdvisoryWakeNotifier : IPoolWakeNotifier
         (RedisAdvisoryWakeNotifier Owner, string Pool, PoolChannelState State) input, CancellationToken token) =>
         input.Owner.SubscribePoolLoopAsync(input.Pool, input.State);
 
-    [RetryPolicy]
     private async Task SubscribePoolLoopAsync(string pool, PoolChannelState state)
     {
+        var retry = BackoffRetry.Start(this.timeProvider, this.reconnectDelay);
         while (this.NeedsSubscription(state))
         {
             try
@@ -718,13 +708,13 @@ public sealed partial class RedisAdvisoryWakeNotifier : IPoolWakeNotifier
                 EndSubscriptionAttempt(state);
                 return;
             }
-            catch (Exception error)
+            catch (Exception error) when (retry.ShouldRetry(error))
             {
                 this.RecordSubscriptionFailure(state);
                 LogSubscribeFailure(this.logger, pool, error);
             }
 
-            await this.DelayOrReconnectSignalAsync();
+            _ = await retry.TryDelayNextAsync(Volatile.Read(ref this.reconnectSignal).Task, this.disposeToken);
         }
     }
 
@@ -851,21 +841,6 @@ public sealed partial class RedisAdvisoryWakeNotifier : IPoolWakeNotifier
             bool catchUp = state.NeedsCatchUpPulse;
             state.NeedsCatchUpPulse = false;
             return catchUp ? SubscriptionResult.CatchUp : SubscriptionResult.Active;
-        }
-    }
-
-    private async Task DelayOrReconnectSignalAsync()
-    {
-        var signalTask = Volatile.Read(ref this.reconnectSignal).Task;
-        try
-        {
-            await signalTask.WaitAsync(this.reconnectDelay, this.timeProvider, this.disposeToken);
-        }
-        catch (TimeoutException)
-        {
-        }
-        catch (OperationCanceledException)
-        {
         }
     }
 

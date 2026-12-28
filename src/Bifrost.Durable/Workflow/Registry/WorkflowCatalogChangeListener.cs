@@ -7,6 +7,7 @@
 using Bifrost.Conventions;
 using Bifrost.Durable.Allocation;
 using Bifrost.Postgres;
+using Bifrost.Transport;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -39,22 +40,26 @@ internal sealed partial class WorkflowCatalogChangeListener : BackgroundService
     private readonly WorkflowProgramResolver resolver;
     private readonly NpgsqlDataSource dataSource;
     private readonly ILogger<WorkflowCatalogChangeListener> logger;
+    private readonly TimeProvider clock;
     private TaskCompletionSource listening = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     /// <summary>Initializes a new instance of the <see cref="WorkflowCatalogChangeListener"/> class.</summary>
     /// <param name="resolver">The resolver whose start views a notification drops.</param>
     /// <param name="dataSource">The data source of the workflow store.</param>
     /// <param name="logger">The logger used to report connection failures.</param>
+    /// <param name="clock">The clock of the reconnect delay, or null for the system clock.</param>
     internal WorkflowCatalogChangeListener(
         WorkflowProgramResolver resolver,
         NpgsqlDataSource dataSource,
-        ILogger<WorkflowCatalogChangeListener>? logger = null)
+        ILogger<WorkflowCatalogChangeListener>? logger = null,
+        TimeProvider? clock = null)
     {
         ArgumentNullException.ThrowIfNull(resolver);
         ArgumentNullException.ThrowIfNull(dataSource);
         this.resolver = resolver;
         this.dataSource = dataSource;
         this.logger = logger ?? NullLogger<WorkflowCatalogChangeListener>.Instance;
+        this.clock = clock ?? TimeProvider.System;
     }
 
     /// <summary>Occurs after the listener dropped the start views of a tenant for a notification.</summary>
@@ -65,7 +70,6 @@ internal sealed partial class WorkflowCatalogChangeListener : BackgroundService
     internal Task WhenListening() => Volatile.Read(ref this.listening).Task;
 
     /// <inheritdoc/>
-    [RetryPolicy]
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         var settings = new NpgsqlConnectionStringBuilder(this.dataSource.ConnectionString);
@@ -74,6 +78,7 @@ internal sealed partial class WorkflowCatalogChangeListener : BackgroundService
             return;
         }
 
+        var retry = BackoffRetry.Start(this.clock, ReconnectDelay);
         while (!stoppingToken.IsCancellationRequested)
         {
             try
@@ -84,28 +89,16 @@ internal sealed partial class WorkflowCatalogChangeListener : BackgroundService
             {
                 return;
             }
-            catch (Exception exception)
+            catch (Exception exception) when (retry.ShouldRetry(exception))
             {
                 LogListenConnectionFailed(this.logger, exception);
-                await DelayAsync(stoppingToken);
+                _ = await retry.TryDelayNextAsync(stoppingToken);
             }
         }
     }
 
     [LoggerMessage(EventId = 1, Level = LogLevel.Warning, Message = "Failed to maintain catalog change LISTEN session; retrying after delay.")]
     private static partial void LogListenConnectionFailed(ILogger logger, Exception exception);
-
-    [ExpectedTransientException(Reason = "Shutdown during reconnect delay terminates the listener loop.")]
-    private static async Task DelayAsync(CancellationToken stoppingToken)
-    {
-        try
-        {
-            await Task.Delay(ReconnectDelay, stoppingToken);
-        }
-        catch (OperationCanceledException)
-        {
-        }
-    }
 
     private static async ValueTask ExecuteListenCommandAsync(NpgsqlConnection connection, CancellationToken cancellationToken)
     {

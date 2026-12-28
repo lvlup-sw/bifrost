@@ -9,7 +9,6 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 
 using Bifrost.Collections;
-using Bifrost.Conventions;
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow.Recovery;
 using Bifrost.Execution;
@@ -385,7 +384,6 @@ public static partial class PostgresScheduleRegistration
             return base.StartAsync(cancellationToken);
         }
 
-        [RetryPolicy]
         protected override async Task ExecuteAsync(CancellationToken stoppingToken)
         {
             using var timer = new PeriodicTimer(options.PollInterval, this.clock);

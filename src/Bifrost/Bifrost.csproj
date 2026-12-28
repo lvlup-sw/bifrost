@@ -11,6 +11,8 @@
 
   <ItemGroup>
     <Compile Include="../Shared/Telemetry/BifrostTelemetryNames.cs" Link="Diagnostics/BifrostTelemetryNames.cs" />
+    <Compile Include="../Shared/BifrostTransport/BackoffRetry.cs" Link="Shared/BifrostTransport/BackoffRetry.cs" />
+    <Compile Include="../Shared/BifrostTransport/RetryTiming.cs" Link="Shared/BifrostTransport/RetryTiming.cs" />
     <Compile Include="../Shared/Buffers/*.cs" Link="Shared/Buffers/%(Filename)%(Extension)" />
     <Compile Include="../Shared/Collections/*.cs" Link="Shared/Collections/%(Filename)%(Extension)" />
     <Compile Include="../Shared/Concurrency/*.cs" Link="Shared/Concurrency/%(Filename)%(Extension)" />

@@ -295,7 +295,8 @@ public static partial class BifrostServerRegistration
             return client.TransferTo(new CrossDomainHttpRelayClient(
                 client.Value,
                 ownsClient: true,
-                provider.GetService<CapacityEscrowCoordinator>()));
+                provider.GetService<CapacityEscrowCoordinator>(),
+                provider.GetService<TimeProvider>()));
         }
 
         public CrossDomainRelayHostedService RelayService(IServiceProvider provider)

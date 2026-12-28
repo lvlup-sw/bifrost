@@ -724,6 +724,14 @@ public sealed class UniversalLifecycleAndRetryCeremonyRuleTests
     [Arguments("do { try { Attempt(); return; } catch (Exception) { } } while (!token.IsCancellationRequested);")]
     [Arguments("while (true) { try { Attempt(); } catch (Exception) { await Task.Delay(1, token); } }")]
     [Arguments("while (true) { try { Attempt(); return; } catch (Exception e) when (policy.ShouldRetry(e) || allow) { } }")]
+    [Arguments("while (true) { try { if (allow) return; } catch (Exception) { } await Task.Delay(1, token); }")]
+    [Arguments("for (int n = 0; n < 3; n++) { try { if (allow) break; } catch (Exception) { Attempt(); } if (n == 2) break; await Task.Delay(1, token); }")]
+    [Arguments("do { try { if (allow) return; } catch (Exception) { } await DelayReconnectAsync(); } while (!token.IsCancellationRequested);")]
+    [Arguments("while (await TryDelayNextAsync()) { try { if (allow) return; } catch (Exception) { } }")]
+    [Arguments("bool done = false; while (!done) { try { Attempt(); done = true; } catch (Exception) { } }")]
+    [Arguments("bool pending = true; do { try { Attempt(); pending = false; } catch (Exception) { Attempt(); } } while (pending && !token.IsCancellationRequested);")]
+    [Arguments("bool done = false; for (int n = 0; n < 3 && !done; n++) { try { Attempt(); done = true; } catch (Exception) { } }")]
+    [Arguments("while (!this.stopped) { try { Attempt(); this.stopped = true; } catch (Exception) { } }")]
     public async Task UngatedCatchThatRunsTheAttemptAgainFails(string loop)
     {
         var result = await RetryAsync(loop);
@@ -739,6 +747,15 @@ public sealed class UniversalLifecycleAndRetryCeremonyRuleTests
     [Arguments("while (true) { try { Attempt(); return; } catch (Exception e) when (allow && policy.ShouldRetry(e)) { } }")]
     [Arguments("while (true) { void Local() { try { Attempt(); } catch { } } Local(); }")]
     [Arguments("foreach (var n in new[] { 1, 2 }) { try { Attempt(); } catch { continue; } }")]
+    [Arguments("while (true) { try { if (allow) return; } catch (Exception e) when (policy.ShouldRetry(e)) { } await Task.Delay(1, token); }")]
+    [Arguments("bool done = false; while (!done) { try { Attempt(); done = true; } catch (Exception e) when (policy.ShouldRetry(e)) { } }")]
+    [Arguments("while (!token.IsCancellationRequested) { try { Attempt(); } catch (Exception) { Attempt(); } await Task.Delay(1, token); }")]
+    [Arguments("while (!token.IsCancellationRequested) { try { if (allow) return; Attempt(); } catch (Exception) { Attempt(); } await Task.Yield(); }")]
+    [Arguments("for (int n = 0; n < 3; n++) { try { Attempt(); allow = n > 1; } catch (Exception) { } }")]
+    [Arguments("while (!token.IsCancellationRequested) { try { if (allow) return; await Task.Delay(1, token); } catch (Exception) { Attempt(); } }")]
+    [Arguments("bool done = false; while (!done) { try { Action finish = () => done = true; finish(); } catch (Exception) { } }")]
+    [Arguments("for (int n = 0; n < 3; n++) { try { Attempt(); } catch (Exception) { BackoffFailedItem(n); } }")]
+    [Arguments("while (true) { try { if (allow) return; } catch (Exception) { return; } await Task.Delay(1, token); }")]
     public async Task TerminalCatchesIsolatedItemsAndCanonicalFiltersAreAllowed(string loop)
     {
         var result = await RetryAsync(loop);
@@ -761,21 +778,58 @@ public sealed class UniversalLifecycleAndRetryCeremonyRuleTests
 
             public static class Worker
             {
-                [RetryPolicy]
-                public static void Run()
+                internal static void Retry(Policy policy)
                 {
-                    while (true) { try { return; } catch { continue; } }
-                }
-
-                internal static void Retry()
-                {
-                    while (true) { try { Run(); return; } catch { continue; } }
+                    while (true) { try { policy.Run(); return; } catch { continue; } }
                 }
             }
             """);
 
         await Assert.That(result.Ids).IsEquivalentTo([BfiCatalog.Bfi026]);
         await Assert.That(result.Diagnostics.Single().GetMessage()).Contains("Worker.Retry");
+    }
+
+    [Test]
+    public async Task AMethodCannotCarryTheMarkerAndIsReportedWhenItTries()
+    {
+        var result = await AnalyzerHarness.RunAsync(
+            Prelude + """
+            public static class Worker
+            {
+                [RetryPolicy]
+                public static void Run()
+                {
+                    while (true) { try { return; } catch { continue; } }
+                }
+            }
+            """,
+            AnalyzerHarness.Scope(BfiCatalog.Bfi026, string.Empty),
+            markers: true);
+
+        await Assert.That(result.CompilerErrors.Count(static error => error.ToString()!.Contains("CS0592", StringComparison.Ordinal))).IsEqualTo(1);
+        await Assert.That(result.Ids).IsEquivalentTo([BfiCatalog.Bfi026]);
+    }
+
+    [Test]
+    public async Task ADeclaredDriverMayLogAFaultAndBackOffAfterTheAttempt()
+    {
+        var result = await CheckAsync(BfiCatalog.Bfi026, """
+            [RetryPolicy]
+            public readonly struct Driver
+            {
+                public async Task Run(Func<Task<bool>> attempt, Action<Exception> log, CancellationToken token)
+                {
+                    while (true)
+                    {
+                        try { if (await attempt()) return; }
+                        catch (Exception error) { log(error); }
+                        await Task.Delay(1, token);
+                    }
+                }
+            }
+            """);
+
+        await Assert.That(result.Diagnostics).IsEmpty();
     }
 
     [Test]
@@ -810,7 +864,15 @@ public sealed class UniversalLifecycleAndRetryCeremonyRuleTests
 
             public sealed class Worker
             {
+                private bool stopped;
+
                 private static void Attempt() { }
+
+                private static void BackoffFailedItem(int item) { }
+
+                private static Task DelayReconnectAsync() => Task.CompletedTask;
+
+                private static Task<bool> TryDelayNextAsync() => Task.FromResult(true);
 
                 public async Task Run(bool allow, Policy policy, CancellationToken token)
                 {

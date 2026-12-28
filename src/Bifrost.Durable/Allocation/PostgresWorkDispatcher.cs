@@ -922,7 +922,6 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
         }
     }
 
-    [RetryPolicy]
     private async Task TryAutocommitDirectLeasesAsync(
         NpgsqlConnection connection,
         IReadOnlyList<AllocationRequest> requests,
@@ -984,7 +983,6 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
         }
     }
 
-    [RetryPolicy]
     private async Task CommitStartAndClaimTransactionAsync(
         WorkflowConnectionScope scope,
         PostgresAllocator allocator,
@@ -5304,7 +5302,6 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
 
         // Each prepared function is an implicit transaction. PostgreSQL rolls
         // back a deadlock victim before returning any of the function's rows.
-        [RetryPolicy]
         private static async Task<NpgsqlDataReader> ExecuteShardCommandAsync(NpgsqlCommand command, CancellationToken cancellationToken)
         {
             var retry = PostgresTransientRetry.Start(maxAttempts: 4);

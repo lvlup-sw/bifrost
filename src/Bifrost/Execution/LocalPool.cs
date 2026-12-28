@@ -7,6 +7,7 @@ using Bifrost.Collections;
 using Bifrost.Concurrency;
 using Bifrost.Conventions;
 using Bifrost.Services;
+using Bifrost.Transport;
 
 namespace Bifrost.Execution;
 
@@ -3977,13 +3978,11 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
         /// <summary>
         /// Executes the handler under the configured per-attempt timeout and retry policy, rechecking upstream cancellation before each attempt.
         /// </summary>
-        [RetryPolicy]
         private async ValueTask<TResult> ExecuteAsync(JobAttemptContext context, CancellationToken signal,
             CancellationToken abort, CancellationToken budget)
         {
-            var clock = this.Pool.Clock;
-            var retry = request.HandlerRetry;
-            var delay = retry?.Delay ?? TimeSpan.Zero;
+            var policy = request.HandlerRetry;
+            var retry = StartRetry(policy, this.Pool.Clock);
             while (true)
             {
                 abort.ThrowIfCancellationRequested();
@@ -3998,13 +3997,13 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
 
                 try
                 {
-                    return await this.InvokeSingleAttemptAsync(context, signal, retry?.PerAttemptTimeout);
+                    return await this.InvokeSingleAttemptAsync(context, signal, policy?.PerAttemptTimeout);
                 }
-                catch (Exception error) when (retry is not null && this.AttemptCount < retry.MaximumAttempts &&
+                catch (Exception error) when (policy is not null && retry.ShouldRetry(error) &&
                     !abort.IsCancellationRequested && !cancellationToken.IsCancellationRequested && !budget.IsCancellationRequested &&
-                    error is not (OperationCanceledException or JobDeferredException) && retry.ShouldRetry(error))
+                    error is not (OperationCanceledException or JobDeferredException) && policy.ShouldRetry(error))
                 {
-                    delay = await DelayBeforeRetryAsync(retry, clock, signal, delay);
+                    await retry.DelayNextAsync(signal);
                 }
             }
         }
@@ -4036,24 +4035,9 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
             }
         }
 
-        private static async ValueTask<TimeSpan> DelayBeforeRetryAsync(
-            LocalHandlerRetry retry,
-            TimeProvider clock,
-            CancellationToken signal,
-            TimeSpan delay)
-        {
-            if (delay <= TimeSpan.Zero)
-            {
-                return delay;
-            }
-
-            await Task.Delay(delay, clock, signal);
-            if (!retry.ExponentialBackoff)
-            {
-                return delay;
-            }
-
-            return TimeSpan.FromTicks(Math.Min(retry.Budget.Ticks, delay.Ticks * 2));
-        }
+        private static BackoffRetry StartRetry(LocalHandlerRetry? policy, TimeProvider clock) =>
+            policy is null
+                ? BackoffRetry.Immediate(maxAttempts: 1)
+                : BackoffRetry.Start(clock, policy.Delay, policy.ExponentialBackoff ? policy.Budget : policy.Delay, policy.MaximumAttempts);
     }
 }

@@ -17,7 +17,6 @@ public sealed class RouteInitializer
     public int Failures => Volatile.Read(ref this.failures);
 
     /// <summary>Retries a single connection, probe or poll until success or cancellation. Rejects overlapping calls.</summary>
-    [RetryPolicy]
     public async Task<T> OpenAsync<T>(Func<CancellationToken, Task<T>> open, Func<Exception, bool> transient,
         CancellationToken cancellationToken = default)
     {
@@ -25,32 +24,19 @@ public sealed class RouteInitializer
         ArgumentNullException.ThrowIfNull(transient);
         using var scope = ActiveScope.Enter(this);
         Volatile.Write(ref this.failures, 0);
+        var retry = BackoffRetry.Start(this.RetryClock, TimeSpan.Zero);
         while (true)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var (succeeded, value) = await this.TryOpenOnceAsync(open, transient, cancellationToken);
-            if (succeeded)
+            try
             {
-                return value!;
+                return await open(cancellationToken);
             }
-        }
-    }
-
-    [RetryPolicy]
-    private async ValueTask<(bool Succeeded, T? Value)> TryOpenOnceAsync<T>(
-        Func<CancellationToken, Task<T>> open,
-        Func<Exception, bool> transient,
-        CancellationToken cancellationToken)
-    {
-        try
-        {
-            return (true, await open(cancellationToken));
-        }
-        catch (Exception error) when (!cancellationToken.IsCancellationRequested && transient(error))
-        {
-            var count = Interlocked.Increment(ref this.failures);
-            await Task.Delay(RetryTiming.Reconnect(count), this.RetryClock, cancellationToken);
-            return (false, default);
+            catch (Exception error) when (retry.ShouldRetry(error) && !cancellationToken.IsCancellationRequested && transient(error))
+            {
+                Volatile.Write(ref this.failures, retry.Attempt);
+                await retry.DelayNextAsync(RetryTiming.Reconnect(retry.Attempt), cancellationToken);
+            }
         }
     }
 
