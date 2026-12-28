@@ -53,7 +53,7 @@ internal readonly struct ScopedPgTransaction : IAsyncDisposable
         this.box = TransactionStateBox.Rent(transaction, out this.generation);
     }
 
-    /// <summary>Gets the underlying <see cref="NpgsqlTransaction"/> for command/batch enlistment.</summary>
+    /// <summary>Gets the underlying <see cref="NpgsqlTransaction"/> for enlistment until commit or rollback starts.</summary>
     public NpgsqlTransaction Transaction => this.Owner.ReadTransaction(this.generation);
 
     /// <summary>Gets a value indicating whether <c>COMMIT</c> was attempted on this transaction.</summary>
@@ -160,7 +160,9 @@ internal readonly struct ScopedPgTransaction : IAsyncDisposable
         {
             lock (this.gate)
             {
-                bool available = finishing ? this.phase is Phase.Sending or Phase.RollingBack : !this.disposing;
+                bool available = finishing
+                    ? this.phase is Phase.Sending or Phase.RollingBack
+                    : !this.disposing && this.phase == Phase.Open;
                 return available && this.generation == generation && this.transaction is { } active
                     ? active
                     : throw new ObjectDisposedException(nameof(ScopedPgTransaction));

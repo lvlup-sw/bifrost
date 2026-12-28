@@ -175,6 +175,7 @@ public sealed class PostgresPrimitiveIntegrationTests
         using var sending = new ScopedPgTransaction.Completion(tx, commit: true);
         await Assert.That(copy.IsCommitUncertain).IsTrue();
         await Assert.That(retry.ShouldRetry(error, copy)).IsFalse();
+        await Assert.That(() => copy.Transaction).Throws<ObjectDisposedException>();
         await Assert.That(() => FencedCommit.CommitAsync(copy).AsTask()).Throws<InvalidOperationException>();
     }
 
@@ -198,6 +199,7 @@ public sealed class PostgresPrimitiveIntegrationTests
         await Assert.That(outcomes.Count(static sent => sent)).IsEqualTo(1);
         await Assert.That(first.CommitAttempted).IsTrue();
         await Assert.That(first.IsCommitUncertain).IsFalse();
+        await Assert.That(() => copy.Transaction).Throws<ObjectDisposedException>();
         await first.DisposeAsync();
 
         for (int cycle = 0; cycle < 3; cycle++)
@@ -242,6 +244,7 @@ public sealed class PostgresPrimitiveIntegrationTests
         sending.Dispose();
         await Assert.That(next.CommitAttempted).IsFalse();
         await next.RollbackAsync();
+        await Assert.That(() => next.Transaction).Throws<ObjectDisposedException>();
         await Assert.That(() => FencedCommit.CommitAsync(next).AsTask()).Throws<InvalidOperationException>();
     }
 
