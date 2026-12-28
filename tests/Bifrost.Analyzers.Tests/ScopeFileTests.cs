@@ -809,30 +809,7 @@ public sealed class ScopeFileTests
                 continue;
             }
 
-            var countsByTable = new SortedDictionary<string, int>(StringComparer.Ordinal);
-            foreach (Match match in KernelTableWrite.Matches(text))
-            {
-                string table = match.Groups[1].Value.ToLowerInvariant();
-                if (table == "bifrost_allocation.intent" && IntentWriterFiles.Contains(relative, StringComparer.Ordinal))
-                {
-                    observedIntentWriters.Add(relative);
-                    continue;
-                }
-
-                countsByTable.TryGetValue(table, out int count);
-                countsByTable[table] = count + 1;
-            }
-
-            foreach (var (table, count) in countsByTable)
-            {
-                for (int ordinal = 1; ordinal <= count; ordinal++)
-                {
-                    string suffix = ordinal == 1
-                        ? string.Empty
-                        : " (#" + ordinal.ToString(System.Globalization.CultureInfo.InvariantCulture) + ")";
-                    problems.Add(relative + " writes " + table + suffix + " and declares no owner");
-                }
-            }
+            CheckKernelWrites(relative, text, observedIntentWriters, problems);
         }
 
         if (sources.Keys.Any(file => Relative(file).StartsWith("src/" + DurableProject + "/", StringComparison.Ordinal)))
@@ -844,6 +821,34 @@ public sealed class ScopeFileTests
         }
 
         return problems;
+    }
+
+    private static void CheckKernelWrites(string relative, string text, HashSet<string> observedIntentWriters, List<string> problems)
+    {
+        var countsByTable = new SortedDictionary<string, int>(StringComparer.Ordinal);
+        foreach (Match match in KernelTableWrite.Matches(text))
+        {
+            string table = match.Groups[1].Value.ToLowerInvariant();
+            if (table == "bifrost_allocation.intent" && IntentWriterFiles.Contains(relative, StringComparer.Ordinal))
+            {
+                observedIntentWriters.Add(relative);
+                continue;
+            }
+
+            countsByTable.TryGetValue(table, out int count);
+            countsByTable[table] = count + 1;
+        }
+
+        foreach (var (table, count) in countsByTable)
+        {
+            for (int ordinal = 1; ordinal <= count; ordinal++)
+            {
+                string suffix = ordinal == 1
+                    ? string.Empty
+                    : " (#" + ordinal.ToString(System.Globalization.CultureInfo.InvariantCulture) + ")";
+                problems.Add(relative + " writes " + table + suffix + " and declares no owner");
+            }
+        }
     }
 
     private static string Relative(string file) => Path.GetRelativePath(RepoRoot.Path, file).Replace(Path.DirectorySeparatorChar, '/');
@@ -860,6 +865,9 @@ public sealed class ScopeFileTests
         return sources.Where(pair => declaration.IsMatch(pair.Value) && inSpace.IsMatch(pair.Value)).Select(pair => pair.Key);
     }
 
+    private static IEnumerable<string> TablesNamedIn(string text) =>
+        TableToken.Matches(text).Select(match => match.Value);
+
     /// <summary>
     /// Compares the tables of each owner with its source: the files that declare the owner type in its namespace. A
     /// generic owner such as <c>WorkflowKernel`2</c> is matched by its generic declaration only.
@@ -869,21 +877,14 @@ public sealed class ScopeFileTests
         var problems = new List<string>();
         foreach (var (owner, listed) in tables.OrderBy(pair => pair.Key, StringComparer.Ordinal))
         {
-            int dot = owner.LastIndexOf('.');
-            string space = owner[..dot];
-            string name = owner[(dot + 1)..];
-            bool generic = name.Contains('`', StringComparison.Ordinal);
-            string simple = generic ? name[..name.IndexOf('`', StringComparison.Ordinal)] : name;
-            var declaration = new Regex(@"\b(class|record|struct|interface)\s+" + Regex.Escape(simple) + (generic ? "<" : @"(?![<\w])"), RegexOptions.CultureInvariant);
-            var inSpace = new Regex(@"\bnamespace\s+" + Regex.Escape(space) + @"\s*[;{]", RegexOptions.CultureInvariant);
-            var files = sources.Values.Where(text => declaration.IsMatch(text) && inSpace.IsMatch(text)).ToList();
+            var files = FilesDeclaring(owner, sources).ToList();
             if (files.Count == 0)
             {
                 problems.Add(owner + " is declared by no source file of " + DurableProject + " or " + ServerProject);
                 continue;
             }
 
-            var named = files.SelectMany(text => TableToken.Matches(text).Select(match => match.Value)).ToHashSet(StringComparer.Ordinal);
+            var named = files.SelectMany(file => TablesNamedIn(sources[file])).ToHashSet(StringComparer.Ordinal);
             problems.AddRange(named.Except(listed, StringComparer.Ordinal).Order(StringComparer.Ordinal)
                 .Select(table => owner + " names " + table + " in its source, and the scope file does not list it"));
             problems.AddRange(listed.Except(named, StringComparer.Ordinal).Order(StringComparer.Ordinal)
