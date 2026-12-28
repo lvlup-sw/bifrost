@@ -65,7 +65,7 @@ public sealed partial class WorkflowCoordinatorTests
         }
         finally
         {
-            await using var drop = fixture.Database.CreateCommand($"DROP DATABASE IF EXISTS {name} WITH (FORCE)");
+            await using var drop = fixture.Database.CreateCommand($"DROP DATABASE IF EXISTS {PgIdentifier.Quote(name)} WITH (FORCE)");
             await drop.ExecuteNonQueryAsync();
         }
     }

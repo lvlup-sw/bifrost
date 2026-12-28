@@ -288,7 +288,7 @@ public sealed class PostgresAllocatorRecoveryFloorTests
                 admin);
             PgParamBuilder.For(terminate.Parameters).Text(dbName);
             await terminate.ExecuteNonQueryAsync();
-            await using var drop = new NpgsqlCommand($"DROP DATABASE IF EXISTS \"{dbName}\"", admin);
+            await using var drop = new NpgsqlCommand($"DROP DATABASE IF EXISTS {PgIdentifier.Quote(dbName)}", admin);
             await drop.ExecuteNonQueryAsync();
         }
     }
@@ -494,7 +494,7 @@ public sealed class PostgresAllocatorRecoveryFloorTests
                 admin);
             PgParamBuilder.For(terminate.Parameters).Text(dbName);
             await terminate.ExecuteNonQueryAsync();
-            await using var drop = new NpgsqlCommand($"DROP DATABASE IF EXISTS \"{dbName}\"", admin);
+            await using var drop = new NpgsqlCommand($"DROP DATABASE IF EXISTS {PgIdentifier.Quote(dbName)}", admin);
             await drop.ExecuteNonQueryAsync();
         }
     }
@@ -736,7 +736,7 @@ public sealed class PostgresAllocatorRecoveryFloorTests
                     admin);
                 PgParamBuilder.For(terminate.Parameters).Text(dbName);
                 await terminate.ExecuteNonQueryAsync();
-                await using var drop = new NpgsqlCommand($"DROP DATABASE IF EXISTS \"{dbName}\"", admin);
+                await using var drop = new NpgsqlCommand($"DROP DATABASE IF EXISTS {PgIdentifier.Quote(dbName)}", admin);
                 await drop.ExecuteNonQueryAsync();
             }
         }

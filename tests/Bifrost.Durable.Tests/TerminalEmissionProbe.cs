@@ -134,7 +134,7 @@ internal static class TerminalProbeStore
     {
         await using var cmd = new Npgsql.NpgsqlCommand(
             $"""
-            CREATE TABLE IF NOT EXISTS "{schema}".terminal_probe_record (
+            CREATE TABLE IF NOT EXISTS {PgIdentifier.Quote(schema)}.terminal_probe_record (
                 kind text NOT NULL,
                 id uuid NOT NULL,
                 payload jsonb NOT NULL,
@@ -149,7 +149,7 @@ internal static class TerminalProbeStore
     internal static async Task<T?> LoadAsync<T>(Npgsql.NpgsqlConnection conn, Npgsql.NpgsqlTransaction? tx, string schema, Guid id, CancellationToken ct) where T : class
     {
         await using var cmd = new Npgsql.NpgsqlCommand(
-            $"""SELECT payload::text FROM "{schema}".terminal_probe_record WHERE kind = $1 AND id = $2""",
+            $"""SELECT payload::text FROM {PgIdentifier.Quote(schema)}.terminal_probe_record WHERE kind = $1 AND id = $2""",
             conn,
             tx);
         PgParamBuilder.For(cmd.Parameters)
@@ -163,7 +163,7 @@ internal static class TerminalProbeStore
     internal static async Task<List<T>> ListAsync<T>(Npgsql.NpgsqlDataSource source, string schema, CancellationToken ct) where T : class
     {
         await using var cmd = source.CreateCommand(
-            $"""SELECT payload::text FROM "{schema}".terminal_probe_record WHERE kind = $1 ORDER BY id""");
+            $"""SELECT payload::text FROM {PgIdentifier.Quote(schema)}.terminal_probe_record WHERE kind = $1 ORDER BY id""");
         PgParamBuilder.For(cmd.Parameters).Text(typeof(T).Name);
         var list = new List<T>();
         await using var reader = await cmd.ExecuteReaderAsync(ct);
@@ -182,8 +182,8 @@ internal static class TerminalProbeStore
     {
         string schema = context.Documents.DocumentStore.SchemaName;
         string sql = insertOnly
-            ? $"""INSERT INTO "{schema}".terminal_probe_record (kind, id, payload) VALUES ($1, $2, $3::jsonb)"""
-            : $"""INSERT INTO "{schema}".terminal_probe_record (kind, id, payload) VALUES ($1, $2, $3::jsonb) ON CONFLICT (kind, id) DO UPDATE SET payload = EXCLUDED.payload""";
+            ? $"""INSERT INTO {PgIdentifier.Quote(schema)}.terminal_probe_record (kind, id, payload) VALUES ($1, $2, $3::jsonb)"""
+            : $"""INSERT INTO {PgIdentifier.Quote(schema)}.terminal_probe_record (kind, id, payload) VALUES ($1, $2, $3::jsonb) ON CONFLICT (kind, id) DO UPDATE SET payload = EXCLUDED.payload""";
         await using var cmd = new Npgsql.NpgsqlCommand(sql, context.Transaction.Connection!, context.Transaction);
         PgParamBuilder.For(cmd.Parameters)
             .Text(typeof(T).Name)

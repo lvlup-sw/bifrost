@@ -241,9 +241,9 @@ public static class SchemaMigrator
 
     private static async Task<string[]?> ReadHistoryAsync(NpgsqlTransaction tx, StoreDefinition store, CancellationToken cancellationToken)
     {
-        var table = store.HistorySchema + ".history";
+        var table = PgIdentifier.Qualify(store.HistorySchema, "history");
         await using var exists = new NpgsqlCommand("SELECT pg_catalog.to_regclass($1) IS NOT NULL", tx.Connection, tx);
-        PgParamBuilder.For(exists.Parameters).Text(table);
+        PgParamBuilder.For(exists.Parameters).Text(table.Sql);
         if (await exists.ExecuteScalarAsync(cancellationToken) is not true)
         {
             await using var schema = new NpgsqlCommand("SELECT to_regnamespace($1) IS NOT NULL", tx.Connection, tx);
@@ -299,7 +299,7 @@ public static class SchemaMigrator
 
         if (store.HasLegacyLedger)
         {
-            await using var read = new NpgsqlCommand($"SELECT array_agg(version ORDER BY version) FROM {schema}.migration", tx.Connection, tx);
+            await using var read = new NpgsqlCommand($"SELECT array_agg(version ORDER BY version) FROM {PgIdentifier.Quote(schema)}.migration", tx.Connection, tx);
             int[] expected = store.History.Take(count).Select(step => int.Parse(step.Id.AsSpan(10, 4), CultureInfo.InvariantCulture)).ToArray();
             if (await read.ExecuteScalarAsync(cancellationToken) is not int[] actual || !expected.SequenceEqual(actual))
             {

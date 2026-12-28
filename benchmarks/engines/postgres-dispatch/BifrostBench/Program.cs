@@ -649,30 +649,11 @@ internal static partial class Program
 
     private static async Task PrewarmConnectionsAsync(NpgsqlDataSource dataSource, int connections)
     {
-        var open = new NpgsqlConnection[connections];
-        try
+        await using var open = await WorkflowConnectionScope.OpenBatchAsync(dataSource, connections);
+        for (int i = 0; i < open.Count; i++)
         {
-            for (int i = 0; i < connections; i++)
-            {
-                open[i] = await dataSource.OpenConnectionAsync();
-                await using var ping = new NpgsqlCommand(CommentPrefix + "SELECT 1", open[i]);
-                await ping.ExecuteScalarAsync();
-            }
-        }
-        finally
-        {
-            await DisposeConnectionsAsync(open);
-        }
-    }
-
-    private static async Task DisposeConnectionsAsync(NpgsqlConnection?[] open)
-    {
-        foreach (var connection in open)
-        {
-            if (connection is not null)
-            {
-                await connection.DisposeAsync();
-            }
+            await using var ping = new NpgsqlCommand(CommentPrefix + "SELECT 1", open[i]);
+            await ping.ExecuteScalarAsync();
         }
     }
 
@@ -914,7 +895,7 @@ internal static partial class Program
         await DropDatabaseAsync(monitorConn, dbName);
         await using var connScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(monitorConn);
         var conn = connScope.Connection;
-        await using var cmd = new NpgsqlCommand($"CREATE DATABASE \"{dbName}\"", conn);
+        await using var cmd = new NpgsqlCommand($"CREATE DATABASE {PgIdentifier.Quote(dbName)}", conn);
         await cmd.ExecuteNonQueryAsync();
     }
 
@@ -931,7 +912,7 @@ internal static partial class Program
             await term.ExecuteNonQueryAsync();
         }
 
-        await using var cmd = new NpgsqlCommand($"DROP DATABASE IF EXISTS \"{dbName}\"", conn);
+        await using var cmd = new NpgsqlCommand($"DROP DATABASE IF EXISTS {PgIdentifier.Quote(dbName)}", conn);
         await cmd.ExecuteNonQueryAsync();
     }
 

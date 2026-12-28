@@ -40,7 +40,7 @@ public sealed partial class QuartzWakeTests
         var journal = new PostgresWorkflowScheduleJournal(workload);
         await journal.InitializeAsync(ct);
         await using (var setup = owner.CreateCommand($"""
-            CREATE SCHEMA {schema};
+            CREATE SCHEMA {PgIdentifier.Quote(schema)};
             {Bifrost.Tests.Shared.AsyncResourceStack.CreateRoleSql(oldLogin, $"LOGIN PASSWORD '{oldPassword}'")};
             {Bifrost.Tests.Shared.AsyncResourceStack.CreateRoleSql(newLogin, $"LOGIN PASSWORD '{newPassword}'")};
             GRANT EXECUTE ON FUNCTION pg_catalog.pg_control_system() TO {oldLogin}, {newLogin};
@@ -84,7 +84,7 @@ public sealed partial class QuartzWakeTests
         await using var oldConnectionScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(oldOptions.ConnectionString, ct);
         var oldConnection = oldConnectionScope.Connection;
         await using var transaction = await oldConnection.BeginTransactionAsync(ct);
-        await using (var write = new NpgsqlCommand($"INSERT INTO {schema}.qrtz_locks VALUES ('fixture', 'before-pause')", oldConnection, transaction))
+        await using (var write = new NpgsqlCommand($"INSERT INTO {PgIdentifier.Quote(schema)}.qrtz_locks VALUES ('fixture', 'before-pause')", oldConnection, transaction))
         {
             await write.ExecuteNonQueryAsync(ct);
         }
@@ -110,7 +110,7 @@ public sealed partial class QuartzWakeTests
         await Assert.That(await replacementScheduler.GetJobDetail(new JobKey("reconcile", "bifrost-workflow-wake"), ct)).IsNotNull();
         await replacementHost.StopAsync(ct);
 
-        await using (var removeFence = owner.CreateCommand($"ALTER TABLE {schema}.qrtz_scheduler_state DISABLE TRIGGER bifrost_quartz_epoch"))
+        await using (var removeFence = owner.CreateCommand($"ALTER TABLE {PgIdentifier.Quote(schema)}.qrtz_scheduler_state DISABLE TRIGGER bifrost_quartz_epoch"))
         {
             await removeFence.ExecuteNonQueryAsync(ct);
         }
@@ -120,9 +120,9 @@ public sealed partial class QuartzWakeTests
         await Assert.ThrowsAsync<RecoveryGateException>(() => unfenced.StartAsync(ct));
 
         await using (var conditional = owner.CreateCommand($"""
-            CREATE OR REPLACE TRIGGER bifrost_quartz_epoch BEFORE INSERT OR UPDATE OR DELETE OR TRUNCATE ON {schema}.qrtz_scheduler_state
+            CREATE OR REPLACE TRIGGER bifrost_quartz_epoch BEFORE INSERT OR UPDATE OR DELETE OR TRUNCATE ON {PgIdentifier.Quote(schema)}.qrtz_scheduler_state
                 FOR EACH STATEMENT WHEN (false) EXECUTE FUNCTION bifrost_recovery_control.guard_quartz_mutation();
-            ALTER TABLE {schema}.qrtz_scheduler_state ENABLE ALWAYS TRIGGER bifrost_quartz_epoch;
+            ALTER TABLE {PgIdentifier.Quote(schema)}.qrtz_scheduler_state ENABLE ALWAYS TRIGGER bifrost_quartz_epoch;
             """))
         {
             await conditional.ExecuteNonQueryAsync(ct);
@@ -150,7 +150,7 @@ public sealed partial class QuartzWakeTests
 
         async Task AssertLoginRefusedAsync(NpgsqlConnection connection, string label)
         {
-            await using var rejected = new NpgsqlCommand($"INSERT INTO {schema}.qrtz_locks VALUES ('fixture', $1)", connection);
+            await using var rejected = new NpgsqlCommand($"INSERT INTO {PgIdentifier.Quote(schema)}.qrtz_locks VALUES ('fixture', $1)", connection);
             PgParamBuilder.For(rejected.Parameters).Text(label);
             var error = await Assert.ThrowsAsync<PostgresException>(() => rejected.ExecuteNonQueryAsync(ct));
             await Assert.That(error!.SqlState).IsEqualTo(PostgresErrorCodes.InsufficientPrivilege);

@@ -15,8 +15,7 @@ internal static class LegacyApprovalDrain
             throw new ArgumentException("Supply the original document schema, run ID, approval cursor ID and SHA-256 graph digest.");
         }
 
-        using var commands = new NpgsqlCommandBuilder();
-        var documents = commands.QuoteIdentifier(schema);
+        var documents = PgIdentifier.Quote(schema);
         await using var transaction = await connection.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, cancellationToken);
         await using var readOnly = new NpgsqlCommand("SET TRANSACTION READ ONLY", connection, transaction);
         await readOnly.ExecuteNonQueryAsync(cancellationToken);

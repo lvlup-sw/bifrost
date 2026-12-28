@@ -1481,7 +1481,7 @@ public sealed partial class WorkflowKernelProtocolSqlTests
             await this.Source.DisposeAsync();
             await using var adminScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(this.adminConnectionString);
             var admin = adminScope.Connection;
-            await using var drop = new NpgsqlCommand($"DROP DATABASE IF EXISTS \"{this.name}\" WITH (FORCE)", admin);
+            await using var drop = new NpgsqlCommand($"DROP DATABASE IF EXISTS {PgIdentifier.Quote(this.name)} WITH (FORCE)", admin);
             await drop.ExecuteNonQueryAsync();
         }
     }

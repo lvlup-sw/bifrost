@@ -921,7 +921,7 @@ internal static class Program
         await DropDatabaseAsync(monitorConn, dbName);
         await using var connScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(monitorConn);
         var conn = connScope.Connection;
-        await using var cmd = new NpgsqlCommand($"CREATE DATABASE \"{dbName}\"", conn);
+        await using var cmd = new NpgsqlCommand($"CREATE DATABASE {PgIdentifier.Quote(dbName)}", conn);
         await cmd.ExecuteNonQueryAsync();
     }
 
@@ -937,7 +937,7 @@ internal static class Program
             await term.ExecuteNonQueryAsync();
         }
 
-        await using var cmd = new NpgsqlCommand($"DROP DATABASE IF EXISTS \"{dbName}\"", conn);
+        await using var cmd = new NpgsqlCommand($"DROP DATABASE IF EXISTS {PgIdentifier.Quote(dbName)}", conn);
         await cmd.ExecuteNonQueryAsync();
     }
 

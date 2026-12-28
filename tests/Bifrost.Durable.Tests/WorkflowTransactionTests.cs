@@ -256,7 +256,7 @@ public sealed class WorkflowTransactionTests
         {
             await using var connectionScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(bootstrap);
             var connection = connectionScope.Connection;
-            await using var command = new NpgsqlCommand($"DROP DATABASE {name} WITH (FORCE)", connection);
+            await using var command = new NpgsqlCommand($"DROP DATABASE {PgIdentifier.Quote(name)} WITH (FORCE)", connection);
             await command.ExecuteNonQueryAsync();
         }
     }

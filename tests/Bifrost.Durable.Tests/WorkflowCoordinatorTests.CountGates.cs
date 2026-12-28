@@ -751,7 +751,7 @@ public sealed partial class WorkflowCoordinatorTests
             NpgsqlConnection.ClearAllPools();
             await using var connectionScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(this.admin);
             var connection = connectionScope.Connection;
-            await using var drop = new NpgsqlCommand($"DROP DATABASE IF EXISTS \"{this.name}\" WITH (FORCE)", connection);
+            await using var drop = new NpgsqlCommand($"DROP DATABASE IF EXISTS {PgIdentifier.Quote(this.name)} WITH (FORCE)", connection);
             await drop.ExecuteNonQueryAsync();
         }
     }

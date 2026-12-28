@@ -1015,18 +1015,28 @@ internal abstract partial class WorkflowKernel
 
         foreach (int index in chunk)
         {
-            try
-            {
-                await this.CallApplyAsync(inputs, [index], options, results, cancellationToken);
-            }
-            catch (PostgresException exception) when (exception.SqlState == CarrierRefusedSqlState)
-            {
-                results[index] = CarrierRefusedInput();
-            }
-            catch (PostgresException exception) when (IsItemFault(exception))
-            {
-                results[index] = InvalidInput($"The database refused the item with SQLSTATE {exception.SqlState}.");
-            }
+            await this.ApplyIsolatedInputAsync(inputs, index, options, results, cancellationToken);
+        }
+    }
+
+    private async Task ApplyIsolatedInputAsync(
+        IReadOnlyList<WaitInput> inputs,
+        int index,
+        WaitInputBatchOptions options,
+        WaitInputResult?[] results,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            await this.CallApplyAsync(inputs, [index], options, results, cancellationToken);
+        }
+        catch (PostgresException exception) when (exception.SqlState == CarrierRefusedSqlState)
+        {
+            results[index] = CarrierRefusedInput();
+        }
+        catch (PostgresException exception) when (IsItemFault(exception))
+        {
+            results[index] = InvalidInput($"The database refused the item with SQLSTATE {exception.SqlState}.");
         }
     }
 

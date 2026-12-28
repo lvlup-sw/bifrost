@@ -59,7 +59,7 @@ public sealed partial class PostgresAllocatorTests
         }
         finally
         {
-            await using var drop = admin.CreateCommand($"DROP DATABASE {database}");
+            await using var drop = admin.CreateCommand($"DROP DATABASE {PgIdentifier.Quote(database)}");
             await drop.ExecuteNonQueryAsync();
         }
     }

@@ -454,7 +454,7 @@ public sealed class AgentSessionLeaseLockWaitTests
 
                 try
                 {
-                    await ExecuteAsync(admin.ConnectionString, $"DROP DATABASE IF EXISTS \"{databaseName}\" WITH (FORCE)");
+                    await ExecuteAsync(admin.ConnectionString, $"DROP DATABASE IF EXISTS {PgIdentifier.Quote(databaseName)} WITH (FORCE)");
                 }
                 catch
                 {
@@ -529,13 +529,13 @@ public sealed class AgentSessionLeaseLockWaitTests
             await this.Store.DisposeAsync();
             await this.workload.DisposeAsync();
             await this.role.DisposeAsync();
-            await ExecuteAsync(this.adminConnectionString, $"DROP DATABASE IF EXISTS \"{this.databaseName}\" WITH (FORCE)");
+            await ExecuteAsync(this.adminConnectionString, $"DROP DATABASE IF EXISTS {PgIdentifier.Quote(this.databaseName)} WITH (FORCE)");
         }
 
         private static async Task ExecuteAsync(string connectionString, string sql)
         {
-            await using NpgsqlConnection connection = new(connectionString);
-            await connection.OpenAsync();
+            await using var connectionLeaseScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(connectionString);
+            var connection = connectionLeaseScope.Connection;
             await using NpgsqlCommand command = new(sql, connection);
             await command.ExecuteNonQueryAsync();
         }

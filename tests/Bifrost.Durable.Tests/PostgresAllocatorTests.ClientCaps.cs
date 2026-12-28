@@ -38,17 +38,9 @@ public sealed partial class PostgresAllocatorTests
             var limits = new AllocationLimits { FirstInFirstOut = true, Pool = cap ?? 1, PerTenant = cap ?? 1 };
             await using var setupScope = await WorkflowConnectionScope.OpenAsync(source, ct);
             var setup = setupScope.Connection;
-            var clients = new List<NpgsqlConnection>();
-            try
-            {
-                for (int i = 0; i < 4; i++) clients.Add(await source.OpenConnectionAsync(ct));
-                await RunAsync("warm", 96);
-                return await RunAsync("measured", jobs);
-            }
-            finally
-            {
-                foreach (var connection in clients) await connection.DisposeAsync();
-            }
+            await using var clients = await WorkflowConnectionScope.OpenBatchAsync(source, 4, ct);
+            await RunAsync("warm", 96);
+            return await RunAsync("measured", jobs);
 
             async Task<CapTrial> RunAsync(string name, int count)
             {

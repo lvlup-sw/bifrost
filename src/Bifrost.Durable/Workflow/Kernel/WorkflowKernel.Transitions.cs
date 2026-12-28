@@ -21,8 +21,8 @@ internal abstract partial class WorkflowKernel
     /// <summary>
     /// Commits a planned transition in one exchange: <c>commit_transition_v1</c> with its 52 arguments in order.
     /// </summary>
-    internal static readonly string CommitTransitionCallSql =
-        "SELECT o_code, o_revision, o_now FROM bifrost_server.commit_transition_v1(" + Placeholders(52) + ")";
+    internal const string CommitTransitionCallSql =
+        "SELECT o_code, o_revision, o_now FROM bifrost_server.commit_transition_v1(" + Arguments52 + ")";
 
     /// <summary>Gets the service schema of the runs that this kernel commits.</summary>
     internal string KernelServiceSchema => this.ServiceSchema;

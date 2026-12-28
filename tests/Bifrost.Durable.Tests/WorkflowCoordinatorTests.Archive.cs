@@ -115,8 +115,8 @@ public sealed partial class WorkflowCoordinatorTests
             await Assert.That(await client.SearchArchivedWorkAsync(query)).IsNull();
 
             await using var expire = source.CreateCommand($"""
-                DELETE FROM "{schema}".work_event;
-                UPDATE "{schema}".work SET history_expired = true;
+                DELETE FROM {PgIdentifier.Quote(schema)}.work_event;
+                UPDATE {PgIdentifier.Quote(schema)}.work SET history_expired = true;
                 """);
             await expire.ExecuteNonQueryAsync();
             http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", "producer-fixture");
@@ -126,7 +126,7 @@ public sealed partial class WorkflowCoordinatorTests
         }
         finally
         {
-            await using var drop = admin.CreateCommand($"""DROP DATABASE "{database}" WITH (FORCE) """);
+            await using var drop = admin.CreateCommand($"""DROP DATABASE {PgIdentifier.Quote(database)} WITH (FORCE) """);
             await drop.ExecuteNonQueryAsync();
             keys.Delete(recursive: true);
         }
@@ -173,14 +173,14 @@ public sealed partial class WorkflowCoordinatorTests
         string schema = work.SourceSchema;
         await using var migration = source.CreateCommand(portable ? sql.Replace("bifrost_v3", schema, StringComparison.Ordinal) : sql);
         await migration.ExecuteNonQueryAsync();
-        await using var pool = source.CreateCommand($"""INSERT INTO "{schema}".pool (name) VALUES ($1)""");
+        await using var pool = source.CreateCommand($"""INSERT INTO {PgIdentifier.Quote(schema)}.pool (name) VALUES ($1)""");
         PgParamBuilder.For(pool.Parameters).Text(work.Pool);
         await pool.ExecuteNonQueryAsync();
 
         string extraColumns = portable ? ", policy_generation, stripe, virtual_rank, revision" : string.Empty;
         string extraValues = portable ? ", 1, 0, 0, 2" : string.Empty;
         await using var item = source.CreateCommand($"""
-            INSERT INTO "{schema}".work (pool, tenant, work_id, source, request_id, schema_version, work_class, payload, accepted_at, job_type{extraColumns})
+            INSERT INTO {PgIdentifier.Quote(schema)}.work (pool, tenant, work_id, source, request_id, schema_version, work_class, payload, accepted_at, job_type{extraColumns})
             VALUES ($1, 'tenant-test', $2, 0, 'original-request', 1, 0, jsonb_build_object(), now(), 'invoice'{extraValues}),
                 ($1, 'tenant-test', gen_random_uuid(), 0, 'another-request', 1, 0, jsonb_build_object(), now() - interval '1 minute', 'invoice'{extraValues})
             """);
@@ -189,7 +189,7 @@ public sealed partial class WorkflowCoordinatorTests
             .Uuid(work.WorkId);
         await item.ExecuteNonQueryAsync();
         await using var audit = source.CreateCommand($"""
-            INSERT INTO "{schema}".work_action (pool, tenant, work_id, action_id, kind, actor, reason, evidence,
+            INSERT INTO {PgIdentifier.Quote(schema)}.work_action (pool, tenant, work_id, action_id, kind, actor, reason, evidence,
                 expected_revision, disposition, resulting_revision, state)
             VALUES ($1, 'tenant-test', $2, $3, 0, 'original-actor', 'operator-reason', 'held-receipt', 1, NULL, 2, 6)
             """);
@@ -200,11 +200,11 @@ public sealed partial class WorkflowCoordinatorTests
         await audit.ExecuteNonQueryAsync();
         var events = portable
             ? $"""
-                INSERT INTO "{schema}".work_event (work_id, revision, kind, recorded_at, attempts, state, action_id, wait_count, external_stop_evidence, failure_count, wait_reason, next_eligible_at, external_deadline, dependency_permit_held, external_stop_actor, failure_code)
+                INSERT INTO {PgIdentifier.Quote(schema)}.work_event (work_id, revision, kind, recorded_at, attempts, state, action_id, wait_count, external_stop_evidence, failure_count, wait_reason, next_eligible_at, external_deadline, dependency_permit_held, external_stop_actor, failure_code)
                 VALUES ($1, 1, 1, now(), 0, 0, NULL, 0, NULL, 0, NULL, NULL, NULL, false, NULL, NULL),
                     ($1, 2, 20, now(), 1, 7, $2, 17, 'stop-proof', 3, 'provider-busy', '2030-03-04T01:00Z', '2030-03-04T02:00Z', true, 'reviewer', 'provider-timeout')
                 """
-            : $"""UPDATE "{schema}".work SET state = 6, last_action_id = $2 WHERE work_id = $1""";
+            : $"""UPDATE {PgIdentifier.Quote(schema)}.work SET state = 6, last_action_id = $2 WHERE work_id = $1""";
         await using var history = source.CreateCommand(events);
         PgParamBuilder.For(history.Parameters)
             .Uuid(work.WorkId)

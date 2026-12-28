@@ -22,7 +22,7 @@ public sealed partial class ProviderBoundDispatchTests
         string connection = Environment.GetEnvironmentVariable(SkipIfNoPostgresAttribute.ConnectionVariable)!;
         string schema = $"mcp_action_{Guid.NewGuid():N}";
         await using var admin = BifrostNpgsqlDataSourceDefaults.CreatePooled(connection);
-        await using var create = admin.CreateCommand($"CREATE SCHEMA \"{schema}\"");
+        await using var create = admin.CreateCommand($"CREATE SCHEMA {PgIdentifier.Quote(schema)}");
         await create.ExecuteNonQueryAsync();
 
         try
@@ -139,7 +139,7 @@ public sealed partial class ProviderBoundDispatchTests
         }
         finally
         {
-            await using var drop = admin.CreateCommand($"DROP SCHEMA \"{schema}\" CASCADE");
+            await using var drop = admin.CreateCommand($"DROP SCHEMA {PgIdentifier.Quote(schema)} CASCADE");
             await drop.ExecuteNonQueryAsync();
         }
     }

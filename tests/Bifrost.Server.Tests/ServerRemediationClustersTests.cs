@@ -1182,7 +1182,7 @@ public sealed partial class ServerRemediationClustersTests
 
             await using var connScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(adminConn);
             var conn = connScope.Connection;
-            await using var cmd = new NpgsqlCommand($"DROP DATABASE IF EXISTS \"{dbName}\" WITH (FORCE)", conn);
+            await using var cmd = new NpgsqlCommand($"DROP DATABASE IF EXISTS {PgIdentifier.Quote(dbName)} WITH (FORCE)", conn);
             await cmd.ExecuteNonQueryAsync();
         }
     }

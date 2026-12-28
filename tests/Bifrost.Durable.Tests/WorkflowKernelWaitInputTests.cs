@@ -1153,16 +1153,16 @@ public sealed partial class WorkflowKernelWaitInputTests
     }
 
     /// <summary>A session that holds row locks in an open transaction until the test commits it or disposes it.</summary>
-    private sealed class Holder(NpgsqlConnection connection, NpgsqlTransaction transaction) : IAsyncDisposable
+    private sealed class Holder(WorkflowConnectionScope scope, NpgsqlTransaction transaction) : IAsyncDisposable
     {
         public NpgsqlTransaction Transaction => transaction;
 
-        public int ProcessId => connection.ProcessID;
+        public int ProcessId => scope.Connection.ProcessID;
 
         public async ValueTask DisposeAsync()
         {
+            await using var owner = scope;
             await transaction.DisposeAsync();
-            await connection.DisposeAsync();
         }
     }
 
@@ -1321,15 +1321,23 @@ public sealed partial class WorkflowKernelWaitInputTests
 
         public async Task<Holder> HoldAsync(string sql)
         {
-            NpgsqlConnection connection = await this.observer.OpenConnectionAsync();
-            NpgsqlTransaction transaction = await connection.BeginTransactionAsync();
-            await using var command = new NpgsqlCommand(sql, connection, transaction);
-            if (await command.ExecuteScalarAsync() is null)
+            var scope = await WorkflowConnectionScope.OpenAsync(this.observer);
+            try
             {
-                throw new InvalidOperationException("The holder locked no row, so the case proves nothing.");
-            }
+                var transaction = await scope.Connection.BeginTransactionAsync();
+                await using var command = new NpgsqlCommand(sql, scope.Connection, transaction);
+                if (await command.ExecuteScalarAsync() is null)
+                {
+                    throw new InvalidOperationException("The holder locked no row, so the case proves nothing.");
+                }
 
-            return new Holder(connection, transaction);
+                return new Holder(scope, transaction);
+            }
+            catch
+            {
+                await scope.DisposeAsync();
+                throw;
+            }
         }
 
         /// <summary>
@@ -1373,7 +1381,7 @@ public sealed partial class WorkflowKernelWaitInputTests
             await this.observer.DisposeAsync();
             await using var connectionScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(this.adminConnectionString);
             var connection = connectionScope.Connection;
-            await using var drop = new NpgsqlCommand($"DROP DATABASE IF EXISTS \"{this.name}\" WITH (FORCE)", connection);
+            await using var drop = new NpgsqlCommand($"DROP DATABASE IF EXISTS {PgIdentifier.Quote(this.name)} WITH (FORCE)", connection);
             await drop.ExecuteNonQueryAsync();
         }
     }

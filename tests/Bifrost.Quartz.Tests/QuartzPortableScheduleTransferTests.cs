@@ -157,7 +157,7 @@ public sealed partial class QuartzWakeTests
         }
         finally
         {
-            await RunFixtureSqlAsync(admin, $"""DROP DATABASE "{name}" """, CancellationToken.None);
+            await RunFixtureSqlAsync(admin, $"""DROP DATABASE {PgIdentifier.Quote(name)} """, CancellationToken.None);
             await RunFixtureSqlAsync(admin, $"DROP ROLE {writerRole}, {group}, {historian}", CancellationToken.None);
         }
     }

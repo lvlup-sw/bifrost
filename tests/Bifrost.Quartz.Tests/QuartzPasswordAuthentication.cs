@@ -34,10 +34,9 @@ internal static class QuartzPasswordAuthentication
     internal static async Task<bool> RefusesWithoutPasswordAsync(string connectionString, CancellationToken cancellationToken)
     {
         var passwordless = new NpgsqlConnectionStringBuilder(connectionString) { Password = null, Pooling = false };
-        await using var connection = new NpgsqlConnection(passwordless.ConnectionString);
         try
         {
-            await connection.OpenAsync(cancellationToken);
+            await using var connection = await WorkflowConnectionScope.OpenDedicatedAsync(passwordless.ConnectionString, cancellationToken);
             return false;
         }
         catch (PostgresException error) when (error.SqlState is PostgresErrorCodes.InvalidPassword or PostgresErrorCodes.InvalidAuthorizationSpecification)
@@ -60,7 +59,7 @@ internal static class QuartzPasswordAuthentication
         {
             await using var connectionScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(bootstrap);
             var connection = connectionScope.Connection;
-            await using var command = new NpgsqlCommand($"DROP DATABASE {name} WITH (FORCE)", connection);
+            await using var command = new NpgsqlCommand($"DROP DATABASE {PgIdentifier.Quote(name)} WITH (FORCE)", connection);
             await command.ExecuteNonQueryAsync();
         }
     }

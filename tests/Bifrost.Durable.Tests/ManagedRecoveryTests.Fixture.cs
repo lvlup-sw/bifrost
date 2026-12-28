@@ -49,10 +49,10 @@ internal static class ManagedRecoveryFixture
     internal static async Task DropDatabaseAsync(string connection)
     {
         var builder = new NpgsqlConnectionStringBuilder(connection);
-        var name = builder.Database;
+        var name = builder.Database ?? throw new InvalidOperationException("Missing test database name.");
         builder.Database = "postgres";
         await using var admin = BifrostNpgsqlDataSourceDefaults.CreatePooled(builder.ConnectionString);
-        await using var drop = admin.CreateCommand($"DROP DATABASE IF EXISTS {name} WITH (FORCE)");
+        await using var drop = admin.CreateCommand($"DROP DATABASE IF EXISTS {PgIdentifier.Quote(name)} WITH (FORCE)");
         await drop.ExecuteNonQueryAsync();
     }
 

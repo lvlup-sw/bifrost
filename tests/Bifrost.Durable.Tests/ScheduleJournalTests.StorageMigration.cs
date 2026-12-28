@@ -64,7 +64,7 @@ public sealed partial class ScheduleJournalTests
         {
             await using var bootstrapScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(AllocationConnectionString, CancellationToken.None);
             var bootstrap = bootstrapScope.Connection;
-            await using var drop = new NpgsqlCommand($"DROP DATABASE IF EXISTS {database} WITH (FORCE)", bootstrap);
+            await using var drop = new NpgsqlCommand($"DROP DATABASE IF EXISTS {PgIdentifier.Quote(database)} WITH (FORCE)", bootstrap);
             await drop.ExecuteNonQueryAsync(CancellationToken.None);
         }
     }

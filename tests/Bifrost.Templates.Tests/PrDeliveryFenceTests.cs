@@ -188,7 +188,7 @@ public sealed class PrDeliveryFenceTests
             NpgsqlConnection.ClearAllPools();
             await using var connectionScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(this.admin.ConnectionString);
             var connection = connectionScope.Connection;
-            await using var command = new NpgsqlCommand($"DROP DATABASE IF EXISTS {this.name} WITH (FORCE)", connection);
+            await using var command = new NpgsqlCommand($"DROP DATABASE IF EXISTS {PgIdentifier.Quote(this.name)} WITH (FORCE)", connection);
             await command.ExecuteNonQueryAsync();
         }
     }

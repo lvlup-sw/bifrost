@@ -33,7 +33,7 @@ internal static partial class AssuranceVerification
         var scratch = Path.Combine(Path.GetTempPath(), name);
         await using var adminScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(adminConnection);
         var admin = adminScope.Connection;
-        await using (var create = new NpgsqlCommand($"CREATE DATABASE {name}", admin))
+        await using (var create = new NpgsqlCommand($"CREATE DATABASE {PgIdentifier.Quote(name)}", admin))
         {
             await create.ExecuteNonQueryAsync();
         }
@@ -51,7 +51,7 @@ internal static partial class AssuranceVerification
                 Directory.Delete(scratch, recursive: true);
             }
 
-            await using var drop = new NpgsqlCommand($"DROP DATABASE {name} WITH (FORCE)", admin);
+            await using var drop = new NpgsqlCommand($"DROP DATABASE {PgIdentifier.Quote(name)} WITH (FORCE)", admin);
             await drop.ExecuteNonQueryAsync();
         }
     }

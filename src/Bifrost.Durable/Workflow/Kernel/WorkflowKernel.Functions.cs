@@ -150,34 +150,31 @@ internal abstract partial class WorkflowKernel
     /// directly because <c>bifrost_effects.review_case</c> enforces a foreign key to <c>bifrost_allocation.intent</c>
     /// and <c>materialize_carrier_v2</c> atomically locks <c>workflow_run</c>, inserts <c>intent</c>, and clears
     /// <c>wr.lease_id = NULL</c>. Any permit race causes the kernel update to fail its <c>wr.lease_id = inp.prev_lease_id</c>
-    /// fence and fall back to the carrier statement on only the unapplied rows, where <see cref="CheckedLeases"/>
+    /// fence and fall back to the carrier statement on only the unapplied rows, where <see cref="CheckedLeasesHead"/>
     /// quarantines the run into <c>ReviewRequired</c> (<c>I-4</c>).
     /// </remarks>
-    private static string CheckedLeases(string invocations) => $"""
+    private const string CheckedLeasesHead = """
         ARRAY(
             SELECT CASE WHEN EXISTS (
                 SELECT 1 FROM bifrost_effects.review_case AS r
                 WHERE r.tenant = q.tenant AND r.invocation_id = q.invocation_id AND r.work_id = q.work_id
                   AND r.kind = 1 AND (r.observation IS NULL OR r.observation = 1)
             ) THEN NULL ELSE q.lease_id END
-            FROM unnest($2::text[], $8::uuid[], $9::uuid[], {invocations}::uuid[])
+            FROM unnest($2::text[], $8::uuid[], $9::uuid[],
+        """ + " ";
+
+    private const string CheckedLeasesTail = """
+        ::uuid[])
                 WITH ORDINALITY AS q(tenant, work_id, lease_id, invocation_id, ord)
             ORDER BY q.ord)
         """;
 
-    /// <summary>
-    /// Makes the text <c>, $from, ..., $to</c>: the twelve side arrays of a lane call, in the order of the function.
-    /// </summary>
-    private static string SideArguments(int from)
-    {
-        var text = new System.Text.StringBuilder();
-        for (int index = from; index < from + KernelSideArrays.ArrayCount; index++)
-        {
-            text.Append(", $").Append(index.ToString(System.Globalization.CultureInfo.InvariantCulture));
-        }
-
-        return text.ToString();
-    }
+    /// <summary>Each lane call appends its twelve side columns in function argument order.</summary>
+    private const string SideFrom15 = ", $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26";
+    private const string SideFrom18 = ", $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29";
+    private const string SideFrom19 = ", $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30";
+    private const string SideFrom27 = ", $27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, $38";
+    private const string SideFrom44 = ", $44, $45, $46, $47, $48, $49, $50, $51, $52, $53, $54, $55";
 
     /// <summary>The zero-based position of the invocation ids in <see cref="HandOffCallSql"/>.</summary>
     internal const int HandOffInvocationsIndex = 17;
@@ -191,11 +188,11 @@ internal abstract partial class WorkflowKernel
     private const string HandOffCallTail = ", $10, $11, $12, $13, $14, $15, $16, $17";
 
     /// <summary>One step-lane flush of carrier leases: every hand-off of the batch.</summary>
-    internal static readonly string HandOffCallSql = HandOffCallHead + CheckedLeases("$18") + HandOffCallTail + ")";
+    internal const string HandOffCallSql = HandOffCallHead + CheckedLeasesHead + "$18" + CheckedLeasesTail + HandOffCallTail + ")";
 
     /// <summary><see cref="HandOffCallSql"/> for a flush that has side records: the twelve side arrays are $19 to $30.</summary>
-    internal static readonly string HandOffWithSideRecordsCallSql =
-        HandOffCallHead + CheckedLeases("$18") + HandOffCallTail + SideArguments(19) + ")";
+    internal const string HandOffWithSideRecordsCallSql =
+        HandOffCallHead + CheckedLeasesHead + "$18" + CheckedLeasesTail + HandOffCallTail + SideFrom19 + ")";
 
     private const string HandOffLeaseCallHead =
         "SELECT o_ord, o_code, o_rotated_at FROM bifrost_server.hand_off_lease_v2($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, false";
@@ -209,7 +206,7 @@ internal abstract partial class WorkflowKernel
     internal const string HandOffLeaseCallSql = HandOffLeaseCallHead + ")";
 
     /// <summary><see cref="HandOffLeaseCallSql"/> for a flush that has side records: the twelve side arrays are $18 to $29.</summary>
-    internal static readonly string HandOffLeaseWithSideRecordsCallSql = HandOffLeaseCallHead + SideArguments(18) + ")";
+    internal const string HandOffLeaseWithSideRecordsCallSql = HandOffLeaseCallHead + SideFrom18 + ")";
 
     /// <summary>Scalar compact fast path for pure-kernel same-pool step handoffs returning one row when all items apply.</summary>
     internal const string HandOffLeaseCompactCallSql =
@@ -221,12 +218,12 @@ internal abstract partial class WorkflowKernel
     private const string FinishCarriersCallTail = ", $10, $11, $12, $13";
 
     /// <summary>The finishes of carrier leases in a slot-lane flush.</summary>
-    internal static readonly string FinishCarriersCallSql =
-        FinishCarriersCallHead + CheckedLeases("$14") + FinishCarriersCallTail + ")";
+    internal const string FinishCarriersCallSql =
+        FinishCarriersCallHead + CheckedLeasesHead + "$14" + CheckedLeasesTail + FinishCarriersCallTail + ")";
 
     /// <summary><see cref="FinishCarriersCallSql"/> for a flush that has side records: the twelve side arrays are $15 to $26.</summary>
-    internal static readonly string FinishCarriersWithSideRecordsCallSql =
-        FinishCarriersCallHead + CheckedLeases("$14") + FinishCarriersCallTail + SideArguments(15) + ")";
+    internal const string FinishCarriersWithSideRecordsCallSql =
+        FinishCarriersCallHead + CheckedLeasesHead + "$14" + CheckedLeasesTail + FinishCarriersCallTail + SideFrom15 + ")";
 
     private const string AdvanceLeasesCallHead =
         "SELECT o_kind, o_ord, o_started_at, o_admitted_at FROM bifrost_server.advance_leases_v2(" +
@@ -245,7 +242,7 @@ internal abstract partial class WorkflowKernel
     /// <see cref="AdvanceLeasesCallSql"/> for a flush that has side records: no format array, then the twelve side arrays
     /// as $44 to $55. The function writes the records in the commit of the finishes, before it locks the pool row.
     /// </summary>
-    internal static readonly string AdvanceLeasesWithSideRecordsCallSql = AdvanceLeasesCallHead + ", NULL" + SideArguments(44) + ")";
+    internal const string AdvanceLeasesWithSideRecordsCallSql = AdvanceLeasesCallHead + ", NULL" + SideFrom44 + ")";
 
     private const string HandOffCrossPoolCallHead =
         "SELECT o_ord, o_code, o_admitted, o_committed_at, o_lease_expires_at, o_carried FROM bifrost_server.hand_off_cross_pool_v1(" +
@@ -259,7 +256,7 @@ internal abstract partial class WorkflowKernel
     internal const string HandOffCrossPoolCallSql = HandOffCrossPoolCallHead + ")";
 
     /// <summary><see cref="HandOffCrossPoolCallSql"/> for a flush that has side records: the twelve side arrays are $27 to $38.</summary>
-    internal static readonly string HandOffCrossPoolWithSideRecordsCallSql = HandOffCrossPoolCallHead + SideArguments(27) + ")";
+    internal const string HandOffCrossPoolWithSideRecordsCallSql = HandOffCrossPoolCallHead + SideFrom27 + ")";
 
     /// <summary>
     /// Makes the cross-pool call of a flush that has a carrier source or a carrier target (DR-8). The two carrier arrays
@@ -271,7 +268,7 @@ internal abstract partial class WorkflowKernel
     internal static string HandOffCrossPoolCarrierCallSql(bool sideRecords)
     {
         int next = sideRecords ? 27 + KernelSideArrays.ArrayCount : 27;
-        return HandOffCrossPoolCallHead + (sideRecords ? SideArguments(27) : string.Empty) +
+        return HandOffCrossPoolCallHead + (sideRecords ? SideFrom27 : string.Empty) +
             ", p_source_carrier => $" + next.ToString(System.Globalization.CultureInfo.InvariantCulture) +
             ", p_carrier => $" + (next + 1).ToString(System.Globalization.CultureInfo.InvariantCulture) + ")";
     }
@@ -348,9 +345,9 @@ internal abstract partial class WorkflowKernel
     /// twelve side arrays and the recovery epoch.
     /// </summary>
     /// <remarks>The result is one row: the code, the new revision, the clock sample, the deadline and the oldest eligible buffered signal.</remarks>
-    internal static readonly string RegisterWaitCallSql =
+    internal const string RegisterWaitCallSql =
         "SELECT o_code, o_revision, o_now, o_deadline, o_signal_id, o_signal_delivery_id, o_signal_payload, o_signal_actor, o_signal_at " +
-        "FROM bifrost_server.register_wait_v1(" + Placeholders(40) + ")";
+        "FROM bifrost_server.register_wait_v1(" + Arguments40 + ")";
 
     /// <summary>
     /// Starts the children of a subworkflow node or the arms of a fork in one exchange. The 57 arguments are those of
@@ -361,24 +358,24 @@ internal abstract partial class WorkflowKernel
     /// optional lapsed carrier invocation of the parent.
     /// </summary>
     /// <remarks>The result is one row: the code, the new revision of the parent, the clock sample and the number of new runs.</remarks>
-    internal static readonly string StartChildrenCallSql =
-        "SELECT o_code, o_revision, o_now, o_started FROM bifrost_server.start_children_v1(" + Placeholders(57) + ")";
+    internal const string StartChildrenCallSql =
+        "SELECT o_code, o_revision, o_now, o_started FROM bifrost_server.start_children_v1(" + Arguments57 + ")";
 
-    internal static readonly string AdmitQueuedCarrierCallSql =
-        "SELECT bifrost_server.admit_queued_carrier_v1(" + Placeholders(12) + ")";
+    internal const string AdmitQueuedCarrierCallSql =
+        "SELECT bifrost_server.admit_queued_carrier_v1(" + Arguments12 + ")";
 
     /// <summary>
-    /// Applies approvals, signals, timers and parent wakes to at most 128 waiting runs in one exchange. The 66 arguments
+    /// Applies approvals, signals, timers and parent wakes to at most 128 waiting runs in one exchange. The 68 arguments
     /// are those of <c>apply_wait_inputs_v1</c> in order: the service schema, the pool, 39 item arrays, the four pool
     /// limits, the lease duration, the ordering policy, the generation check, the wait mode, the held digests, the byte
     /// limit, the twelve side arrays, the recovery epoch and the carrier intents of the dispatch successors.
     /// </summary>
     /// <remarks>The result is one row for each item, with its ordinal and one of the 15 result codes.</remarks>
-    internal static readonly string ApplyWaitInputsCallSql =
+    internal const string ApplyWaitInputsCallSql =
         "SELECT o_ord, o_code, o_generation, o_revision, o_now, o_admitted, o_lease_expires_at, o_status, o_node, o_effect_scope, " +
         "o_state, o_loops, o_staged, o_origin, o_deployment_id, o_graph_digest, o_format, o_visit_id, o_visit_deadline, " +
         "o_visit_wake_token, o_input_id, o_input_name, o_input_payload, o_input_actor, o_input_at, o_program, o_visit_opened_at " +
-        "FROM bifrost_server.apply_wait_inputs_v1(" + Placeholders(68) + ")";
+        "FROM bifrost_server.apply_wait_inputs_v1(" + Arguments68 + ")";
 
     internal const short QueueKindStart = 0;
 
@@ -425,8 +422,14 @@ internal abstract partial class WorkflowKernel
     /// <summary>The input kind that discards a buffered signal with a receipt.</summary>
     internal const short WaitInputKindDiscardSignal = 5;
 
-    private static string Placeholders(int count) =>
-        string.Join(", ", Enumerable.Range(1, count).Select(static position => "$" + position.ToString(System.Globalization.CultureInfo.InvariantCulture)));
+    /// <summary>Fixed-arity calls use positional parameters throughout, including the recovery fence.</summary>
+    private const string Arguments12 = "$1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12";
+    private const string Arguments14 = Arguments12 + ", $13, $14";
+    private const string Arguments21 = Arguments14 + ", $15, $16, $17, $18, $19, $20, $21";
+    private const string Arguments40 = Arguments21 + ", $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, $38, $39, $40";
+    private const string Arguments52 = Arguments40 + ", $41, $42, $43, $44, $45, $46, $47, $48, $49, $50, $51, $52";
+    private const string Arguments57 = Arguments52 + ", $53, $54, $55, $56, $57";
+    private const string Arguments68 = Arguments57 + ", $58, $59, $60, $61, $62, $63, $64, $65, $66, $67, $68";
 
     /// <summary>The result kind of a finished run in <see cref="AdvanceLeasesCallSql"/>.</summary>
     internal const short SlotResultFinish = 1;

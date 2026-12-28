@@ -95,12 +95,16 @@ internal static class SuitePool
         {
             Pooling = true, MaxPoolSize = EntryConnections, NoResetOnClose = true, ConnectionIdleLifetime = 3600,
         });
-        foreach (NpgsqlConnection connection in await Task.WhenAll(Enumerable.Range(0, EntryConnections).Select(_ => entries.OpenConnectionAsync().AsTask())))
+        try
         {
-            await connection.DisposeAsync();
+            await using var warm = await WorkflowConnectionScope.OpenBatchAsync(entries, EntryConnections);
+            return entries;
         }
-
-        return entries;
+        catch
+        {
+            await entries.DisposeAsync();
+            throw;
+        }
     }
 
     /// <summary>The processes of all connections with the name and the database of this one. An engine can also have a few that are not in its pool.</summary>
@@ -126,7 +130,7 @@ internal static class SuitePool
         using var blocked = new CancellationTokenSource(Blocked);
         try
         {
-            return await pool.OpenConnectionAsync(blocked.Token);
+            return await WorkflowConnectionScope.OpenRetainedAsync(pool, blocked.Token);
         }
         catch (OperationCanceledException) when (blocked.IsCancellationRequested)
         {

@@ -624,9 +624,8 @@ public sealed partial class WorkflowCoordinatorTests
 
         void Publish(int index, WorkflowKernel.WaitInputResult answer)
         {
-            using var connection = page.Host.Database.OpenConnection();
-            using var count = new NpgsqlCommand(
-                "SELECT count(*) FROM bifrost_server.workflow_timer WHERE tenant = $1 AND status = 'Fired'", connection);
+            using var count = page.Host.Database.CreateCommand(
+                "SELECT count(*) FROM bifrost_server.workflow_timer WHERE tenant = $1 AND status = 'Fired'");
             PgParamBuilder.For(count.Parameters).Text(page.Tenant);
             published.Add((index, (long)count.ExecuteScalar()!));
         }

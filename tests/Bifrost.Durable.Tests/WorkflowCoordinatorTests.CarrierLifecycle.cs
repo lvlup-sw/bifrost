@@ -500,7 +500,7 @@ public sealed partial class WorkflowCoordinatorTests
         }
         finally
         {
-            await ExecuteAsync(sharedConn, $"DROP DATABASE IF EXISTS \"{database}\" WITH (FORCE)");
+            await ExecuteAsync(sharedConn, $"DROP DATABASE IF EXISTS {PgIdentifier.Quote(database)} WITH (FORCE)");
         }
     }
 

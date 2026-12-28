@@ -50,16 +50,10 @@ public sealed partial class GrantDepthExperiment
             return;
         }
 
-        var workers = new List<NpgsqlConnection>();
-        try
-        {
-            for (int i = 0; i < 4; i++) workers.Add(await source.OpenConnectionAsync(ct));
-            await ExecuteDefaultDrainAsync(coordinator, allocator, limits, workers, keys, jobs, indexed, grants, completions, path, ct);
-        }
-        finally
-        {
-            foreach (var worker in workers) await worker.DisposeAsync();
-        }
+        await using var sessions = await WorkflowConnectionScope.OpenBatchAsync(source, 4, ct);
+        var workers = new List<NpgsqlConnection>(sessions.Count);
+        for (int i = 0; i < sessions.Count; i++) workers.Add(sessions[i]);
+        await ExecuteDefaultDrainAsync(coordinator, allocator, limits, workers, keys, jobs, indexed, grants, completions, path, ct);
     }
 
     private static async Task SeedPendingWorkloadAsync(

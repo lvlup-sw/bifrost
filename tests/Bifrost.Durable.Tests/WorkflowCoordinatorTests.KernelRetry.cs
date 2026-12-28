@@ -1658,7 +1658,7 @@ public sealed partial class WorkflowCoordinatorTests
             await ExecuteAsync(
                 adminConn,
                 $"SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '{dbName}' AND pid <> pg_backend_pid();");
-            await ExecuteAsync(adminConn, $"DROP DATABASE IF EXISTS \"{dbName}\"");
+            await ExecuteAsync(adminConn, $"DROP DATABASE IF EXISTS {PgIdentifier.Quote(dbName)}");
         }
     }
 

@@ -507,7 +507,7 @@ public sealed class WolverineDurableMessagingTests
         var conn = connScope.Connection;
         foreach (string s in new[] { schemas.Documents, schemas.Messages, schemas.Queues })
         {
-            await using var cmd = new NpgsqlCommand($"DROP SCHEMA IF EXISTS \"{s}\" CASCADE", conn);
+            await using var cmd = new NpgsqlCommand($"DROP SCHEMA IF EXISTS {PgIdentifier.Quote(s)} CASCADE", conn);
             await cmd.ExecuteNonQueryAsync();
         }
 

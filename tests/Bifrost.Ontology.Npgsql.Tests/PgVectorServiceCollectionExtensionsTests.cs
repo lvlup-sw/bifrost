@@ -16,7 +16,7 @@ public class PgVectorServiceCollectionExtensionsTests
     private static NpgsqlDataSource CreateDataSource()
     {
         var builder = BifrostNpgsqlDataSourceDefaults.CreateBuilder("Host=localhost;Database=test_dummy");
-        return builder.Build();
+        return BifrostNpgsqlDataSourceDefaults.BuildConfigured(builder);
     }
 
     // Register required dependencies

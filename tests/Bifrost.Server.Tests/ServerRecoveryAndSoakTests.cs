@@ -3530,7 +3530,7 @@ public sealed class ServerRecoveryAndSoakTests
 
             await using var connScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(this.adminConnectionString);
             var conn = connScope.Connection;
-            await using var drop = new NpgsqlCommand($"DROP DATABASE IF EXISTS \"{this.dbName}\" WITH (FORCE)", conn);
+            await using var drop = new NpgsqlCommand($"DROP DATABASE IF EXISTS {PgIdentifier.Quote(this.dbName)} WITH (FORCE)", conn);
             await drop.ExecuteNonQueryAsync();
         }
     }

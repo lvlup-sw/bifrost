@@ -351,10 +351,9 @@ internal static class PasswordAuthentication
     internal static async Task<bool> RefusesWithoutPasswordAsync(string connectionString, CancellationToken cancellationToken)
     {
         var passwordless = new NpgsqlConnectionStringBuilder(connectionString) { Password = null, Pooling = false };
-        await using var connection = new NpgsqlConnection(passwordless.ConnectionString);
         try
         {
-            await connection.OpenAsync(cancellationToken);
+            await using var connection = await WorkflowConnectionScope.OpenDedicatedAsync(passwordless.ConnectionString, cancellationToken);
             return false;
         }
         catch (PostgresException error) when (error.SqlState is PostgresErrorCodes.InvalidPassword or PostgresErrorCodes.InvalidAuthorizationSpecification)

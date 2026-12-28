@@ -105,7 +105,7 @@ public sealed class SuiteCountersTests
         await using NpgsqlDataSource pool = BifrostNpgsqlDataSourceDefaults.CreatePooled($"{database.Worker("worker")};Minimum Pool Size=0;Maximum Pool Size={Connections}");
         await using var counters = new SuiteCounters(profile, [database], BenchCpu.ProcessCpuNs);
         await InsertAsync(pool, 100, create: true);
-        await using (await pool.OpenConnectionAsync())
+        await using (var kept = await WorkflowConnectionScope.OpenAsync(pool))
         {
             await counters.BeforeAsync(pool);
         }
@@ -237,7 +237,7 @@ public sealed class SuiteCountersTests
         BenchProfile profile = TestProfile.Load();
         await using SuiteDatabase database = await SuiteDatabase.CreateAsync(profile, _npgsql!, "suite_test");
         await using NpgsqlDataSource pool = BifrostNpgsqlDataSourceDefaults.CreatePooled(database.Embedded("worker"));
-        await using NpgsqlConnection? kept = engineKeepsOne ? await pool.OpenConnectionAsync() : null;
+        await using var kept = engineKeepsOne ? await WorkflowConnectionScope.OpenAsync(pool) : default;
         await Assert.That((await BackendsAsync(database)).Count).IsEqualTo(engineKeepsOne ? 1 : 0);
         await Assert.That(await SuitePool.FillAsync(pool)).IsEqualTo(12);
         HashSet<int> filled = await BackendsAsync(database);
@@ -359,22 +359,21 @@ public sealed class SuiteCountersTests
     /// <summary>Commits <paramref name="each"/> inserts on each of <see cref="Connections"/> connections and leaves the connections in the pool.</summary>
     private static async Task InsertAsync(NpgsqlDataSource pool, int each, bool create)
     {
-        NpgsqlConnection[] connections = await Task.WhenAll(Enumerable.Range(0, Connections).Select(_ => pool.OpenConnectionAsync().AsTask()));
+        await using var connections = await WorkflowConnectionScope.OpenBatchAsync(pool, Connections);
         if (create)
         {
             await using var table = new NpgsqlCommand("CREATE TABLE work (id bigint GENERATED ALWAYS AS IDENTITY, note text NOT NULL)", connections[0]);
             await table.ExecuteNonQueryAsync();
         }
 
-        await Task.WhenAll(connections.Select(async connection =>
+        await Task.WhenAll(Enumerable.Range(0, connections.Count).Select(async index =>
         {
+            var connection = connections[index];
             await using var insert = new NpgsqlCommand("INSERT INTO work (note) VALUES ('x')", connection);
             for (int i = 0; i < each; i++)
             {
                 await insert.ExecuteNonQueryAsync();
             }
-
-            await connection.DisposeAsync();
         }));
     }
 }
