@@ -382,6 +382,20 @@ class Contract(unittest.TestCase):
             alone = next(r for r in schema.comparisons(changed, cells, standard) if r["arm"].startswith("inngest"))
             self.assertEqual((alone["against"], alone["verdict"], "ratio" in alone), ("", text, False), "a ranked arm never disappears")
 
+    def test_a_verdict_that_depends_on_the_store_size_is_withheld(self):
+        standard, digest = profile()
+        cells = [c for c in cells_of("suite-a", workloads=["fork4"]) if c["arm"] in ("bifrost-server-wf-fork4", "restate-go-wf-fork4", "restate-go-wf-fork4-partitions4")]
+        self.assertEqual(len({c["arm"] for c in cells}), 3)
+
+        def verdict(ours, default, tuned):
+            rate = {"bifrost-server-wf-fork4": ours, "restate-go-wf-fork4": default, "restate-go-wf-fork4-partitions4": tuned}
+            rows = [dict({k: str(v) for k, v in stub.row(c, standard, digest).items()}, run=run, runs_per_s=str(rate[c["arm"]])) for c in cells for run in range(1, 6)]
+            compared = schema.comparisons(rows, cells, standard)
+            self.assertEqual({(r["arm"], r["against"]) for r in compared}, {("bifrost-server-wf-fork4", "restate-go-wf-fork4")})
+            return {(r["verdict"], float(r["ratio"])) for r in compared}, schema.count_verdicts(compared)["verdicts"] // len(compared)
+        self.assertEqual(verdict(200, 100, 120), ({("better", 2.0)}, 1), "both arms agree")
+        self.assertEqual(verdict(200, 100, 300), ({("no verdict: restate-go-wf-fork4-partitions4 gives a different one", 2.0)}, 0))
+
     def test_an_arm_that_does_not_sustain_the_load_does_not_fail_its_block(self):
         standard, digest = profile()
         for cell in cells_of("suite-c", workloads=["noisy-neighbor"], engines=["bifrost"]):

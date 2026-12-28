@@ -114,7 +114,7 @@ For a session that you want to publish, follow [Suite session on a dedicated hos
 
 - `--suites` takes `baseline`, `suite-a` to `suite-d` and `all`. The default is `baseline`.
 - `--block-cooldown-seconds 10` lets the disk and the CPU recover equally before each block. The last 2 s of the pause are the load sample of the block, so the pause is never shorter than that. Use the same value for all sessions that you publish.
-- `--store-data-dir` is required. All stores of all engines are bind-mounted below it, Restate and the Redis of Inngest included.
+- `--store-data-dir` is required. All stores of all engines are bind-mounted below it, Restate, RabbitMQ and the Redis of Inngest included.
 - `--profile smoke` uses small depths and short windows. It is a functional check. Its numbers mean nothing.
 - `--workloads fork4,approval` and `--suite-engines bifrost,restate` select a part of the matrix. A workload always runs all its cells, and no option selects one depth. Such a session cannot qualify.
 - `--vector-image` names the PostgreSQL image for the vector workloads. It must have the major version of `--pg-image`.

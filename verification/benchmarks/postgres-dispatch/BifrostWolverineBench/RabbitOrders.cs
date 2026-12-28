@@ -69,10 +69,12 @@ internal sealed class RabbitOrders(SuiteSettings store) : OrderWork
             $"ERL_EPMD_ADDRESS={Loopback}", $"ERL_EPMD_PORT={SuiteContainer.FreePort()}", $"RABBITMQ_DIST_PORT={SuiteContainer.FreePort()}",
             "RABBITMQ_SERVER_ADDITIONAL_ERL_ARGS=-kernel inet_dist_use_interface {127,0,0,1}", "RABBITMQ_ENABLED_PLUGINS_FILE=/dev/null",
         ];
+        string directory = Path.Combine(store.Text("data_dir"), $"rabbitmq-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(directory);
         _container = await ContainerAsync(
         [
             "run", "-d", $"--memory={host.Cell.Profile.Int("contract.store_memory_gb")}g", "--network=host", "--label", $"bifrost-bench={store.Text("session")}", $"--cpuset-cpus={store.Text("store_cpus")}",
-            .. settings.SelectMany(setting => (string[])["-e", setting]), store.Text("images.rabbitmq"),
+            "-v", $"{directory}:/var/lib/rabbitmq:Z", .. settings.SelectMany(setting => (string[])["-e", setting]), store.Text("images.rabbitmq"),
         ]);
         var broker = new Uri($"amqp://{User}:{User}@{Loopback}:{port}");
         await DeclareQueueAsync(broker, host.Deadline);

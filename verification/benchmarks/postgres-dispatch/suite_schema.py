@@ -19,6 +19,9 @@ MATRIX = HERE / "matrix.json"
 SUITES = ("suite-a", "suite-b", "suite-c", "suite-d")
 LOADS = ("closed", "open", "parked", "fixed")
 ROLES = ("ranked", "control", "diagnostic")
+# The end of the name of a diagnostic arm that is a ranked arm with its store sized for the host (CONTRACT.md section 9).
+TUNED_STORE = "-partitions"
+WITHHELD = "no verdict"
 
 TOPOLOGY_EMBEDDED = "embedded-in-process"
 TOPOLOGY_HTTP2_SERVER = "http2-server"
@@ -574,6 +577,13 @@ def comparisons(rows: list[dict], cells: list[dict], profile: dict) -> list[dict
                     result.append(dict(base, arm=left["arm"], against=right["arm"], rounds=len(common), verdict=f"no ratio: {' and '.join(late)} did not sustain the load"))
                     continue
                 outcome = paired({r: a[r] for r in common}, {r: b[r] for r in common}, base["better"], profile["session"]["min_effect"])
+                for other in cells:
+                    tuned = values.get(key_of(other), {})
+                    if (other["role"] != "diagnostic" or not other["arm"].startswith(f"{right['arm']}{TUNED_STORE}") or key_of(other) in saturated
+                            or (other["entry"], other["bucket"], other["depth"], other["variant"]) != (entry, bucket, depth, variant) or not common <= tuned.keys()):
+                        continue
+                    if paired({r: a[r] for r in common}, {r: tuned[r] for r in common}, base["better"], profile["session"]["min_effect"])["verdict"] != outcome["verdict"]:
+                        outcome["verdict"] = f"{WITHHELD}: {other['arm']} gives a different one"
                 shown = {k: _text(outcome[k]) for k in ("ratio", "low", "high", "coverage") if k in outcome}
                 result.append(dict(base, arm=left["arm"], against=right["arm"], rounds=outcome["rounds"], verdict=outcome["verdict"], **shown))
     return result
@@ -581,7 +591,7 @@ def comparisons(rows: list[dict], cells: list[dict], profile: dict) -> list[dict
 
 def count_verdicts(compared: list[dict]) -> dict[str, object]:
     """The verdicts of a session, and how many would be wrong by chance if no real difference existed."""
-    count = sum(bool(row.get("ratio")) for row in compared)
+    count = sum(bool(row.get("ratio")) and not row["verdict"].startswith(WITHHELD) for row in compared)
     return dict(verdicts=count, coverage=COVERAGE, wrong_by_chance=_text(count * (1 - COVERAGE)))
 
 
