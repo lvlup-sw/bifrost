@@ -835,8 +835,8 @@ internal static partial class ActionCalculusProofKernel
                 return false;
             }
 
-            var postconditions = action.Postconditions;
-            for (var i = 0; i < postconditions.Count; i++)
+            var postconditions = action.FramePostconditions;
+            for (var i = 0; i < postconditions.Length; i++)
             {
                 if (postconditions[i] is not null)
                 {
@@ -847,8 +847,8 @@ internal static partial class ActionCalculusProofKernel
                 return false;
             }
 
-            var touched = action.TouchedResources;
-            for (var i = 0; i < touched.Count; i++)
+            var touched = action.FrameResources;
+            for (var i = 0; i < touched.Length; i++)
             {
                 if (touched[i] is not null)
                 {
@@ -885,7 +885,7 @@ internal static partial class ActionCalculusProofKernel
                 return false;
             }
 
-            for (var i = 0; i < touched.Count; i++)
+            for (var i = 0; i < touched.Length; i++)
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 var resource = touched[i];
@@ -904,7 +904,7 @@ internal static partial class ActionCalculusProofKernel
                 return false;
             }
 
-            if (postconditions.Count > 0
+            if (postconditions.Length > 0
                 && !ValidatePostconditionsInFrame(postconditions, touched, cancellationToken, out failureReason))
             {
                 return false;
@@ -915,13 +915,13 @@ internal static partial class ActionCalculusProofKernel
         }
 
         private static bool ValidatePostconditionsInFrame(
-            IReadOnlyList<ActionPostcondition> postconditions,
-            IReadOnlyList<ActionResource> touched,
+            ImmutableArray<ActionPostcondition> postconditions,
+            ImmutableArray<ActionResource> touched,
             CancellationToken cancellationToken,
             out string? failureReason)
         {
-            HashSet<ActionResource>? largeFrame = touched.Count > 8 ? new HashSet<ActionResource>(touched) : null;
-            for (var i = 0; i < postconditions.Count; i++)
+            HashSet<ActionResource>? largeFrame = touched.Length > 8 ? new HashSet<ActionResource>(touched) : null;
+            for (var i = 0; i < postconditions.Length; i++)
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 var postcondition = postconditions[i];
@@ -969,9 +969,9 @@ internal static partial class ActionCalculusProofKernel
             return true;
         }
 
-        private static bool ContainsResourceLinear(IReadOnlyList<ActionResource> resources, ActionResource target)
+        private static bool ContainsResourceLinear(ImmutableArray<ActionResource> resources, ActionResource target)
         {
-            for (var i = 0; i < resources.Count; i++)
+            for (var i = 0; i < resources.Length; i++)
             {
                 if (resources[i].Equals(target))
                 {

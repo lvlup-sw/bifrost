@@ -79,6 +79,12 @@ public sealed record ActionDescriptor
         }
     }
 
+    // The proof kernel validates both collections together. Passing the backing
+    // values to its helpers avoids boxing either array as an IReadOnlyList.
+    internal ImmutableArray<ActionResource> FrameResources => touchedResources;
+
+    internal ImmutableArray<ActionPostcondition> FramePostconditions => postconditions;
+
     /// <summary>Name of the action declared to implement this action's contract inverse.</summary>
     public string? CompensatingActionName { get; init; }
 
