@@ -1,5 +1,6 @@
 using Microsoft.Extensions.Time.Testing;
 
+using Bifrost.Concurrency;
 using Bifrost.Execution.Scheduling;
 
 namespace Bifrost.Testing;
@@ -34,15 +35,14 @@ public sealed class LocalSchedulerHarness
     /// <summary>Waits for due work and handlers with a real-time timeout independent of the fake clock.</summary>
     public async Task WaitForIdleAsync(TimeSpan timeout, CancellationToken cancellationToken = default)
     {
-        using var deadline = new CancellationTokenSource(timeout);
-        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadline.Token);
+        using var deadline = DeadlineScope.Start(cancellationToken, timeout);
         try
         {
-            await this.FireDueJobsAsync(linked.Token);
+            await this.FireDueJobsAsync(deadline.Token);
         }
-        catch (OperationCanceledException) when (deadline.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+        catch (OperationCanceledException ex)
         {
-            throw new TimeoutException("Local scheduled work did not become idle within the timeout.");
+            throw deadline.Translate(ex, "Local scheduled work did not become idle within the timeout.");
         }
     }
 }

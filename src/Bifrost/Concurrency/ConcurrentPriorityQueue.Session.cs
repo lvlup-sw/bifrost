@@ -128,110 +128,168 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
             int stickiness = q._stickiness;
             bool adaptive = q._adaptiveStickiness;
             ulong[]? arena = q._topArena;
-            int i = 0;
 
             if (TopSlot<TPriority>.UsesInline && arena is not null)
             {
-                ref ulong arenaBase = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(arena), q._topArenaBase);
-                for (int round = 0; round < SampleRounds; round++)
-                {
-                    int j;
-                    if (mask == 0)
-                    {
-                        i = 0;
-                        j = 0;
-                    }
-                    else if (adaptive)
-                    {
-                        if (round == 0 && (_adaptive.DeqShift | _adaptive.DeqStreak) != 0)
-                        {
-                            ThreadHandle.NextAdaptiveDequeuePair(
-                                ref _seed,
-                                opCounter: 0,
-                                mask,
-                                localBase: 0,
-                                localMask: 0,
-                                useLocality: false,
-                                ref _hotClusterBase,
-                                ref _stealBudget,
-                                ref _stuckDeqI,
-                                ref _stuckDeqJ,
-                                ref _stuckDeqMask,
-                                ref _stuckDeqRemaining,
-                                ref _adaptive,
-                                out i,
-                                out j,
-                                out _);
-                        }
-                        else
-                        {
-                            NextTwoDistinct(mask, out i, out j);
-                        }
-                    }
-                    else if (stickiness == 1)
-                    {
-                        NextTwoDistinct(mask, out i, out j);
-                    }
-                    else
-                    {
-                        NextStickyPair(mask, stickiness, out i, out j);
-                    }
-
-                    int chosenIndex = q.SelectArenaChoice(ref arenaBase, i, j);
-                    if (chosenIndex >= 0)
-                    {
-                        SubQueuePopStatus popStatus = q.TryPopStripeAt(chosenIndex, out element, out priority);
-                        if (popStatus == SubQueuePopStatus.Success)
-                        {
-                            if (adaptive && (_adaptive.DeqShift | _adaptive.DeqStreak) != 0)
-                            {
-                                if (round == 0)
-                                {
-                                    ThreadHandle.RecordAdaptiveDequeueFirstTrySuccess(ref _adaptive);
-                                }
-                                else
-                                {
-                                    ThreadHandle.ArmAdaptiveDequeueAfterRetry(
-                                        i,
-                                        j,
-                                        mask,
-                                        ref _stuckDeqI,
-                                        ref _stuckDeqJ,
-                                        ref _stuckDeqMask,
-                                        ref _stuckDeqRemaining,
-                                        in _adaptive);
-                                }
-                            }
-
-                            return true;
-                        }
-
-                        if (popStatus == SubQueuePopStatus.Contended)
-                        {
-                            if (TryRecoverContendedSessionArena(q, ref arenaBase, round, i, j, chosenIndex, mask, out element, out priority))
-                            {
-                                return true;
-                            }
-
-                            if (q._isElastic)
-                            {
-                                mask = Volatile.Read(ref q._dequeueStripeMask);
-                            }
-
-                            continue;
-                        }
-                    }
-
-                    if (adaptive || stickiness > 1)
-                    {
-                        _stuckDeqRemaining = 0;
-                    }
-                }
-
-                return q.TryDequeueSlow(i, out element, out priority);
+                return TryDequeueSessionArena(q, arena, mask, stickiness, adaptive, out element, out priority);
             }
 
             return TryDequeueSessionNonArena(q, useLocality: false, localityConfig: 0, out element, out priority);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private bool TryDequeueSessionArena(
+            ConcurrentPriorityQueue<TElement, TPriority> q,
+            ulong[] arena,
+            int mask,
+            int stickiness,
+            bool adaptive,
+            [MaybeNullWhen(false)] out TElement element,
+            [MaybeNullWhen(false)] out TPriority priority)
+        {
+            ref ulong arenaBase = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(arena), q._topArenaBase);
+            int i = 0;
+            for (int round = 0; round < SampleRounds; round++)
+            {
+                SampleNonLocalityDequeuePair(mask, stickiness, adaptive, round, out i, out int j);
+                int chosenIndex = q.SelectArenaChoice(ref arenaBase, i, j);
+                if (TryHandleSessionArenaChoice(q, ref arenaBase, chosenIndex, round, i, j, ref mask, adaptive, out element, out priority, out bool retryRound))
+                {
+                    return true;
+                }
+
+                if (retryRound)
+                {
+                    continue;
+                }
+
+                if (adaptive || stickiness > 1)
+                {
+                    _stuckDeqRemaining = 0;
+                }
+            }
+
+            return q.TryDequeueSlow(i, out element, out priority);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private void SampleNonLocalityDequeuePair(int mask, int stickiness, bool adaptive, int round, out int i, out int j)
+        {
+            if (mask == 0)
+            {
+                i = 0;
+                j = 0;
+                return;
+            }
+
+            if (adaptive)
+            {
+                if (round == 0 && (_adaptive.DeqShift | _adaptive.DeqStreak) != 0)
+                {
+                    ThreadHandle.NextAdaptiveDequeuePair(
+                        ref _seed,
+                        opCounter: 0,
+                        mask,
+                        localBase: 0,
+                        localMask: 0,
+                        useLocality: false,
+                        ref _hotClusterBase,
+                        ref _stealBudget,
+                        ref _stuckDeqI,
+                        ref _stuckDeqJ,
+                        ref _stuckDeqMask,
+                        ref _stuckDeqRemaining,
+                        ref _adaptive,
+                        out i,
+                        out j,
+                        out _);
+                    return;
+                }
+
+                NextTwoDistinct(mask, out i, out j);
+                return;
+            }
+
+            if (stickiness == 1)
+            {
+                NextTwoDistinct(mask, out i, out j);
+                return;
+            }
+
+            NextStickyPair(mask, stickiness, out i, out j);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private bool TryHandleSessionArenaChoice(
+            ConcurrentPriorityQueue<TElement, TPriority> q,
+            ref ulong arenaBase,
+            int chosenIndex,
+            int round,
+            int i,
+            int j,
+            ref int mask,
+            bool adaptive,
+            [MaybeNullWhen(false)] out TElement element,
+            [MaybeNullWhen(false)] out TPriority priority,
+            out bool retryRound)
+        {
+            retryRound = false;
+            if (chosenIndex < 0)
+            {
+                element = default;
+                priority = default;
+                return false;
+            }
+
+            SubQueuePopStatus popStatus = q.TryPopStripeAt(chosenIndex, out element, out priority);
+            if (popStatus == SubQueuePopStatus.Success)
+            {
+                NotifySessionAdaptiveDequeueHit(round, i, j, mask, adaptive);
+                return true;
+            }
+
+            if (popStatus != SubQueuePopStatus.Contended)
+            {
+                return false;
+            }
+
+            if (TryRecoverContendedSessionArena(q, ref arenaBase, round, i, j, chosenIndex, mask, out element, out priority))
+            {
+                return true;
+            }
+
+            if (q._isElastic)
+            {
+                mask = Volatile.Read(ref q._dequeueStripeMask);
+            }
+
+            retryRound = true;
+            return false;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private void NotifySessionAdaptiveDequeueHit(int round, int i, int j, int mask, bool adaptive)
+        {
+            if (!adaptive || (_adaptive.DeqShift | _adaptive.DeqStreak) == 0)
+            {
+                return;
+            }
+
+            if (round == 0)
+            {
+                ThreadHandle.RecordAdaptiveDequeueFirstTrySuccess(ref _adaptive);
+                return;
+            }
+
+            ThreadHandle.ArmAdaptiveDequeueAfterRetry(
+                i,
+                j,
+                mask,
+                ref _stuckDeqI,
+                ref _stuckDeqJ,
+                ref _stuckDeqMask,
+                ref _stuckDeqRemaining,
+                in _adaptive);
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
@@ -272,39 +330,54 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
                 mask = Volatile.Read(ref q._dequeueStripeMask);
             }
 
-            if (round == 0)
+            if (round == 0 && TryRecoverSessionArenaRunnerUp(q, ref arenaBase, i, j, chosenIndex, mask, adaptive, out element, out priority))
             {
-                int runnerUp = i ^ j ^ chosenIndex;
-                if (runnerUp != chosenIndex)
-                {
-                    if (mask >= 3 && runnerUp <= mask && chosenIndex <= mask)
-                    {
-                        int k = ThreadHandle.NextThirdDistinct(ref _seed, mask, chosenIndex, runnerUp);
-                        int nextChoice = q.SelectArenaChoice(ref arenaBase, runnerUp, k);
-                        if (nextChoice >= 0 && q.TryPopStripeAt(nextChoice, out element, out priority) == SubQueuePopStatus.Success)
-                        {
-                            if (adaptive && (_adaptive.DeqShift | _adaptive.DeqStreak) != 0)
-                            {
-                                ThreadHandle.ArmAdaptiveDequeueAfterRetry(
-                                    runnerUp,
-                                    k,
-                                    mask,
-                                    ref _stuckDeqI,
-                                    ref _stuckDeqJ,
-                                    ref _stuckDeqMask,
-                                    ref _stuckDeqRemaining,
-                                    in _adaptive);
-                            }
+                return true;
+            }
 
-                            return true;
-                        }
-                    }
-                    else if ((Volatile.Read(ref Unsafe.Add(ref arenaBase, runnerUp << TopSlotArena.StrideShift)) & TopSlotArena.TopStatusMask) == 0UL
-                             && q.TryPopStripeAt(runnerUp, out element, out priority) == SubQueuePopStatus.Success)
-                    {
-                        return true;
-                    }
+            element = default;
+            priority = default;
+            return false;
+        }
+
+        private bool TryRecoverSessionArenaRunnerUp(
+            ConcurrentPriorityQueue<TElement, TPriority> q,
+            ref ulong arenaBase,
+            int i,
+            int j,
+            int chosenIndex,
+            int mask,
+            bool adaptive,
+            [MaybeNullWhen(false)] out TElement element,
+            [MaybeNullWhen(false)] out TPriority priority)
+        {
+            int runnerUp = i ^ j ^ chosenIndex;
+            if (runnerUp == chosenIndex)
+            {
+                element = default;
+                priority = default;
+                return false;
+            }
+
+            if (mask >= 3 && runnerUp <= mask && chosenIndex <= mask)
+            {
+                int k = ThreadHandle.NextThirdDistinct(ref _seed, mask, chosenIndex, runnerUp);
+                int nextChoice = q.SelectArenaChoice(ref arenaBase, runnerUp, k);
+                if (nextChoice >= 0 && q.TryPopStripeAt(nextChoice, out element, out priority) == SubQueuePopStatus.Success)
+                {
+                    NotifySessionAdaptiveDequeueHit(round: 1, runnerUp, k, mask, adaptive);
+                    return true;
                 }
+
+                element = default;
+                priority = default;
+                return false;
+            }
+
+            if ((Volatile.Read(ref Unsafe.Add(ref arenaBase, runnerUp << TopSlotArena.StrideShift)) & TopSlotArena.TopStatusMask) == 0UL
+                && q.TryPopStripeAt(runnerUp, out element, out priority) == SubQueuePopStatus.Success)
+            {
+                return true;
             }
 
             element = default;
@@ -344,95 +417,87 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
             bool adaptive = q._adaptiveStickiness;
             ulong[]? arena = q._topArena;
             int localityConfig = q.ReadLocalityConfig();
-            int i = 0;
-
-            if (TopSlot<TPriority>.UsesInline && arena is not null)
+            if (!TopSlot<TPriority>.UsesInline || arena is null)
             {
-                ref ulong arenaBase = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(arena), q._topArenaBase);
-                for (int round = 0; round < SampleRounds; round++)
-                {
-                    SampleDequeuePair(
-                        mask,
-                        localityConfig,
-                        stickiness,
-                        adaptive,
-                        useLocality: true,
-                        round,
-                        out i,
-                        out int j,
-                        out int localBase,
-                        out int localMask,
-                        out bool probedRemote);
-
-                    int chosenIndex = q.SelectArenaChoice(ref arenaBase, i, j);
-                    if (round == 0 && mask > 0)
-                    {
-                        ThreadHandle.ObserveTargetedLocalityOutcome(
-                            chosenIndex,
-                            j,
-                            localBase,
-                            mask,
-                            localMask,
-                            probedRemote,
-                            ref _hotClusterBase,
-                            ref _stealBudget);
-                    }
-
-                    if (chosenIndex >= 0)
-                    {
-                        SubQueuePopStatus popStatus = q.TryPopStripeAt(chosenIndex, out element, out priority);
-                        if (popStatus == SubQueuePopStatus.Success)
-                        {
-                            if (adaptive && (_adaptive.DeqShift | _adaptive.DeqStreak) != 0)
-                            {
-                                if (round == 0)
-                                {
-                                    ThreadHandle.RecordAdaptiveDequeueFirstTrySuccess(ref _adaptive);
-                                }
-                                else
-                                {
-                                    ThreadHandle.ArmAdaptiveDequeueAfterRetry(
-                                        i,
-                                        j,
-                                        mask,
-                                        ref _stuckDeqI,
-                                        ref _stuckDeqJ,
-                                        ref _stuckDeqMask,
-                                        ref _stuckDeqRemaining,
-                                        in _adaptive);
-                                }
-                            }
-
-                            return true;
-                        }
-
-                        if (popStatus == SubQueuePopStatus.Contended)
-                        {
-                            if (TryRecoverContendedSessionArena(q, ref arenaBase, round, i, j, chosenIndex, mask, out element, out priority))
-                            {
-                                return true;
-                            }
-
-                            if (q._isElastic)
-                            {
-                                mask = Volatile.Read(ref q._dequeueStripeMask);
-                                localityConfig = Volatile.Read(ref q._localityConfig);
-                            }
-
-                            continue;
-                        }
-                    }
-
-                    if (adaptive || stickiness > 1)
-                    {
-                        _stuckDeqRemaining = 0;
-                    }
-                }
-
-                return q.TryDequeueSlow(i, out element, out priority);
+                return TryDequeueSessionNonArena(q, useLocality: true, localityConfig, out element, out priority);
             }
 
-            return TryDequeueSessionNonArena(q, useLocality: true, localityConfig, out element, out priority);
+            int i = 0;
+            ref ulong arenaBase = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(arena), q._topArenaBase);
+            for (int round = 0; round < SampleRounds; round++)
+            {
+                SampleDequeuePair(
+                    mask,
+                    localityConfig,
+                    stickiness,
+                    adaptive,
+                    useLocality: true,
+                    round,
+                    out i,
+                    out int j,
+                    out int localBase,
+                    out int localMask,
+                    out bool probedRemote);
+
+                int chosenIndex = q.SelectArenaChoice(ref arenaBase, i, j);
+                if (round == 0 && mask > 0)
+                {
+                    ThreadHandle.ObserveTargetedLocalityOutcome(
+                        chosenIndex,
+                        j,
+                        localBase,
+                        mask,
+                        localMask,
+                        probedRemote,
+                        ref _hotClusterBase,
+                        ref _stealBudget);
+                }
+
+                if (TryHandleSessionLocalityArenaChoice(q, ref arenaBase, chosenIndex, round, i, j, ref mask, ref localityConfig, adaptive, out element, out priority, out bool retryRound))
+                {
+                    return true;
+                }
+
+                if (retryRound)
+                {
+                    continue;
+                }
+
+                if (adaptive || stickiness > 1)
+                {
+                    _stuckDeqRemaining = 0;
+                }
+            }
+
+            return q.TryDequeueSlow(i, out element, out priority);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private bool TryHandleSessionLocalityArenaChoice(
+            ConcurrentPriorityQueue<TElement, TPriority> q,
+            ref ulong arenaBase,
+            int chosenIndex,
+            int round,
+            int i,
+            int j,
+            ref int mask,
+            ref int localityConfig,
+            bool adaptive,
+            [MaybeNullWhen(false)] out TElement element,
+            [MaybeNullWhen(false)] out TPriority priority,
+            out bool retryRound)
+        {
+            if (TryHandleSessionArenaChoice(q, ref arenaBase, chosenIndex, round, i, j, ref mask, adaptive, out element, out priority, out retryRound))
+            {
+                return true;
+            }
+
+            if (retryRound && q._isElastic)
+            {
+                localityConfig = Volatile.Read(ref q._localityConfig);
+            }
+
+            return false;
         }
 
         /// <summary>Enqueues a batch of entries using lock-amortized stripe insertion and this session's inline state.</summary>
@@ -551,56 +616,17 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
             {
                 if (round == 0 && (_adaptive.DeqShift | _adaptive.DeqStreak) != 0)
                 {
-                    int opCounter = 0;
-                    if (useLocality)
-                    {
-                        int topoRank = GetProcessorHints(out int clusterIndex, out opCounter);
-                        localBase = ThreadHandle.ResolveLocalBase(topoRank, clusterIndex, mask, localityConfig, out localMask);
-                    }
-
-                    ThreadHandle.NextAdaptiveDequeuePair(
-                        ref _seed,
-                        opCounter,
-                        mask,
-                        localBase,
-                        localMask,
-                        useLocality,
-                        ref _hotClusterBase,
-                        ref _stealBudget,
-                        ref _stuckDeqI,
-                        ref _stuckDeqJ,
-                        ref _stuckDeqMask,
-                        ref _stuckDeqRemaining,
-                        ref _adaptive,
-                        out i,
-                        out j,
-                        out probedRemote);
+                    SampleAdaptiveSessionDequeueRound0(mask, localityConfig, useLocality, out i, out j, out localBase, out localMask, out probedRemote);
                     return;
                 }
 
-                if (useLocality && round == 0)
-                {
-                    SampleSessionLocalityPair(mask, localityConfig, out i, out j, out localBase, out localMask, out probedRemote);
-                }
-                else
-                {
-                    NextTwoDistinct(mask, out i, out j);
-                }
-
+                SampleUnstuckSessionDequeuePair(mask, localityConfig, useLocality, round, out i, out j, out localBase, out localMask, out probedRemote);
                 return;
             }
 
             if (stickiness == 1)
             {
-                if (useLocality && round == 0)
-                {
-                    SampleSessionLocalityPair(mask, localityConfig, out i, out j, out localBase, out localMask, out probedRemote);
-                }
-                else
-                {
-                    NextTwoDistinct(mask, out i, out j);
-                }
-
+                SampleUnstuckSessionDequeuePair(mask, localityConfig, useLocality, round, out i, out j, out localBase, out localMask, out probedRemote);
                 return;
             }
 
@@ -612,6 +638,69 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
             {
                 NextStickyPair(mask, stickiness, out i, out j);
             }
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private void SampleAdaptiveSessionDequeueRound0(
+            int mask,
+            int localityConfig,
+            bool useLocality,
+            out int i,
+            out int j,
+            out int localBase,
+            out int localMask,
+            out bool probedRemote)
+        {
+            localBase = 0;
+            localMask = 0;
+            int opCounter = 0;
+            if (useLocality)
+            {
+                int topoRank = GetProcessorHints(out int clusterIndex, out opCounter);
+                localBase = ThreadHandle.ResolveLocalBase(topoRank, clusterIndex, mask, localityConfig, out localMask);
+            }
+
+            ThreadHandle.NextAdaptiveDequeuePair(
+                ref _seed,
+                opCounter,
+                mask,
+                localBase,
+                localMask,
+                useLocality,
+                ref _hotClusterBase,
+                ref _stealBudget,
+                ref _stuckDeqI,
+                ref _stuckDeqJ,
+                ref _stuckDeqMask,
+                ref _stuckDeqRemaining,
+                ref _adaptive,
+                out i,
+                out j,
+                out probedRemote);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private void SampleUnstuckSessionDequeuePair(
+            int mask,
+            int localityConfig,
+            bool useLocality,
+            int round,
+            out int i,
+            out int j,
+            out int localBase,
+            out int localMask,
+            out bool probedRemote)
+        {
+            localBase = 0;
+            localMask = 0;
+            probedRemote = false;
+            if (useLocality && round == 0)
+            {
+                SampleSessionLocalityPair(mask, localityConfig, out i, out j, out localBase, out localMask, out probedRemote);
+                return;
+            }
+
+            NextTwoDistinct(mask, out i, out j);
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
@@ -656,52 +745,14 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
                         ref _stealBudget);
                 }
 
-                if (chosenIndex >= 0)
+                if (TryHandleSessionNonArenaChoice(q, chosenIndex, round, i, j, ref mask, ref localityConfig, useLocality, adaptive, out element, out priority, out bool retryRound))
                 {
-                    SubQueuePopStatus popStatus = q.TryPopStripeAt(chosenIndex, out element, out priority);
-                    if (popStatus == SubQueuePopStatus.Success)
-                    {
-                        if (adaptive && (_adaptive.DeqShift | _adaptive.DeqStreak) != 0)
-                        {
-                            if (round == 0)
-                            {
-                                ThreadHandle.RecordAdaptiveDequeueFirstTrySuccess(ref _adaptive);
-                            }
-                            else
-                            {
-                                ThreadHandle.ArmAdaptiveDequeueAfterRetry(
-                                    i,
-                                    j,
-                                    mask,
-                                    ref _stuckDeqI,
-                                    ref _stuckDeqJ,
-                                    ref _stuckDeqMask,
-                                    ref _stuckDeqRemaining,
-                                    in _adaptive);
-                            }
-                        }
+                    return true;
+                }
 
-                        return true;
-                    }
-
-                    if (popStatus == SubQueuePopStatus.Contended)
-                    {
-                        if (TryRecoverContendedSessionNonArena(q, round, i, j, chosenIndex, mask, out element, out priority))
-                        {
-                            return true;
-                        }
-
-                        if (q._isElastic)
-                        {
-                            mask = Volatile.Read(ref q._dequeueStripeMask);
-                            if (useLocality)
-                            {
-                                localityConfig = Volatile.Read(ref q._localityConfig);
-                            }
-                        }
-
-                        continue;
-                    }
+                if (retryRound)
+                {
+                    continue;
                 }
 
                 if (adaptive || stickiness > 1)
@@ -711,6 +762,59 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
             }
 
             return q.TryDequeueSlow(i, out element, out priority);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private bool TryHandleSessionNonArenaChoice(
+            ConcurrentPriorityQueue<TElement, TPriority> q,
+            int chosenIndex,
+            int round,
+            int i,
+            int j,
+            ref int mask,
+            ref int localityConfig,
+            bool useLocality,
+            bool adaptive,
+            [MaybeNullWhen(false)] out TElement element,
+            [MaybeNullWhen(false)] out TPriority priority,
+            out bool retryRound)
+        {
+            retryRound = false;
+            if (chosenIndex < 0)
+            {
+                element = default;
+                priority = default;
+                return false;
+            }
+
+            SubQueuePopStatus popStatus = q.TryPopStripeAt(chosenIndex, out element, out priority);
+            if (popStatus == SubQueuePopStatus.Success)
+            {
+                NotifySessionAdaptiveDequeueHit(round, i, j, mask, adaptive);
+                return true;
+            }
+
+            if (popStatus != SubQueuePopStatus.Contended)
+            {
+                return false;
+            }
+
+            if (TryRecoverContendedSessionNonArena(q, round, i, j, chosenIndex, mask, out element, out priority))
+            {
+                return true;
+            }
+
+            if (q._isElastic)
+            {
+                mask = Volatile.Read(ref q._dequeueStripeMask);
+                if (useLocality)
+                {
+                    localityConfig = Volatile.Read(ref q._localityConfig);
+                }
+            }
+
+            retryRound = true;
+            return false;
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
@@ -750,39 +854,53 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
                 mask = Volatile.Read(ref q._dequeueStripeMask);
             }
 
-            if (round == 0)
+            if (round == 0 && TryRecoverSessionNonArenaRunnerUp(q, i, j, chosenIndex, mask, adaptive, out element, out priority))
             {
-                int runnerUp = i ^ j ^ chosenIndex;
-                if (runnerUp != chosenIndex)
-                {
-                    if (mask >= 3 && runnerUp <= mask && chosenIndex <= mask)
-                    {
-                        int k = ThreadHandle.NextThirdDistinct(ref _seed, mask, chosenIndex, runnerUp);
-                        int nextChoice = q.SelectStripeChoice(runnerUp, k);
-                        if (nextChoice >= 0 && q.TryPopStripeAt(nextChoice, out element, out priority) == SubQueuePopStatus.Success)
-                        {
-                            if (adaptive && (_adaptive.DeqShift | _adaptive.DeqStreak) != 0)
-                            {
-                                ThreadHandle.ArmAdaptiveDequeueAfterRetry(
-                                    runnerUp,
-                                    k,
-                                    mask,
-                                    ref _stuckDeqI,
-                                    ref _stuckDeqJ,
-                                    ref _stuckDeqMask,
-                                    ref _stuckDeqRemaining,
-                                    in _adaptive);
-                            }
+                return true;
+            }
 
-                            return true;
-                        }
-                    }
-                    else if (q.IsStripeSettledNonEmptyAt(runnerUp)
-                             && q.TryPopStripeAt(runnerUp, out element, out priority) == SubQueuePopStatus.Success)
-                    {
-                        return true;
-                    }
+            element = default;
+            priority = default;
+            return false;
+        }
+
+        private bool TryRecoverSessionNonArenaRunnerUp(
+            ConcurrentPriorityQueue<TElement, TPriority> q,
+            int i,
+            int j,
+            int chosenIndex,
+            int mask,
+            bool adaptive,
+            [MaybeNullWhen(false)] out TElement element,
+            [MaybeNullWhen(false)] out TPriority priority)
+        {
+            int runnerUp = i ^ j ^ chosenIndex;
+            if (runnerUp == chosenIndex)
+            {
+                element = default;
+                priority = default;
+                return false;
+            }
+
+            if (mask >= 3 && runnerUp <= mask && chosenIndex <= mask)
+            {
+                int k = ThreadHandle.NextThirdDistinct(ref _seed, mask, chosenIndex, runnerUp);
+                int nextChoice = q.SelectStripeChoice(runnerUp, k);
+                if (nextChoice >= 0 && q.TryPopStripeAt(nextChoice, out element, out priority) == SubQueuePopStatus.Success)
+                {
+                    NotifySessionAdaptiveDequeueHit(round: 1, runnerUp, k, mask, adaptive);
+                    return true;
                 }
+
+                element = default;
+                priority = default;
+                return false;
+            }
+
+            if (q.IsStripeSettledNonEmptyAt(runnerUp)
+                && q.TryPopStripeAt(runnerUp, out element, out priority) == SubQueuePopStatus.Success)
+            {
+                return true;
             }
 
             element = default;
@@ -842,33 +960,9 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
             bool adaptive = q._adaptiveStickiness;
             int stickiness = q._stickiness;
 
-            if (!initialAttemptMissed)
+            if (!initialAttemptMissed && TryInitialSessionPushAttempt(q, ref mask, element, priority, lazy, adaptive, stickiness, useLocality))
             {
-                int firstIdx = SelectInitialSessionEnqueueIndex(q, mask, stickiness, adaptive, useLocality);
-                if (lazy ? q.TryPushStripe(firstIdx, element, priority) : q.TryPushEagerStripe(firstIdx, element, priority))
-                {
-                    if (adaptive)
-                    {
-                        ThreadHandle.RecordAdaptiveEnqueueFirstTrySuccess(ref _adaptive);
-                    }
-
-                    return true;
-                }
-
-                if (adaptive)
-                {
-                    ThreadHandle.RecordAdaptiveEnqueueContention(q.IsAtStripeCeiling(mask), ref _stuckEnqRemaining, ref _adaptive);
-                }
-                else if (stickiness > 1)
-                {
-                    _stuckEnqRemaining = 0;
-                }
-
-                if (q._isElastic)
-                {
-                    q.RecordElasticContention();
-                    mask = Volatile.Read(ref q._enqueueStripeMask);
-                }
+                return true;
             }
 
             int misses = 1;
@@ -879,40 +973,83 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
                     : NextStickyIndex(mask, stickiness);
                 if (lazy ? q.TryPushStripe(idx, element, priority) : q.TryPushEagerStripe(idx, element, priority))
                 {
-                    if (adaptive && (_adaptive.EnqShift | _adaptive.EnqStreak) != 0)
-                    {
-                        ThreadHandle.ArmAdaptiveEnqueueAfterRetry(
-                            idx,
-                            mask,
-                            ref _stuckEnqIndex,
-                            ref _stuckEnqMask,
-                            ref _stuckEnqRemaining,
-                            in _adaptive);
-                    }
-
-                    return true;
+                    return CompleteRetrySessionPushAttempt(idx, mask, adaptive);
                 }
 
-                if (adaptive)
-                {
-                    ThreadHandle.RecordAdaptiveEnqueueContention(q.IsAtStripeCeiling(mask), ref _stuckEnqRemaining, ref _adaptive);
-                }
-                else if (stickiness > 1)
-                {
-                    _stuckEnqRemaining = 0;
-                }
-
-                if (q._isElastic)
-                {
-                    q.RecordElasticContention();
-                    mask = Volatile.Read(ref q._enqueueStripeMask);
-                }
-
+                RecordSessionEnqueueAttemptMiss(q, ref mask, adaptive, stickiness);
                 if ((++misses & 3) == 0)
                 {
                     Thread.SpinWait(1);
                 }
             }
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private bool TryInitialSessionPushAttempt(
+            ConcurrentPriorityQueue<TElement, TPriority> q,
+            ref int mask,
+            TElement element,
+            TPriority priority,
+            bool lazy,
+            bool adaptive,
+            int stickiness,
+            bool useLocality)
+        {
+            int firstIdx = SelectInitialSessionEnqueueIndex(q, mask, stickiness, adaptive, useLocality);
+            if (lazy ? q.TryPushStripe(firstIdx, element, priority) : q.TryPushEagerStripe(firstIdx, element, priority))
+            {
+                if (adaptive)
+                {
+                    ThreadHandle.RecordAdaptiveEnqueueFirstTrySuccess(ref _adaptive);
+                }
+
+                return true;
+            }
+
+            RecordSessionEnqueueAttemptMiss(q, ref mask, adaptive, stickiness);
+            return false;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private bool CompleteRetrySessionPushAttempt(int idx, int mask, bool adaptive)
+        {
+            if (adaptive && (_adaptive.EnqShift | _adaptive.EnqStreak) != 0)
+            {
+                ThreadHandle.ArmAdaptiveEnqueueAfterRetry(
+                    idx,
+                    mask,
+                    ref _stuckEnqIndex,
+                    ref _stuckEnqMask,
+                    ref _stuckEnqRemaining,
+                    in _adaptive);
+            }
+
+            return true;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private void RecordSessionEnqueueAttemptMiss(
+            ConcurrentPriorityQueue<TElement, TPriority> q,
+            ref int mask,
+            bool adaptive,
+            int stickiness)
+        {
+            if (adaptive)
+            {
+                ThreadHandle.RecordAdaptiveEnqueueContention(q.IsAtStripeCeiling(mask), ref _stuckEnqRemaining, ref _adaptive);
+            }
+            else if (stickiness > 1)
+            {
+                _stuckEnqRemaining = 0;
+            }
+
+            if (!q._isElastic)
+            {
+                return;
+            }
+
+            q.RecordElasticContention();
+            mask = Volatile.Read(ref q._enqueueStripeMask);
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]

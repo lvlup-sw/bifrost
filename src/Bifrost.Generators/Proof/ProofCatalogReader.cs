@@ -175,27 +175,9 @@ internal static class ProofCatalogReader
                     $"the catalog declares action '{identity}' more than once");
             }
 
-            if (action.Value.RequiredAuthority is { } required)
+            if (ValidateRequiredAuthority(action.Value, identity, declaredAuthorities) is { } authorityFailure)
             {
-                if (!declaredAuthorities.TryGetValue(required, out var declaredCoordinate))
-                {
-                    return ProofCatalogReadResult.Failure(
-                        $"action '{identity}' requires authority '{required}', which the catalog's "
-                        + "authority lattices do not define");
-                }
-
-                var carried = action.Value.AuthorityCoordinates
-                    .OrderBy(pair => pair.Key, StringComparer.Ordinal)
-                    .ToImmutableArray();
-                var expected = declaredCoordinate
-                    .OrderBy(pair => pair.Key, StringComparer.Ordinal)
-                    .ToImmutableArray();
-                if (!carried.SequenceEqual(expected))
-                {
-                    return ProofCatalogReadResult.Failure(
-                        $"action '{identity}' carries an authority coordinate that disagrees with "
-                        + $"the lattice definition of '{required}'");
-                }
+                return ProofCatalogReadResult.Failure(authorityFailure);
             }
 
             actions.Add(action.Value);
@@ -206,6 +188,37 @@ internal static class ProofCatalogReader
             actions.ToImmutable(),
             lattices,
             declaredHash));
+    }
+
+    private static string? ValidateRequiredAuthority(
+        ProofCatalogAction action,
+        string identity,
+        Dictionary<string, Dictionary<string, string>> declaredAuthorities)
+    {
+        if (action.RequiredAuthority is not { } required)
+        {
+            return null;
+        }
+
+        if (!declaredAuthorities.TryGetValue(required, out var declaredCoordinate))
+        {
+            return $"action '{identity}' requires authority '{required}', which the catalog's "
+                + "authority lattices do not define";
+        }
+
+        var carried = action.AuthorityCoordinates
+            .OrderBy(pair => pair.Key, StringComparer.Ordinal)
+            .ToImmutableArray();
+        var expected = declaredCoordinate
+            .OrderBy(pair => pair.Key, StringComparer.Ordinal)
+            .ToImmutableArray();
+        if (!carried.SequenceEqual(expected))
+        {
+            return $"action '{identity}' carries an authority coordinate that disagrees with "
+                + $"the lattice definition of '{required}'";
+        }
+
+        return null;
     }
 
     /// <summary>
@@ -249,81 +262,141 @@ internal static class ProofCatalogReader
                     "the catalog declares a malformed authority lattice");
             }
 
-            var axes = new Dictionary<string, ImmutableArray<string>>(StringComparer.Ordinal);
-            if (lattice.TryGetMember("axes", out var axesValue) && axesValue.Kind == JsonKind.Array)
+            var axesResult = ReadLatticeAxes(lattice, domainName);
+            if (axesResult.Reason is { } axesReason)
             {
-                foreach (var axis in axesValue.Items)
-                {
-                    if (!TryGetString(axis, "name", out var axisName)
-                        || !axis.TryGetMember("levels", out var levels)
-                        || levels.Kind != JsonKind.Array)
-                    {
-                        return Result<ImmutableArray<OntologyAuthorityLattice>>.Fail(
-                            $"the '{domainName}' authority lattice declares a malformed axis");
-                    }
-
-                    var ordered = ImmutableArray.CreateBuilder<string>(levels.Items.Count);
-                    foreach (var level in levels.Items)
-                    {
-                        if (level.AsStringOrNull() is not { } levelName)
-                        {
-                            return Result<ImmutableArray<OntologyAuthorityLattice>>.Fail(
-                                $"the '{domainName}' authority lattice declares a non-string level on axis '{axisName}'");
-                        }
-
-                        ordered.Add(levelName);
-                    }
-
-                    axes[axisName] = ordered.ToImmutable();
-                }
+                return Result<ImmutableArray<OntologyAuthorityLattice>>.Fail(axesReason);
             }
 
-            var authorities = new Dictionary<string, Dictionary<string, string>>(StringComparer.Ordinal);
-            if (lattice.TryGetMember("authorities", out var authoritiesValue)
-                && authoritiesValue.Kind == JsonKind.Array)
+            var axes = axesResult.Value!;
+            var authoritiesResult = ReadLatticeAuthorities(lattice, domainName, axes);
+            if (authoritiesResult.Reason is { } authoritiesReason)
             {
-                foreach (var authority in authoritiesValue.Items)
-                {
-                    if (!TryGetString(authority, "name", out var authorityName)
-                        || !authority.TryGetMember("coordinates", out var coordinates)
-                        || coordinates.Kind != JsonKind.Array)
-                    {
-                        return Result<ImmutableArray<OntologyAuthorityLattice>>.Fail(
-                            $"the '{domainName}' authority lattice declares a malformed authority");
-                    }
-
-                    var coordinate = new Dictionary<string, string>(StringComparer.Ordinal);
-                    foreach (var pair in coordinates.Items)
-                    {
-                        if (!TryGetString(pair, "axis", out var axis)
-                            || !TryGetString(pair, "level", out var level))
-                        {
-                            return Result<ImmutableArray<OntologyAuthorityLattice>>.Fail(
-                                $"authority '{authorityName}' declares a malformed coordinate");
-                        }
-
-                        if (!axes.TryGetValue(axis, out var levels) || !levels.Contains(level))
-                        {
-                            return Result<ImmutableArray<OntologyAuthorityLattice>>.Fail(
-                                $"authority '{authorityName}' names level '{level}' on axis '{axis}', "
-                                + "which the lattice does not declare");
-                        }
-
-                        coordinate[axis] = level;
-                    }
-
-                    authorities[authorityName] = coordinate;
-                }
+                return Result<ImmutableArray<OntologyAuthorityLattice>>.Fail(authoritiesReason);
             }
 
             lattices.Add(new OntologyAuthorityLattice(
                 domainName,
                 axes,
-                authorities,
+                authoritiesResult.Value!,
                 invalidReason: null));
         }
 
         return Result<ImmutableArray<OntologyAuthorityLattice>>.Ok(lattices.ToImmutable());
+    }
+
+    private static Result<Dictionary<string, ImmutableArray<string>>> ReadLatticeAxes(
+        JsonValue lattice,
+        string domainName)
+    {
+        var axes = new Dictionary<string, ImmutableArray<string>>(StringComparer.Ordinal);
+        if (!lattice.TryGetMember("axes", out var axesValue) || axesValue.Kind != JsonKind.Array)
+        {
+            return Result<Dictionary<string, ImmutableArray<string>>>.Ok(axes);
+        }
+
+        foreach (var axis in axesValue.Items)
+        {
+            if (!TryGetString(axis, "name", out var axisName)
+                || !axis.TryGetMember("levels", out var levels)
+                || levels.Kind != JsonKind.Array)
+            {
+                return Result<Dictionary<string, ImmutableArray<string>>>.Fail(
+                    $"the '{domainName}' authority lattice declares a malformed axis");
+            }
+
+            var levelsResult = ReadAxisLevels(levels, domainName, axisName);
+            if (levelsResult.Reason is { } levelsReason)
+            {
+                return Result<Dictionary<string, ImmutableArray<string>>>.Fail(levelsReason);
+            }
+
+            axes[axisName] = levelsResult.Value;
+        }
+
+        return Result<Dictionary<string, ImmutableArray<string>>>.Ok(axes);
+    }
+
+    private static Result<ImmutableArray<string>> ReadAxisLevels(
+        JsonValue levels,
+        string domainName,
+        string axisName)
+    {
+        var ordered = ImmutableArray.CreateBuilder<string>(levels.Items.Count);
+        foreach (var level in levels.Items)
+        {
+            if (level.AsStringOrNull() is not { } levelName)
+            {
+                return Result<ImmutableArray<string>>.Fail(
+                    $"the '{domainName}' authority lattice declares a non-string level on axis '{axisName}'");
+            }
+
+            ordered.Add(levelName);
+        }
+
+        return Result<ImmutableArray<string>>.Ok(ordered.ToImmutable());
+    }
+
+    private static Result<Dictionary<string, Dictionary<string, string>>> ReadLatticeAuthorities(
+        JsonValue lattice,
+        string domainName,
+        Dictionary<string, ImmutableArray<string>> axes)
+    {
+        var authorities = new Dictionary<string, Dictionary<string, string>>(StringComparer.Ordinal);
+        if (!lattice.TryGetMember("authorities", out var authoritiesValue)
+            || authoritiesValue.Kind != JsonKind.Array)
+        {
+            return Result<Dictionary<string, Dictionary<string, string>>>.Ok(authorities);
+        }
+
+        foreach (var authority in authoritiesValue.Items)
+        {
+            if (!TryGetString(authority, "name", out var authorityName)
+                || !authority.TryGetMember("coordinates", out var coordinates)
+                || coordinates.Kind != JsonKind.Array)
+            {
+                return Result<Dictionary<string, Dictionary<string, string>>>.Fail(
+                    $"the '{domainName}' authority lattice declares a malformed authority");
+            }
+
+            var coordinateResult = ReadAuthorityCoordinateMap(coordinates, authorityName, axes);
+            if (coordinateResult.Reason is { } coordinateReason)
+            {
+                return Result<Dictionary<string, Dictionary<string, string>>>.Fail(coordinateReason);
+            }
+
+            authorities[authorityName] = coordinateResult.Value!;
+        }
+
+        return Result<Dictionary<string, Dictionary<string, string>>>.Ok(authorities);
+    }
+
+    private static Result<Dictionary<string, string>> ReadAuthorityCoordinateMap(
+        JsonValue coordinates,
+        string authorityName,
+        Dictionary<string, ImmutableArray<string>> axes)
+    {
+        var coordinate = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var pair in coordinates.Items)
+        {
+            if (!TryGetString(pair, "axis", out var axis)
+                || !TryGetString(pair, "level", out var level))
+            {
+                return Result<Dictionary<string, string>>.Fail(
+                    $"authority '{authorityName}' declares a malformed coordinate");
+            }
+
+            if (!axes.TryGetValue(axis, out var levels) || !levels.Contains(level))
+            {
+                return Result<Dictionary<string, string>>.Fail(
+                    $"authority '{authorityName}' names level '{level}' on axis '{axis}', "
+                    + "which the lattice does not declare");
+            }
+
+            coordinate[axis] = level;
+        }
+
+        return Result<Dictionary<string, string>>.Ok(coordinate);
     }
 
     // The frame is what the guarantee is projected through. A dropped entry
@@ -374,48 +447,9 @@ internal static class ProofCatalogReader
             frame = resources.ToImmutable();
         }
 
-        string? requiredAuthority = null;
-        var authorityCoordinates = ImmutableArray<KeyValuePair<string, string>>.Empty;
-        if (value.TryGetMember("authority", out var authority))
+        if (ReadActionAuthority(value, identity, out var requiredAuthority, out var authorityCoordinates) is { } authFailure)
         {
-            if (authority.TryGetMember("sourceAuthorities", out var sources)
-                && sources.Kind == JsonKind.Array
-                && sources.Items.Count > 0)
-            {
-                if (sources.Items[0].AsStringOrNull() is not { } declaredAuthority)
-                {
-                    return Result<ProofCatalogAction>.Fail(
-                        $"action '{identity}' declares a non-string required authority");
-                }
-
-                requiredAuthority = declaredAuthority;
-            }
-
-            if (authority.TryGetMember("coordinates", out var coordinates)
-                && coordinates.Kind == JsonKind.Array)
-            {
-                var builder = ImmutableArray.CreateBuilder<KeyValuePair<string, string>>();
-                foreach (var pair in coordinates.Items)
-                {
-                    if (!TryGetString(pair, "axis", out var axis)
-                        || !TryGetString(pair, "level", out var level))
-                    {
-                        return Result<ProofCatalogAction>.Fail(
-                            $"action '{identity}' declares a malformed authority coordinate");
-                    }
-
-                    builder.Add(new KeyValuePair<string, string>(axis, level));
-                }
-
-                authorityCoordinates = builder.ToImmutable();
-            }
-
-            if (requiredAuthority is null && authorityCoordinates.IsEmpty)
-            {
-                return Result<ProofCatalogAction>.Fail(
-                    $"action '{identity}' declares an authority with neither a coordinate nor a "
-                    + "source authority");
-            }
+            return Result<ProofCatalogAction>.Fail(authFailure);
         }
 
         string? inverse = null;
@@ -436,6 +470,72 @@ internal static class ProofCatalogReader
             requiredAuthority,
             authorityCoordinates,
             inverse));
+    }
+
+    private static string? ReadActionAuthority(
+        JsonValue value,
+        ActionIdentity identity,
+        out string? requiredAuthority,
+        out ImmutableArray<KeyValuePair<string, string>> authorityCoordinates)
+    {
+        requiredAuthority = null;
+        authorityCoordinates = ImmutableArray<KeyValuePair<string, string>>.Empty;
+        if (!value.TryGetMember("authority", out var authority))
+        {
+            return null;
+        }
+
+        if (authority.TryGetMember("sourceAuthorities", out var sources)
+            && sources.Kind == JsonKind.Array
+            && sources.Items.Count > 0)
+        {
+            if (sources.Items[0].AsStringOrNull() is not { } declaredAuthority)
+            {
+                return $"action '{identity}' declares a non-string required authority";
+            }
+
+            requiredAuthority = declaredAuthority;
+        }
+
+        if (authority.TryGetMember("coordinates", out var coordinates)
+            && coordinates.Kind == JsonKind.Array)
+        {
+            var coordResult = ReadActionAuthorityCoordinates(coordinates, identity);
+            if (coordResult.Reason is { } coordFailure)
+            {
+                return coordFailure;
+            }
+
+            authorityCoordinates = coordResult.Value;
+        }
+
+        if (requiredAuthority is null && authorityCoordinates.IsEmpty)
+        {
+            return $"action '{identity}' declares an authority with neither a coordinate nor a "
+                + "source authority";
+        }
+
+        return null;
+    }
+
+    private static Result<ImmutableArray<KeyValuePair<string, string>>> ReadActionAuthorityCoordinates(
+        JsonValue coordinates,
+        ActionIdentity identity)
+    {
+        var builder = ImmutableArray.CreateBuilder<KeyValuePair<string, string>>();
+        foreach (var pair in coordinates.Items)
+        {
+            if (!TryGetString(pair, "axis", out var axis)
+                || !TryGetString(pair, "level", out var level))
+            {
+                return Result<ImmutableArray<KeyValuePair<string, string>>>.Fail(
+                    $"action '{identity}' declares a malformed authority coordinate");
+            }
+
+            builder.Add(new KeyValuePair<string, string>(axis, level));
+        }
+
+        return Result<ImmutableArray<KeyValuePair<string, string>>>.Ok(builder.ToImmutable());
     }
 
     /// <summary>
@@ -565,37 +665,7 @@ internal static class ProofCatalogReader
             }
 
             case "custom":
-            {
-                if (!TryGetString(value, "evaluatorKey", out var evaluatorKey))
-                {
-                    return Result<LogicFormula>.Fail(
-                        $"action '{identity}' declares a custom predicate with no evaluatorKey");
-                }
-
-                var reads = ImmutableArray<string>.Empty;
-                if (value.TryGetMember("readSet", out var readSet) && readSet.Kind == JsonKind.Array)
-                {
-                    var readNames = ImmutableArray.CreateBuilder<string>(readSet.Items.Count);
-                    foreach (var resource in readSet.Items)
-                    {
-                        if (!TryGetString(resource, "name", out var readName))
-                        {
-                            return Result<LogicFormula>.Fail(
-                                $"action '{identity}' declares a custom predicate read-set entry with no name");
-                        }
-
-                        readNames.Add(readName);
-                    }
-
-                    reads = readNames
-                        .OrderBy(name => name, StringComparer.Ordinal)
-                        .ToImmutableArray();
-                }
-
-                atomReads[evaluatorKey] = reads;
-                opaqueKeys.Add(evaluatorKey);
-                return Result<LogicFormula>.Ok(LogicFormula.Opaque(evaluatorKey));
-            }
+                return ReadCustomPredicate(value, identity, atomReads, opaqueKeys);
 
             case "link-exists":
             case "relation-holds":
@@ -608,6 +678,54 @@ internal static class ProofCatalogReader
                     $"action '{identity}' declares predicate kind '{kind}', which this compiler "
                     + "does not know");
         }
+    }
+
+    private static Result<LogicFormula> ReadCustomPredicate(
+        JsonValue value,
+        ActionIdentity identity,
+        ImmutableDictionary<string, ImmutableArray<string>>.Builder atomReads,
+        ImmutableArray<string>.Builder opaqueKeys)
+    {
+        if (!TryGetString(value, "evaluatorKey", out var evaluatorKey))
+        {
+            return Result<LogicFormula>.Fail(
+                $"action '{identity}' declares a custom predicate with no evaluatorKey");
+        }
+
+        var readsResult = ReadCustomReadSet(value, identity);
+        if (readsResult.Reason is { } readFailure)
+        {
+            return Result<LogicFormula>.Fail(readFailure);
+        }
+
+        atomReads[evaluatorKey] = readsResult.Value;
+        opaqueKeys.Add(evaluatorKey);
+        return Result<LogicFormula>.Ok(LogicFormula.Opaque(evaluatorKey));
+    }
+
+    private static Result<ImmutableArray<string>> ReadCustomReadSet(JsonValue value, ActionIdentity identity)
+    {
+        if (!value.TryGetMember("readSet", out var readSet) || readSet.Kind != JsonKind.Array)
+        {
+            return Result<ImmutableArray<string>>.Ok(ImmutableArray<string>.Empty);
+        }
+
+        var readNames = ImmutableArray.CreateBuilder<string>(readSet.Items.Count);
+        foreach (var resource in readSet.Items)
+        {
+            if (!TryGetString(resource, "name", out var readName))
+            {
+                return Result<ImmutableArray<string>>.Fail(
+                    $"action '{identity}' declares a custom predicate read-set entry with no name");
+            }
+
+            readNames.Add(readName);
+        }
+
+        var sorted = readNames
+            .OrderBy(name => name, StringComparer.Ordinal)
+            .ToImmutableArray();
+        return Result<ImmutableArray<string>>.Ok(sorted);
     }
 
     private static Result<LogicFormula> ReadComparison(JsonValue value, ActionIdentity identity)
@@ -665,15 +783,7 @@ internal static class ProofCatalogReader
                 return Result<LogicLiteral>.Ok(LogicLiteral.Null);
 
             case "boolean":
-            {
-                var boolean = value.TryGetMember("value", out var raw) ? raw.AsBoolOrNull() : null;
-                return boolean is null
-                    ? Result<LogicLiteral>.Fail(
-                        $"action '{identity}' declares a boolean literal with no value")
-                    : Result<LogicLiteral>.Ok(new LogicLiteral(
-                        LogicLiteralKind.Boolean,
-                        boolean.Value ? "true" : "false"));
-            }
+                return ReadBooleanLiteral(value, identity);
 
             case "enum":
             {
@@ -714,6 +824,20 @@ internal static class ProofCatalogReader
                     $"action '{identity}' declares literal kind '{kind}', which this compiler "
                     + "does not know");
         }
+    }
+
+    private static Result<LogicLiteral> ReadBooleanLiteral(JsonValue value, ActionIdentity identity)
+    {
+        var boolean = value.TryGetMember("value", out var raw) ? raw.AsBoolOrNull() : null;
+        if (boolean is not { } flag)
+        {
+            return Result<LogicLiteral>.Fail(
+                $"action '{identity}' declares a boolean literal with no value");
+        }
+
+        return Result<LogicLiteral>.Ok(new LogicLiteral(
+            LogicLiteralKind.Boolean,
+            flag ? "true" : "false"));
     }
 
     private static bool TryReadScalarKind(string token, out LogicScalarKind kind)

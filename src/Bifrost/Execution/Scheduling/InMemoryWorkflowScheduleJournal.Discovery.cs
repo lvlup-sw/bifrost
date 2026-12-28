@@ -81,14 +81,16 @@ public sealed partial class InMemoryWorkflowScheduleJournal : IWorkflowScheduleD
         {
             var state = entry.State;
             var scope = state.Schedule.Scope;
-            if (state.Lifecycle != ScheduleLifecycle.Removed
-                && string.Equals(scope.Service, service, StringComparison.Ordinal)
-                && string.Equals(scope.Tenant, tenant, StringComparison.Ordinal)
-                && string.CompareOrdinal(scope.Key, afterKey) > 0)
+            if (state.Lifecycle == ScheduleLifecycle.Removed
+                || !string.Equals(scope.Service, service, StringComparison.Ordinal)
+                || !string.Equals(scope.Tenant, tenant, StringComparison.Ordinal)
+                || string.CompareOrdinal(scope.Key, afterKey) <= 0)
             {
-                states ??= new List<WorkflowScheduleState>();
-                states.Add(state);
+                continue;
             }
+
+            states ??= new List<WorkflowScheduleState>();
+            states.Add(state);
         }
 
         if (states is null)
@@ -117,45 +119,53 @@ public sealed partial class InMemoryWorkflowScheduleJournal : IWorkflowScheduleD
         foreach (var delivery in this.deliveries.Values)
         {
             var occ = delivery.Occurrence;
-            if (statsByScope.TryGetValue(occ.Scope, out var summary) && summary.Generation == occ.Generation)
+            if (!statsByScope.TryGetValue(occ.Scope, out var summary) || summary.Generation != occ.Generation)
             {
-                summary.ObserveFirstPass(occ, delivery.Status, delivery.IsManual);
-                statsByScope[occ.Scope] = summary;
+                continue;
             }
+
+            summary.ObserveFirstPass(occ, delivery.Status, delivery.IsManual);
+            statsByScope[occ.Scope] = summary;
         }
 
         foreach (var receipt in this.archive.Values)
         {
             var occ = receipt.Occurrence;
-            if (statsByScope.TryGetValue(occ.Scope, out var summary) && summary.Generation == occ.Generation)
+            if (!statsByScope.TryGetValue(occ.Scope, out var summary) || summary.Generation != occ.Generation)
             {
-                summary.ObserveFirstPass(occ, receipt.Status, isManual: false);
-                statsByScope[occ.Scope] = summary;
+                continue;
             }
+
+            summary.ObserveFirstPass(occ, receipt.Status, isManual: false);
+            statsByScope[occ.Scope] = summary;
         }
 
         foreach (var delivery in this.deliveries.Values)
         {
             var occ = delivery.Occurrence;
-            if (delivery.Status == WorkflowOccurrenceStatus.Delivered
-                && statsByScope.TryGetValue(occ.Scope, out var summary)
-                && summary.Generation == occ.Generation)
+            if (delivery.Status != WorkflowOccurrenceStatus.Delivered
+                || !statsByScope.TryGetValue(occ.Scope, out var summary)
+                || summary.Generation != occ.Generation)
             {
-                summary.ObserveDeliveredPass(occ);
-                statsByScope[occ.Scope] = summary;
+                continue;
             }
+
+            summary.ObserveDeliveredPass(occ);
+            statsByScope[occ.Scope] = summary;
         }
 
         foreach (var receipt in this.archive.Values)
         {
             var occ = receipt.Occurrence;
-            if (receipt.Status == WorkflowOccurrenceStatus.Delivered
-                && statsByScope.TryGetValue(occ.Scope, out var summary)
-                && summary.Generation == occ.Generation)
+            if (receipt.Status != WorkflowOccurrenceStatus.Delivered
+                || !statsByScope.TryGetValue(occ.Scope, out var summary)
+                || summary.Generation != occ.Generation)
             {
-                summary.ObserveDeliveredPass(occ);
-                statsByScope[occ.Scope] = summary;
+                continue;
             }
+
+            summary.ObserveDeliveredPass(occ);
+            statsByScope[occ.Scope] = summary;
         }
 
         var projections = new List<ScheduleDescriptorV1>(states.Count);

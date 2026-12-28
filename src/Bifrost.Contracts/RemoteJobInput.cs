@@ -47,7 +47,12 @@ public sealed class RemoteJobInput
                 return InputDecision.Accepted;
             }
 
-            return value is null ? InputDecision.InvalidShape : validate(value) ? InputDecision.Accepted : InputDecision.Rejected;
+            if (value is null)
+            {
+                return InputDecision.InvalidShape;
+            }
+
+            return validate(value) ? InputDecision.Accepted : InputDecision.Rejected;
         });
     }
 

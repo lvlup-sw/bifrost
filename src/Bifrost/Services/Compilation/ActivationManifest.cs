@@ -38,40 +38,38 @@ public sealed class ActivationManifest
         Workers = workerEntries;
         workers = workerEntries.ToImmutableDictionary(entry => entry.Job);
 
-        var buffer = new ArrayBufferWriter<byte>();
-        using (var writer = new Utf8JsonWriter(buffer))
+        using var json = Bifrost.Buffers.PooledJsonWriterScope.Rent();
+        var writer = json.Writer;
+        writer.WriteStartObject();
+        writer.WriteNumber("formatVersion", FormatVersion);
+        writer.WriteString("service", Service);
+        writer.WriteString("graphDigest", GraphDigest);
+        writer.WriteString("coordinatorArtifact", CoordinatorArtifact);
+        WriteComponents(writer, "coordinatorBindings", CoordinatorBindings);
+        WriteComponents(writer, "coordinatorReaders", CoordinatorReaders);
+        writer.WriteStartArray("workers");
+        foreach (var worker in Workers)
         {
             writer.WriteStartObject();
-            writer.WriteNumber("formatVersion", FormatVersion);
-            writer.WriteString("service", Service);
-            writer.WriteString("graphDigest", GraphDigest);
-            writer.WriteString("coordinatorArtifact", CoordinatorArtifact);
-            WriteComponents(writer, "coordinatorBindings", CoordinatorBindings);
-            WriteComponents(writer, "coordinatorReaders", CoordinatorReaders);
-            writer.WriteStartArray("workers");
-            foreach (var worker in Workers)
-            {
-                writer.WriteStartObject();
-                writer.WriteString("job", worker.Job.Name);
-                writer.WriteNumber("version", worker.Job.Version);
-                writer.WriteString("handler", worker.Handler);
-                writer.WriteString("artifactDigest", worker.ArtifactDigest);
-                writer.WriteString("handlerDigest", worker.HandlerDigest);
-                writer.WriteString("inputReaderDigest", worker.InputReaderDigest);
-                writer.WriteString("resultReaderDigest", worker.ResultReaderDigest);
-                writer.WriteEndObject();
-            }
-
-            writer.WriteEndArray();
-            writer.WritePropertyName("settings");
-            WriteSettledValue(writer, settings);
+            writer.WriteString("job", worker.Job.Name);
+            writer.WriteNumber("version", worker.Job.Version);
+            writer.WriteString("handler", worker.Handler);
+            writer.WriteString("artifactDigest", worker.ArtifactDigest);
+            writer.WriteString("handlerDigest", worker.HandlerDigest);
+            writer.WriteString("inputReaderDigest", worker.InputReaderDigest);
+            writer.WriteString("resultReaderDigest", worker.ResultReaderDigest);
             writer.WriteEndObject();
         }
 
-        Identity = Convert.ToHexStringLower(SHA256.HashData(buffer.WrittenSpan));
-        CanonicalJson = Encoding.UTF8.GetString(buffer.WrittenSpan);
-        using var document = JsonDocument.Parse(buffer.WrittenMemory);
-        EffectiveSettings = document.RootElement.GetProperty("settings").Clone();
+        writer.WriteEndArray();
+        writer.WritePropertyName("settings");
+        WriteSettledValue(writer, settings);
+        writer.WriteEndObject();
+        writer.Flush();
+
+        Identity = Bifrost.Buffers.Utf8Sha256.HexLower(json.WrittenSpan);
+        CanonicalJson = Encoding.UTF8.GetString(json.WrittenSpan);
+        EffectiveSettings = ParseSettledSettings(settings);
     }
 
     /// <summary>The compiled service identity.</summary>
@@ -260,5 +258,13 @@ public sealed class ActivationManifest
                 value.WriteTo(writer);
                 break;
         }
+    }
+
+    private static JsonElement ParseSettledSettings(JsonElement settings)
+    {
+        using var scope = Bifrost.Buffers.PooledJsonWriterScope.Rent();
+        WriteSettledValue(scope.Writer, settings);
+        scope.Writer.Flush();
+        return Bifrost.Buffers.DetachedJson.ParseElement(scope.WrittenSpan);
     }
 }

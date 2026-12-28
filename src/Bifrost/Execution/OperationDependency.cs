@@ -51,49 +51,83 @@ internal interface IAttemptOperations
 /// <summary>Coalesces concurrent sends for one logical step without serializing unrelated work.</summary>
 internal sealed class LocalOperations(InMemoryAttemptStepMemoizer memoizer)
 {
+    private InMemoryAttemptStepMemoizer Memoizer => memoizer;
+
     internal Func<JobAttemptContext, TInput, CancellationToken, ValueTask<TResult>> Bind<TInput, TResult>(
         FrozenDictionary<string, LocalDependency> resources, Func<JobAttemptContext, TInput, CancellationToken, ValueTask<TResult>> handler,
         LocalPool? pool = null, string fairnessKey = "")
     {
-        return async (context, input, token) =>
-        {
-            var key = (context.Tenant, context.EffectId.ToString("N"));
-            this.Memoizer.Pin(key);
-            try
-            {
-                QuotaWait? reserved = null;
-                while (true)
-                {
-                    var scope = new Scope(this, resources, context, token, reserved);
-                    TResult result;
-                    try
-                    {
-                        token.ThrowIfCancellationRequested();
-                        result = await handler(context with { Operations = scope }, input, token);
-                    }
-                    catch (QuotaWait) when (scope.Pending is not null)
-                    {
-                        result = default!;
-                    }
-                    finally
-                    {
-                        await scope.DisposeAsync();
-                    }
+        return (context, input, token) => this.RunBoundAsync(resources, handler, pool, fairnessKey, context, input, token);
+    }
 
-                    if (scope.Pending is not { } wait) return result;
-                    if (pool is null) throw new InvalidOperationException("A quota wait requires local dispatch.");
-                    using var linked = wait.Signal.CanBeCanceled && wait.Signal != token
-                        ? CancellationTokenSource.CreateLinkedTokenSource(token, wait.Signal) : null;
-                    await pool.ParkOperationAsync(context.Tenant, fairnessKey, wait.Resource, linked?.Token ?? token);
-                    reserved = wait;
-                    context = context with { AttemptId = Guid.NewGuid() };
-                }
-            }
-            finally
+    private async ValueTask<TResult> RunBoundAsync<TInput, TResult>(
+        FrozenDictionary<string, LocalDependency> resources,
+        Func<JobAttemptContext, TInput, CancellationToken, ValueTask<TResult>> handler,
+        LocalPool? pool,
+        string fairnessKey,
+        JobAttemptContext context,
+        TInput input,
+        CancellationToken token)
+    {
+        var key = (context.Tenant, context.EffectId.ToString("N"));
+        using var pin = new MemoPinScope(this.Memoizer, key);
+        QuotaWait? reserved = null;
+        while (true)
+        {
+            var (result, pending) = await this.RunAttemptOnceAsync(resources, handler, context, input, token, reserved);
+            if (pending is not { } wait)
             {
-                this.Memoizer.Unpin(key);
+                return result;
             }
-        };
+
+            if (pool is null)
+            {
+                throw new InvalidOperationException("A quota wait requires local dispatch.");
+            }
+
+            using var linked = Bifrost.Concurrency.DeadlineScope.Link(token, wait.Signal);
+            await pool.ParkOperationAsync(context.Tenant, fairnessKey, wait.Resource, linked.Token);
+            reserved = wait;
+            context = context with { AttemptId = Guid.NewGuid() };
+        }
+    }
+
+    private async ValueTask<(TResult Result, QuotaWait? Pending)> RunAttemptOnceAsync<TInput, TResult>(
+        FrozenDictionary<string, LocalDependency> resources,
+        Func<JobAttemptContext, TInput, CancellationToken, ValueTask<TResult>> handler,
+        JobAttemptContext context,
+        TInput input,
+        CancellationToken token,
+        QuotaWait? reserved)
+    {
+        await using var scope = new Scope(this, resources, context, token, reserved);
+        try
+        {
+            token.ThrowIfCancellationRequested();
+            var result = await handler(context with { Operations = scope }, input, token);
+            return (result, scope.Pending);
+        }
+        catch (QuotaWait) when (scope.Pending is not null)
+        {
+            return (default!, scope.Pending);
+        }
+    }
+
+    [Bifrost.Conventions.MustScopeResource]
+    [Bifrost.Conventions.ResourcePrimitive]
+    private readonly struct MemoPinScope : IDisposable
+    {
+        private readonly InMemoryAttemptStepMemoizer memoizer;
+        private readonly (string Tenant, string EffectScope) key;
+
+        public MemoPinScope(InMemoryAttemptStepMemoizer memoizer, (string Tenant, string EffectScope) key)
+        {
+            this.memoizer = memoizer;
+            this.key = key;
+            memoizer.Pin(key);
+        }
+
+        public void Dispose() => this.memoizer.Unpin(this.key);
     }
 
     private sealed class QuotaWait(LocalDependency resource, string step, CancellationToken signal) : Exception("Waiting for a supplier quota.")
@@ -140,68 +174,101 @@ internal sealed class LocalOperations(InMemoryAttemptStepMemoizer memoizer)
                 throw new InvalidOperationException("A metered operation requires its live attempt, declared supplier and original memoizer. Nested acquisition is unsupported.");
             }
 
-            lock (this.gate)
-            {
-                ObjectDisposedException.ThrowIf(this.closed, this);
-                ++this.active;
-            }
-
-            try
-            {
-                return await this.ExecuteAsync(resource, dependency.Name, stepKey, schemaId, typeInfo, action, token);
-            }
-            finally
-            {
-                lock (this.gate)
-                {
-                    if (--this.active == 0) this.drained?.TrySetResult();
-                }
-            }
+            using var activeScope = new ActiveCallScope(this);
+            return await this.ExecuteAsync(resource, dependency.Name, stepKey, schemaId, typeInfo, action, token);
         }
 
         private async ValueTask<T> ExecuteAsync<T>(LocalDependency resource, string dependency, string stepKey, string schemaId,
             JsonTypeInfo<T> typeInfo, Func<CancellationToken, ValueTask<T>> action, CancellationToken token)
         {
-            using var linked = token.CanBeCanceled && token != attemptToken && attemptToken.CanBeCanceled
-                ? CancellationTokenSource.CreateLinkedTokenSource(token, attemptToken) : null;
-            var signal = linked?.Token ?? (token.CanBeCanceled ? token : attemptToken);
+            using var linked = Bifrost.Concurrency.DeadlineScope.Link(token, attemptToken);
+            var signal = linked.Token;
             var key = new AttemptStepKey(issued.Tenant, issued.EffectId.ToString("N"), stepKey);
             signal.ThrowIfCancellationRequested();
             var memo = owner.Memoizer.BindOperation(key, dependency, schemaId);
             await memo.Gate.WaitAsync(signal);
-            try
+            using var gateScope = new MemoGateScope(memo.Gate);
+            if (memo.Result is { } cached) return AttemptStepMemoizerRunner.DeserializeStepValue(cached, typeInfo);
+
+            signal.ThrowIfCancellationRequested();
+            this.AcquireOperationQuota(resource, stepKey, token);
+
+            using var callbackScope = new CallbackReleaseScope(resource);
+            var result = await action(signal);
+            var serialized = JsonSerializer.SerializeToElement(result, typeInfo);
+            memo.Result = serialized;
+            return AttemptStepMemoizerRunner.DeserializeStepValue(serialized, typeInfo);
+        }
+
+        private void AcquireOperationQuota(LocalDependency resource, string stepKey, CancellationToken token)
+        {
+            lock (this.gate)
             {
-                if (memo.Result is { } cached) return AttemptStepMemoizerRunner.DeserializeStepValue(cached, typeInfo);
-
-                signal.ThrowIfCancellationRequested();
-                lock (this.gate)
+                bool reserved = reservation?.Step == stepKey && reservation.Resource == resource;
+                if (!resource.TryStartOperation(reserved))
                 {
-                    bool reserved = reservation?.Step == stepKey && reservation.Resource == resource;
-                    if (!resource.TryStartOperation(reserved))
-                        throw this.Pending ??= new QuotaWait(resource, stepKey, token);
-                    if (reserved) reservation = null;
+                    throw this.Pending ??= new QuotaWait(resource, stepKey, token);
                 }
 
-                try
+                if (reserved)
                 {
-                    InsideCallback.Value = true;
-                    var result = await action(signal);
-                    var serialized = JsonSerializer.SerializeToElement(result, typeInfo);
-                    memo.Result = serialized;
-                    return AttemptStepMemoizerRunner.DeserializeStepValue(serialized, typeInfo);
-                }
-                finally
-                {
-                    InsideCallback.Value = false;
-                    resource.ReleaseOperation();
+                    reservation = null;
                 }
             }
-            finally
+        }
+
+        [Bifrost.Conventions.MustScopeResource]
+        [Bifrost.Conventions.ResourcePrimitive]
+        private readonly struct ActiveCallScope : IDisposable
+        {
+            private readonly Scope owner;
+
+            public ActiveCallScope(Scope owner)
             {
-                memo.Gate.Release();
+                this.owner = owner;
+                lock (owner.gate)
+                {
+                    ObjectDisposedException.ThrowIf(owner.closed, owner);
+                    ++owner.active;
+                }
+            }
+
+            public void Dispose()
+            {
+                lock (this.owner.gate)
+                {
+                    if (--this.owner.active == 0)
+                    {
+                        this.owner.drained?.TrySetResult();
+                    }
+                }
+            }
+        }
+
+        [Bifrost.Conventions.MustScopeResource]
+        [Bifrost.Conventions.ResourcePrimitive]
+        private readonly struct MemoGateScope(SemaphoreSlim gate) : IDisposable
+        {
+            public void Dispose() => gate.Release();
+        }
+
+        [Bifrost.Conventions.MustScopeResource]
+        [Bifrost.Conventions.ResourcePrimitive]
+        private readonly struct CallbackReleaseScope : IDisposable
+        {
+            private readonly LocalDependency resource;
+
+            public CallbackReleaseScope(LocalDependency resource)
+            {
+                this.resource = resource;
+                InsideCallback.Value = true;
+            }
+
+            public void Dispose()
+            {
+                InsideCallback.Value = false;
+                this.resource.ReleaseOperation();
             }
         }
     }
-
-    private InMemoryAttemptStepMemoizer Memoizer => memoizer;
 }

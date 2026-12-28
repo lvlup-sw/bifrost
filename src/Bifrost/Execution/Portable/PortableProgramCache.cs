@@ -265,17 +265,7 @@ internal sealed class PortableProgramCache
                 return;
             }
 
-            Entry? oldest = null;
-            foreach (var candidate in this.admitted)
-            {
-                bool inScope = tenant is null || string.Equals(candidate.Key.Tenant, tenant, StringComparison.Ordinal);
-                if (inScope && Volatile.Read(ref candidate.Pins) == 0 && (oldest is null || candidate.Stamp < oldest.Stamp
-                    || (candidate.Stamp == oldest.Stamp && candidate.Order < oldest.Order)))
-                {
-                    oldest = candidate;
-                }
-            }
-
+            Entry? oldest = this.FindOldestUnpinnedEntry(tenant);
             if (oldest is null)
             {
                 return;
@@ -300,6 +290,23 @@ internal sealed class PortableProgramCache
                 this.tenantBytes[oldest.Key.Tenant] = remaining;
             }
         }
+    }
+
+    private Entry? FindOldestUnpinnedEntry(string? tenant)
+    {
+        Entry? oldest = null;
+        foreach (var candidate in this.admitted)
+        {
+            bool inScope = tenant is null || string.Equals(candidate.Key.Tenant, tenant, StringComparison.Ordinal);
+            if (inScope
+                && Volatile.Read(ref candidate.Pins) == 0
+                && (oldest is null || candidate.Stamp < oldest.Stamp || (candidate.Stamp == oldest.Stamp && candidate.Order < oldest.Order)))
+            {
+                oldest = candidate;
+            }
+        }
+
+        return oldest;
     }
 
     /// <summary>A hold on a cached program. While it is held, the entry is not evicted.</summary>

@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Threading.Channels;
+using Bifrost.Conventions;
 using Bifrost.Execution.Continuation;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
@@ -19,81 +20,137 @@ public sealed partial class LocalWorkflowRunner
         var active = new Dictionary<string, Task<ChildWaitOutcome>>(StringComparer.Ordinal);
         var ready = new List<string>();
         var queue = Channel.CreateBounded<string>(limit);
-        using var children = CancellationTokenSource.CreateLinkedTokenSource(token);
+        await using var children = new ActiveChildrenDrainScope(active, token);
         long occurrence = 0;
-        try
+        while (true)
         {
-            while (true)
+            token.ThrowIfCancellationRequested();
+            var selection = ReadChildSelection(child, link, state, active.Keys, limit, meter);
+            if (selection.Complete)
             {
-                token.ThrowIfCancellationRequested();
-                ChildSelection<JsonElement> selection;
-                using (Enter(meter))
-                {
-                    selection = ChildSelectionRules.Read(child.Functions.Invoke(link.Input, [state]), active.Keys, limit);
-                }
+                return (state, ReviewRequired: false, ReviewReason: null);
+            }
 
-                if (selection.Complete)
-                {
-                    return (state, ReviewRequired: false, ReviewReason: null);
-                }
+            var wait = ChildSelectionRules.Id(owner, (++occurrence).ToString(System.Globalization.CultureInfo.InvariantCulture));
+            foreach (var start in selection.Starts)
+            {
+                var call = ChildSelectionRules.Id(wait, start.Key);
+                active.Add(start.Key, this.ExecuteChildCallAsync(child, tenant, workClass, start, call, queue.Writer, children.Token));
+            }
 
-                var wait = ChildSelectionRules.Id(owner, (++occurrence).ToString(System.Globalization.CultureInfo.InvariantCulture));
-                foreach (var start in selection.Starts)
-                {
-                    var call = ChildSelectionRules.Id(wait, start.Key);
-                    active.Add(start.Key, ExecuteAsync(start, call));
-                }
+            var eligible = selection.Eligible.ToHashSet(StringComparer.Ordinal);
+            int index;
+            while ((index = ready.FindIndex(eligible.Contains)) < 0)
+            {
+                ready.Add(await queue.Reader.ReadAsync(token));
+            }
 
-                var eligible = selection.Eligible.ToHashSet(StringComparer.Ordinal);
-                int index;
-                while ((index = ready.FindIndex(eligible.Contains)) < 0)
-                {
-                    ready.Add(await queue.Reader.ReadAsync(token));
-                }
+            string key = ready[index];
+            ready.RemoveAt(index);
+            var winner = active[key];
+            active.Remove(key);
+            var winnerOutcome = await winner;
+            if (winnerOutcome.Completion.Outcome == EdgeKind.ReviewRequired)
+            {
+                return (state, ReviewRequired: true, winnerOutcome.ReviewReason);
+            }
 
-                string key = ready[index];
-                ready.RemoveAt(index);
-                var winner = active[key];
-                active.Remove(key);
-                var winnerOutcome = await winner;
-                if (winnerOutcome.Completion.Outcome == EdgeKind.ReviewRequired)
-                {
-                    return (state, ReviewRequired: true, winnerOutcome.ReviewReason);
-                }
-
-                meter?.Begin("child call " + winnerOutcome.Completion.CallId.ToString("N"));
-                using (Enter(meter))
-                {
-                    state = ChildSelectionRules.Fold(child.Functions, link, state, winnerOutcome.Completion);
-                }
-
-                if (!isChild && this.Lifetime is { } lifetime)
-                {
-                    lifetime.Position = state;
-                }
+            meter?.Begin("child call " + winnerOutcome.Completion.CallId.ToString("N"));
+            state = FoldChildSelection(child, link, state, winnerOutcome.Completion, meter);
+            if (!isChild && this.Lifetime is { } lifetime)
+            {
+                lifetime.Position = state;
             }
         }
-        finally
+    }
+
+    private static ChildSelection<JsonElement> ReadChildSelection(
+        WorkflowPlanner child,
+        SubworkflowDefinition link,
+        JsonElement state,
+        IEnumerable<string> activeKeys,
+        int limit,
+        TransitionMeter? meter)
+    {
+        using var budgetScope = Enter(meter);
+        return ChildSelectionRules.Read(child.Functions.Invoke(link.Input, [state]), activeKeys, limit);
+    }
+
+    private static JsonElement FoldChildSelection(
+        WorkflowPlanner child,
+        SubworkflowDefinition link,
+        JsonElement state,
+        ChildCompletion<JsonElement> completion,
+        TransitionMeter? meter)
+    {
+        using var budgetScope = Enter(meter);
+        return ChildSelectionRules.Fold(child.Functions, link, state, completion);
+    }
+
+    private async Task<ChildWaitOutcome> ExecuteChildCallAsync(
+        WorkflowPlanner child,
+        string tenant,
+        PoolWorkClass workClass,
+        ChildStart<JsonElement> start,
+        Guid call,
+        ChannelWriter<string> writer,
+        CancellationToken childToken)
+    {
+        using var writeOnExit = new ChildCompletionWriteScope(writer, start.Key);
+        var result = await this.ExecuteTableAsync(child, tenant, $"bifrost-child:{call:N}", 1,
+            start.Input, new VisitTracker(workClass), isChild: true, childToken);
+        return new(new(start.Key, call, result.Outcome, result.State), result.ReviewReason);
+    }
+
+    [MustScopeResource]
+    [ResourcePrimitive]
+    private readonly struct ChildCompletionWriteScope(ChannelWriter<string> writer, string key) : IDisposable
+    {
+        public void Dispose() => writer.TryWrite(key);
+    }
+
+    [MustScopeResource]
+    [ResourcePrimitive]
+    private readonly struct ActiveChildrenDrainScope : IAsyncDisposable
+    {
+        private readonly Dictionary<string, Task<ChildWaitOutcome>> active;
+        private readonly CancellationTokenSource stop;
+        private readonly CancellationTokenRegistration parentLink;
+
+        public ActiveChildrenDrainScope(Dictionary<string, Task<ChildWaitOutcome>> active, CancellationToken parentToken)
         {
-            if (active.Count != 0)
-            {
-                await children.CancelAsync();
-                Task drain = Task.WhenAll(active.Values);
-                await drain.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
-            }
+            this.active = active;
+            this.stop = new CancellationTokenSource();
+            this.parentLink = parentToken.CanBeCanceled
+                ? parentToken.UnsafeRegister(
+                    static state =>
+                    {
+                        if (state is CancellationTokenSource cts)
+                        {
+                            cts.Cancel();
+                        }
+                    },
+                    this.stop)
+                : default;
         }
 
-        async Task<ChildWaitOutcome> ExecuteAsync(ChildStart<JsonElement> start, Guid call)
+        public CancellationToken Token => this.stop.Token;
+
+        public async ValueTask DisposeAsync()
         {
             try
             {
-                var result = await this.ExecuteTableAsync(child, tenant, $"bifrost-child:{call:N}", 1,
-                    start.Input, new VisitTracker(workClass), isChild: true, children.Token);
-                return new(new(start.Key, call, result.Outcome, result.State), result.ReviewReason);
+                if (this.active.Count != 0)
+                {
+                    await this.stop.CancelAsync();
+                    Task drain = Task.WhenAll(this.active.Values);
+                    await drain.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+                }
             }
             finally
             {
-                queue.Writer.TryWrite(start.Key);
+                await this.parentLink.DisposeAsync();
+                this.stop.Dispose();
             }
         }
     }

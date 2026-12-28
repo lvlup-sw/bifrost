@@ -89,11 +89,25 @@ internal static class BatchRules
         return candidate < due ? candidate : due;
     }
 
-    internal static BatchFlushReason? Before(BatchPolicy policy, DateTimeOffset due, DateTimeOffset now, int bytes, int incoming) =>
-        now >= due ? BatchFlushReason.Age : incoming > policy.MaxBytes - bytes ? BatchFlushReason.Bytes : null;
+    internal static BatchFlushReason? Before(BatchPolicy policy, DateTimeOffset due, DateTimeOffset now, int bytes, int incoming)
+    {
+        if (now >= due)
+        {
+            return BatchFlushReason.Age;
+        }
 
-    internal static BatchFlushReason? After(BatchPolicy policy, int count, int bytes) =>
-        count == policy.MaxItems ? BatchFlushReason.Count : bytes == policy.MaxBytes ? BatchFlushReason.Bytes : null;
+        return incoming > policy.MaxBytes - bytes ? BatchFlushReason.Bytes : null;
+    }
+
+    internal static BatchFlushReason? After(BatchPolicy policy, int count, int bytes)
+    {
+        if (count == policy.MaxItems)
+        {
+            return BatchFlushReason.Count;
+        }
+
+        return bytes == policy.MaxBytes ? BatchFlushReason.Bytes : null;
+    }
 
     internal static bool Valid<T>(IEnumerable<Guid> expected, ImmutableArray<BatchOutcome<T>> results)
     {

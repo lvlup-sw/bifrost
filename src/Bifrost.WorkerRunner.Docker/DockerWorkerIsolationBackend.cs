@@ -3,7 +3,9 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 
+using Bifrost.Concurrency;
 using Bifrost.Contracts;
+using Bifrost.Conventions;
 using Bifrost.Durable.Workflow.Recovery;
 using Bifrost.Durable.Workflow.Supervisor;
 using Bifrost.Durable.Workflow.Supervisor.Runner;
@@ -35,9 +37,7 @@ public sealed class DockerWorkerIsolationBackend : IWorkerIsolationBackend, IDis
     private readonly FileWorkerArtifactStore artifacts;
     private readonly TimeProvider time;
     private readonly string containerPrefix;
-    private const int GateCount = 64;
-
-    private readonly SemaphoreSlim[] gates = CreateGates();
+    private readonly KeyedAsyncMutex<Guid> gates = new();
 
     /// <summary>Creates a backend over the configured Engine and state directory.</summary>
     /// <param name="options">The backend configuration.</param>
@@ -66,17 +66,15 @@ public sealed class DockerWorkerIsolationBackend : IWorkerIsolationBackend, IDis
     public void Dispose()
     {
         this.engine.Dispose();
-        foreach (var gate in this.gates)
-        {
-            gate.Dispose();
-        }
+        this.gates.Dispose();
     }
 
     /// <inheritdoc/>
     public async ValueTask<IsolatedWorkerObservation> LookupAsync(Guid launchId, CancellationToken cancellationToken)
     {
         ArgumentOutOfRangeException.ThrowIfEqual(launchId, Guid.Empty);
-        return await this.LockedAsync(launchId, ct => this.ObserveAsync(launchId, ct), cancellationToken);
+        using var lease = await this.gates.AcquireAsync(launchId, cancellationToken);
+        return await this.ObserveAsync(launchId, cancellationToken);
     }
 
     /// <inheritdoc/>
@@ -87,65 +85,20 @@ public sealed class DockerWorkerIsolationBackend : IWorkerIsolationBackend, IDis
         ArgumentNullException.ThrowIfNull(authorizeAcceptance);
         var request = launch.Request;
         ArgumentOutOfRangeException.ThrowIfEqual(request.LaunchId, Guid.Empty);
-        return await this.LockedAsync(request.LaunchId, async ct =>
+        using var lease = await this.gates.AcquireAsync(request.LaunchId, cancellationToken);
+
+        var prior = await this.ObserveAsync(request.LaunchId, cancellationToken);
+        if (prior.State != IsolatedWorkerState.Missing)
         {
-            var prior = await this.ObserveAsync(request.LaunchId, ct);
-            if (prior.State != IsolatedWorkerState.Missing)
-            {
-                return prior;
-            }
+            return prior;
+        }
 
-            if (this.time.GetUtcNow() >= request.ExecutionDeadline)
-            {
-                return new IsolatedWorkerObservation(IsolatedWorkerState.Missing);
-            }
+        if (this.time.GetUtcNow() >= request.ExecutionDeadline)
+        {
+            return new IsolatedWorkerObservation(IsolatedWorkerState.Missing);
+        }
 
-            string name = this.ContainerName(request.LaunchId);
-            try
-            {
-                var existing = await this.engine.InspectContainerAsync(name, ct);
-                if (existing is null)
-                {
-                    string? image = await this.ResolveImageAsync(launch.Deployment.Image, ct);
-                    if (image is null)
-                    {
-                        return IsolatedWorkerObservation.Deferred(this.time.GetUtcNow() + this.options.ImageRetryDelay,
-                            "The Docker Engine cannot get the worker image.");
-                    }
-
-                    if (!await this.engine.CreateContainerAsync(name, this.Specification(launch, image), ct))
-                    {
-                        existing = await this.engine.InspectContainerAsync(name, ct);
-                    }
-                }
-
-                if (existing is not null && existing.Status != "created")
-                {
-                    return await this.ObserveAsync(request.LaunchId, ct);
-                }
-
-                await this.engine.PutFilesAsync(name, WorkerIsolationProtocol.WorkDirectory,
-                    new Dictionary<string, byte[]>
-                    {
-                        ["request.json"] = JsonSerializer.SerializeToUtf8Bytes(request, WorkerIsolationProtocol.Request),
-                    },
-                    ["out"], ct);
-
-                if (!await authorizeAcceptance(ct) || this.state.IsStopping(request.LaunchId))
-                {
-                    using var cleanup = new CancellationTokenSource(DockerEngineClient.RequestTimeout);
-                    await this.engine.RemoveContainerAsync(name, cleanup.Token);
-                    return new IsolatedWorkerObservation(IsolatedWorkerState.Unknown);
-                }
-
-                await this.engine.StartContainerAsync(name, ct);
-                return new IsolatedWorkerObservation(IsolatedWorkerState.Running);
-            }
-            catch (Exception error) when (error is DockerEngineException or LaunchStateException)
-            {
-                return new IsolatedWorkerObservation(IsolatedWorkerState.Unknown);
-            }
-        }, cancellationToken);
+        return await this.StartContainerForLaunchAsync(launch, authorizeAcceptance, cancellationToken);
     }
 
     /// <inheritdoc/>
@@ -154,51 +107,126 @@ public sealed class DockerWorkerIsolationBackend : IWorkerIsolationBackend, IDis
     {
         ArgumentOutOfRangeException.ThrowIfEqual(launchId, Guid.Empty);
         ArgumentNullException.ThrowIfNull(authorizeAcceptance);
-        return await this.LockedAsync(launchId, async ct =>
+        using var lease = await this.gates.AcquireAsync(launchId, cancellationToken);
+
+        if (epoch is not null)
         {
-            if (epoch is not null)
+            return new IsolatedWorkerObservation(IsolatedWorkerState.Unknown);
+        }
+
+        IsolatedWorkerObservation? prior;
+        try
+        {
+            prior = await this.state.ReadTombstoneAsync(launchId, cancellationToken);
+        }
+        catch (LaunchStateException)
+        {
+            return new IsolatedWorkerObservation(IsolatedWorkerState.Unknown);
+        }
+
+        if (prior is { State: not IsolatedWorkerState.Deferred })
+        {
+            return prior;
+        }
+
+        if (!await authorizeAcceptance(cancellationToken))
+        {
+            return new IsolatedWorkerObservation(IsolatedWorkerState.Unknown);
+        }
+
+        this.state.MarkStopping(launchId);
+        if (!await this.TryRemoveStoppedContainerAsync(launchId, cancellationToken))
+        {
+            return new IsolatedWorkerObservation(IsolatedWorkerState.Unknown);
+        }
+
+        var tombstone = new IsolatedWorkerObservation(IsolatedWorkerState.Stopped, ActualSpend: 0);
+        this.state.WriteTombstone(launchId, tombstone);
+        return tombstone;
+    }
+
+    private async Task<IsolatedWorkerObservation> StartContainerForLaunchAsync(
+        WorkerIsolationLaunch launch,
+        Func<CancellationToken, ValueTask<bool>> authorizeAcceptance,
+        CancellationToken cancellationToken)
+    {
+        var request = launch.Request;
+        string name = this.ContainerName(request.LaunchId);
+        try
+        {
+            var (existing, deferred) = await this.EnsureContainerCreatedAsync(name, launch, cancellationToken);
+            if (deferred is not null)
             {
-                return new IsolatedWorkerObservation(IsolatedWorkerState.Unknown);
+                return deferred;
             }
 
-            IsolatedWorkerObservation? prior;
-            try
+            if (existing is not null && existing.Status != "created")
             {
-                prior = await this.state.ReadTombstoneAsync(launchId, ct);
-            }
-            catch (LaunchStateException)
-            {
-                return new IsolatedWorkerObservation(IsolatedWorkerState.Unknown);
+                return await this.ObserveAsync(request.LaunchId, cancellationToken);
             }
 
-            if (prior is { State: not IsolatedWorkerState.Deferred })
-            {
-                return prior;
-            }
-
-            if (!await authorizeAcceptance(ct))
-            {
-                return new IsolatedWorkerObservation(IsolatedWorkerState.Unknown);
-            }
-
-            this.state.MarkStopping(launchId);
-            try
-            {
-                await this.engine.RemoveContainerAsync(this.ContainerName(launchId), ct);
-                if (await this.engine.InspectContainerAsync(this.ContainerName(launchId), ct) is not null)
+            await this.engine.PutFilesAsync(name, WorkerIsolationProtocol.WorkDirectory,
+                new Dictionary<string, byte[]>
                 {
-                    return new IsolatedWorkerObservation(IsolatedWorkerState.Unknown);
-                }
-            }
-            catch (DockerEngineException)
+                    ["request.json"] = JsonSerializer.SerializeToUtf8Bytes(request, WorkerIsolationProtocol.Request),
+                },
+                ["out"], cancellationToken);
+
+            if (!await authorizeAcceptance(cancellationToken) || this.state.IsStopping(request.LaunchId))
             {
+                using var cleanup = DeadlineScope.Start(CancellationToken.None, DockerEngineClient.RequestTimeout);
+                await this.engine.RemoveContainerAsync(name, cleanup.Token);
                 return new IsolatedWorkerObservation(IsolatedWorkerState.Unknown);
             }
 
-            var tombstone = new IsolatedWorkerObservation(IsolatedWorkerState.Stopped, ActualSpend: 0);
-            this.state.WriteTombstone(launchId, tombstone);
-            return tombstone;
-        }, cancellationToken);
+            await this.engine.StartContainerAsync(name, cancellationToken);
+            return new IsolatedWorkerObservation(IsolatedWorkerState.Running);
+        }
+        catch (Exception error) when (error is DockerEngineException or LaunchStateException)
+        {
+            return new IsolatedWorkerObservation(IsolatedWorkerState.Unknown);
+        }
+    }
+
+    private async Task<(DockerContainerState? Existing, IsolatedWorkerObservation? Deferred)> EnsureContainerCreatedAsync(
+        string name,
+        WorkerIsolationLaunch launch,
+        CancellationToken cancellationToken)
+    {
+        var existing = await this.engine.InspectContainerAsync(name, cancellationToken);
+        if (existing is not null)
+        {
+            return (existing, null);
+        }
+
+        string? image = await this.ResolveImageAsync(launch.Deployment.Image, cancellationToken);
+        if (image is null)
+        {
+            return (null, IsolatedWorkerObservation.Deferred(
+                this.time.GetUtcNow() + this.options.ImageRetryDelay,
+                "The Docker Engine cannot get the worker image."));
+        }
+
+        if (!await this.engine.CreateContainerAsync(name, this.Specification(launch, image), cancellationToken))
+        {
+            existing = await this.engine.InspectContainerAsync(name, cancellationToken);
+        }
+
+        return (existing, null);
+    }
+
+    private async Task<bool> TryRemoveStoppedContainerAsync(Guid launchId, CancellationToken cancellationToken)
+    {
+        string containerName = this.ContainerName(launchId);
+        try
+        {
+            await this.engine.RemoveContainerAsync(containerName, cancellationToken);
+            return await this.engine.InspectContainerAsync(containerName, cancellationToken) is null;
+        }
+        catch (DockerEngineException)
+        {
+            return false;
+        }
     }
 
     private async Task<IsolatedWorkerObservation> ObserveAsync(Guid launchId, CancellationToken cancellationToken,
@@ -225,21 +253,7 @@ public sealed class DockerWorkerIsolationBackend : IWorkerIsolationBackend, IDis
 
             if (container.Status is "running" or "restarting" or "paused")
             {
-                if (container.Labels.TryGetValue(DeadlineLabel, out string? deadlineText) &&
-                    DateTimeOffset.TryParse(deadlineText, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var deadline) &&
-                    this.time.GetUtcNow() >= deadline)
-                {
-                    if (await this.engine.KillContainerAsync(name, cancellationToken))
-                    {
-                        return new IsolatedWorkerObservation(IsolatedWorkerState.Failed, ActualSpend: 0) { ExternalReference = name };
-                    }
-
-                    return afterKill
-                        ? new IsolatedWorkerObservation(IsolatedWorkerState.Unknown)
-                        : await this.ObserveAsync(launchId, cancellationToken, afterKill: true);
-                }
-
-                return new IsolatedWorkerObservation(IsolatedWorkerState.Running);
+                return await this.ObserveRunningContainerAsync(launchId, name, container, afterKill, cancellationToken);
             }
 
             if (container.Status is not ("exited" or "dead"))
@@ -252,29 +266,7 @@ public sealed class DockerWorkerIsolationBackend : IWorkerIsolationBackend, IDis
                 return await this.ObserveNonZeroExitAsync(launchId, name, cancellationToken);
             }
 
-            byte[]? bytes = await this.engine.GetFileAsync(name, WorkerIsolationProtocol.ResultPath, this.options.MaxResultBytes, cancellationToken);
-            JsonElement result;
-            try
-            {
-                result = bytes is null ? default : JsonSerializer.Deserialize<JsonElement>(bytes);
-            }
-            catch (JsonException)
-            {
-                bytes = null;
-                result = default;
-            }
-
-            if (bytes is null)
-            {
-                return new IsolatedWorkerObservation(IsolatedWorkerState.Failed, ActualSpend: 0) { ExternalReference = name };
-            }
-
-            var artifact = await this.artifacts.WriteAsync(launchId, bytes, cancellationToken);
-            return new IsolatedWorkerObservation(IsolatedWorkerState.Succeeded, 0, artifact, result,
-                container.Labels.GetValueOrDefault(ActivationLabel), container.Labels.GetValueOrDefault(DigestLabel))
-            {
-                ExternalReference = name,
-            };
+            return await this.ObserveZeroExitResultAsync(launchId, name, container, cancellationToken);
         }
         catch (Exception error) when (error is DockerEngineException or LaunchStateException)
         {
@@ -282,41 +274,114 @@ public sealed class DockerWorkerIsolationBackend : IWorkerIsolationBackend, IDis
         }
     }
 
+    private async Task<IsolatedWorkerObservation> ObserveRunningContainerAsync(
+        Guid launchId,
+        string name,
+        DockerContainerState container,
+        bool afterKill,
+        CancellationToken cancellationToken)
+    {
+        if (!container.Labels.TryGetValue(DeadlineLabel, out string? deadlineText)
+            || !DateTimeOffset.TryParse(deadlineText, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var deadline)
+            || this.time.GetUtcNow() < deadline)
+        {
+            return new IsolatedWorkerObservation(IsolatedWorkerState.Running);
+        }
+
+        if (await this.engine.KillContainerAsync(name, cancellationToken))
+        {
+            return new IsolatedWorkerObservation(IsolatedWorkerState.Failed, ActualSpend: 0) { ExternalReference = name };
+        }
+
+        return afterKill
+            ? new IsolatedWorkerObservation(IsolatedWorkerState.Unknown)
+            : await this.ObserveAsync(launchId, cancellationToken, afterKill: true);
+    }
+
+    private async Task<IsolatedWorkerObservation> ObserveZeroExitResultAsync(
+        Guid launchId,
+        string name,
+        DockerContainerState container,
+        CancellationToken cancellationToken)
+    {
+        byte[]? bytes = await this.engine.GetFileAsync(name, WorkerIsolationProtocol.ResultPath, this.options.MaxResultBytes, cancellationToken);
+        if (bytes is null || !TryDeserializeResult(bytes, out JsonElement result))
+        {
+            return new IsolatedWorkerObservation(IsolatedWorkerState.Failed, ActualSpend: 0) { ExternalReference = name };
+        }
+
+        var artifact = await this.artifacts.WriteAsync(launchId, bytes, cancellationToken);
+        return new IsolatedWorkerObservation(IsolatedWorkerState.Succeeded, 0, artifact, result,
+            container.Labels.GetValueOrDefault(ActivationLabel), container.Labels.GetValueOrDefault(DigestLabel))
+        {
+            ExternalReference = name,
+        };
+    }
+
+    [ExpectedTransientException(Reason = "Malformed worker result JSON maps deterministically to Failed observation.")]
+    private static bool TryDeserializeResult(byte[] bytes, out JsonElement result)
+    {
+        try
+        {
+            result = JsonSerializer.Deserialize<JsonElement>(bytes);
+            return true;
+        }
+        catch (JsonException)
+        {
+            result = default;
+            return false;
+        }
+    }
+
     private async Task<IsolatedWorkerObservation> ObserveNonZeroExitAsync(Guid launchId, string containerName, CancellationToken cancellationToken)
     {
         const long MaxOutcomeBytes = 16 * 1024;
         byte[]? outcomeBytes = await this.engine.GetFileAsync(containerName, WorkerIsolationProtocol.OutcomePath, MaxOutcomeBytes, cancellationToken);
-        if (outcomeBytes is not null)
+        var outcome = TryDeserializeOutcome(outcomeBytes);
+        if (outcome is { Kind: IsolatedWorkerOutcomeKind.Deferred, RetryAt: { } retryAt })
         {
-            try
-            {
-                var outcome = JsonSerializer.Deserialize(outcomeBytes, WorkerIsolationProtocol.Outcome);
-                if (outcome is { Kind: IsolatedWorkerOutcomeKind.Deferred, RetryAt: { } retryAt })
-                {
-                    var deferred = IsolatedWorkerObservation.Deferred(retryAt, outcome.Reason);
-                    this.state.WriteTombstone(launchId, deferred);
-                    try
-                    {
-                        await this.engine.RemoveContainerAsync(containerName, cancellationToken);
-                    }
-                    catch (DockerEngineException)
-                    {
-                    }
+            var deferred = IsolatedWorkerObservation.Deferred(retryAt, outcome.Reason);
+            this.state.WriteTombstone(launchId, deferred);
+            await this.TryRemoveDeferredContainerAsync(containerName, cancellationToken);
+            return deferred;
+        }
 
-                    return deferred;
-                }
-
-                if (outcome is { Kind: IsolatedWorkerOutcomeKind.FinalFailure })
-                {
-                    return IsolatedWorkerObservation.FinalFailure(outcome.Reason, actualSpend: 0) with { ExternalReference = containerName };
-                }
-            }
-            catch (JsonException)
-            {
-            }
+        if (outcome is { Kind: IsolatedWorkerOutcomeKind.FinalFailure })
+        {
+            return IsolatedWorkerObservation.FinalFailure(outcome.Reason, actualSpend: 0) with { ExternalReference = containerName };
         }
 
         return new IsolatedWorkerObservation(IsolatedWorkerState.Failed, ActualSpend: 0) { ExternalReference = containerName };
+    }
+
+    [ExpectedTransientException(Reason = "Malformed worker outcome JSON falls back to generic Failed observation.")]
+    private static IsolatedWorkerOutcome? TryDeserializeOutcome(byte[]? outcomeBytes)
+    {
+        if (outcomeBytes is null)
+        {
+            return null;
+        }
+
+        try
+        {
+            return JsonSerializer.Deserialize(outcomeBytes, WorkerIsolationProtocol.Outcome);
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    [ExpectedTransientException(Reason = "Best-effort container cleanup after durable deferred tombstone persistence.")]
+    private async Task TryRemoveDeferredContainerAsync(string containerName, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await this.engine.RemoveContainerAsync(containerName, cancellationToken);
+        }
+        catch (DockerEngineException)
+        {
+        }
     }
 
     private async Task<string?> ResolveImageAsync(string reference, CancellationToken cancellationToken)
@@ -391,31 +456,6 @@ public sealed class DockerWorkerIsolationBackend : IWorkerIsolationBackend, IDis
     {
         string[] parts = identity.Split(':');
         return parts.Length is 1 or 2 && parts.All(part => part.Length is > 0 and <= 10 && part.All(char.IsAsciiDigit));
-    }
-
-    private async Task<T> LockedAsync<T>(Guid launchId, Func<CancellationToken, Task<T>> action, CancellationToken cancellationToken)
-    {
-        var gate = this.gates[(launchId.GetHashCode() & int.MaxValue) % GateCount];
-        await gate.WaitAsync(cancellationToken);
-        try
-        {
-            return await action(cancellationToken);
-        }
-        finally
-        {
-            gate.Release();
-        }
-    }
-
-    private static SemaphoreSlim[] CreateGates()
-    {
-        var gates = new SemaphoreSlim[GateCount];
-        for (int i = 0; i < gates.Length; i++)
-        {
-            gates[i] = new SemaphoreSlim(1, 1);
-        }
-
-        return gates;
     }
 }
 

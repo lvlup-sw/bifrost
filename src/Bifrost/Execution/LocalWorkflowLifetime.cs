@@ -1,5 +1,6 @@
 using System.Text.Json;
-
+using Bifrost.Concurrency;
+using Bifrost.Conventions;
 using Bifrost.Execution.Continuation;
 
 namespace Bifrost.Execution;
@@ -20,7 +21,7 @@ internal sealed class LocalWorkflowLifetime(JsonElement initial)
     private bool finished;
     private JsonElement position = initial;
 
-    internal SemaphoreSlim Signals { get; } = new(1, 1);
+    internal AsyncMutex Signals { get; } = new();
 
     internal CancellationToken Forward => this.stop.Token;
 
@@ -169,24 +170,27 @@ internal sealed class LocalWorkflowLifetime(JsonElement initial)
             released.TrySetResult();
         }
 
-        try
+        using var disposeScope = new DrainDisposeScope(this);
+        await Task.WhenAll(this.closing.CancelAsync(), this.stop.CancelAsync(), released.Task);
+    }
+
+    [MustScopeResource]
+    [ResourcePrimitive]
+    private readonly struct DrainDisposeScope(LocalWorkflowLifetime owner) : IDisposable
+    {
+        public void Dispose()
         {
-            await Task.WhenAll(this.closing.CancelAsync(), this.stop.CancelAsync(), released.Task);
-        }
-        finally
-        {
-            this.Signals.Dispose();
-            this.stop.Dispose();
-            this.closing.Dispose();
+            owner.Signals.Dispose();
+            owner.stop.Dispose();
+            owner.closing.Dispose();
         }
     }
 
     internal sealed class Lease(LocalWorkflowLifetime owner, Lease? parent, CancellationToken caller) : IDisposable
     {
-        private readonly CancellationTokenSource? linked = caller.CanBeCanceled
-            ? CancellationTokenSource.CreateLinkedTokenSource(caller, owner.closing.Token) : null;
+        private DeadlineScope linked = DeadlineScope.Link(owner.closing.Token, caller);
 
-        internal CancellationToken Token => this.linked?.Token ?? owner.closing.Token;
+        internal CancellationToken Token => this.linked.Token;
 
         internal void ThrowIfCancellationRequested()
         {
@@ -198,7 +202,7 @@ internal sealed class LocalWorkflowLifetime(JsonElement initial)
 
         public void Dispose()
         {
-            this.linked?.Dispose();
+            this.linked.Dispose();
             owner.current.Value = parent;
             lock (owner.gate)
             {

@@ -104,15 +104,19 @@ internal sealed class LocalDependency(int capacity, Lock gate, TimeProvider cloc
         }
 
         if (this.credit - this.reserved >= 1) return true;
-        if (this.reserved == policy.Burst) return false;
-        if (this.refill is null)
-        {
-            var milliseconds = Math.Clamp(decimal.Ceiling((1 + this.reserved - this.credit) * 1000 / policy.StartsPerSecond), 1, int.MaxValue);
-            this.refill = clock.CreateTimer(static state => ((LocalDependency)state!).OnRefill(), this,
-                TimeSpan.FromMilliseconds((int)milliseconds), Timeout.InfiniteTimeSpan);
-        }
+        if (this.reserved == policy.Burst || this.refill is not null) return false;
 
+        var milliseconds = Math.Clamp(decimal.Ceiling((1 + this.reserved - this.credit) * 1000 / policy.StartsPerSecond), 1, int.MaxValue);
+        this.refill = clock.CreateTimer(OnRefillTimer, this, TimeSpan.FromMilliseconds((int)milliseconds), Timeout.InfiniteTimeSpan);
         return false;
+    }
+
+    private static void OnRefillTimer(object? state)
+    {
+        if (state is LocalDependency dependency)
+        {
+            dependency.OnRefill();
+        }
     }
 
     private void OnRefill()
@@ -130,20 +134,32 @@ internal sealed class LocalDependency(int capacity, Lock gate, TimeProvider cloc
     {
         if (this.preferOperation)
             foreach (var pool in this.pools) pool.ResumeOperations(this);
-        this.choosingLaunch = quota is not null && !this.preferOperation;
-        try
-        {
-            foreach (var pool in this.pools) pool.RefreshDependencyEligibility();
-            int start = releasingPool is null ? -1 : this.pools.IndexOf(releasingPool);
-            for (int offset = 1; offset <= this.pools.Count && this.IsAvailable; ++offset)
-                this.pools[(start + offset) % this.pools.Count].SelectWork();
-        }
-        finally
-        {
-            this.choosingLaunch = false;
-        }
-
+        this.SelectAvailableWork(releasingPool);
         if (quota is not null && this.IsAvailable)
             foreach (var pool in this.pools) pool.ResumeOperations(this);
+    }
+
+    private void SelectAvailableWork(LocalPool? releasingPool)
+    {
+        using var launchScope = new ChoosingLaunchScope(this, quota is not null && !this.preferOperation);
+        foreach (var pool in this.pools) pool.RefreshDependencyEligibility();
+        int start = releasingPool is null ? -1 : this.pools.IndexOf(releasingPool);
+        for (int offset = 1; offset <= this.pools.Count && this.IsAvailable; ++offset)
+            this.pools[(start + offset) % this.pools.Count].SelectWork();
+    }
+
+    [Bifrost.Conventions.MustScopeResource]
+    [Bifrost.Conventions.ResourcePrimitive]
+    private readonly struct ChoosingLaunchScope : IDisposable
+    {
+        private readonly LocalDependency owner;
+
+        public ChoosingLaunchScope(LocalDependency owner, bool active)
+        {
+            this.owner = owner;
+            owner.choosingLaunch = active;
+        }
+
+        public void Dispose() => this.owner.choosingLaunch = false;
     }
 }

@@ -101,27 +101,35 @@ public sealed class OntologyDefinitionAnalyzer : DiagnosticAnalyzer
         if (hasDomainOntology)
         {
             startContext.RegisterSyntaxNodeAction(AnalyzeMethodSyntaxNode, SyntaxKind.MethodDeclaration);
-            registrationNamesByType = new ConcurrentDictionary<string, ConcurrentDictionary<string, byte>>();
-            candidateTraversals = new ConcurrentBag<(string TargetTypeKey, string TargetTypeDisplay, string LinkName, Location Location)>();
-            startContext.RegisterCompilationEndAction(endContext =>
-            {
-                foreach (var (targetTypeKey, targetTypeDisplay, linkName, location) in candidateTraversals)
-                {
-                    if (registrationNamesByType.TryGetValue(targetTypeKey, out var names) && names.Count >= 2)
-                    {
-                        endContext.ReportDiagnostic(Diagnostic.Create(
-                            OntologyDiagnostics.AmbiguousTraversalWithoutDescriptor,
-                            location,
-                            targetTypeDisplay,
-                            linkName));
-                    }
-                }
-            });
+            var registrations = new ConcurrentDictionary<string, ConcurrentDictionary<string, byte>>();
+            var traversals = new ConcurrentBag<(string TargetTypeKey, string TargetTypeDisplay, string LinkName, Location Location)>();
+            registrationNamesByType = registrations;
+            candidateTraversals = traversals;
+            startContext.RegisterCompilationEndAction(
+                endContext => ReportAmbiguousTraversals(endContext, registrations, traversals));
         }
 
         startContext.RegisterSyntaxNodeAction(
             ctx => AnalyzeInvocationSyntaxNode(ctx, hasDomainOntology, registrationNamesByType, candidateTraversals),
             SyntaxKind.InvocationExpression);
+    }
+
+    private static void ReportAmbiguousTraversals(
+        CompilationAnalysisContext endContext,
+        ConcurrentDictionary<string, ConcurrentDictionary<string, byte>> registrationNamesByType,
+        ConcurrentBag<(string TargetTypeKey, string TargetTypeDisplay, string LinkName, Location Location)> candidateTraversals)
+    {
+        foreach (var (targetTypeKey, targetTypeDisplay, linkName, location) in candidateTraversals)
+        {
+            if (registrationNamesByType.TryGetValue(targetTypeKey, out var names) && names.Count >= 2)
+            {
+                endContext.ReportDiagnostic(Diagnostic.Create(
+                    OntologyDiagnostics.AmbiguousTraversalWithoutDescriptor,
+                    location,
+                    targetTypeDisplay,
+                    linkName));
+            }
+        }
     }
 
     private static void AnalyzeMethodSyntaxNode(SyntaxNodeAnalysisContext context)
@@ -295,25 +303,13 @@ public sealed class OntologyDefinitionAnalyzer : DiagnosticAnalyzer
 
             var frame = new HashSet<string>(StringComparer.Ordinal);
             var frameExpression = FindInitializerValue(actionCreation.Initializer, "TouchedResources");
-            var frameIsReadable = frameExpression is null
-                || frameExpression is CollectionExpressionSyntax
-                || frameExpression is ArrayCreationExpressionSyntax
-                || frameExpression is ImplicitArrayCreationExpressionSyntax;
-            if (frameExpression is not null)
+            var frameIsReadable = CollectActionDescriptorFrame(
+                frameExpression,
+                context.SemanticModel,
+                frame);
+            if (!frameIsReadable)
             {
-                foreach (var resourceFactory in frameExpression.DescendantNodesAndSelf()
-                             .OfType<InvocationExpressionSyntax>())
-                {
-                    var resource = ExtractActionResource(resourceFactory, context.SemanticModel);
-                    if (resource is not null)
-                    {
-                        frame.Add(resource);
-                    }
-                    else
-                    {
-                        frameIsReadable = false;
-                    }
-                }
+                continue;
             }
 
             var postconditions = FindInitializerValue(actionCreation.Initializer, "Postconditions");
@@ -322,25 +318,65 @@ public sealed class OntologyDefinitionAnalyzer : DiagnosticAnalyzer
                 continue;
             }
 
-            foreach (var postcondition in postconditions.DescendantNodesAndSelf()
-                         .OfType<ObjectCreationExpressionSyntax>())
-            {
-                var postconditionType = context.SemanticModel
-                    .GetTypeInfo(postcondition, context.CancellationToken).Type;
-                if (postconditionType?.Name != "ActionPostcondition" || postcondition.Initializer is null)
-                {
-                    continue;
-                }
+            ReportUnsoundActionPostconditions(context, postconditions, actionName, frame);
+        }
+    }
 
-                var resource = ExtractPostconditionResource(postcondition.Initializer);
-                if (frameIsReadable && resource is not null && !frame.Contains(resource))
-                {
-                    context.ReportDiagnostic(Diagnostic.Create(
-                        OntologyDiagnostics.ActionFrameUnsound,
-                        postcondition.GetLocation(),
-                        actionName,
-                        resource));
-                }
+    private static bool CollectActionDescriptorFrame(
+        ExpressionSyntax? frameExpression,
+        SemanticModel semanticModel,
+        HashSet<string> frame)
+    {
+        var frameIsReadable = frameExpression is null
+            || frameExpression is CollectionExpressionSyntax
+            || frameExpression is ArrayCreationExpressionSyntax
+            || frameExpression is ImplicitArrayCreationExpressionSyntax;
+        if (frameExpression is null)
+        {
+            return frameIsReadable;
+        }
+
+        foreach (var resourceFactory in frameExpression.DescendantNodesAndSelf()
+                     .OfType<InvocationExpressionSyntax>())
+        {
+            var resource = ExtractActionResource(resourceFactory, semanticModel);
+            if (resource is not null)
+            {
+                frame.Add(resource);
+            }
+            else
+            {
+                frameIsReadable = false;
+            }
+        }
+
+        return frameIsReadable;
+    }
+
+    private static void ReportUnsoundActionPostconditions(
+        ActionCompositionAnalyzer.NodeAnalysisContext context,
+        ExpressionSyntax postconditions,
+        string actionName,
+        HashSet<string> frame)
+    {
+        foreach (var postcondition in postconditions.DescendantNodesAndSelf()
+                     .OfType<ObjectCreationExpressionSyntax>())
+        {
+            var postconditionType = context.SemanticModel
+                .GetTypeInfo(postcondition, context.CancellationToken).Type;
+            if (postconditionType?.Name != "ActionPostcondition" || postcondition.Initializer is null)
+            {
+                continue;
+            }
+
+            var resource = ExtractPostconditionResource(postcondition.Initializer);
+            if (resource is not null && !frame.Contains(resource))
+            {
+                context.ReportDiagnostic(Diagnostic.Create(
+                    OntologyDiagnostics.ActionFrameUnsound,
+                    postcondition.GetLocation(),
+                    actionName,
+                    resource));
             }
         }
     }
@@ -397,6 +433,43 @@ public sealed class OntologyDefinitionAnalyzer : DiagnosticAnalyzer
         var externalObjectLambdas = new List<(LambdaExpressionSyntax Lambda, SemanticModel Model)>();
         var analysisIsReadable = true;
 
+        CollectAuthorityInvocationsInBody(
+            context,
+            body,
+            axes,
+            authorities,
+            requiredAuthorities,
+            externalObjectLambdas,
+            ref analysisIsReadable);
+        CollectRequiredAuthorityAssignments(body, requiredAuthorities, ref analysisIsReadable);
+
+        foreach (var (externalLambda, externalModel) in externalObjectLambdas)
+        {
+            CollectExternalLambdaAuthorities(
+                context,
+                externalLambda,
+                externalModel,
+                requiredAuthorities,
+                ref analysisIsReadable);
+        }
+
+        if (!analysisIsReadable)
+        {
+            return;
+        }
+
+        ValidateAuthorityLattice(context, axes, authorities, requiredAuthorities);
+    }
+
+    private static void CollectAuthorityInvocationsInBody(
+        ActionCompositionAnalyzer.NodeAnalysisContext context,
+        SyntaxNode body,
+        Dictionary<string, (IReadOnlyList<string> Levels, Location Location)> axes,
+        Dictionary<string, (Dictionary<string, string> Coordinates, List<string> Implications, Location Location)> authorities,
+        List<(string Name, Location Location)> requiredAuthorities,
+        List<(LambdaExpressionSyntax Lambda, SemanticModel Model)> externalObjectLambdas,
+        ref bool analysisIsReadable)
+    {
         foreach (var invocation in body.DescendantNodes().OfType<InvocationExpressionSyntax>())
         {
             var symbol = context.SemanticModel
@@ -409,133 +482,194 @@ public sealed class OntologyDefinitionAnalyzer : DiagnosticAnalyzer
             var receiverTypeName = symbol.ContainingType?.Name ?? string.Empty;
             if (symbol.Name == "Object" && symbol.TypeArguments.Length == 1 && IsOntologyBuilderType(receiverTypeName))
             {
-                var args = invocation.ArgumentList.Arguments;
-                var configure = (args.FirstOrDefault(argument => argument.NameColon?.Name.Identifier.ValueText == "configure")
-                    ?? args.LastOrDefault(argument => argument.NameColon is null))?.Expression;
-                if (configure is not LambdaExpressionSyntax)
-                {
-                    var resolved = Bifrost.Analyzers.Proof.OntologyActionCatalog.ResolveObjectProperty(
-                        configure, context.SemanticModel, context.CancellationToken);
-                    if (resolved is not null)
-                    {
-#pragma warning disable RS1030
-                        var objectModel = resolved.SyntaxTree == context.SemanticModel.SyntaxTree
-                            ? context.SemanticModel
-                            : context.SemanticModel.Compilation.GetSemanticModel(resolved.SyntaxTree);
-#pragma warning restore RS1030
-                        externalObjectLambdas.Add((resolved, objectModel));
-                    }
-                }
+                CollectExternalObjectLambdaIfAny(context, invocation, externalObjectLambdas);
             }
+
             if (symbol.Name == "AuthorityAxis" && IsOntologyBuilderType(receiverTypeName))
             {
-                var name = ExtractStringArg(invocation, 0);
-                if (name is null)
-                {
-                    continue;
-                }
-
-                var parsedLevels = invocation.ArgumentList.Arguments
-                    .Skip(1)
-                    .Select(argument => argument.Expression is LiteralExpressionSyntax literal
-                        && literal.IsKind(SyntaxKind.StringLiteralExpression)
-                            ? literal.Token.ValueText
-                            : null)
-                    .ToArray();
-                if (parsedLevels.Any(level => level is null))
-                {
-                    analysisIsReadable = false;
-                    continue;
-                }
-
-                var levels = parsedLevels.Cast<string>().ToArray();
-                if (axes.ContainsKey(name))
-                {
-                    ReportAuthorityDiagnostic(context, invocation.GetLocation(),
-                        $"axis '{name}' is declared more than once");
-                }
-                else
-                {
-                    axes.Add(name, (levels, invocation.GetLocation()));
-                }
-
-                if (levels.Length == 0 || levels.Distinct(StringComparer.Ordinal).Count() != levels.Length)
-                {
-                    ReportAuthorityDiagnostic(context, invocation.GetLocation(),
-                        $"axis '{name}' must contain distinct literal levels ordered weakest to strongest");
-                }
+                CollectAuthorityAxisDeclaration(context, invocation, axes, ref analysisIsReadable);
             }
 
             if (symbol.Name == "Authority" && IsOntologyBuilderType(receiverTypeName))
             {
-                var name = ExtractStringArg(invocation, 0);
-                if (name is null)
-                {
-                    continue;
-                }
-
-                var coordinates = new Dictionary<string, string>(StringComparer.Ordinal);
-                var implications = new List<string>();
-                var statement = invocation.FirstAncestorOrSelf<StatementSyntax>();
-                if (statement is not null)
-                {
-                    foreach (var chained in statement.DescendantNodes().OfType<InvocationExpressionSyntax>())
-                    {
-                        var memberName = (chained.Expression as MemberAccessExpressionSyntax)?.Name.Identifier.Text;
-                        if (memberName == "At")
-                        {
-                            var axis = ExtractStringArg(chained, 0);
-                            var level = ExtractStringArg(chained, 1);
-                            if (axis is not null && level is not null)
-                            {
-                                coordinates[axis] = level;
-                            }
-                            else
-                            {
-                                analysisIsReadable = false;
-                            }
-                        }
-                        else if (memberName == "Implies")
-                        {
-                            var implied = ExtractStringArg(chained, 0);
-                            if (implied is not null)
-                            {
-                                implications.Add(implied);
-                            }
-                            else
-                            {
-                                analysisIsReadable = false;
-                            }
-                        }
-                    }
-                }
-
-                if (authorities.ContainsKey(name))
-                {
-                    ReportAuthorityDiagnostic(context, invocation.GetLocation(),
-                        $"authority '{name}' is declared more than once");
-                }
-                else
-                {
-                    authorities.Add(name, (coordinates, implications, invocation.GetLocation()));
-                }
+                CollectAuthorityDeclaration(context, invocation, authorities, ref analysisIsReadable);
             }
 
             if (symbol.Name == "RequiresAuthority")
             {
-                var required = ExtractStringArg(invocation, 0);
-                if (required is not null)
-                {
-                    requiredAuthorities.Add((required, invocation.GetLocation()));
-                }
-                else
-                {
-                    analysisIsReadable = false;
-                }
+                RecordRequiredAuthorityCall(invocation, requiredAuthorities, ref analysisIsReadable);
             }
         }
+    }
 
-        foreach (var assignment in body.DescendantNodes().OfType<AssignmentExpressionSyntax>())
+    private static void CollectExternalObjectLambdaIfAny(
+        ActionCompositionAnalyzer.NodeAnalysisContext context,
+        InvocationExpressionSyntax invocation,
+        List<(LambdaExpressionSyntax Lambda, SemanticModel Model)> externalObjectLambdas)
+    {
+        var configure = ResolveConfigureArgumentExpression(invocation.ArgumentList.Arguments);
+        if (configure is LambdaExpressionSyntax)
+        {
+            return;
+        }
+
+        var resolved = Bifrost.Analyzers.Proof.OntologyActionCatalog.ResolveObjectProperty(
+            configure, context.SemanticModel, context.CancellationToken);
+        if (resolved is null)
+        {
+            return;
+        }
+
+#pragma warning disable RS1030
+        var objectModel = resolved.SyntaxTree == context.SemanticModel.SyntaxTree
+            ? context.SemanticModel
+            : context.SemanticModel.Compilation.GetSemanticModel(resolved.SyntaxTree);
+#pragma warning restore RS1030
+        externalObjectLambdas.Add((resolved, objectModel));
+    }
+
+    private static void CollectAuthorityAxisDeclaration(
+        ActionCompositionAnalyzer.NodeAnalysisContext context,
+        InvocationExpressionSyntax invocation,
+        Dictionary<string, (IReadOnlyList<string> Levels, Location Location)> axes,
+        ref bool analysisIsReadable)
+    {
+        var name = ExtractStringArg(invocation, 0);
+        if (name is null)
+        {
+            return;
+        }
+
+        var parsedLevels = invocation.ArgumentList.Arguments
+            .Skip(1)
+            .Select(argument => ExtractStringLiteral(argument.Expression))
+            .ToArray();
+        if (parsedLevels.Any(level => level is null))
+        {
+            analysisIsReadable = false;
+            return;
+        }
+
+        var levels = parsedLevels.Cast<string>().ToArray();
+        if (axes.ContainsKey(name))
+        {
+            ReportAuthorityDiagnostic(context, invocation.GetLocation(),
+                $"axis '{name}' is declared more than once");
+        }
+        else
+        {
+            axes.Add(name, (levels, invocation.GetLocation()));
+        }
+
+        if (levels.Length == 0 || levels.Distinct(StringComparer.Ordinal).Count() != levels.Length)
+        {
+            ReportAuthorityDiagnostic(context, invocation.GetLocation(),
+                $"axis '{name}' must contain distinct literal levels ordered weakest to strongest");
+        }
+    }
+
+    private static void CollectAuthorityDeclaration(
+        ActionCompositionAnalyzer.NodeAnalysisContext context,
+        InvocationExpressionSyntax invocation,
+        Dictionary<string, (Dictionary<string, string> Coordinates, List<string> Implications, Location Location)> authorities,
+        ref bool analysisIsReadable)
+    {
+        var name = ExtractStringArg(invocation, 0);
+        if (name is null)
+        {
+            return;
+        }
+
+        var coordinates = new Dictionary<string, string>(StringComparer.Ordinal);
+        var implications = new List<string>();
+        var statement = invocation.FirstAncestorOrSelf<StatementSyntax>();
+        if (statement is not null)
+        {
+            CollectAuthorityStatementChain(statement, coordinates, implications, ref analysisIsReadable);
+        }
+
+        if (authorities.ContainsKey(name))
+        {
+            ReportAuthorityDiagnostic(context, invocation.GetLocation(),
+                $"authority '{name}' is declared more than once");
+            return;
+        }
+
+        authorities.Add(name, (coordinates, implications, invocation.GetLocation()));
+    }
+
+    private static void CollectAuthorityStatementChain(
+        StatementSyntax statement,
+        Dictionary<string, string> coordinates,
+        List<string> implications,
+        ref bool analysisIsReadable)
+    {
+        foreach (var chained in statement.DescendantNodes().OfType<InvocationExpressionSyntax>())
+        {
+            var memberName = (chained.Expression as MemberAccessExpressionSyntax)?.Name.Identifier.Text;
+            if (memberName == "At")
+            {
+                RecordAuthorityCoordinateCall(chained, coordinates, ref analysisIsReadable);
+            }
+            else if (memberName == "Implies")
+            {
+                RecordAuthorityImplicationCall(chained, implications, ref analysisIsReadable);
+            }
+        }
+    }
+
+    private static void RecordAuthorityCoordinateCall(
+        InvocationExpressionSyntax chained,
+        Dictionary<string, string> coordinates,
+        ref bool analysisIsReadable)
+    {
+        var axis = ExtractStringArg(chained, 0);
+        var level = ExtractStringArg(chained, 1);
+        if (axis is null || level is null)
+        {
+            analysisIsReadable = false;
+            return;
+        }
+
+        coordinates[axis] = level;
+    }
+
+    private static void RecordAuthorityImplicationCall(
+        InvocationExpressionSyntax chained,
+        List<string> implications,
+        ref bool analysisIsReadable)
+    {
+        var implied = ExtractStringArg(chained, 0);
+        if (implied is null)
+        {
+            analysisIsReadable = false;
+            return;
+        }
+
+        implications.Add(implied);
+    }
+
+    private static void RecordRequiredAuthorityCall(
+        InvocationExpressionSyntax invocation,
+        List<(string Name, Location Location)> requiredAuthorities,
+        ref bool analysisIsReadable)
+    {
+        var required = ExtractStringArg(invocation, 0);
+        if (required is null)
+        {
+            analysisIsReadable = false;
+            return;
+        }
+
+        requiredAuthorities.Add((required, invocation.GetLocation()));
+    }
+
+    private static void CollectRequiredAuthorityAssignments(
+        SyntaxNode root,
+        List<(string Name, Location Location)> requiredAuthorities,
+        ref bool analysisIsReadable)
+    {
+        foreach (var assignment in root.DescendantNodes().OfType<AssignmentExpressionSyntax>())
         {
             if (assignment.Left is not IdentifierNameSyntax identifier
                 || identifier.Identifier.Text != "RequiredAuthority")
@@ -547,81 +681,42 @@ public sealed class OntologyDefinitionAnalyzer : DiagnosticAnalyzer
             if (required is null)
             {
                 analysisIsReadable = false;
-            }
-            else
-            {
-                requiredAuthorities.Add((required, assignment.GetLocation()));
-            }
-        }
-
-        foreach (var (externalLambda, externalModel) in externalObjectLambdas)
-        {
-            foreach (var invocation in externalLambda.DescendantNodes().OfType<InvocationExpressionSyntax>())
-            {
-                var symbol = externalModel
-                    .GetSymbolInfo(invocation, context.CancellationToken).Symbol as IMethodSymbol;
-                if (symbol?.Name == "RequiresAuthority")
-                {
-                    var required = ExtractStringArg(invocation, 0);
-                    if (required is not null)
-                    {
-                        requiredAuthorities.Add((required, invocation.GetLocation()));
-                    }
-                    else
-                    {
-                        analysisIsReadable = false;
-                    }
-                }
-            }
-
-            foreach (var assignment in externalLambda.DescendantNodes().OfType<AssignmentExpressionSyntax>())
-            {
-                if (assignment.Left is not IdentifierNameSyntax identifier
-                    || identifier.Identifier.Text != "RequiredAuthority")
-                {
-                    continue;
-                }
-
-                var required = ExtractStringLiteral(assignment.Right);
-                if (required is null)
-                {
-                    analysisIsReadable = false;
-                }
-                else
-                {
-                    requiredAuthorities.Add((required, assignment.GetLocation()));
-                }
-            }
-        }
-
-        if (!analysisIsReadable)
-        {
-            return;
-        }
-
-        foreach (var entry in authorities)
-        {
-            var name = entry.Key;
-            var authority = entry.Value;
-            if (!new HashSet<string>(authority.Coordinates.Keys, StringComparer.Ordinal)
-                    .SetEquals(axes.Keys))
-            {
-                ReportAuthorityDiagnostic(context, authority.Location,
-                    $"authority '{name}' must declare exactly one level on every axis");
                 continue;
             }
 
-            foreach (var coordinate in authority.Coordinates)
+            requiredAuthorities.Add((required, assignment.GetLocation()));
+        }
+    }
+
+    private static void CollectExternalLambdaAuthorities(
+        ActionCompositionAnalyzer.NodeAnalysisContext context,
+        LambdaExpressionSyntax externalLambda,
+        SemanticModel externalModel,
+        List<(string Name, Location Location)> requiredAuthorities,
+        ref bool analysisIsReadable)
+    {
+        foreach (var invocation in externalLambda.DescendantNodes().OfType<InvocationExpressionSyntax>())
+        {
+            var symbol = externalModel
+                .GetSymbolInfo(invocation, context.CancellationToken).Symbol as IMethodSymbol;
+            if (symbol?.Name == "RequiresAuthority")
             {
-                var axisName = coordinate.Key;
-                var levelName = coordinate.Value;
-                if (!axes.TryGetValue(axisName, out var axis)
-                    || !axis.Levels.Contains(levelName, StringComparer.Ordinal))
-                {
-                    ReportAuthorityDiagnostic(context, authority.Location,
-                        $"authority '{name}' names unknown level '{levelName}' on axis '{axisName}'");
-                }
+                RecordRequiredAuthorityCall(invocation, requiredAuthorities, ref analysisIsReadable);
             }
+        }
+
+        CollectRequiredAuthorityAssignments(externalLambda, requiredAuthorities, ref analysisIsReadable);
+    }
+
+    private static void ValidateAuthorityLattice(
+        ActionCompositionAnalyzer.NodeAnalysisContext context,
+        Dictionary<string, (IReadOnlyList<string> Levels, Location Location)> axes,
+        Dictionary<string, (Dictionary<string, string> Coordinates, List<string> Implications, Location Location)> authorities,
+        List<(string Name, Location Location)> requiredAuthorities)
+    {
+        foreach (var entry in authorities)
+        {
+            ValidateSingleAuthorityAxes(context, entry.Key, entry.Value.Coordinates, entry.Value.Location, axes);
         }
 
         var used = new HashSet<string>(
@@ -646,20 +741,57 @@ public sealed class OntologyDefinitionAnalyzer : DiagnosticAnalyzer
                     $"authority '{name}' is not required by any action");
             }
 
-            foreach (var implied in authority.Implications)
-            {
-                if (!authorities.TryGetValue(implied, out var weaker))
-                {
-                    ReportAuthorityDiagnostic(context, authority.Location,
-                        $"authority '{name}' implies unknown authority '{implied}'");
-                    continue;
-                }
+            ValidateAuthorityImplications(context, name, authority, authorities, axes);
+        }
+    }
 
-                if (!IsPointwiseAtLeast(authority.Coordinates, weaker.Coordinates, axes))
-                {
-                    ReportAuthorityDiagnostic(context, authority.Location,
-                        $"authority '{name}' implies '{implied}', but is not at least as strong on every axis");
-                }
+    private static void ValidateSingleAuthorityAxes(
+        ActionCompositionAnalyzer.NodeAnalysisContext context,
+        string name,
+        Dictionary<string, string> coordinates,
+        Location location,
+        Dictionary<string, (IReadOnlyList<string> Levels, Location Location)> axes)
+    {
+        if (!new HashSet<string>(coordinates.Keys, StringComparer.Ordinal).SetEquals(axes.Keys))
+        {
+            ReportAuthorityDiagnostic(context, location,
+                $"authority '{name}' must declare exactly one level on every axis");
+            return;
+        }
+
+        foreach (var coordinate in coordinates)
+        {
+            var axisName = coordinate.Key;
+            var levelName = coordinate.Value;
+            if (!axes.TryGetValue(axisName, out var axis)
+                || !axis.Levels.Contains(levelName, StringComparer.Ordinal))
+            {
+                ReportAuthorityDiagnostic(context, location,
+                    $"authority '{name}' names unknown level '{levelName}' on axis '{axisName}'");
+            }
+        }
+    }
+
+    private static void ValidateAuthorityImplications(
+        ActionCompositionAnalyzer.NodeAnalysisContext context,
+        string name,
+        (Dictionary<string, string> Coordinates, List<string> Implications, Location Location) authority,
+        Dictionary<string, (Dictionary<string, string> Coordinates, List<string> Implications, Location Location)> authorities,
+        Dictionary<string, (IReadOnlyList<string> Levels, Location Location)> axes)
+    {
+        foreach (var implied in authority.Implications)
+        {
+            if (!authorities.TryGetValue(implied, out var weaker))
+            {
+                ReportAuthorityDiagnostic(context, authority.Location,
+                    $"authority '{name}' implies unknown authority '{implied}'");
+                continue;
+            }
+
+            if (!IsPointwiseAtLeast(authority.Coordinates, weaker.Coordinates, axes))
+            {
+                ReportAuthorityDiagnostic(context, authority.Location,
+                    $"authority '{name}' implies '{implied}', but is not at least as strong on every axis");
             }
         }
     }
@@ -1003,67 +1135,103 @@ public sealed class OntologyDefinitionAnalyzer : DiagnosticAnalyzer
                 continue;
             }
 
-            var methodName = calledMethod.Name;
-            var receiverType = calledMethod.ContainingType?.Name ?? "";
-
-            if (methodName == "Object" && calledMethod.TypeArguments.Length == 1 &&
-                IsOntologyBuilderType(receiverType))
+            var receiverType = calledMethod.ContainingType?.Name ?? string.Empty;
+            if (!IsOntologyBuilderType(receiverType))
             {
-                var typeName = calledMethod.TypeArguments[0].Name;
-                var objectInfo = new ObjectTypeInfo(typeName, invocation.GetLocation());
+                continue;
+            }
 
-                if (info.ObjectTypes.ContainsKey(typeName))
-                {
-                    info.DuplicateObjectTypes.Add((typeName, invocation.GetLocation()));
-                }
-                else
-                {
-                    info.ObjectTypes[typeName] = objectInfo;
-                }
+            switch (calledMethod.Name)
+            {
+                case "Object" when calledMethod.TypeArguments.Length == 1:
+                    CollectDomainObjectRegistration(invocation, calledMethod, model, info);
+                    break;
 
-                var args = invocation.ArgumentList.Arguments;
-                var configure = (args.FirstOrDefault(argument => argument.NameColon?.Name.Identifier.ValueText == "configure")
-                    ?? args.LastOrDefault(argument => argument.NameColon is null))?.Expression;
-                var lambda = configure as LambdaExpressionSyntax
-                    ?? Bifrost.Analyzers.Proof.OntologyActionCatalog.ResolveObjectProperty(configure, model, default);
-                if (lambda is not null)
-                {
+                case "CrossDomainLink":
+                    CollectDomainCrossDomainLink(invocation, model, info);
+                    break;
+
+                case "Interface" when calledMethod.TypeArguments.Length == 1:
+                    CollectDomainInterfaceRegistration(invocation, calledMethod, model, info);
+                    break;
+            }
+        }
+    }
+
+    private static void CollectDomainObjectRegistration(
+        InvocationExpressionSyntax invocation,
+        IMethodSymbol calledMethod,
+        SemanticModel model,
+        DomainAnalysisInfo info)
+    {
+        var typeName = calledMethod.TypeArguments[0].Name;
+        var objectInfo = new ObjectTypeInfo(typeName, invocation.GetLocation());
+
+        if (info.ObjectTypes.ContainsKey(typeName))
+        {
+            info.DuplicateObjectTypes.Add((typeName, invocation.GetLocation()));
+        }
+        else
+        {
+            info.ObjectTypes[typeName] = objectInfo;
+        }
+
+        var configure = ResolveConfigureArgumentExpression(invocation.ArgumentList.Arguments);
+        var lambda = configure as LambdaExpressionSyntax
+            ?? Bifrost.Analyzers.Proof.OntologyActionCatalog.ResolveObjectProperty(configure, model, default);
+        if (lambda is null)
+        {
+            return;
+        }
+
 #pragma warning disable RS1030
-                    var objectModel = lambda.SyntaxTree == model.SyntaxTree ? model : model.Compilation.GetSemanticModel(lambda.SyntaxTree);
+        var objectModel = lambda.SyntaxTree == model.SyntaxTree
+            ? model
+            : model.Compilation.GetSemanticModel(lambda.SyntaxTree);
 #pragma warning restore RS1030
-                    CollectObjectTypeInfo(lambda, objectModel, objectInfo);
-                }
-            }
+        CollectObjectTypeInfo(lambda, objectModel, objectInfo);
+    }
 
-            if (methodName == "CrossDomainLink" && IsOntologyBuilderType(receiverType))
-            {
-                var linkName = ExtractStringArg(invocation, 0);
-                if (linkName != null)
-                {
-                    var cdLink = new CrossDomainLinkInfo(linkName, invocation.GetLocation());
-                    info.CrossDomainLinks.Add(cdLink);
+    private static ExpressionSyntax? ResolveConfigureArgumentExpression(
+        SeparatedSyntaxList<ArgumentSyntax> args) =>
+        (args.FirstOrDefault(argument => argument.NameColon?.Name.Identifier.ValueText == "configure")
+            ?? args.LastOrDefault(argument => argument.NameColon is null))?.Expression;
 
-                    CollectCrossDomainLinkChain(invocation, model, cdLink);
-                }
-            }
+    private static void CollectDomainCrossDomainLink(
+        InvocationExpressionSyntax invocation,
+        SemanticModel model,
+        DomainAnalysisInfo info)
+    {
+        var linkName = ExtractStringArg(invocation, 0);
+        if (linkName == null)
+        {
+            return;
+        }
 
-            if (methodName == "Interface" && calledMethod.TypeArguments.Length == 1 &&
-                IsOntologyBuilderType(receiverType))
-            {
-                var clrTypeName = calledMethod.TypeArguments[0].Name;
-                var interfaceName = ExtractStringArg(invocation, 0) ?? clrTypeName;
-                var ifaceInfo = new InterfaceInfo(interfaceName, invocation.GetLocation(), clrTypeName);
-                info.Interfaces[interfaceName] = ifaceInfo;
+        var cdLink = new CrossDomainLinkInfo(linkName, invocation.GetLocation());
+        info.CrossDomainLinks.Add(cdLink);
+        CollectCrossDomainLinkChain(invocation, model, cdLink);
+    }
 
-                if (invocation.ArgumentList.Arguments.Count > 1)
-                {
-                    var lastArg = invocation.ArgumentList.Arguments.Last();
-                    if (lastArg.Expression is LambdaExpressionSyntax ifaceLambda)
-                    {
-                        CollectInterfaceInfo(ifaceLambda, model, ifaceInfo);
-                    }
-                }
-            }
+    private static void CollectDomainInterfaceRegistration(
+        InvocationExpressionSyntax invocation,
+        IMethodSymbol calledMethod,
+        SemanticModel model,
+        DomainAnalysisInfo info)
+    {
+        var clrTypeName = calledMethod.TypeArguments[0].Name;
+        var interfaceName = ExtractStringArg(invocation, 0) ?? clrTypeName;
+        var ifaceInfo = new InterfaceInfo(interfaceName, invocation.GetLocation(), clrTypeName);
+        info.Interfaces[interfaceName] = ifaceInfo;
+
+        if (invocation.ArgumentList.Arguments.Count <= 1)
+        {
+            return;
+        }
+
+        if (invocation.ArgumentList.Arguments.Last().Expression is LambdaExpressionSyntax ifaceLambda)
+        {
+            CollectInterfaceInfo(ifaceLambda, model, ifaceInfo);
         }
     }
 
@@ -1196,22 +1364,26 @@ public sealed class OntologyDefinitionAnalyzer : DiagnosticAnalyzer
             info.DeclaredLinks.Add(linkName);
         }
 
-        if (calledMethod.TypeArguments.Length > 0)
+        if (calledMethod.TypeArguments.Length == 0)
         {
-            var linkTargetType = calledMethod.TypeArguments[0].Name;
-            info.LinkTargets.Add((linkName ?? "", linkTargetType, invocation.GetLocation()));
+            return;
         }
+
+        var linkTargetType = calledMethod.TypeArguments[0].Name;
+        info.LinkTargets.Add((linkName ?? "", linkTargetType, invocation.GetLocation()));
     }
 
     private static void CollectActionDeclaration(
         InvocationExpressionSyntax invocation, ObjectTypeInfo info)
     {
         var actionName = ExtractStringArg(invocation, 0);
-        if (actionName != null)
+        if (actionName == null)
         {
-            info.DeclaredActions.Add(actionName);
-            info.ActionLocations[actionName] = invocation.GetLocation();
+            return;
         }
+
+        info.DeclaredActions.Add(actionName);
+        info.ActionLocations[actionName] = invocation.GetLocation();
     }
 
     private static void CollectEventDeclaration(
@@ -1471,11 +1643,13 @@ public sealed class OntologyDefinitionAnalyzer : DiagnosticAnalyzer
             info.LifecycleLocation = invocation.GetLocation();
         }
 
-        if (invocation.ArgumentList.Arguments.Count > 1)
+        if (invocation.ArgumentList.Arguments.Count <= 1)
         {
-            var lifecycleLambdaArg = invocation.ArgumentList.Arguments.Last();
-            CollectLifecycleInfo(lifecycleLambdaArg.Expression, model, info);
+            return;
         }
+
+        var lifecycleLambdaArg = invocation.ArgumentList.Arguments.Last();
+        CollectLifecycleInfo(lifecycleLambdaArg.Expression, model, info);
     }
 
     private static void CollectExtensionPointDeclaration(
@@ -1574,23 +1748,16 @@ public sealed class OntologyDefinitionAnalyzer : DiagnosticAnalyzer
 
             switch (calledMethod.Name)
             {
-                case "FromInterface":
-                    if (calledMethod.TypeArguments.Length > 0)
-                    {
-                        info.RequiredInterface = calledMethod.TypeArguments[0].Name;
-                    }
-
+                case "FromInterface" when calledMethod.TypeArguments.Length > 0:
+                    info.RequiredInterface = calledMethod.TypeArguments[0].Name;
                     break;
 
-                case "MaxLinks":
-                    if (invocation.ArgumentList.Arguments.Count > 0 &&
-                        invocation.ArgumentList.Arguments[0].Expression is LiteralExpressionSyntax maxLiteral &&
-                        maxLiteral.IsKind(SyntaxKind.NumericLiteralExpression) &&
-                        maxLiteral.Token.Value is int maxVal)
-                    {
-                        info.MaxLinks = maxVal;
-                    }
-
+                case "MaxLinks"
+                    when invocation.ArgumentList.Arguments.Count > 0
+                        && invocation.ArgumentList.Arguments[0].Expression is LiteralExpressionSyntax maxLiteral
+                        && maxLiteral.IsKind(SyntaxKind.NumericLiteralExpression)
+                        && maxLiteral.Token.Value is int maxVal:
+                    info.MaxLinks = maxVal;
                     break;
             }
         }
@@ -1604,18 +1771,17 @@ public sealed class OntologyDefinitionAnalyzer : DiagnosticAnalyzer
         foreach (var invocation in invocations)
         {
             var symbolInfo = model.GetSymbolInfo(invocation);
-            if (symbolInfo.Symbol is not IMethodSymbol calledMethod)
+            if (symbolInfo.Symbol is not IMethodSymbol calledMethod
+                || calledMethod.Name != "UpdatesProperty"
+                || invocation.ArgumentList.Arguments.Count < 1)
             {
                 continue;
             }
 
-            if (calledMethod.Name == "UpdatesProperty" && invocation.ArgumentList.Arguments.Count >= 1)
+            var propName = ExtractPropertyNameFromLambdaArg(invocation.ArgumentList.Arguments[0].Expression);
+            if (propName != null)
             {
-                var propName = ExtractPropertyNameFromLambdaArg(invocation.ArgumentList.Arguments[0].Expression);
-                if (propName != null)
-                {
-                    info.EventUpdatesProperties.Add((eventTypeName, propName, invocation.GetLocation()));
-                }
+                info.EventUpdatesProperties.Add((eventTypeName, propName, invocation.GetLocation()));
             }
         }
     }
@@ -1656,72 +1822,70 @@ public sealed class OntologyDefinitionAnalyzer : DiagnosticAnalyzer
                 continue;
             }
 
-            switch (calledMethod.Name)
-            {
-                case "State":
-                    var stateArg = invocation.ArgumentList.Arguments.FirstOrDefault();
-                    if (stateArg != null)
-                    {
-                        var stateName = ExtractEnumValueName(stateArg.Expression);
-                        if (stateName != null)
-                        {
-                            info.LifecycleStates.Add(stateName);
-                        }
-                    }
+            ApplyLifecycleInvocation(invocation, calledMethod, info);
+        }
+    }
 
-                    break;
+    private static void ApplyLifecycleInvocation(
+        InvocationExpressionSyntax invocation,
+        IMethodSymbol calledMethod,
+        ObjectTypeInfo info)
+    {
+        switch (calledMethod.Name)
+        {
+            case "State":
+                var stateArg = invocation.ArgumentList.Arguments.FirstOrDefault();
+                var stateName = stateArg is null ? null : ExtractEnumValueName(stateArg.Expression);
+                if (stateName != null)
+                {
+                    info.LifecycleStates.Add(stateName);
+                }
 
-                case "Initial":
-                    info.LifecycleInitialCount++;
-                    var initialState = FindStateNameInChain(invocation);
-                    if (initialState != null)
-                    {
-                        info.LifecycleInitialStates.Add(initialState);
-                    }
+                break;
 
-                    break;
+            case "Initial":
+                info.LifecycleInitialCount++;
+                var initialState = FindStateNameInChain(invocation);
+                if (initialState != null)
+                {
+                    info.LifecycleInitialStates.Add(initialState);
+                }
 
-                case "Terminal":
-                    info.LifecycleTerminalCount++;
-                    var terminalState = FindStateNameInChain(invocation);
-                    if (terminalState != null)
-                    {
-                        info.LifecycleTerminalStates.Add(terminalState);
-                    }
+                break;
 
-                    break;
+            case "Terminal":
+                info.LifecycleTerminalCount++;
+                var terminalState = FindStateNameInChain(invocation);
+                if (terminalState != null)
+                {
+                    info.LifecycleTerminalStates.Add(terminalState);
+                }
 
-                case "Transition":
-                    if (invocation.ArgumentList.Arguments.Count >= 2)
-                    {
-                        var from = ExtractEnumValueName(invocation.ArgumentList.Arguments[0].Expression);
-                        var to = ExtractEnumValueName(invocation.ArgumentList.Arguments[1].Expression);
-                        if (from != null && to != null)
-                        {
-                            info.LifecycleTransitions.Add((from, to, invocation.GetLocation()));
-                        }
-                    }
+                break;
 
-                    break;
+            case "Transition" when invocation.ArgumentList.Arguments.Count >= 2:
+                var from = ExtractEnumValueName(invocation.ArgumentList.Arguments[0].Expression);
+                var to = ExtractEnumValueName(invocation.ArgumentList.Arguments[1].Expression);
+                if (from != null && to != null)
+                {
+                    info.LifecycleTransitions.Add((from, to, invocation.GetLocation()));
+                }
 
-                case "TriggeredByAction":
-                    var triggerActionName = ExtractStringArg(invocation, 0);
-                    if (triggerActionName != null)
-                    {
-                        info.LifecycleTransitionActions.Add((triggerActionName, invocation.GetLocation()));
-                    }
+                break;
 
-                    break;
+            case "TriggeredByAction":
+                var triggerActionName = ExtractStringArg(invocation, 0);
+                if (triggerActionName != null)
+                {
+                    info.LifecycleTransitionActions.Add((triggerActionName, invocation.GetLocation()));
+                }
 
-                case "TriggeredByEvent":
-                    if (calledMethod.TypeArguments.Length > 0)
-                    {
-                        var triggerEventType = calledMethod.TypeArguments[0].Name;
-                        info.LifecycleTransitionEvents.Add((triggerEventType, invocation.GetLocation()));
-                    }
+                break;
 
-                    break;
-            }
+            case "TriggeredByEvent" when calledMethod.TypeArguments.Length > 0:
+                var triggerEventType = calledMethod.TypeArguments[0].Name;
+                info.LifecycleTransitionEvents.Add((triggerEventType, invocation.GetLocation()));
+                break;
         }
     }
 
@@ -1738,23 +1902,22 @@ public sealed class OntologyDefinitionAnalyzer : DiagnosticAnalyzer
                 continue;
             }
 
-            if (calledMethod.Name == "Action")
+            if (calledMethod.Name == "Action"
+                && ExtractStringArg(invocation, 0) is { } actionName)
             {
-                var actionName = ExtractStringArg(invocation, 0);
-                if (actionName != null)
-                {
-                    info.DeclaredActions.Add(actionName);
-                }
+                info.DeclaredActions.Add(actionName);
             }
 
-            if (calledMethod.Name == "Accepts" && calledMethod.TypeArguments.Length > 0)
+            if (calledMethod.Name != "Accepts" || calledMethod.TypeArguments.Length == 0)
             {
-                var acceptsType = calledMethod.TypeArguments[0].Name;
-                var ifaceActionName = FindActionNameInChainSyntactic(invocation);
-                if (ifaceActionName != null)
-                {
-                    info.ActionAcceptsTypes[ifaceActionName] = acceptsType;
-                }
+                continue;
+            }
+
+            var acceptsType = calledMethod.TypeArguments[0].Name;
+            var ifaceActionName = FindActionNameInChainSyntactic(invocation);
+            if (ifaceActionName != null)
+            {
+                info.ActionAcceptsTypes[ifaceActionName] = acceptsType;
             }
         }
     }
@@ -1776,34 +1939,27 @@ public sealed class OntologyDefinitionAnalyzer : DiagnosticAnalyzer
             }
 
             if (calledMethod.Name == "Via" &&
-                invocation.ArgumentList.Arguments.Count >= 2)
+                invocation.ArgumentList.Arguments.Count >= 2 &&
+                ExtractPropertyNameFromLambdaArg(invocation.ArgumentList.Arguments[0].Expression) is { } sourceProp)
             {
-                var sourceProp = ExtractPropertyNameFromLambdaArg(invocation.ArgumentList.Arguments[0].Expression);
-                if (sourceProp != null)
-                {
-                    info.InterfaceViaMappings.Add((interfaceTypeName, sourceProp, invocation.GetLocation()));
-                }
+                info.InterfaceViaMappings.Add((interfaceTypeName, sourceProp, invocation.GetLocation()));
+                continue;
             }
 
             if (calledMethod.Name == "ActionVia" &&
-                invocation.ArgumentList.Arguments.Count >= 2)
+                invocation.ArgumentList.Arguments.Count >= 2 &&
+                ExtractStringArg(invocation, 0) is { } ifaceAction &&
+                ExtractStringArg(invocation, 1) is { } concreteAction)
             {
-                var ifaceAction = ExtractStringArg(invocation, 0);
-                var concreteAction = ExtractStringArg(invocation, 1);
-                if (ifaceAction != null && concreteAction != null)
-                {
-                    info.InterfaceActionMappings.Add((interfaceTypeName, ifaceAction, concreteAction, invocation.GetLocation()));
-                }
+                info.InterfaceActionMappings.Add((interfaceTypeName, ifaceAction, concreteAction, invocation.GetLocation()));
+                continue;
             }
 
             if (calledMethod.Name == "ActionDefault" &&
-                invocation.ArgumentList.Arguments.Count >= 1)
+                invocation.ArgumentList.Arguments.Count >= 1 &&
+                ExtractStringArg(invocation, 0) is { } defaultAction)
             {
-                var ifaceAction = ExtractStringArg(invocation, 0);
-                if (ifaceAction != null)
-                {
-                    info.InterfaceActionMappings.Add((interfaceTypeName, ifaceAction, ifaceAction, invocation.GetLocation()));
-                }
+                info.InterfaceActionMappings.Add((interfaceTypeName, defaultAction, defaultAction, invocation.GetLocation()));
             }
         }
     }
@@ -1901,21 +2057,31 @@ public sealed class OntologyDefinitionAnalyzer : DiagnosticAnalyzer
 
             if (TryFindInterfaceByTypeName(info.Interfaces, targetType, out _))
             {
-                var hasImplementor = info.ObjectTypes.Values.Any(
-                    impl => impl.ImplementedInterfaces.Contains(targetType));
-                if (!hasImplementor)
-                {
-                    context.ReportDiagnostic(Diagnostic.Create(
-                        OntologyDiagnostics.PolymorphicTargetNoJunctionTable,
-                        location, linkName, ot.Name, targetType));
-                }
-
+                ReportPolymorphicLinkIfNoImplementor(context, info, ot, linkName, targetType, location);
                 continue;
             }
 
             context.ReportDiagnostic(Diagnostic.Create(
                 OntologyDiagnostics.LinkTargetNotRegistered, location, linkName, ot.Name, targetType));
         }
+    }
+
+    private static void ReportPolymorphicLinkIfNoImplementor(
+        ActionCompositionAnalyzer.NodeAnalysisContext context,
+        DomainAnalysisInfo info,
+        ObjectTypeInfo ot,
+        string linkName,
+        string targetType,
+        Location location)
+    {
+        if (info.ObjectTypes.Values.Any(impl => impl.ImplementedInterfaces.Contains(targetType)))
+        {
+            return;
+        }
+
+        context.ReportDiagnostic(Diagnostic.Create(
+            OntologyDiagnostics.PolymorphicTargetNoJunctionTable,
+            location, linkName, ot.Name, targetType));
     }
 
     // AONT004: Action not bound
@@ -2274,14 +2440,16 @@ public sealed class OntologyDefinitionAnalyzer : DiagnosticAnalyzer
 
             var hasImplementor = info.ObjectTypes.Values
                 .Any(ot => ot.ImplementedInterfaces.Contains(ifaceInfo.Name));
-            if (!hasImplementor)
+            if (hasImplementor)
             {
-                foreach (var actionName in ifaceInfo.DeclaredActions)
-                {
-                    context.ReportDiagnostic(Diagnostic.Create(
-                        OntologyDiagnostics.InterfaceActionNoImplementors, ifaceInfo.Location,
-                        ifaceInfo.Name, actionName));
-                }
+                continue;
+            }
+
+            foreach (var actionName in ifaceInfo.DeclaredActions)
+            {
+                context.ReportDiagnostic(Diagnostic.Create(
+                    OntologyDiagnostics.InterfaceActionNoImplementors, ifaceInfo.Location,
+                    ifaceInfo.Name, actionName));
             }
         }
     }
@@ -2432,25 +2600,38 @@ public sealed class OntologyDefinitionAnalyzer : DiagnosticAnalyzer
         inStack.Add(node);
         path.Add(node);
 
-        if (graph.TryGetValue(node, out var neighbors))
+        if (graph.TryGetValue(node, out var neighbors)
+            && HasNeighborCycle(neighbors, graph, visited, inStack, path))
         {
-            foreach (var neighbor in neighbors)
-            {
-                if (inStack.Contains(neighbor))
-                {
-                    path.Add(neighbor);
-                    return true;
-                }
-
-                if (!visited.Contains(neighbor) && HasCycle(neighbor, graph, visited, inStack, path))
-                {
-                    return true;
-                }
-            }
+            return true;
         }
 
         inStack.Remove(node);
         path.RemoveAt(path.Count - 1);
+        return false;
+    }
+
+    private static bool HasNeighborCycle(
+        List<string> neighbors,
+        Dictionary<string, List<string>> graph,
+        HashSet<string> visited,
+        HashSet<string> inStack,
+        List<string> path)
+    {
+        foreach (var neighbor in neighbors)
+        {
+            if (inStack.Contains(neighbor))
+            {
+                path.Add(neighbor);
+                return true;
+            }
+
+            if (!visited.Contains(neighbor) && HasCycle(neighbor, graph, visited, inStack, path))
+            {
+                return true;
+            }
+        }
+
         return false;
     }
 
@@ -2555,26 +2736,21 @@ public sealed class OntologyDefinitionAnalyzer : DiagnosticAnalyzer
         var current = invocation.Expression;
         while (current is MemberAccessExpressionSyntax memberAccess)
         {
-            if (memberAccess.Expression is InvocationExpressionSyntax parentInvocation)
-            {
-                if (string.Equals(
-                    ActionCompositionAnalyzer.GetInvokedIdentifierName(parentInvocation.Expression),
-                    "Action",
-                    StringComparison.Ordinal))
-                {
-                    var parentSymbol = model.GetSymbolInfo(parentInvocation);
-                    if (parentSymbol.Symbol is IMethodSymbol parentMethod && parentMethod.Name == "Action")
-                    {
-                        return ExtractStringArg(parentInvocation, 0);
-                    }
-                }
-
-                current = parentInvocation.Expression;
-            }
-            else
+            if (memberAccess.Expression is not InvocationExpressionSyntax parentInvocation)
             {
                 break;
             }
+
+            if (string.Equals(
+                ActionCompositionAnalyzer.GetInvokedIdentifierName(parentInvocation.Expression),
+                "Action",
+                StringComparison.Ordinal)
+                && model.GetSymbolInfo(parentInvocation).Symbol is IMethodSymbol { Name: "Action" })
+            {
+                return ExtractStringArg(parentInvocation, 0);
+            }
+
+            current = parentInvocation.Expression;
         }
 
         return null;
@@ -2586,26 +2762,21 @@ public sealed class OntologyDefinitionAnalyzer : DiagnosticAnalyzer
         var current = invocation.Expression;
         while (current is MemberAccessExpressionSyntax memberAccess)
         {
-            if (memberAccess.Expression is InvocationExpressionSyntax parentInvocation)
-            {
-                if (string.Equals(
-                    ActionCompositionAnalyzer.GetInvokedIdentifierName(parentInvocation.Expression),
-                    "Property",
-                    StringComparison.Ordinal))
-                {
-                    var parentSymbol = model.GetSymbolInfo(parentInvocation);
-                    if (parentSymbol.Symbol is IMethodSymbol parentMethod && parentMethod.Name == "Property")
-                    {
-                        return ExtractPropertyNameFromExpression(parentInvocation);
-                    }
-                }
-
-                current = parentInvocation.Expression;
-            }
-            else
+            if (memberAccess.Expression is not InvocationExpressionSyntax parentInvocation)
             {
                 break;
             }
+
+            if (string.Equals(
+                ActionCompositionAnalyzer.GetInvokedIdentifierName(parentInvocation.Expression),
+                "Property",
+                StringComparison.Ordinal)
+                && model.GetSymbolInfo(parentInvocation).Symbol is IMethodSymbol { Name: "Property" })
+            {
+                return ExtractPropertyNameFromExpression(parentInvocation);
+            }
+
+            current = parentInvocation.Expression;
         }
 
         return null;
@@ -2617,20 +2788,18 @@ public sealed class OntologyDefinitionAnalyzer : DiagnosticAnalyzer
         var current = invocation.Expression;
         while (current is MemberAccessExpressionSyntax memberAccess)
         {
-            if (memberAccess.Expression is InvocationExpressionSyntax parentInvocation)
-            {
-                if (parentInvocation.Expression is MemberAccessExpressionSyntax parentMember &&
-                    parentMember.Name.Identifier.Text == "Action")
-                {
-                    return ExtractStringArg(parentInvocation, 0);
-                }
-
-                current = parentInvocation.Expression;
-            }
-            else
+            if (memberAccess.Expression is not InvocationExpressionSyntax parentInvocation)
             {
                 break;
             }
+
+            if (parentInvocation.Expression is MemberAccessExpressionSyntax parentMember &&
+                parentMember.Name.Identifier.Text == "Action")
+            {
+                return ExtractStringArg(parentInvocation, 0);
+            }
+
+            current = parentInvocation.Expression;
         }
 
         return null;
@@ -2645,24 +2814,19 @@ public sealed class OntologyDefinitionAnalyzer : DiagnosticAnalyzer
         var current = invocation.Expression;
         while (current is MemberAccessExpressionSyntax memberAccess)
         {
-            if (memberAccess.Expression is InvocationExpressionSyntax parentInvocation)
-            {
-                if (parentInvocation.Expression is MemberAccessExpressionSyntax parentMemberAccess &&
-                    parentMemberAccess.Name.Identifier.Text == "State")
-                {
-                    var stateArg = parentInvocation.ArgumentList.Arguments.FirstOrDefault();
-                    if (stateArg != null)
-                    {
-                        return ExtractEnumValueName(stateArg.Expression);
-                    }
-                }
-
-                current = parentInvocation.Expression;
-            }
-            else
+            if (memberAccess.Expression is not InvocationExpressionSyntax parentInvocation)
             {
                 break;
             }
+
+            if (parentInvocation.Expression is MemberAccessExpressionSyntax parentMemberAccess
+                && parentMemberAccess.Name.Identifier.Text == "State"
+                && parentInvocation.ArgumentList.Arguments.FirstOrDefault() is { } stateArg)
+            {
+                return ExtractEnumValueName(stateArg.Expression);
+            }
+
+            current = parentInvocation.Expression;
         }
 
         return null;

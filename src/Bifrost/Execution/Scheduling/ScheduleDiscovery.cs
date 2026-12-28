@@ -106,7 +106,7 @@ public static class WorkflowScheduleDescriptor
         var cadence = definition.Cadence;
         bool faulted = cadences?.IsFaulted(state) == true;
         var running = !faulted && state.Lifecycle == ScheduleLifecycle.Active;
-        string status = faulted ? "Faulted" : running ? "Running" : state.Lifecycle.ToString();
+        string status = ResolveStatus(faulted, running, state.Lifecycle);
         var details = new ScheduleCadenceV1(cadence.Kind.ToString(), definition.TimeZone, cadence.Cron,
             cadence.Interval?.ToString("c", CultureInfo.InvariantCulture), cadence.At,
             cadence.Jitter?.Fraction.ToString("R", CultureInfo.InvariantCulture),
@@ -116,5 +116,15 @@ public static class WorkflowScheduleDescriptor
         if (state.PreviousGenerationCheckpoint is { } prior && (acknowledged is null || acknowledged < prior)) acknowledged = prior;
         return new(state.Schedule.Scope.Key, status, details, running,
             definition.Generation, state.Revision, acknowledged, next);
+    }
+
+    private static string ResolveStatus(bool faulted, bool running, ScheduleLifecycle lifecycle)
+    {
+        if (faulted)
+        {
+            return "Faulted";
+        }
+
+        return running ? "Running" : lifecycle.ToString();
     }
 }

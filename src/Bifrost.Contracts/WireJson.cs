@@ -201,165 +201,195 @@ public static class WireJson
 
         if (element.ValueKind == JsonValueKind.Object)
         {
-            Span<byte> keyArena = stackalloc byte[256];
-            Span<int> keyOffsets = stackalloc int[8];
-            Span<int> keyLengths = stackalloc int[8];
-            int arenaCount = 0;
-            int arenaBytes = 0;
-            HashSet<string>? keys = null;
-
-            foreach (var property in element.EnumerateObject())
-            {
-                if (keys is null)
-                {
-                    ReadOnlySpan<byte> rawName = JsonMarshal.GetRawUtf8PropertyName(property);
-                    if (rawName.IndexOf((byte)'\\') < 0)
-                    {
-                        for (int k = 0; k < arenaCount; k++)
-                        {
-                            if (rawName.SequenceEqual(keyArena.Slice(keyOffsets[k], keyLengths[k])))
-                            {
-                                throw new JsonException($"Duplicate JSON property '{property.Name}'.");
-                            }
-                        }
-
-                        if (arenaCount < 8 && arenaBytes + rawName.Length <= keyArena.Length)
-                        {
-                            rawName.CopyTo(keyArena[arenaBytes..]);
-                            keyOffsets[arenaCount] = arenaBytes;
-                            keyLengths[arenaCount] = rawName.Length;
-                            arenaBytes += rawName.Length;
-                            arenaCount++;
-                        }
-                        else
-                        {
-                            keys = MaterializeKeySet(keyArena, keyOffsets, keyLengths, arenaCount);
-                            string fallbackName = property.Name;
-                            if (!keys.Add(fallbackName))
-                            {
-                                throw new JsonException($"Duplicate JSON property '{fallbackName}'.");
-                            }
-                        }
-                    }
-                    else
-                    {
-                        keys = MaterializeKeySet(keyArena, keyOffsets, keyLengths, arenaCount);
-                        string escapedName = property.Name;
-                        if (!keys.Add(escapedName))
-                        {
-                            throw new JsonException($"Duplicate JSON property '{escapedName}'.");
-                        }
-                    }
-                }
-                else
-                {
-                    string name = property.Name;
-                    if (!keys.Add(name))
-                    {
-                        throw new JsonException($"Duplicate JSON property '{name}'.");
-                    }
-                }
-
-                if (property.Value.ValueKind is JsonValueKind.Object or JsonValueKind.Array)
-                {
-                    ValidateOpaqueElement(property.Value, depth + 1);
-                }
-            }
+            ValidateOpaqueObject(element, depth);
+            return;
         }
-        else if (element.ValueKind == JsonValueKind.Array)
+
+        if (element.ValueKind == JsonValueKind.Array)
         {
-            foreach (var item in element.EnumerateArray())
+            ValidateOpaqueArray(element, depth);
+        }
+    }
+
+    private static void ValidateOpaqueObject(JsonElement element, int depth)
+    {
+        Span<byte> keyArena = stackalloc byte[256];
+        Span<int> keyOffsets = stackalloc int[8];
+        Span<int> keyLengths = stackalloc int[8];
+        int arenaCount = 0;
+        int arenaBytes = 0;
+        HashSet<string>? keys = null;
+
+        foreach (var property in element.EnumerateObject())
+        {
+            RecordObjectPropertyKey(property, keyArena, keyOffsets, keyLengths, ref arenaCount, ref arenaBytes, ref keys);
+            if (property.Value.ValueKind is JsonValueKind.Object or JsonValueKind.Array)
             {
-                if (item.ValueKind is JsonValueKind.Object or JsonValueKind.Array)
-                {
-                    ValidateOpaqueElement(item, depth + 1);
-                }
+                ValidateOpaqueElement(property.Value, depth + 1);
             }
         }
+    }
+
+    private static void ValidateOpaqueArray(JsonElement element, int depth)
+    {
+        foreach (var item in element.EnumerateArray())
+        {
+            if (item.ValueKind is JsonValueKind.Object or JsonValueKind.Array)
+            {
+                ValidateOpaqueElement(item, depth + 1);
+            }
+        }
+    }
+
+    private static void RecordObjectPropertyKey(
+        JsonProperty property,
+        Span<byte> keyArena,
+        Span<int> keyOffsets,
+        Span<int> keyLengths,
+        ref int arenaCount,
+        ref int arenaBytes,
+        ref HashSet<string>? keys)
+    {
+        if (keys is not null)
+        {
+            AddUniqueKey(keys, property.Name);
+            return;
+        }
+
+        ReadOnlySpan<byte> rawName = JsonMarshal.GetRawUtf8PropertyName(property);
+        if (rawName.IndexOf((byte)'\\') >= 0)
+        {
+            keys = MaterializeKeySet(keyArena, keyOffsets, keyLengths, arenaCount);
+            AddUniqueKey(keys, property.Name);
+            return;
+        }
+
+        for (int k = 0; k < arenaCount; k++)
+        {
+            if (rawName.SequenceEqual(keyArena.Slice(keyOffsets[k], keyLengths[k])))
+            {
+                throw new JsonException($"Duplicate JSON property '{property.Name}'.");
+            }
+        }
+
+        if (arenaCount < 8 && arenaBytes + rawName.Length <= keyArena.Length)
+        {
+            rawName.CopyTo(keyArena[arenaBytes..]);
+            keyOffsets[arenaCount] = arenaBytes;
+            keyLengths[arenaCount] = rawName.Length;
+            arenaBytes += rawName.Length;
+            arenaCount++;
+            return;
+        }
+
+        keys = MaterializeKeySet(keyArena, keyOffsets, keyLengths, arenaCount);
+        AddUniqueKey(keys, property.Name);
     }
 
     private static void EnsureNoDuplicateProperties(ref Utf8JsonReader reader)
     {
         if (reader.TokenType == JsonTokenType.StartObject)
         {
-            Span<byte> keyArena = stackalloc byte[256];
-            Span<int> keyOffsets = stackalloc int[8];
-            Span<int> keyLengths = stackalloc int[8];
-            int arenaCount = 0;
-            int arenaBytes = 0;
-            HashSet<string>? keys = null;
+            EnsureNoDuplicateObjectProperties(ref reader);
+            return;
+        }
 
-            while (reader.Read())
+        if (reader.TokenType == JsonTokenType.StartArray)
+        {
+            EnsureNoDuplicateArrayElements(ref reader);
+        }
+    }
+
+    private static void EnsureNoDuplicateObjectProperties(ref Utf8JsonReader reader)
+    {
+        Span<byte> keyArena = stackalloc byte[256];
+        Span<int> keyOffsets = stackalloc int[8];
+        Span<int> keyLengths = stackalloc int[8];
+        int arenaCount = 0;
+        int arenaBytes = 0;
+        HashSet<string>? keys = null;
+
+        while (reader.Read())
+        {
+            if (reader.TokenType == JsonTokenType.EndObject)
             {
-                if (reader.TokenType == JsonTokenType.EndObject)
-                {
-                    return;
-                }
+                return;
+            }
 
-                if (keys is null && !reader.HasValueSequence && !reader.ValueIsEscaped && Utf8.IsValid(reader.ValueSpan))
-                {
-                    ReadOnlySpan<byte> rawName = reader.ValueSpan;
-                    for (int k = 0; k < arenaCount; k++)
-                    {
-                        if (rawName.SequenceEqual(keyArena.Slice(keyOffsets[k], keyLengths[k])))
-                        {
-                            throw new JsonException($"Duplicate JSON property '{reader.GetString()}'.");
-                        }
-                    }
+            RecordReaderPropertyKey(ref reader, keyArena, keyOffsets, keyLengths, ref arenaCount, ref arenaBytes, ref keys);
 
-                    if (arenaCount < 8 && arenaBytes + rawName.Length <= keyArena.Length)
-                    {
-                        rawName.CopyTo(keyArena[arenaBytes..]);
-                        keyOffsets[arenaCount] = arenaBytes;
-                        keyLengths[arenaCount] = rawName.Length;
-                        arenaBytes += rawName.Length;
-                        arenaCount++;
-                    }
-                    else
-                    {
-                        keys = MaterializeKeySet(keyArena, keyOffsets, keyLengths, arenaCount);
-                        string fallbackName = reader.GetString() ?? string.Empty;
-                        if (!keys.Add(fallbackName))
-                        {
-                            throw new JsonException($"Duplicate JSON property '{fallbackName}'.");
-                        }
-                    }
-                }
-                else
-                {
-                    keys ??= MaterializeKeySet(keyArena, keyOffsets, keyLengths, arenaCount);
-                    string name = reader.GetString() ?? string.Empty;
-                    if (!keys.Add(name))
-                    {
-                        throw new JsonException($"Duplicate JSON property '{name}'.");
-                    }
-                }
+            if (!reader.Read())
+            {
+                throw new JsonException("Unexpected end of JSON.");
+            }
 
-                if (!reader.Read())
-                {
-                    throw new JsonException("Unexpected end of JSON.");
-                }
-
-                if (reader.TokenType is JsonTokenType.StartObject or JsonTokenType.StartArray)
-                {
-                    EnsureNoDuplicateProperties(ref reader);
-                }
+            if (reader.TokenType is JsonTokenType.StartObject or JsonTokenType.StartArray)
+            {
+                EnsureNoDuplicateProperties(ref reader);
             }
         }
-        else if (reader.TokenType == JsonTokenType.StartArray)
-        {
-            while (reader.Read())
-            {
-                if (reader.TokenType == JsonTokenType.EndArray)
-                {
-                    return;
-                }
+    }
 
-                if (reader.TokenType is JsonTokenType.StartObject or JsonTokenType.StartArray)
-                {
-                    EnsureNoDuplicateProperties(ref reader);
-                }
+    private static void EnsureNoDuplicateArrayElements(ref Utf8JsonReader reader)
+    {
+        while (reader.Read())
+        {
+            if (reader.TokenType == JsonTokenType.EndArray)
+            {
+                return;
             }
+
+            if (reader.TokenType is JsonTokenType.StartObject or JsonTokenType.StartArray)
+            {
+                EnsureNoDuplicateProperties(ref reader);
+            }
+        }
+    }
+
+    private static void RecordReaderPropertyKey(
+        ref Utf8JsonReader reader,
+        scoped Span<byte> keyArena,
+        scoped Span<int> keyOffsets,
+        scoped Span<int> keyLengths,
+        ref int arenaCount,
+        ref int arenaBytes,
+        ref HashSet<string>? keys)
+    {
+        if (keys is not null || reader.HasValueSequence || reader.ValueIsEscaped || !Utf8.IsValid(reader.ValueSpan))
+        {
+            keys ??= MaterializeKeySet(keyArena, keyOffsets, keyLengths, arenaCount);
+            AddUniqueKey(keys, reader.GetString() ?? string.Empty);
+            return;
+        }
+
+        ReadOnlySpan<byte> rawName = reader.ValueSpan;
+        for (int k = 0; k < arenaCount; k++)
+        {
+            if (rawName.SequenceEqual(keyArena.Slice(keyOffsets[k], keyLengths[k])))
+            {
+                throw new JsonException($"Duplicate JSON property '{reader.GetString()}'.");
+            }
+        }
+
+        if (arenaCount < 8 && arenaBytes + rawName.Length <= keyArena.Length)
+        {
+            rawName.CopyTo(keyArena[arenaBytes..]);
+            keyOffsets[arenaCount] = arenaBytes;
+            keyLengths[arenaCount] = rawName.Length;
+            arenaBytes += rawName.Length;
+            arenaCount++;
+            return;
+        }
+
+        keys = MaterializeKeySet(keyArena, keyOffsets, keyLengths, arenaCount);
+        AddUniqueKey(keys, reader.GetString() ?? string.Empty);
+    }
+
+    private static void AddUniqueKey(HashSet<string> keys, string name)
+    {
+        if (!keys.Add(name))
+        {
+            throw new JsonException($"Duplicate JSON property '{name}'.");
         }
     }
 

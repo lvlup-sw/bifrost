@@ -22,7 +22,7 @@ internal sealed partial class LocalAutoscalingHost(LocalDispatcher dispatcher, I
 
             foreach (var (pool, interval) in plans)
             {
-                this.timers.Add(clock.CreateTimer(_ => this.Evaluate(pool), null, interval, interval));
+                this.timers.Add(clock.CreateTimer(this.OnTimerTick, pool, interval, interval));
             }
         }
 
@@ -32,6 +32,14 @@ internal sealed partial class LocalAutoscalingHost(LocalDispatcher dispatcher, I
     public Task StopAsync(CancellationToken cancellationToken) => this.StopTimers().WaitAsync(cancellationToken);
 
     public ValueTask DisposeAsync() => new(this.StopTimers());
+
+    private void OnTimerTick(object? state)
+    {
+        if (state is string pool)
+        {
+            this.Evaluate(pool);
+        }
+    }
 
     private void Evaluate(string pool)
     {

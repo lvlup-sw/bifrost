@@ -1292,13 +1292,7 @@ public abstract class Workflow<TState> : IWorkflow<TState>
 
             if (guards.Count < cases.Length - 1)
             {
-                guards.Add(new(item.Label, state =>
-                {
-                    var selected = selector(state);
-                    return Enum.IsDefined(selected)
-                        ? EqualityComparer<TRoute>.Default.Equals(selected, item.Route)
-                        : throw new InvalidOperationException("The branch selector returned an undeclared route.");
-                }, item.Flow));
+                guards.Add(new(item.Label, CreateRouteGuard(selector, item.Route), item.Flow));
             }
         }
 
@@ -1309,6 +1303,16 @@ public abstract class Workflow<TState> : IWorkflow<TState>
 
         return new(key, guards.MoveToImmutable(), cases[^1].Flow, cases[^1].Label, policy);
     }
+
+    private static Func<TState, bool> CreateRouteGuard<TRoute>(Func<TState, TRoute> selector, TRoute expectedRoute)
+        where TRoute : struct, Enum =>
+        state =>
+        {
+            var selected = selector(state);
+            return Enum.IsDefined(selected)
+                ? EqualityComparer<TRoute>.Default.Equals(selected, expectedRoute)
+                : throw new InvalidOperationException("The branch selector returned an undeclared route.");
+        };
 
     /// <summary>Associates a typed decision with a stable label and its flow.</summary>
     /// <typeparam name="TRoute">The decision enum.</typeparam>

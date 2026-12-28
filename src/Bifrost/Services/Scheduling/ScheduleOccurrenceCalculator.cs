@@ -47,7 +47,6 @@ public static class ScheduleOccurrenceCalculator
 
 #if !BIFROST_ANALYZER
     internal const int MaxCachedExpressions = 4096;
-    private const int MaxPooledFingerprintBytes = 16_384;
     private static readonly ICache<string, TimeZoneInfo> TimeZoneCache =
         new ConcurrentLfuBuilder<string, TimeZoneInfo>()
             .WithConcurrencyLevel(Environment.ProcessorCount)
@@ -63,12 +62,6 @@ public static class ScheduleOccurrenceCalculator
             .WithScheduler(new ForegroundScheduler())
             .WithKeyComparer(StringComparer.Ordinal)
             .Build();
-
-    [ThreadStatic]
-    private static ArrayBufferWriter<byte>? t_fingerprintBuffer;
-
-    [ThreadStatic]
-    private static Utf8JsonWriter? t_fingerprintWriter;
 
     internal static int CachedCronCount => CronCache.Count;
 
@@ -134,12 +127,28 @@ public static class ScheduleOccurrenceCalculator
             ? schedule
             : schedule with { Anchor = canonicalAnchor };
 
-        var first = normalized.Runtime is { RunNow: true } initial && !Excluded(initial, prepared.Zone, normalized.Anchor)
-            ? normalized.Anchor
-            : normalized.Definition.Cadence.Kind == CadenceKind.OneShot
-            ? CanonicalUtc(normalized.Definition.Cadence.At!.Value)
-            : Next(normalized, prepared, normalized.Anchor, registered, checkSpacing: false);
+        var first = ResolveFirstDueInstant(normalized, prepared, registered);
         return new WorkflowScheduleState(normalized, first >= normalized.Anchor ? first : null);
+    }
+
+    private static DateTimeOffset? ResolveFirstDueInstant(
+        WorkflowSchedule normalized,
+        PreparedCadence prepared,
+        Func<DateTimeOffset, DateTimeOffset?>? registered)
+    {
+        if (normalized.Runtime is { RunNow: true } initial && !Excluded(initial, prepared.Zone, normalized.Anchor))
+        {
+            return normalized.Anchor;
+        }
+
+        if (normalized.Definition.Cadence.Kind == CadenceKind.OneShot)
+        {
+            var oneShotAt = normalized.Definition.Cadence.At
+                ?? throw new InvalidOperationException("One-shot cadence requires a target timestamp.");
+            return CanonicalUtc(oneShotAt);
+        }
+
+        return Next(normalized, prepared, normalized.Anchor, registered, checkSpacing: false);
     }
 
     /// <summary>Calculates a bounded batch from the persisted cursor and an explicit clock.</summary>
@@ -319,46 +328,17 @@ public static class ScheduleOccurrenceCalculator
         var periodEnd = CalendarMath.Add(firstLate, period);
         if (periodEnd is { } bound && bound <= lateBefore)
         {
-            long perPeriod = 0;
-            DateTimeOffset lastInPeriod = firstLate;
-            DateTimeOffset? probe = firstLate;
-            int budget = ScanLimit - scanned;
-            int probeSteps = 0;
-
-            while (probe is { } candidate && candidate < bound && probeSteps < budget)
-            {
-                lastInPeriod = candidate;
-                perPeriod++;
-                probeSteps++;
-                probe = CalendarMath.NextCron(cron, TimeZoneInfo.Utc, candidate, preserveCronosTransitions: schedule.PortableCronTransitions);
-            }
-
-            if (probe is { } reached && reached >= bound && perPeriod > 0)
-            {
-                long fullPeriods = (lateBefore - firstLate).Ticks / period.Ticks;
-                long skipped = fullPeriods * perPeriod;
-                lateCount += skipped;
-                latestLate = lastInPeriod.AddTicks((fullPeriods - 1) * period.Ticks);
-                next = firstLate.AddTicks(fullPeriods * period.Ticks);
-
-                int tailBudget = budget - probeSteps;
-                while (tailBudget > 0 && next is { } tail && tail < lateBefore)
-                {
-                    latestLate = tail;
-                    lateCount++;
-                    skipped++;
-                    tailBudget--;
-                    next = CalendarMath.NextCron(cron, TimeZoneInfo.Utc, tail, preserveCronosTransitions: schedule.PortableCronTransitions);
-                }
-
-                scanned += (int)Math.Min(skipped, ScanLimit - scanned);
-                return;
-            }
-
-            latestLate = lastInPeriod;
-            lateCount += perPeriod;
-            scanned += probeSteps;
-            next = probe;
+            FastForwardPeriodicUtcCron(
+                schedule,
+                cron,
+                period,
+                firstLate,
+                bound,
+                lateBefore,
+                ref next,
+                ref latestLate,
+                ref lateCount,
+                ref scanned);
             return;
         }
 
@@ -369,6 +349,60 @@ public static class ScheduleOccurrenceCalculator
             scanned++;
             next = CalendarMath.NextCron(cron, TimeZoneInfo.Utc, rem, preserveCronosTransitions: schedule.PortableCronTransitions);
         }
+    }
+
+    private static void FastForwardPeriodicUtcCron(
+        WorkflowSchedule schedule,
+        CronExpression cron,
+        TimeSpan period,
+        DateTimeOffset firstLate,
+        DateTimeOffset bound,
+        DateTimeOffset lateBefore,
+        ref DateTimeOffset? next,
+        ref DateTimeOffset? latestLate,
+        ref long lateCount,
+        ref int scanned)
+    {
+        long perPeriod = 0;
+        DateTimeOffset lastInPeriod = firstLate;
+        DateTimeOffset? probe = firstLate;
+        int budget = ScanLimit - scanned;
+        int probeSteps = 0;
+
+        while (probe is { } candidate && candidate < bound && probeSteps < budget)
+        {
+            lastInPeriod = candidate;
+            perPeriod++;
+            probeSteps++;
+            probe = CalendarMath.NextCron(cron, TimeZoneInfo.Utc, candidate, preserveCronosTransitions: schedule.PortableCronTransitions);
+        }
+
+        if (probe is not { } reached || reached < bound || perPeriod <= 0)
+        {
+            latestLate = lastInPeriod;
+            lateCount += perPeriod;
+            scanned += probeSteps;
+            next = probe;
+            return;
+        }
+
+        long fullPeriods = (lateBefore - firstLate).Ticks / period.Ticks;
+        long skipped = fullPeriods * perPeriod;
+        lateCount += skipped;
+        latestLate = lastInPeriod.AddTicks((fullPeriods - 1) * period.Ticks);
+        next = firstLate.AddTicks(fullPeriods * period.Ticks);
+
+        int tailBudget = budget - probeSteps;
+        while (tailBudget > 0 && next is { } tail && tail < lateBefore)
+        {
+            latestLate = tail;
+            lateCount++;
+            skipped++;
+            tailBudget--;
+            next = CalendarMath.NextCron(cron, TimeZoneInfo.Utc, tail, preserveCronosTransitions: schedule.PortableCronTransitions);
+        }
+
+        scanned += (int)Math.Min(skipped, ScanLimit - scanned);
     }
 
     /// <summary>Returns the canonical UTC microsecond used by all provider identities.</summary>
@@ -540,39 +574,10 @@ public static class ScheduleOccurrenceCalculator
     public static string RegistrationFingerprint(WorkflowSchedule schedule)
     {
 #if !BIFROST_ANALYZER
-        var buffer = t_fingerprintBuffer ??= new ArrayBufferWriter<byte>(512);
-        buffer.Clear();
-        var writer = t_fingerprintWriter;
-        if (writer is null)
-        {
-            writer = new Utf8JsonWriter(buffer);
-            t_fingerprintWriter = writer;
-        }
-        else
-        {
-            writer.Reset(buffer);
-        }
-
-        try
-        {
-            JsonSerializer.Serialize(writer, schedule, ScheduleJsonContext.Default.WorkflowSchedule);
-            writer.Flush();
-            Span<byte> hash = stackalloc byte[SHA256.HashSizeInBytes];
-            SHA256.HashData(buffer.WrittenSpan, hash);
-            return Convert.ToHexStringLower(hash);
-        }
-        finally
-        {
-            writer.Reset(Stream.Null);
-            if (buffer.Capacity > MaxPooledFingerprintBytes)
-            {
-                t_fingerprintBuffer = null;
-            }
-            else
-            {
-                buffer.Clear();
-            }
-        }
+        using var json = Bifrost.Buffers.PooledJsonWriterScope.Rent();
+        JsonSerializer.Serialize(json.Writer, schedule, ScheduleJsonContext.Default.WorkflowSchedule);
+        json.Writer.Flush();
+        return Bifrost.Buffers.Utf8Sha256.HexLower(json.WrittenSpan);
 #else
         return PortablePlatform.Sha256Hex(JsonSerializer.SerializeToUtf8Bytes(schedule, ScheduleJsonContext.Default.WorkflowSchedule));
 #endif
@@ -739,24 +744,34 @@ public static class ScheduleOccurrenceCalculator
 
         bool domStar = f2Len == 1 && expression[f2Start] == '*';
         bool monthStar = f3Len == 1 && expression[f3Start] == '*';
-        if (domStar && monthStar)
+        if (!domStar || !monthStar)
         {
-            bool dowStar = f4Len == 1 && expression[f4Start] == '*';
-            if (dowStar)
-            {
-                bool hourStar = f1Len == 1 && expression[f1Start] == '*';
-                bool minStar = f0Len == 1 && expression[f0Start] == '*';
-                utcPeriod = hourStar
-                    ? (minStar ? TimeSpan.FromMinutes(1) : TimeSpan.FromHours(1))
-                    : TimeSpan.FromDays(1);
-            }
-            else if (!HasMonthRelativeDowModifier(expression, f4Start, f4Len))
-            {
-                utcPeriod = TimeSpan.FromDays(7);
-            }
+            return true;
+        }
+
+        bool dowStar = f4Len == 1 && expression[f4Start] == '*';
+        if (dowStar)
+        {
+            bool hourStar = f1Len == 1 && expression[f1Start] == '*';
+            bool minStar = f0Len == 1 && expression[f0Start] == '*';
+            utcPeriod = ResolveDailyOrSubDailyPeriod(hourStar, minStar);
+        }
+        else if (!HasMonthRelativeDowModifier(expression, f4Start, f4Len))
+        {
+            utcPeriod = TimeSpan.FromDays(7);
         }
 
         return true;
+    }
+
+    private static TimeSpan ResolveDailyOrSubDailyPeriod(bool hourStar, bool minStar)
+    {
+        if (!hourStar)
+        {
+            return TimeSpan.FromDays(1);
+        }
+
+        return minStar ? TimeSpan.FromMinutes(1) : TimeSpan.FromHours(1);
     }
 
     private static bool HasMonthRelativeDowModifier(string expression, int start, int length)

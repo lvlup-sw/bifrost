@@ -216,12 +216,14 @@ public sealed class InMemoryAttemptStepMemoizer : IAttemptStepMemoizer
     // Under the retention lock, only after the last pin and its sibling callbacks drain.
     private void RemoveEffect(EffectScope key)
     {
-        if (this.effects.TryRemove(key, out var entries))
+        if (!this.effects.TryRemove(key, out var entries))
         {
-            this.effectsCount--;
-            foreach (var pair in entries) pair.Value.Operation?.Gate.Dispose();
-            this.UntrackGuidScopeIfAbsentLocked(key);
+            return;
         }
+
+        this.effectsCount--;
+        foreach (var pair in entries) pair.Value.Operation?.Gate.Dispose();
+        this.UntrackGuidScopeIfAbsentLocked(key);
     }
 
     private void TrackGuidScopeLocked(EffectScope scope)
@@ -269,12 +271,14 @@ public sealed class InMemoryAttemptStepMemoizer : IAttemptStepMemoizer
     private void Retain(EffectScope scope)
     {
         this.retained.Add(scope, this.inactive.AddLast(scope));
-        if (this.retained.Count > this.maxEffects && this.inactive.First is { } oldest)
+        if (this.retained.Count <= this.maxEffects || this.inactive.First is not { } oldest)
         {
-            this.inactive.RemoveFirst();
-            this.retained.Remove(oldest.Value);
-            this.RemoveEffect(oldest.Value);
+            return;
         }
+
+        this.inactive.RemoveFirst();
+        this.retained.Remove(oldest.Value);
+        this.RemoveEffect(oldest.Value);
     }
 
     private static void ValidateKey(AttemptStepKey key)

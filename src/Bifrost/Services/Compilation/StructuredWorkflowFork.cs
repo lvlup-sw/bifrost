@@ -33,58 +33,12 @@ internal static class StructuredWorkflowFork
         string? join = null;
         foreach (var edge in fork.Edges)
         {
-            if (edge is not { Target: { } entry })
+            if (ResolveArm(nodes, fork.Key, edge, occupied, ref join) is not { } arm)
             {
                 return null;
             }
 
-            var reached = new HashSet<(string Join, string Source)>();
-            var visited = new HashSet<string>(StringComparer.Ordinal);
-            var paths = new Stack<(string Node, string Source)>();
-            paths.Push((entry, fork.Key));
-            while (paths.Count > 0)
-            {
-                var path = paths.Pop();
-                if (!nodes.TryGetValue(path.Node, out var node))
-                {
-                    return null;
-                }
-
-                if (node.Kind == NodeKind.Join)
-                {
-                    reached.Add((node.Key, path.Source));
-                }
-                else if (node.Kind != NodeKind.End && visited.Add(path.Node))
-                {
-                    if (node.Kind is NodeKind.Fork or NodeKind.Subworkflow or NodeKind.Approval or NodeKind.Sleep or NodeKind.Signal
-                        || !occupied.Add(path.Node))
-                    {
-                        return null;
-                    }
-
-                    foreach (var outgoing in node.Edges)
-                    {
-                        if (outgoing?.Target is { } target)
-                        {
-                            paths.Push((target, node.Key));
-                        }
-                    }
-                }
-            }
-
-            if (reached.Count != 1)
-            {
-                return null;
-            }
-
-            var terminal = reached.Single();
-            join ??= terminal.Join;
-            if (join != terminal.Join)
-            {
-                return null;
-            }
-
-            arms.Add(new(edge.Label, entry, terminal.Source));
+            arms.Add(arm);
         }
 
         if (join is null || arms.Count < 2 || nodes[join].Function is null ||
@@ -95,5 +49,75 @@ internal static class StructuredWorkflowFork
         }
 
         return new(fork.Key, join, arms.ToImmutable());
+    }
+
+    private static WorkflowForkArm? ResolveArm(
+        IReadOnlyDictionary<string, NodeDefinition> nodes,
+        string forkKey,
+        EdgeDefinition? edge,
+        HashSet<string> occupied,
+        ref string? join)
+    {
+        if (edge is not { Target: { } entry })
+        {
+            return null;
+        }
+
+        var reached = new HashSet<(string Join, string Source)>();
+        var visited = new HashSet<string>(StringComparer.Ordinal);
+        var paths = new Stack<(string Node, string Source)>();
+        paths.Push((entry, forkKey));
+        while (paths.Count > 0)
+        {
+            var path = paths.Pop();
+            if (!nodes.TryGetValue(path.Node, out var node))
+            {
+                return null;
+            }
+
+            if (node.Kind == NodeKind.Join)
+            {
+                reached.Add((node.Key, path.Source));
+                continue;
+            }
+
+            if (node.Kind == NodeKind.End || !visited.Add(path.Node))
+            {
+                continue;
+            }
+
+            if (node.Kind is NodeKind.Fork or NodeKind.Subworkflow or NodeKind.Approval or NodeKind.Sleep or NodeKind.Signal
+                || !occupied.Add(path.Node))
+            {
+                return null;
+            }
+
+            PushOutgoingTargets(node, paths);
+        }
+
+        if (reached.Count != 1)
+        {
+            return null;
+        }
+
+        var terminal = reached.Single();
+        join ??= terminal.Join;
+        if (join != terminal.Join)
+        {
+            return null;
+        }
+
+        return new(edge.Label, entry, terminal.Source);
+    }
+
+    private static void PushOutgoingTargets(NodeDefinition node, Stack<(string Node, string Source)> paths)
+    {
+        foreach (var outgoing in node.Edges)
+        {
+            if (outgoing?.Target is { } target)
+            {
+                paths.Push((target, node.Key));
+            }
+        }
     }
 }

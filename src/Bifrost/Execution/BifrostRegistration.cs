@@ -389,14 +389,16 @@ public static partial class LocalExecutionRegistration
             if (!descriptor.IsKeyedService && descriptor.ServiceType == typeof(IHostedService) &&
                 descriptor.ImplementationFactory is Func<IServiceProvider, LocalStartup> create)
             {
-                services[index] = ServiceDescriptor.Singleton<IHostedService>(provider =>
-                    new WorkflowStartup(create(provider), provider));
+                services[index] = CreateWorkflowStartupDescriptor(create);
                 return;
             }
         }
 
         throw new InvalidOperationException("Local workflow shutdown requires the local dispatcher lifecycle.");
     }
+
+    private static ServiceDescriptor CreateWorkflowStartupDescriptor(Func<IServiceProvider, LocalStartup> create) =>
+        ServiceDescriptor.Singleton<IHostedService>(provider => new WorkflowStartup(create(provider), provider));
 
     private sealed class WorkflowStartup(LocalStartup dispatcher, IServiceProvider services) : IHostedLifecycleService
     {
@@ -408,20 +410,21 @@ public static partial class LocalExecutionRegistration
 
         public async Task StoppingAsync(CancellationToken cancellationToken)
         {
-            try
-            {
-                var registry = services.GetRequiredService<LocalWorkflowRegistry>();
-                await registry.DisposeAsync().AsTask().WaitAsync(cancellationToken);
-            }
-            finally
-            {
-                await dispatcher.StoppingAsync(cancellationToken);
-            }
+            await using var stopScope = new DispatcherStoppingScope(dispatcher, cancellationToken);
+            var registry = services.GetRequiredService<LocalWorkflowRegistry>();
+            await registry.DisposeAsync().AsTask().WaitAsync(cancellationToken);
         }
 
         public Task StopAsync(CancellationToken cancellationToken) => dispatcher.StopAsync(cancellationToken);
 
         public Task StoppedAsync(CancellationToken cancellationToken) => dispatcher.StoppedAsync(cancellationToken);
+
+        [Bifrost.Conventions.MustScopeResource]
+        [Bifrost.Conventions.ResourcePrimitive]
+        private readonly struct DispatcherStoppingScope(LocalStartup dispatcher, CancellationToken cancellationToken) : IAsyncDisposable
+        {
+            public ValueTask DisposeAsync() => new(dispatcher.StoppingAsync(cancellationToken));
+        }
     }
 }
 

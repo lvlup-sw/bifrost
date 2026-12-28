@@ -257,11 +257,13 @@ public sealed class WorkflowHarness<TState> : IAsyncDisposable
     {
         this.closing.TrySetResult();
         using var lease = await this.EnterAsync(CancellationToken.None, shutdown: true);
-        if (!this.disposed)
+        if (this.disposed)
         {
-            this.disposed = true;
-            await this.StopAsync();
+            return;
         }
+
+        this.disposed = true;
+        await this.StopAsync();
     }
 
     private async ValueTask<DriverLease> EnterAsync(CancellationToken token, bool shutdown = false)
@@ -423,22 +425,28 @@ public sealed class WorkflowHarness<TState> : IAsyncDisposable
         if (this.dispatcher is not null)
         {
             await this.dispatcher.DisposeAsync();
-            if (this.run is { } active)
-            {
-                try
-                {
-                    await active.WaitAsync(CancellationToken.None);
-                }
-                catch (OperationCanceledException) when (this.lifetime.IsCancellationRequested)
-                {
-                }
-            }
-
+            await this.AwaitCanceledRunAsync();
             this.dispatcher = null;
             this.runner = null;
         }
 
         this.lifetime.Dispose();
+    }
+
+    private async Task AwaitCanceledRunAsync()
+    {
+        if (this.run is not { } active)
+        {
+            return;
+        }
+
+        try
+        {
+            await active.WaitAsync(CancellationToken.None);
+        }
+        catch (OperationCanceledException) when (this.lifetime.IsCancellationRequested)
+        {
+        }
     }
 
     private interface IJob

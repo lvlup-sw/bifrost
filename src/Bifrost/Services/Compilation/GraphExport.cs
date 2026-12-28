@@ -27,27 +27,43 @@ public static class GraphExport
         var diagram = new StringBuilder("digraph Bifrost {\n  rankdir=LR;\n");
         foreach (var table in service.Transitions)
         {
-            var scope = $"{table.Key.Name}.{table.Key.Version}";
-            diagram.Append("  subgraph \"cluster_").Append(scope).Append("\" {\n");
-            diagram.Append("    label=\"").Append(scope).Append("\";\n");
-            foreach (var node in table.Nodes.Values.OrderBy(node => node.Key, StringComparer.Ordinal))
-            {
-                NodeId(diagram, scope, node.Key).Append(" [label=\"").Append(node.Key).Append(" · ").Append(node.Kind).Append("\"];\n");
-            }
-
-            foreach (var node in table.Nodes.Values.OrderBy(node => node.Key, StringComparer.Ordinal))
-            {
-                foreach (var edge in node.Edges.Where(edge => edge.Target is not null))
-                {
-                    NodeId(diagram, scope, node.Key).Append(" -> ");
-                    NodeId(diagram, scope, edge.Target!).Append(" [label=\"").Append(edge.Label).Append("\"];\n");
-                }
-            }
-
-            diagram.Append("  }\n");
+            WriteTableCluster(diagram, table);
         }
 
         return diagram.Append("}\n").ToString();
+    }
+
+    private static void WriteTableCluster(StringBuilder diagram, WorkflowTransitionTable table)
+    {
+        var scope = $"{table.Key.Name}.{table.Key.Version}";
+        diagram.Append("  subgraph \"cluster_").Append(scope).Append("\" {\n");
+        diagram.Append("    label=\"").Append(scope).Append("\";\n");
+        var orderedNodes = table.Nodes.Values.OrderBy(static node => node.Key, StringComparer.Ordinal).ToArray();
+        foreach (var node in orderedNodes)
+        {
+            NodeId(diagram, scope, node.Key).Append(" [label=\"").Append(node.Key).Append(" · ").Append(node.Kind).Append("\"];\n");
+        }
+
+        foreach (var node in orderedNodes)
+        {
+            WriteNodeEdges(diagram, scope, node);
+        }
+
+        diagram.Append("  }\n");
+    }
+
+    private static void WriteNodeEdges(StringBuilder diagram, string scope, NodeDefinition node)
+    {
+        foreach (var edge in node.Edges)
+        {
+            if (edge.Target is not { } target)
+            {
+                continue;
+            }
+
+            NodeId(diagram, scope, node.Key).Append(" -> ");
+            NodeId(diagram, scope, target).Append(" [label=\"").Append(edge.Label).Append("\"];\n");
+        }
     }
 
     private static StringBuilder NodeId(StringBuilder diagram, string scope, string node) =>

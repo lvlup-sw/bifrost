@@ -4,9 +4,10 @@
 // </copyright>
 // =============================================================================
 
-using Microsoft.CodeAnalysis.Operations;
+using Bifrost.Analyzers.Shared;
 using Bifrost.Generators.ServiceModel;
 using Bifrost.Generators.ServiceModel.Compilation;
+using Microsoft.CodeAnalysis.Operations;
 
 namespace Bifrost.Generators.Services;
 
@@ -18,8 +19,9 @@ internal sealed partial class DeclarationInterpreter
     internal ServiceCompilation CompileRoutes(INamedTypeSymbol catalog, AttributeData[] inclusions,
         IReadOnlyDictionary<VersionedKey, ServiceDefinition> modules)
     {
-        var key = this.Attribute(catalog, "Bifrost.Services.ServiceAttribute", 1).ConstructorArguments[0];
-        var service = new ServiceBuilder(key.Value as string ?? throw Invalid(catalog, "ServiceAttribute requires a non-null key."));
+        var serviceAttr = this.Attribute(catalog, "Bifrost.Services.ServiceAttribute", 1);
+        var serviceKey = RoslynSymbols.TryGetConstructorArg(serviceAttr, 0, out var keyArg) ? keyArg.Value as string : null;
+        var service = new ServiceBuilder(serviceKey ?? throw Invalid(catalog, "ServiceAttribute requires a non-null key."));
         if (!catalog.IsStatic || catalog.Arity != 0 || catalog.ContainingType is not null ||
             !catalog.DeclaringSyntaxReferences.Any(r => r.GetSyntax() is ClassDeclarationSyntax c && c.Modifiers.Any(SyntaxKind.PartialKeyword)) ||
             catalog.GetMembers("Define").Length != 0)
@@ -52,7 +54,8 @@ internal sealed partial class DeclarationInterpreter
     private string RouteBinding(IOperation value, ServiceRole role = ServiceRole.Coordinator)
     {
         var method = this.Value<IMethodSymbol>(value);
-        var id = this.Attribute(method, Routes + "BindingAttribute", 1).ConstructorArguments[0].Value as string
+        var bindingAttr = this.Attribute(method, Routes + "BindingAttribute", 1);
+        var id = (RoslynSymbols.TryGetConstructorArg(bindingAttr, 0, out var idArg) ? idArg.Value as string : null)
             ?? throw Invalid(method, "BindingAttribute requires a non-null identifier.");
         return this.RegisterBinding(id, new BindingImplementation.Named(method), role, value);
     }
@@ -101,7 +104,7 @@ internal sealed partial class DeclarationInterpreter
             throw Invalid(property, "Use a get-only auto-property with an object initializer of the declared type.");
         }
 
-        this.lastInvocation = property.Locations[0];
+        this.lastInvocation = RoslynSymbols.SourceLocationOrNone(property);
         return creation;
     }
 
@@ -152,20 +155,16 @@ internal sealed partial class DeclarationInterpreter
     private T Value<T>(IOperation operation) => this.Evaluate(operation) is T value
         ? value : throw Unsupported(operation, "Supply a constant or a named static binding of the required type.");
 
-    private static IOperation Unwrap(IOperation value)
-    {
-        while (value is IConversionOperation { OperatorMethod: null, IsImplicit: true } conversion)
-        {
-            value = conversion.Operand;
-        }
-
-        return value;
-    }
+    private static IOperation Unwrap(IOperation value) =>
+        RoslynUnwrap.ImplicitConversions(value) ?? value;
 
     private static T Reference<T>(IOperation value, Dictionary<ISymbol, T> symbols) =>
         value is IPropertyReferenceOperation { Instance: null } reference && symbols.TryGetValue(reference.Property, out var result)
             ? result : throw Unsupported(value, "Reference a property declared on this service catalog.");
 
-    private static DeclarationException Invalid(ISymbol symbol, string message) =>
-        new(new("BF002", symbol.Name, message) { Source = Source(symbol.Locations[0]) }, symbol.Locations[0]);
+    private static DeclarationException Invalid(ISymbol symbol, string message)
+    {
+        var location = RoslynSymbols.SourceLocationOrNone(symbol);
+        return new(new("BF002", symbol.Name, message) { Source = Source(location) }, location);
+    }
 }

@@ -71,7 +71,7 @@ internal static class GeneratedCodeStamper
             return source;
         }
 
-        var targets = GetTopLevelStampTargets(root).ToList();
+        var targets = GetTopLevelStampTargets(root);
         if (targets.Count == 0)
         {
             return source;
@@ -93,27 +93,26 @@ internal static class GeneratedCodeStamper
     /// the compilation unit or a (possibly nested) namespace. Members nested inside a type are
     /// excluded (a nested member is covered transitively by its enclosing type's attribute).
     /// </summary>
-    private static IEnumerable<MemberDeclarationSyntax> GetTopLevelStampTargets(CompilationUnitSyntax root)
-        => EnumerateNamespaceScopedMembers(root.Members);
+    private static List<MemberDeclarationSyntax> GetTopLevelStampTargets(CompilationUnitSyntax root)
+    {
+        var targets = new List<MemberDeclarationSyntax>();
+        AppendNamespaceScopedMembers(root.Members, targets);
+        return targets;
+    }
 
-    private static IEnumerable<MemberDeclarationSyntax> EnumerateNamespaceScopedMembers(
-        SyntaxList<MemberDeclarationSyntax> members)
+    private static void AppendNamespaceScopedMembers(
+        SyntaxList<MemberDeclarationSyntax> members,
+        List<MemberDeclarationSyntax> targets)
     {
         foreach (var member in members)
         {
-            switch (member)
+            if (member is BaseTypeDeclarationSyntax or DelegateDeclarationSyntax)
             {
-                case BaseTypeDeclarationSyntax or DelegateDeclarationSyntax:
-                    yield return member;
-                    break;
-
-                case BaseNamespaceDeclarationSyntax nestedNamespace:
-                    foreach (var nested in EnumerateNamespaceScopedMembers(nestedNamespace.Members))
-                    {
-                        yield return nested;
-                    }
-
-                    break;
+                targets.Add(member);
+            }
+            else if (member is BaseNamespaceDeclarationSyntax nestedNamespace)
+            {
+                AppendNamespaceScopedMembers(nestedNamespace.Members, targets);
             }
         }
     }

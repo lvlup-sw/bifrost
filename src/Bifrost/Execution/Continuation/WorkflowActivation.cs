@@ -129,14 +129,46 @@ public sealed class WorkflowActivation
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static JsonElement ParseFacts(string rawJson)
     {
-        using var facts = JsonDocument.Parse(rawJson, StrictFactsOptions);
-        return facts.RootElement.Clone();
+        var element = Bifrost.Buffers.DetachedJson.ParseElement(rawJson, StrictFactsOptions);
+        RejectDuplicateProperties(element);
+        return element;
     }
 
-    private static JsonElement ParseClonedLiteral(string literal)
+    private static JsonElement ParseClonedLiteral(string literal) =>
+        Bifrost.Buffers.DetachedJson.ParseElement(literal, StrictFactsOptions);
+
+    private static void RejectDuplicateProperties(JsonElement element)
     {
-        using var document = JsonDocument.Parse(literal, StrictFactsOptions);
-        return document.RootElement.Clone();
+        if (element.ValueKind == JsonValueKind.Object)
+        {
+            RejectDuplicateObjectProperties(element);
+            return;
+        }
+
+        if (element.ValueKind != JsonValueKind.Array)
+        {
+            return;
+        }
+
+        foreach (var item in element.EnumerateArray())
+        {
+            RejectDuplicateProperties(item);
+        }
+    }
+
+    private static void RejectDuplicateObjectProperties(JsonElement obj)
+    {
+        HashSet<string>? names = null;
+        foreach (var property in obj.EnumerateObject())
+        {
+            names ??= new HashSet<string>(StringComparer.Ordinal);
+            if (!names.Add(property.Name))
+            {
+                throw new JsonException($"Duplicate JSON property '{property.Name}' is not allowed.");
+            }
+
+            RejectDuplicateProperties(property.Value);
+        }
     }
 
     private static bool Matches(ImmutableArray<ActivationComponent> registered, ImmutableArray<ActivationComponent> deployed) =>
