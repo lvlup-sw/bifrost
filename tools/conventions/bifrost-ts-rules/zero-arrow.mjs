@@ -14,7 +14,8 @@
  * `staircase-if`: an `if` without `else` whose only statement is another `if` without `else`.
  *
  * `tail-wrapping-if`: an `if` without `else` at the end of a callable or loop body, or before a last
- * `return` of nothing or of a literal, whose body has two or more statements or one control-flow statement.
+ * `return` of nothing or of a literal or a loop's `continue`. The body has at least two statements or
+ * a control-flow statement. A trailing function declaration does not run on that path.
  */
 import { alwaysLeaves, isFunctionLiteral, isLoop, memberAccess, methodCall, statementsOf, unwrap } from "./syntax.mjs";
 
@@ -151,7 +152,7 @@ function isJump(ts, statement) {
 function visitLoop(context, node, frame) {
   const inner = nested(context, node, frame, "loop");
   context.ts.forEachChild(node, (child) => visit(context, child, child === node.statement ? inner : frame));
-  checkTailWrap(context, node.statement);
+  checkTailWrap(context, node.statement, true);
 }
 
 /** Visits a `switch`: its clauses are one level down. */
@@ -165,10 +166,13 @@ function visitTry(context, node, frame) {
   visitChildren(context, node, nested(context, node, frame, "'try'"));
 }
 
-/** Visits a conditional expression. The first one adds no level, and one inside another adds one. */
-function visitConditional(context, node, frame) {
+/** Only the two result branches can supply a callback. Nested conditionals still add a level. */
+function visitConditional(context, node, frame, visitResult = visit) {
   const inner = frame.ternary === 0 ? frame : nested(context, node, frame, "nested conditional expression");
-  visitChildren(context, node, { depth: inner.depth, ternary: frame.ternary + 1 });
+  const branch = { depth: inner.depth, ternary: frame.ternary + 1 };
+  visit(context, node.condition, branch);
+  visitResult(context, node.whenTrue, branch);
+  visitResult(context, node.whenFalse, branch);
 }
 
 /** Visits a method call. Only the callback is a loop body, including Array.prototype.map.call(items, fn). */
@@ -197,6 +201,10 @@ function higherOrderCallback(ts, call) {
 /** Visits one argument of a higher-order call: a function literal is one level down, as a loop body is. */
 function visitHigherOrderArgument(context, argument, frame) {
   const callback = unwrap(context.ts, argument);
+  if (context.ts.isConditionalExpression(callback)) {
+    visitConditional(context, callback, frame, visitHigherOrderArgument);
+    return;
+  }
   if (!isFunctionLiteral(context.ts, callback)) {
     visit(context, argument, frame);
     return;
@@ -268,10 +276,10 @@ function isStaircase(ts, node) {
 }
 
 /** Reports an `if` that wraps the tail of a callable or loop body in place of an inverted guard. */
-function checkTailWrap(context, body) {
+function checkTailWrap(context, body, loop = false) {
   const { ts } = context;
   if (body === undefined) return;
-  const candidate = tailIf(ts, statementsOf(ts, body));
+  const candidate = tailIf(ts, statementsOf(ts, body), loop);
   if (candidate === undefined || !wrapsTail(ts, candidate)) {
     return;
   }
@@ -283,13 +291,15 @@ function checkTailWrap(context, body) {
   );
 }
 
-/** Gives the `if` without `else` at the tail of a statement list, or before its last literal `return`. */
-function tailIf(ts, statements) {
-  const last = statements.at(-1);
+/** Finds the last executable `if`, including one just before a simple exit. */
+function tailIf(ts, statements, loop) {
+  const path = statements.filter((item) => !ts.isFunctionDeclaration(item));
+  const last = path.at(-1);
   if (last === undefined) {
     return undefined;
   }
-  const subject = isLiteralReturn(ts, last) ? statements.at(-2) : last;
+  const simpleExit = isLiteralReturn(ts, last) || (loop && ts.isContinueStatement(last) && last.label === undefined);
+  const subject = simpleExit ? path.at(-2) : last;
   const found = subject !== undefined && ts.isIfStatement(subject) && subject.elseStatement === undefined;
   return found ? subject : undefined;
 }

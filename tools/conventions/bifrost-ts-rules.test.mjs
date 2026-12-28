@@ -169,6 +169,17 @@ describe("BFT001 bounded stream reading, by static type", () => {
     assert.deepEqual(typedIds(broken), ["BFT001", "BFT001", "BFT001", "BFT001", "BFT001", "BFT001"]);
   });
 
+  it("checks a union of stream read events without classifying lifecycle events as reads", () => {
+    const source = `
+      import type { Readable } from "node:stream";
+      export function attach(stream: Readable, incoming: "data" | "readable", done: "end" | "close") {
+        stream.once(incoming, () => undefined);
+        stream.once(done, () => undefined);
+      }
+    `;
+    assert.deepEqual(typedIds(source), ["BFT001"]);
+  });
+
   it("rejects the same reads through an alias, a cast and a renamed import", () => {
     const broken = `
       import type { ClientHttp2Stream } from "node:http2";
@@ -566,6 +577,15 @@ describe("BFT005 ZeroArrowControlFlowRule", () => {
     assert.deepEqual(clauses(atLevelTwo("items.forEach(((x) => { a += x; }));")), ["depth"]);
   });
 
+  it("counts each inline callback selected by a conditional exactly once", () => {
+    const deep = "(rows) => { for (const row of rows) for (const value of row) use(value); }";
+    assert.deepEqual(clauses(inFunction(`items.forEach(a ? ${deep} : fallback);`)), ["depth"]);
+    assert.deepEqual(clauses(inFunction(`items.forEach(a ? fallback : (${deep}));`)), ["depth"]);
+    const shallow = "(rows) => { for (const row of rows) use(row); }";
+    assert.deepEqual(clauses(inFunction(`items.forEach(a ? ${shallow} : ${shallow});`)), []);
+    assert.deepEqual(clauses(atLevelTwo("items.map(a ? convert : fallback);")), []);
+  });
+
   it("counts a conditional expression inside another one", () => {
     assert.deepEqual(clauses(atLevelTwo("c = item > 1 ? 1 : item > 2 ? 2 : 3;")), ["depth"]);
     assert.deepEqual(clauses(atLevelTwo("c = item > 1 ? 1 : 3;")), []);
@@ -706,6 +726,15 @@ describe("BFT005 ZeroArrowControlFlowRule", () => {
       ["tail-wrapping-if"],
       ["tail-wrapping-if"],
     ]);
+  });
+
+  it("finds the last executable if before a local declaration or a loop continue", () => {
+    const local = inFunction("if (a) { use(); next(); } function use() {}");
+    const loop = inFunction("for (const item of items) { if (item) { use(); next(); } continue; }");
+    const other = inFunction("if (a) { use(); next(); } function use() {} log();");
+    assert.deepEqual(clauses(local), ["tail-wrapping-if"]);
+    assert.deepEqual(clauses(loop), ["tail-wrapping-if"]);
+    assert.deepEqual(clauses(other), []);
   });
 
   it("accepts one conditional side effect at the tail, an if with an else, and an if before a computed return", () => {
@@ -868,6 +897,18 @@ describe("BFT007 CanonicalTransportAndExpiryKeys", () => {
     assert.deepEqual(typedIds(broken), ["BFT007", "BFT007", "BFT007", "BFT007"]);
   });
 
+  it("checks string constraints and branded expiry keys without treating generic arrays as strings", () => {
+    const source = `
+      type IndexKey = string & { readonly __expiry: true };
+      export function parse<T extends string, U extends string[]>(key: T, index: IndexKey, rows: U) {
+        const generic = Number(key.slice(8, 24));
+        const branded = Number(index.slice(8, 24));
+        return [generic, branded, rows.slice(8, 24)];
+      }
+    `;
+    assert.deepEqual(typedIds(source), ["BFT007", "BFT007"]);
+  });
+
   it("accepts a slice by a named length, a slice from 0 or 1, an array slice, and ExpiryIndexKey of controller.ts", () => {
     const legal = `
       const prefix = "expires/";
@@ -992,6 +1033,19 @@ describe("BFT008 UniversalLifecycleAndRetryCeremonyRule", () => {
     ]);
   });
 
+  it("distinguishes a labeled retry from a labeled exit before the final throw", () => {
+    const loop = (jump) => `
+      export function run(again: boolean, work: () => void) {
+        attempt: while (again) {
+          try { return work(); }
+          catch (error) { if (error instanceof RangeError) ${jump} attempt; throw error; }
+        }
+      }
+    `;
+    assert.deepEqual(typedIds(loop("continue")), ["BFT008"]);
+    assert.deepEqual(typedIds(loop("break")), []);
+  });
+
   it("accepts teardown inside the canonical scope helpers, and rejects their names in another file", () => {
     const helpers = `
       export function bindAbort(run: () => void, stop: () => void) {
@@ -1027,6 +1081,41 @@ describe("BFT008 UniversalLifecycleAndRetryCeremonyRule", () => {
 });
 
 describe("the tool", () => {
+  it("keeps receiver types for destructured methods, including renamed bindings and explicit receivers", () => {
+    const source = `
+      import type { Readable } from "node:stream";
+      import type { WorkerJob, AttemptContext } from "./handler.js";
+      import { transportHeaders } from "./wire.js";
+      export function act(job: WorkerJob, context: AttemptContext, stream: Readable, signal: AbortSignal) {
+        const { concat } = Buffer;
+        const append = concat;
+        append([]);
+        const { run: execute } = job;
+        execute({}, context);
+        const { iterator } = stream;
+        iterator.call(stream, { destroyOnReturn: false });
+        const { ["addEventListener"]: on } = signal;
+        on.call(signal, "abort", () => undefined);
+        const { values } = Object;
+        return values(transportHeaders);
+      }
+      export function run({ run }: WorkerJob, context: AttemptContext) {
+        return run({}, context);
+      }
+    `;
+    assert.deepEqual(typedIds(source), ["BFT001", "BFT002", "BFT004", "BFT006", "BFT007", "BFT002"]);
+    const legal = `
+      export function other({ run }: { run(): void }, items: string[], target: EventTarget) {
+        run();
+        const { addEventListener: on } = target;
+        on.call(target, "abort", () => undefined);
+        const { concat } = items;
+        return concat.call(items, "value");
+      }
+    `;
+    assert.deepEqual(typedIds(legal), []);
+  });
+
   it("checks several sources in one program and orders the findings by file and position", () => {
     const findings = checkSources({
       "contracts/sdk/src/second.ts": "export function b(signal: AbortSignal) {\n  signal.onabort = null;\n}\n",

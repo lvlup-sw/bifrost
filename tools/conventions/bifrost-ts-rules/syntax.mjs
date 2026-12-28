@@ -168,9 +168,9 @@ function blockLeaves(ts, node, scope) {
   return node.statements.some((item) => alwaysLeaves(ts, item, scope));
 }
 
-/** A nested loop or callable owns its own jumps. A nested switch owns its breaks. */
+/** A continue can name the enclosing loop. Only an unlabeled break targets the current switch. */
 function containsJump(ts, node, match) {
-  if (match(node)) return node.label === undefined;
+  if (match(node)) return match === ts.isContinueStatement || node.label === undefined;
   if (isCallable(ts, node) || isLoop(ts, node)) return false;
   if (match === ts.isBreakStatement && ts.isSwitchStatement(node)) return false;
   return Boolean(ts.forEachChild(node, (child) => containsJump(ts, child, match)));

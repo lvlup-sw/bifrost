@@ -43,10 +43,23 @@ export function rawStreamRead(context, node) {
   }
 }
 
+/** A union of byte events is still a read, even when the caller chooses which one. */
+function byteEvent(facts, argument) {
+  if (argument === undefined) return undefined;
+  const event = literalText(facts, argument);
+  if (event !== undefined) return readEvents.has(event) ? event : undefined;
+  const type = facts.checker.getTypeAtLocation(argument);
+  if (!type.isUnion() || !type.types.every((item) => item.isStringLiteral() && readEvents.has(item.value))) {
+    return undefined;
+  }
+  return type.types.map((item) => item.value).join(" | ");
+}
+
 /** A `data` or `readable` listener on a stream. */
 function dataListener(context, call) {
-  const event = literalText(context.facts, call.args[0]) ?? "";
-  if (!listenerMethods.has(call.name) || !readEvents.has(event)) {
+  if (!listenerMethods.has(call.name)) return undefined;
+  const event = byteEvent(context.facts, call.args[0]);
+  if (event === undefined) {
     return undefined;
   }
   if (!valueIs(context.facts, call.receiver, "readable", streamNames)) {

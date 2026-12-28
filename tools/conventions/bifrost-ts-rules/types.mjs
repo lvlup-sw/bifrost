@@ -112,11 +112,10 @@ export function valueIs(facts, expression, key, fallback) {
   return fallback !== undefined && types.every((type) => isOpaque(facts, type)) && fallback.test(inner.getText());
 }
 
-/** True when every part of the static type of the expression is a string. */
+/** Includes branded strings and type parameters constrained to strings, without accepting arrays. */
 export function isString(facts, expression) {
   const type = facts.checker.getNonNullableType(facts.checker.getTypeAtLocation(expression));
-  const parts = type.isUnion() ? type.types : [type];
-  return parts.every((part) => (part.flags & facts.ts.TypeFlags.StringLike) !== 0);
+  return facts.checker.isTypeAssignableTo(type, facts.checker.getStringType());
 }
 
 /** True when the expression is opaque. */
@@ -154,6 +153,7 @@ function aliasTarget(facts, expression) {
   while (ts.isIdentifier(current) && !seen.has(current)) {
     seen.add(current);
     const binding = checker.getSymbolAtLocation(current)?.valueDeclaration;
+    if (binding && ts.isBindingElement(binding)) return binding;
     if (!binding || !ts.isVariableDeclaration(binding) || !binding.initializer) break;
     if (!(binding.parent.flags & ts.NodeFlags.Const)) break;
     current = unwrap(ts, binding.initializer);
@@ -161,9 +161,24 @@ function aliasTarget(facts, expression) {
   return current;
 }
 
-/** Resolves a member whose key may be a constant string. */
-export function typedMember(facts, expression) {
-  return memberAccess(facts.ts, expression, (key) => literalText(facts, key));
+/** Resolves a member whose key may be a constant string or an object binding. */
+export function typedMember(facts, target) {
+  if (facts.ts.isBindingElement(target)) return destructuredMember(facts, target);
+  return memberAccess(facts.ts, target, (key) => literalText(facts, key));
+}
+
+/** Preserves the original member in `const {run: execute} = job` and typed parameter bindings. */
+function destructuredMember(facts, binding) {
+  const { ts } = facts;
+  const pattern = binding.parent;
+  if (binding.dotDotDotToken || !ts.isObjectBindingPattern(pattern)) return undefined;
+  const declaration = pattern.parent;
+  const constant = ts.isVariableDeclaration(declaration) && (declaration.parent.flags & ts.NodeFlags.Const);
+  if (!constant && !ts.isParameter(declaration)) return undefined;
+  const receiver = constant && declaration.initializer ? declaration.initializer : pattern;
+  const nameNode = binding.propertyName ?? binding.name;
+  const name = ts.isComputedPropertyName(nameNode) ? literalText(facts, nameNode.expression) : nameNode.text;
+  return name === undefined ? undefined : { receiver, name, nameNode };
 }
 
 /** Follows an alias of a method, including a bound method or a call with an explicit receiver. */
