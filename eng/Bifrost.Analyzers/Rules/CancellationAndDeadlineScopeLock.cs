@@ -56,6 +56,8 @@ internal sealed class CancellationAndDeadlineScopeLock
     private const string TokenName = "Token";
     private const string TranslateName = "Translate";
     private const string LinkName = "Link";
+    private const string CutoffName = "Cutoff";
+    private const string ArmName = "Arm";
     private const string CanceledSimpleName = "OperationCanceledException";
 
     private readonly BfiSymbolCache symbols;
@@ -83,6 +85,12 @@ internal sealed class CancellationAndDeadlineScopeLock
     /// in each assembly that compiles it, so the lock keeps every declaration and compares symbols, not one lookup.
     /// </summary>
     public bool IsActive => !this.scopes.IsEmpty && this.canceled is not null;
+
+    /// <summary>Tells whether a method is <c>DeadlineScope.Cutoff.Arm</c>, which starts a timer on an untranslated token.</summary>
+    /// <param name="method">The method in use.</param>
+    /// <returns><see langword="true"/> for the arming method of the cutoff.</returns>
+    public bool IsCutoffArm(IMethodSymbol method) =>
+        method is { Name: ArmName, ContainingType.Name: CutoffName } && this.IsScope(method.ContainingType.ContainingType);
 
     /// <summary>Checks one property reference: a read of <c>Token</c> on a scope.</summary>
     /// <param name="context">The operation context of an <see cref="IPropertyReferenceOperation"/>.</param>

@@ -73,6 +73,27 @@ public sealed partial class CancellationAndDeadlineScopeRuleTests
                 public void Dispose()
                 {
                 }
+
+                public sealed class Cutoff : IDisposable
+                {
+                    public Cutoff(CancellationToken parent = default)
+                    {
+                    }
+
+                    public CancellationToken Token => default;
+
+                    public void Arm(TimeSpan remaining)
+                    {
+                    }
+
+                    public void CancelNow()
+                    {
+                    }
+
+                    public void Dispose()
+                    {
+                    }
+                }
             }
         }
 
@@ -85,12 +106,16 @@ public sealed partial class CancellationAndDeadlineScopeRuleTests
             public sealed partial class AsyncMutex
             {
             }
+
+            public sealed partial class WorkerDrain
+            {
+            }
         }
         """;
 
     private const string Owners = """
         "owners": ["Bifrost.Concurrency.DeadlineScope", "Fixture.TrackedLoopOwner"],
-        "lists": { "semaphoreOwners": ["Fixture.AsyncMutex"], "taskOwners": ["Fixture.TrackedLoopOwner"] }
+        "lists": { "semaphoreOwners": ["Fixture.AsyncMutex"], "taskOwners": ["Fixture.TrackedLoopOwner"], "cutoffArmers": ["Fixture.WorkerDrain"] }
         """;
 
     [Test]
@@ -193,6 +218,61 @@ public sealed partial class CancellationAndDeadlineScopeRuleTests
             BfiCatalog.Bfi023 + "@17",
             BfiCatalog.Bfi023 + "@23",
         ]);
+    }
+
+    [Test]
+    public async Task ACutoffMayBeArmedOnlyByTheTypesWhoseLifetimeItEnds()
+    {
+        const string source = """
+            using System;
+            using System.Threading;
+            using System.Threading.Tasks;
+            using Bifrost.Concurrency;
+            namespace Fixture;
+            public sealed class Caller
+            {
+                public async Task LeaksItsTimeout(CancellationToken ct, TimeSpan timeout)
+                {
+                    using var cutoff = new DeadlineScope.Cutoff(ct);
+                    cutoff.Arm(timeout); /*23*/
+                    Action<TimeSpan> later = cutoff.Arm; /*23*/
+                    later(timeout);
+                    await Task.Delay(1, cutoff.Token);
+                }
+
+                public async Task LinksAndCancels(CancellationToken ct)
+                {
+                    using var cutoff = new DeadlineScope.Cutoff(ct);
+                    cutoff.CancelNow();
+                    await Task.Delay(1, cutoff.Token);
+                }
+            }
+
+            public sealed partial class WorkerDrain
+            {
+                private readonly DeadlineScope.Cutoff cutoff = new();
+
+                public void Begin(TimeSpan grace) => this.cutoff.Arm(grace);
+
+                private sealed class Launch
+                {
+                    public void Begin(DeadlineScope.Cutoff lifetime, TimeSpan remaining) => lifetime.Arm(remaining);
+                }
+            }
+
+            public sealed class Cutoff
+            {
+                public void Arm(TimeSpan remaining)
+                {
+                }
+
+                public void Begin(TimeSpan remaining) => this.Arm(remaining);
+            }
+            """;
+
+        var result = await AssertMarkedAsync(source);
+
+        await Assert.That(Messages(result)).Contains(message => message.Contains("DeadlineScope.Cutoff.Arm", StringComparison.Ordinal));
     }
 
     [Test]
@@ -1524,6 +1604,11 @@ public sealed partial class CancellationAndDeadlineScopeRuleTests
             "Bifrost.Concurrency.KeyedAsyncMutex`1",
         ]);
         await Assert.That(rule.List(CancellationAndDeadlineScopeRule.TaskOwnersList)).IsEquivalentTo(["Bifrost.Concurrency.TrackedLoopOwner"]);
+        await Assert.That(rule.List(CancellationAndDeadlineScopeRule.CutoffArmersList)).IsEquivalentTo(
+        [
+            "Bifrost.Durable.Hosting.DurableWorkerDrain",
+            "Bifrost.Durable.Workflow.Supervisor.InProcessWorkerLauncher",
+        ]);
         await Assert.That(rule.Symbols).IsEmpty();
         await Assert.That(rule.Restrictions).IsEmpty();
     }
@@ -1562,6 +1647,9 @@ public sealed partial class CancellationAndDeadlineScopeRuleTests
                     {
                         throw deadline.Translate(ex, "The probe timed out.");
                     }
+
+                    using var cutoff = new DeadlineScope.Cutoff(ct);
+                    cutoff.Arm(timeout); /*23*/
                 }
             }
             """;

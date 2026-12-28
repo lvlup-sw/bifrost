@@ -1513,6 +1513,10 @@
         ],
         "taskOwners": [
           "Bifrost.Concurrency.TrackedLoopOwner"
+        ],
+        "cutoffArmers": [
+          "Bifrost.Durable.Hosting.DurableWorkerDrain",
+          "Bifrost.Durable.Workflow.Supervisor.InProcessWorkerLauncher"
         ]
       },
       "entryPoint": "DeadlineScope.Start with deadline.Translate(exception), or DeadlineScope.ExecuteAsync"

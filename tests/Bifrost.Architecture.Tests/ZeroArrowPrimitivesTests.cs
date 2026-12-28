@@ -764,6 +764,21 @@ public sealed class ZeroArrowPrimitivesTests
     }
 
     [Test]
+    public async Task CutoffShortensAGracePeriodThatNoTimerCanHold()
+    {
+        using var cutoff = new DeadlineScope.Cutoff();
+
+        cutoff.Arm(DeadlineScope.MaxTimerDuration + TimeSpan.FromDays(1));
+        cutoff.Arm(TimeSpan.MaxValue);
+
+        await Assert.That(cutoff.Token.IsCancellationRequested).IsFalse();
+        cutoff.Arm(TimeSpan.Zero);
+        await Bifrost.Tests.Shared.DeterministicLatch.PollUntilAsync(
+            _ => Task.FromResult(cutoff.Token.IsCancellationRequested), TimeSpan.FromSeconds(10));
+        await Assert.That(cutoff.Token.IsCancellationRequested).IsTrue();
+    }
+
+    [Test]
     public async Task BoundedWaitTimesOutButKeepsTheOperationTokenAliveUntilLateFailure()
     {
         var clock = new ManualClock();
