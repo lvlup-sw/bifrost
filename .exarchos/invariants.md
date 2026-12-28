@@ -706,4 +706,66 @@ invariants:
         stream limits asymmetric across harnesses, weaken test_compare.py or
         fast-gates.sh coverage, or bypass validate_parity_preflight during
         benchmark publication? Cite the offending file + line.
+
+  - id: U-21
+    dimension: canonical-substrate-and-zero-arrow
+    axis: substrate
+    cost-of-load: always-load
+    integrity-class: user
+    applies-to:
+      - src/**
+      - tests/**
+      - samples/**
+      - eng/**
+      - scripts/**
+      - verification/**
+      - benchmarks/**
+      - contracts/sdk/**
+      - contracts/typescript/**
+      - tools/conventions/**
+    summary: >
+      Owner: The canonical owner types of src/Shared and contracts/sdk/src for
+      the plumbing, and the author of each callable for its geometry. Each class
+      of low-level plumbing (connection scopes, pooled buffers and bounded
+      readers, PostgreSQL retry, commit, parameters and identifiers, pooled JSON
+      writers, deadline scopes, async gates and wake signals, bitset and graph
+      walks, digests and vector math, Roslyn helpers, and the TypeScript abort,
+      NDJSON, expiry-key and transport helpers) has one canonical owner, and no
+      other code calls the raw API. Every callable keeps its control flow within
+      two levels, with no else after a terminal jump, no staircase if, no
+      tail-wrapping if and, in the hot-path assemblies, no capturing closure.
+      Enforcement in v4.2.0: BFI019 to BFI026, the tightened BFI001, BFI008,
+      BFI011, BFI012 and BFI018, and BFT000 to BFT008 are build errors across
+      Rings 1 to 3 and the TypeScript sources, closed-world enrollment tests
+      keep every project and file inside the rules, the analyzer self-host test
+      covers eng/Bifrost.Analyzers, and eng/conventions/exceptions.json stays
+      empty.
+    references:
+      - docs/architecture/invariants/U-21-canonical-substrate-and-zero-arrow.md
+      - docs/architecture/invariants/deterministic-checks.md
+      - eng/Bifrost.Analyzers/BfiCatalog.cs
+      - eng/Bifrost.Analyzers/scopes.json
+      - eng/conventions/exceptions.json
+      - tools/conventions/bifrost-ts-rules.mjs
+      - src/Shared/Postgres/WorkflowConnectionScope.cs
+      - src/Shared/Concurrency/DeadlineScope.cs
+      - src/Shared/Buffers/PooledArrayLease.cs
+      - contracts/sdk/src/wire.ts
+      - tests/Bifrost.Architecture.Tests/RepositoryEnrollmentInventoryTests.cs
+      - tests/Bifrost.Architecture.Tests/TypeScriptEnrollmentInventoryTests.cs
+    severity:
+      default: blocking
+    enforcement:
+      mode: audit
+      audit-prompt: >
+        Does the diff call a raw plumbing API outside its canonical owner (a raw
+        connection open, ArrayPool rental, Npgsql retry loop or commit,
+        AddWithValue, Utf8JsonWriter, linked or timed CancellationTokenSource,
+        SemaphoreSlim gate, bitset or graph walk, or an abort listener in
+        TypeScript), copy an owner, add a try/finally teardown or a
+        loop-and-catch retry outside a [ResourcePrimitive] or [RetryPolicy] type,
+        nest control flow deeper than two levels, leave an else after a jump, a
+        staircase if or a tail-wrapping if, add a suppression or an exemption by
+        name, or leave a new project or file out of enrollment? Cite the
+        offending file + line.
 ---

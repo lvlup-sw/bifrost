@@ -35,16 +35,22 @@ Before you push, follow the "PR shape" section of the same skill: one feature in
 
 ## Static Conventions & Primitives
 
-All Ring 1–3 projects (`src/`, `tests/`, `samples/`, `eng/`, `scripts/`, `verification/`, `benchmarks/`) compile with `BFI000`–`BFI018` as errors (`eng/Bifrost.Analyzers/scopes.json`), `contracts/sdk` enforces `BFT001`–`BFT004` (`npm --prefix contracts/sdk run conventions:check`), and SQL protocol checks enforce `PG001`–`PG007`. `eng/conventions/exceptions.json` is permanently locked empty (`allowNew: false`); `BFI000` rejects `#pragma warning disable` and `[SuppressMessage]` for `BFI*`, `VSTHRD002`, and `VSTHRD103`; `lvlup-policy` forbids `//` comments inside function bodies.
+All Ring 1–3 projects (`src/`, `tests/`, `samples/`, `eng/`, `scripts/`, `verification/`, `benchmarks/`) compile with `BFI000`–`BFI026` as errors (`eng/Bifrost.Analyzers/scopes.json`), `contracts/sdk` enforces `BFT000`–`BFT008` (`npm --prefix contracts/sdk run conventions:check`), and SQL protocol checks enforce `PG001`–`PG007`. `BFI019` and `BFT005` limit every callable to a control-flow depth of two: write guard clauses first, use no `else` after a jump, and move an inner loop into a static helper (U-21). `eng/conventions/exceptions.json` is permanently locked empty (`allowNew: false`); `BFI000` rejects `#pragma warning disable` and `[SuppressMessage]` for `BFI*`, `VSTHRD002`, and `VSTHRD103`; `lvlup-policy` forbids `//` comments inside function bodies.
 
 Reach for these canonical owners first rather than raw APIs:
 
-- **SQL / Npgsql**: route through a declared `BFI001` store owner, `WorkflowConnectionScope`, and zero-alloc `SlotReservation` (`readonly struct`).
+- **SQL / Npgsql**: route through a declared `BFI001` store owner, `WorkflowConnectionScope`, and zero-alloc `SlotReservation` (`readonly struct`). Bind and read with `PgParamBuilder`, `PooledUnnestColumn<T>` and `PgRowReader` (no `AddWithValue`), quote with `PgIdentifier`, retry and commit with `PostgresTransientRetry` and `FencedCommit`, build data sources with `BifrostNpgsqlDataSourceDefaults`, and listen with `PostgresNotificationSession`.
+- **Buffers & streams**: use `PooledArrayLease<T>`, `ValueByteBuffer`, `PooledByteBufferWriter`, `BoundedStreamReader`, `BoundedNdjsonFrameReader`, `NdjsonPipeReader`, and `Utf8Sha256` instead of raw `ArrayPool<T>.Shared`, buffer-doubling read loops, or `SHA256.HashData` over `Encoding.UTF8.GetBytes`.
+- **JSON**: use `PooledJsonWriterScope`, `DetachedJson`, and `CanonicalJsonDigest` instead of `new Utf8JsonWriter`, `RootElement.Clone()`, or a second canonical writer.
 - **HTTP / ingress**: use `AuthenticatedRouteBuilders`, `BoundedIngress`, and `Http2RelayClient`.
 - **Loops & drains**: use `TrackedLoopOwner` and `BatchDrainRunner.ForEachIsolatedAsync` (no detached `Task.Run` or sync-over-async).
+- **Cancellation & gates**: use `DeadlineScope`, `ChannelCoalesceReader`, `AsyncMutex`, `KeyedAsyncMutex<TKey>`, and `AsyncMonotonicWakeSignal` instead of a linked `CancellationTokenSource`, `CancelAfter`, or `SemaphoreSlim`.
+- **Lifecycle & retry**: bind every disposable to `using var`, put a paired acquire and release in a `[ResourcePrimitive]` scope, and put a retry loop in a `[RetryPolicy]` driver (no inline `try`/`finally` teardown or loop-and-catch retry).
+- **Bitsets, graphs & vectors**: use `BitMask64`, `BoundedGraphWalk`, `DirectedCycleDetector`, and `VectorMath`.
+- **Roslyn**: use `RoslynUnwrap` and `RoslynSymbols` instead of `symbol.Locations[0]` or a hand-written unwrap loop.
 - **Ring 2 tests**: use auto-linked `AsyncResourceStack`, `DeterministicLatch`, `RunScopedExchangeCounter`, and `StrictSequenceAssert` instead of raw `Task.Delay`, `Process.Start`, `CREATE DATABASE`/`CREATE ROLE`, `WebApplication.StartAsync`, or `.Zip`.
 - **Nullability**: guard with `?? throw` or declaration XML doc rather than unexplained postfix `!`.
-- **TypeScript SDK**: use `BoundedUtf8StreamReader`, `Http2Responder`, and `AttemptController.runFenced`.
+- **TypeScript SDK**: use `BoundedUtf8StreamReader`, `Http2Responder`, `AttemptController.runFenced`, `bindAbort`, `linkAbortController`, `NdjsonFrameEncoder`, `ExpiryIndexKey`, and `verifyFetchTransport`.
 
 ## Tech Stack
 
@@ -179,6 +185,7 @@ The catalog is `docs/architecture/invariants/` (one file per invariant, with the
 18. **U-18** Lifecycle owners control background work; a stale callback cannot act on a replacement generation.
 19. **U-19** State determines available operations: closed outcomes with a required match.
 20. **U-20** Benchmarks compare equal durability, transport and runtime settings, and prove a per-step checkpoint barrier before they report throughput.
+21. **U-21** Each class of plumbing has one canonical owner and control flow stays flat: no raw buffer, Npgsql, JSON, cancellation, gate, graph or Roslyn plumbing outside its owner, and no callable deeper than two levels.
 
 Where a shape must be the same in two runtimes, it lives in the contracts and nowhere else.
 

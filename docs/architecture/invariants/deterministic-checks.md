@@ -4,7 +4,7 @@ Mechanical grep / structural patterns that this skill can run against the diff o
 
 Coverage is limited to invariants where mechanical detection adds value. The remaining invariants are reasoning-driven; their checks live in the corresponding `U-N-*.md` reference files.
 
-Checks 1.1–1.4, 2.1–2.3, 3.2–3.5, 4.1, 5.1, 5.1b, 6.1, 6.2, 7.1, 7.2 and 8.3 run on every CI build as `DeterministicChecksTests` in `tests/Bifrost.Architecture.Tests` (one test per check id, anchored at the repo root so a moved path fails instead of returning zero hits); 3.1, 5.2, 5.3, 8.1 and 8.2 stay manual. Checks 10.1 to 10.5 run as `ConventionRegistrationTests` and `NpgsqlBoundaryInventoryTests` in the same project.
+Checks 1.1–1.4, 2.1–2.3, 3.2–3.5, 4.1, 5.1, 5.1b, 6.1, 6.2, 7.1, 7.2 and 8.3 run on every CI build as `DeterministicChecksTests` in `tests/Bifrost.Architecture.Tests` (one test per check id, anchored at the repo root so a moved path fails instead of returning zero hits); 3.1, 5.2, 5.3, 8.1 and 8.2 stay manual. Checks 10.1 to 10.5 run as `ConventionRegistrationTests` and `NpgsqlBoundaryInventoryTests` in the same project. Checks 21.1 to 21.7 run in the build of every enrolled project, in `scripts/ci/conventions.sh`, and as tests in `tests/Bifrost.Analyzers.Tests` and `tests/Bifrost.Architecture.Tests`.
 
 ## U-1: Workflows → service graphs → Bifrost.Durable
 
@@ -431,9 +431,9 @@ Expected: no public extension method, the shape every registration and getting-s
 
 U-10 to U-19 come from Part I of [the portable workflows design](../../designs/2026-12-17-portable-workflows-dotnet-runtime.md). The registration checks below apply to the whole group and are filed under U-10. All Roslyn rules (`BFI000`–`BFI018` in `eng/Bifrost.Analyzers/scopes.json`), TypeScript AST rules (`BFT001`–`BFT004` in `tools/conventions/bifrost-ts-rules.mjs`), and SQL protocol gates (`PG001`–`PG007`) are active, and `eng/conventions/exceptions.json` is permanently locked empty (`allowNew: false`).
 
-### Check 10.1: Each of U-10 to U-19 states an owner, three answers and a scope
+### Check 10.1: Each of U-10 to U-21 states an owner, three answers and a scope
 
-Each prose file `U-10-*.md` to `U-19-*.md` has a non-empty `## Owner` section, a `## Three answers` section with one bullet each for **Construction**, **Compilation** and **Conformance**, and an `## Enforcement scope` section with a **v4.2.0** bullet and a **Second stack** bullet.
+Each prose file `U-10-*.md` to `U-21-*.md` has a non-empty `## Owner` section, a `## Three answers` section with one bullet each for **Construction**, **Compilation** and **Conformance**, and an `## Enforcement scope` section with a **v4.2.0** bullet and a **Second stack** bullet.
 
 Expected: no entry lacks any of them. The test also runs the same check on a deliberately incomplete entry held in the test, and requires that entry to fail.
 
@@ -504,4 +504,110 @@ Expected: exit 0 from `scripts/ci/fast-gates.sh` benchmark harness parity tests.
 
 `benchmarks/probes/postgres-dispatch-site-data.py` (`validate_parity_preflight`) refuses to publish any session lacking `parity_preflight.passed == True` or any workflow arm lacking `step_barrier_verified == True`. Broken-control tests in `test_compare.py` verify both failure paths raise `ValueError`.
 
+## U-21: Canonical substrate and zero-arrow control flow
 
+The checks of U-21 are compiler diagnostics, not grep patterns. A grep cannot resolve a type, so it cannot tell an owner from a caller or a model graph from an integer worklist. `BfiCatalog.cs` holds the ids `BFI019`–`BFI026`, `scopes.json` holds the projects, owners and symbols of each rule, and `tools/conventions/bifrost-ts-rules.mjs` holds `BFT000`–`BFT008`. The rules have no severity setting, and `eng/conventions/exceptions.json` is empty, so the expected result of every check below is zero diagnostics.
+
+### Check 21.1: The rules are registered and bound to U-21
+
+`BfiCatalog.All` has `BFI019`–`BFI026`, each with the invariant `U-21`. `ConventionAnalyzer` calls each rule class, and `scopes.json` has one block for each rule. `CatalogTests` and `SubstrateRuleScaffoldTests` assert all three.
+
+```bash
+dotnet run --project tests/Bifrost.Analyzers.Tests/Bifrost.Analyzers.Tests.csproj -- --treenode-filter "/*/*/CatalogTests/*"
+dotnet run --project tests/Bifrost.Analyzers.Tests/Bifrost.Analyzers.Tests.csproj -- --treenode-filter "/*/*/SubstrateRuleScaffoldTests/*"
+```
+
+Expected: exit 0. A scope block that names an unknown list, setting or project fails `ScopeFileTests` and reports `BFI000` in the build.
+
+### Check 21.2: Zero-arrow geometry (`BFI019`, `BFT005`)
+
+`BFI019` runs in every Ring 1, Ring 2 and Ring 3 project. `BFT005` runs over the TypeScript sources and every authored script. Both use the same constant, a depth of two, and neither reads it from a file.
+
+| # | Check | Rejects |
+|---|---|---|
+| 1 | Depth | Control flow deeper than two levels in one callable. A LINQ call or an array method that takes a lambda adds a level, and a guard clause, a `using` declaration, an `else if` chain and a single `switch` expression add none |
+| 2 | `else` after a jump | An `else` or `else if` after an `if` body that cannot reach its end |
+| 3 | Staircase `if` | An `if` without `else` whose only statement is another `if` without `else` |
+| 4 | Tail-wrapping `if` | An `if` without `else` at the end of a callable or loop body that holds two or more statements or nested control flow |
+| 5 | Hot-path closure (`BFI019` only) | A capturing lambda or non-static local function in `Bifrost`, `Bifrost.Durable` or `Bifrost.Server` |
+
+Expected: zero `BFI019` and `BFT005` diagnostics. The rule tests hold a valid and an invalid fixture for each of the five checks.
+
+### Check 21.3: Raw plumbing stays in its canonical owner (`BFI020`–`BFI025`)
+
+| Rule | Active for | Rejects, outside the owners | Owners |
+|---|---|---|---|
+| `BFI020` | Every project that references Npgsql | A retry loop over `PostgresException` or `NpgsqlException`, `NpgsqlTransaction.CommitAsync`, `NpgsqlDataSourceBuilder` and `NpgsqlDataSource.Create`, `new NpgsqlCommandBuilder()`, `NpgsqlDbType.Array`, `IsDBNull` and `IsDBNullAsync`, every `AddWithValue`, and an interpolated command text with a hole that is not a `QuotedPgIdentifier` or a `QualifiedPgObject` | `PostgresTransientRetry`, `FencedCommit`, `BifrostNpgsqlDataSourceDefaults`, `PgParamBuilder`, `PooledUnnestColumn<T>`, `PgRowReader`, `PgIdentifier` |
+| `BFI021` | Every Ring 1 and Ring 3 project | `ArrayPool<T>.Shared.Rent` and `Return`, a custom `IBufferWriter<byte>`, a `Stream.ReadAsync` loop that doubles its buffer without a limit, a `PipeReader` newline-framing loop, `SHA256.HashData` or `SHA256.Create` over converted UTF-8 text, and a wrapper of `TensorPrimitives.CosineSimilarity` | `PooledArrayLease<T>`, `ValueByteBuffer`, `PooledByteBufferWriter`, `BoundedStreamReader`, `BoundedNdjsonFrameReader`, `NdjsonPipeReader`, `Utf8Sha256`, `VectorMath` |
+| `BFI022` | Every Ring 1 project | A `[ThreadStatic]` field of `Utf8JsonWriter` or `ArrayBufferWriter<byte>`, `new Utf8JsonWriter(...)`, a sort of `JsonElement.EnumerateObject()`, and `JsonDocument.Parse(...).RootElement.Clone()` | `PooledJsonWriterScope`, `CanonicalJsonDigest`, `DetachedJson` |
+| `BFI023` | Every Ring 1 project | `CancellationTokenSource.CreateLinkedTokenSource`, `CancelAfter`, `new CancellationTokenSource(TimeSpan)`, a read of a deadline token that no `catch (OperationCanceledException)` with `Translate` covers, and an unfiltered `catch (OperationCanceledException) { throw; }` beside a translating `catch (Exception)` or a `TrySetCanceled` | `DeadlineScope`, `TrackedLoopOwner` |
+| `BFI024` | Every Ring 1 project | A `while (... != 0)` loop that calls `BitOperations.TrailingZeroCount`, except an `Interlocked` compare-and-swap loop, and a `Queue` or `Stack` with a `HashSet`, or a recursive visited set, over a model type (`NodeDefinition`, `ServiceDefinition`, `WorkflowDefinition`, `ObjectTypeDescriptor`, `OntologyNodeRef`, `ITypeSymbol`, `JsonTypeInfo`) | `BitMask64`, `BoundedGraphWalk<TNode>`, `DirectedCycleDetector` |
+| `BFI025` | `Bifrost.Generators`, `Bifrost.Ontology.Generators` | `symbol.Locations[0]`, an inline `SpecialType.System_Nullable_T` unwrap, a `while` loop over `ParenthesizedExpressionSyntax` or `IConversionOperation`, and an unchecked `AttributeData.ConstructorArguments[i]` | `RoslynUnwrap`, `RoslynSymbols` |
+
+Five existing rules are tightened for the same owners:
+
+| Rule | Added restriction | Owners |
+|---|---|---|
+| `BFI001` | `NpgsqlConnection.Notification` and `NpgsqlConnection.WaitAsync` | `PostgresNotificationSession` |
+| `BFI008` | In every Ring 1 project, an unawaited `Task` stored in a field or a collection | `TrackedLoopOwner` |
+| `BFI011` | `OpenConnectionAsync`, `OpenConnection`, `CreateConnection` and `new NpgsqlConnection` | `WorkflowConnectionScope` |
+| `BFI012` | In every Ring 1 project, `HttpRequest.BodyReader`, `HttpContent.ReadAsStreamAsync` and `HttpContent.ReadAsByteArrayAsync` | `BoundedIngress`, `Http2RelayClient`, `BoundedStreamReader` |
+| `BFI018` | In every Ring 1 project, `new SemaphoreSlim(0, ...)`, `new SemaphoreSlim(1, 1)`, `SemaphoreSlim.WaitAsync` and a `ConcurrentDictionary` whose values are `SemaphoreSlim` | `AsyncMonotonicWakeSignal`, `AsyncMutex`, `KeyedAsyncMutex<TKey>` |
+
+Expected: zero diagnostics. An owner is one exact type in `scopes.json`; a class name, a directory or a file name grants nothing. The in-memory APIs (`Span<T>`, `System.Buffers`, `SearchValues<T>`, `SequenceReader<T>`, `MemoryMarshal`, `BitOperations`, `TensorPrimitives`, `System.IO.Pipelines`) are not restricted.
+
+### Check 21.4: Lifecycle and retry ceremony (`BFI026`, `BFT008`)
+
+In every Ring 1 project, `BFI026` and the generalized `BFI011` reject three shapes:
+
+- an `IDisposable` or `IAsyncDisposable` value that is not bound to a `using` declaration, stored in a field of a disposable owner, or passed on or returned at once;
+- a `try`/`finally` teardown outside `Dispose`, `DisposeAsync` and a type marked `[ResourcePrimitive]`;
+- a loop whose `try`/`catch` continues or backs off to retry, outside a driver marked `[RetryPolicy]` (`PostgresTransientRetry`, `TrackedLoopOwner`, `BatchDrainRunner`, `RetryAfterHandler`).
+
+`BFT008` rejects the second and the third shape in `contracts/sdk/src/`.
+
+Expected: zero diagnostics. `[ResourcePrimitive]` and `[RetryPolicy]` are the only exemptions that a type declares in source.
+
+### Check 21.5: TypeScript rules (`BFT000`–`BFT008`)
+
+The rules resolve types with the TypeScript type checker, so an alias such as `const source = stream` does not hide a stream.
+
+| Rule | Rejects | Owner |
+|---|---|---|
+| `BFT000` | `oxlint-disable`, `eslint-disable`, `@ts-ignore` and a `@ts-expect-error` without a reason | None |
+| `BFT001`–`BFT004` | Raw reads, listeners, `for await` loops and responses on `ServerHttp2Stream`, `ClientHttp2Stream`, `ClientHttp2Session`, `Readable`, `Buffer` and `Uint8Array` values, `new StringDecoder(...)` and `.iterator({ destroyOnReturn })` | `BoundedUtf8StreamReader`, `Http2Responder`, `AttemptController.runFenced` |
+| `BFT005` | The four geometry checks of Check 21.2 | None |
+| `BFT006` | `addEventListener("abort", ...)` and `removeEventListener("abort", ...)` on an `AbortSignal` | `bindAbort`, `linkAbortController` |
+| `BFT007` | A header-bag loop that repeats `verifyTransport`, and a timestamp cut out of a key with `.slice(...)` offsets | `verifyTransport` and `verifyFetchTransport` in `wire.ts`, `ExpiryIndexKey` |
+| `BFT008` | A `try`/`finally` teardown of a listener or a resource, and a loop that catches and retries | The scope and retry helpers of `contracts/sdk/src/` |
+
+```bash
+npm --prefix contracts run conventions:check
+npm --prefix contracts/sdk run conventions:check
+```
+
+Expected: exit 0 from both. `scripts/ci/conventions.sh` runs them when a JavaScript, TypeScript or convention file changes.
+
+### Check 21.6: Closed-world enrollment
+
+Each test compares the tree with the scope in both directions and holds a broken control.
+
+- `RepositoryEnrollmentInventoryTests`: every tracked `.csproj` is in exactly one of the four rings, the Ring 4 list has no stale entry, and no Ring 1, Ring 2 or Ring 3 project disables or replaces the analyzer.
+- `ScopeFileTests` and the enrollment tests: every project of a ring is listed under each rule that covers that ring (`BFI019` for Rings 1 to 3, `BFI021` for Rings 1 and 3, `BFI022`, `BFI023`, `BFI024` and `BFI026` for Ring 1), and no rule lists a project that does not exist.
+- `NpgsqlBoundaryInventoryTests`: every project whose restored closure contains Npgsql and whose source names Npgsql is listed under `BFI001` and `BFI020`, and `eng/conventions/exceptions.json` is `{"exceptions": []}`.
+- `TypeScriptEnrollmentInventoryTests`: every tracked JavaScript or TypeScript file is enrolled, is an authored script that the geometry check covers, or is on the exact list of generated and vendored files.
+
+```bash
+dotnet restore bifrost.slnx
+dotnet run --project tests/Bifrost.Architecture.Tests/Bifrost.Architecture.Tests.csproj -- --treenode-filter "/*/*/RepositoryEnrollmentInventoryTests/*"
+dotnet run --project tests/Bifrost.Architecture.Tests/Bifrost.Architecture.Tests.csproj -- --treenode-filter "/*/*/NpgsqlBoundaryInventoryTests/*"
+dotnet run --project tests/Bifrost.Architecture.Tests/Bifrost.Architecture.Tests.csproj -- --treenode-filter "/*/*/TypeScriptEnrollmentInventoryTests/*"
+```
+
+Expected: exit 0. A new project, script or source file that is not enrolled fails the test of its kind.
+
+### Check 21.7: The analyzer checks its own source
+
+`eng/Bifrost.Analyzers` is a Ring 4 project, because the analyzer does not load into its own build. The self-host test in `tests/Bifrost.Analyzers.Tests` compiles the source files of `eng/Bifrost.Analyzers` and runs `BFI019` and `BFI025` over them.
+
+Expected: zero diagnostics. The test fails when it finds no source file, so a moved directory cannot pass as an empty run.
