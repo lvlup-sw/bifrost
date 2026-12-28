@@ -134,11 +134,11 @@ public sealed class DurableP04OptimizationTests
     [Test]
     public async Task DurableCompletionBatch_ConstructsWithLockAndValidatesMaxBatchSize()
     {
-        var batch = new DurableCompletionBatch(new DurableCompletionBatchOptions { MaxBatchSize = 8 });
+        using var batch = new DurableCompletionBatch(new DurableCompletionBatchOptions { MaxBatchSize = 8 });
         await Assert.That(batch.MaxBatchSize).IsEqualTo(8);
         await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() =>
         {
-            _ = new DurableCompletionBatch(new DurableCompletionBatchOptions { MaxBatchSize = 0 });
+            using var invalidBatch = new DurableCompletionBatch(new DurableCompletionBatchOptions { MaxBatchSize = 0 });
             return Task.CompletedTask;
         });
     }

@@ -4,24 +4,29 @@
 // </copyright>
 // =============================================================================
 
+using Bifrost.Concurrency;
+using Bifrost.Conventions;
 using Bifrost.Durable.Allocation;
 using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
 
 namespace Bifrost.Durable.Workflow;
 
-internal sealed class DurableCompletionBatch
+internal sealed class DurableCompletionBatch : IDisposable
 {
     private readonly Lock gate = new();
-    private readonly SemaphoreSlim fastFlushGate = new(2, 2);
+    private readonly SemaphoreSlim fastFlushGate;
     private readonly int maxBatchSize;
     private List<Entry>? collecting;
+    private int activeGroups;
+    private bool disposed;
 
     public DurableCompletionBatch(DurableCompletionBatchOptions? options = null)
     {
         int configured = options?.MaxBatchSize ?? DurableCompletionBatchOptions.DefaultMaxBatchSize;
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(configured, nameof(options));
         this.maxBatchSize = configured;
+        this.fastFlushGate = new SemaphoreSlim(2, 2);
     }
 
     internal int MaxBatchSize => this.maxBatchSize;
@@ -41,63 +46,87 @@ internal sealed class DurableCompletionBatch
         var reply = new TaskCompletionSource<OutcomeResult>(TaskCreationOptions.RunContinuationsAsynchronously);
         var entry = new Entry(transactions, address, stage, cancellationToken, reply, fastCompletion);
 #if NET11_0_OR_GREATER
-        SubmitDisposition disposition;
-        lock (this.gate)
-        {
-            if (this.collecting is not { } group || this.maxBatchSize == 1 ||
-                !transactions.SharesBoundary(group[0].Transactions) ||
-                ContainsInvocation(group, address.InvocationId))
-            {
-                var nextGroup = new List<Entry>(Math.Min(this.maxBatchSize, 16)) { entry };
-                this.collecting = this.maxBatchSize > 1 ? nextGroup : null;
-                disposition = nextGroup;
-            }
-            else
-            {
-                group.Add(entry);
-                if (group.Count >= this.maxBatchSize)
-                {
-                    this.collecting = null;
-                }
-
-                disposition = JoinedBatchToken.Instance;
-            }
-        }
-
-        switch (disposition)
+        switch (this.Collect(entry))
         {
             case List<Entry> nextGroup:
-                _ = this.FlushAsync(nextGroup);
+                _ = this.ProcessGroupAsync(nextGroup);
                 break;
             case JoinedBatchToken:
                 break;
         }
 #else
-        lock (this.gate)
+        if (this.Collect(entry) is { } nextGroup)
         {
-            if (this.collecting is not { } group || this.maxBatchSize == 1 ||
-                !transactions.SharesBoundary(group[0].Transactions) ||
-                ContainsInvocation(group, address.InvocationId))
-            {
-                var nextGroup = new List<Entry>(Math.Min(this.maxBatchSize, 16)) { entry };
-                this.collecting = this.maxBatchSize > 1 ? nextGroup : null;
-                _ = this.FlushAsync(nextGroup);
-            }
-            else
-            {
-                CollectGroup(entry, group);
-            }
+            _ = this.ProcessGroupAsync(nextGroup);
         }
 #endif
-
         return reply.Task;
+    }
 
-        void CollectGroup(Entry entry, List<Entry> group)
+    public void Dispose()
+    {
+        lock (this.gate)
         {
-            group.Add(entry);
-            if (group.Count >= this.maxBatchSize)
+            if (this.disposed)
             {
-                this.collecting = null;
+                return;
+            }
+
+            this.disposed = true;
+            if (this.activeGroups == 0)
+            {
+                this.fastFlushGate.Dispose();
+            }
+        }
+    }
+
+#if NET11_0_OR_GREATER
+    private SubmitDisposition Collect(Entry entry)
+#else
+    private List<Entry>? Collect(Entry entry)
+#endif
+    {
+        lock (this.gate)
+        {
+            ObjectDisposedException.ThrowIf(this.disposed, this);
+            if (this.collecting is { } group &&
+                entry.Transactions.SharesBoundary(group[0].Transactions) &&
+                !ContainsInvocation(group, entry.Address.InvocationId))
+            {
+                group.Add(entry);
+                this.collecting = group.Count < this.maxBatchSize ? group : null;
+#if NET11_0_OR_GREATER
+                return JoinedBatchToken.Instance;
+#else
+                return null;
+#endif
+            }
+
+            var nextGroup = new List<Entry>(Math.Min(this.maxBatchSize, 16)) { entry };
+            this.collecting = this.maxBatchSize > 1 ? nextGroup : null;
+            this.activeGroups++;
+            return nextGroup;
+        }
+    }
+
+    private async Task ProcessGroupAsync(List<Entry> entries)
+    {
+        using var active = new ActiveGroup(this);
+        await this.FlushAsync(entries);
+    }
+
+    [ResourcePrimitive]
+    [MustScopeResource]
+    private readonly struct ActiveGroup(DurableCompletionBatch owner) : IDisposable
+    {
+        public void Dispose()
+        {
+            lock (owner.gate)
+            {
+                if (--owner.activeGroups == 0 && owner.disposed)
+                {
+                    owner.fastFlushGate.Dispose();
+                }
             }
         }
     }
@@ -168,197 +197,148 @@ internal sealed class DurableCompletionBatch
             initialFirst = entries[0];
         }
 
-        bool sealBeforeOpen = initialFirst.Transactions.FastPathEnabled;
-        bool releaseFastGate = false;
-        if (sealBeforeOpen && this.maxBatchSize > 1)
+        if (!await this.NeedsSplitAsync(entries, initialFirst))
         {
-            await this.fastFlushGate.WaitAsync();
-            releaseFastGate = true;
+            return;
         }
 
-        try
+        foreach (var entry in entries)
         {
-            Entry first;
-            CancellationToken batchCancellation;
-            if (sealBeforeOpen)
-            {
-                this.SealAndOrder(entries, pruneCancelled: true);
-                if (entries.Count == 0)
-                {
-                    return;
-                }
-
-                first = entries[0];
-                batchCancellation = SelectBatchCancellation(entries);
-            }
-            else
-            {
-                first = initialFirst;
-                batchCancellation = CancellationToken.None;
-            }
-
-#if NET11_0_OR_GREATER
-            FlushOutcome outcome;
-            try
-            {
-                var results = await first.Transactions.ExecuteScopedAsync(
-                    ExecutionTransaction.Outcome,
-                    first.Address.InvocationId,
-                    null,
-                    new(first.Address.Tenant, first.Address.Scope),
-                    (context, ct) => this.ExecuteEntriesInScopeAsync(first, entries, sealBeforeOpen, context, ct),
-                    batchCancellation);
-                outcome = new FlushOutcome.Succeeded(results);
-            }
-            catch (Exception error)
-            {
-                this.Seal(entries);
-                if (entries.Count > 1 && error is not WorkflowCommitUncertainException && error is not OperationCanceledException)
-                {
-                    outcome = FlushOutcome.SplitRetry.Instance;
-                }
-                else if (error is OperationCanceledException canceled)
-                {
-                    outcome = new FlushOutcome.Canceled(canceled.CancellationToken);
-                }
-                else
-                {
-                    outcome = new FlushOutcome.Failed(error);
-                }
-            }
-
-            if (releaseFastGate)
-            {
-                releaseFastGate = false;
-                this.fastFlushGate.Release();
-            }
-
-            switch (outcome)
-            {
-                case FlushOutcome.Succeeded succeeded:
-                    for (int i = 0; i < entries.Count; i++)
-                    {
-                        entries[i].Reply.SetResult(succeeded.Results[i]);
-                    }
-
-                    break;
-                case FlushOutcome.SplitRetry:
-                    foreach (var entry in entries)
-                    {
-                        await this.FlushAsync([entry]);
-                    }
-
-                    break;
-                case FlushOutcome.Canceled canceled:
-                    foreach (var entry in entries)
-                    {
-                        entry.Reply.SetCanceled(canceled.Token);
-                    }
-
-                    break;
-                case FlushOutcome.Failed failed:
-                    foreach (var entry in entries)
-                    {
-                        if (failed.Error is WorkflowCommitUncertainException && entry != first)
-                        {
-                            entry.Reply.SetException(new WorkflowCommitUncertainException(ExecutionTransaction.Outcome, entry.Address.InvocationId, failed.Error));
-                        }
-                        else
-                        {
-                            entry.Reply.SetException(failed.Error);
-                        }
-                    }
-
-                    break;
-            }
-#else
-            List<Entry>? splitRetryEntries = null;
-            try
-            {
-                await ProcessTransactionsAsync(entries, sealBeforeOpen, first, batchCancellation);
-            }
-            catch (Exception error)
-            {
-                HandleException(entries, first, error, ref splitRetryEntries);
-            }
-
-            if (splitRetryEntries is null)
-            {
-                return;
-            }
-
-            if (releaseFastGate)
-            {
-                releaseFastGate = false;
-                this.fastFlushGate.Release();
-            }
-
-            foreach (var entry in splitRetryEntries)
-            {
-                await this.FlushAsync([entry]);
-            }
-#endif
-        }
-        finally
-        {
-            if (releaseFastGate)
-            {
-                this.fastFlushGate.Release();
-            }
-        }
-
-        async ValueTask ProcessTransactionsAsync(
-            List<Entry> entries,
-            bool sealBeforeOpen,
-            Entry first,
-            CancellationToken batchCancellation)
-        {
-            var results = await first.Transactions.ExecuteScopedAsync(
-                ExecutionTransaction.Outcome,
-                first.Address.InvocationId,
-                null,
-                new(first.Address.Tenant, first.Address.Scope),
-                (owner: this, entries, sealBeforeOpen, first),
-                static (state, context, ct) => state.owner.ExecuteEntriesInScopeAsync(state.first, state.entries, state.sealBeforeOpen, context, ct),
-                batchCancellation);
-            for (int i = 0; i < entries.Count; i++)
-            {
-                entries[i].Reply.SetResult(results[i]);
-            }
-        }
-
-        void HandleException(List<Entry> entries, Entry first, Exception error, ref List<Entry>? splitRetryEntries)
-        {
-            this.Seal(entries);
-            if (entries.Count > 1 && error is not WorkflowCommitUncertainException && error is not OperationCanceledException)
-            {
-                splitRetryEntries = entries;
-            }
-            else
-            {
-                foreach (var entry in entries)
-                {
-                    ProcessEntry(first, error, entry);
-                }
-            }
-
-            static void ProcessEntry(Entry first, Exception error, Entry entry)
-            {
-                if (error is OperationCanceledException canceled)
-                {
-                    entry.Reply.SetCanceled(canceled.CancellationToken);
-                }
-                else if (error is WorkflowCommitUncertainException && entry != first)
-                {
-                    entry.Reply.SetException(new WorkflowCommitUncertainException(ExecutionTransaction.Outcome, entry.Address.InvocationId, error));
-                }
-                else
-                {
-                    entry.Reply.SetException(error);
-                }
-            }
+            await this.FlushAsync([entry]);
         }
     }
+
+    /// <summary>Releases the fast slot before any split entries can queue for another flush.</summary>
+    private async Task<bool> NeedsSplitAsync(List<Entry> entries, Entry initialFirst)
+    {
+        bool sealBeforeOpen = initialFirst.Transactions.FastPathEnabled;
+        using var slot = await this.AcquireFastSlotAsync(sealBeforeOpen);
+        if (sealBeforeOpen)
+        {
+            this.SealAndOrder(entries, pruneCancelled: true);
+            if (entries.Count == 0)
+            {
+                return false;
+            }
+        }
+
+        var first = sealBeforeOpen ? entries[0] : initialFirst;
+        var batchCancellation = sealBeforeOpen ? SelectBatchCancellation(entries) : CancellationToken.None;
+#if NET11_0_OR_GREATER
+        var outcome = await this.FlushOutcomeAsync(entries, first, sealBeforeOpen, batchCancellation);
+        return ApplyOutcome(entries, first, outcome);
+#else
+        try
+        {
+            var results = await this.StageGroupAsync(entries, first, sealBeforeOpen, batchCancellation);
+            CompleteEntries(entries, results);
+            return false;
+        }
+        catch (Exception error)
+        {
+            this.Seal(entries);
+            if (CanSplit(entries, error))
+            {
+                return true;
+            }
+
+            FailEntries(entries, first, error);
+            return false;
+        }
+#endif
+    }
+
+    private async ValueTask<AsyncMutex.Lease> AcquireFastSlotAsync(bool fast)
+    {
+        if (!fast || this.maxBatchSize == 1)
+        {
+            return default;
+        }
+
+        await this.fastFlushGate.WaitAsync();
+        return new AsyncMutex.Lease(this.fastFlushGate);
+    }
+
+    private Task<List<OutcomeResult>> StageGroupAsync(
+        List<Entry> entries, Entry first, bool sealBeforeOpen, CancellationToken batchCancellation) =>
+        first.Transactions.ExecuteScopedAsync(
+            ExecutionTransaction.Outcome,
+            first.Address.InvocationId,
+            null,
+            new(first.Address.Tenant, first.Address.Scope),
+            (owner: this, entries, sealBeforeOpen, first),
+            static (state, context, ct) => state.owner.ExecuteEntriesInScopeAsync(state.first, state.entries, state.sealBeforeOpen, context, ct),
+            batchCancellation);
+
+    private static bool CanSplit(List<Entry> entries, Exception error) =>
+        entries.Count > 1 && error is not WorkflowCommitUncertainException and not OperationCanceledException;
+
+    private static void CompleteEntries(List<Entry> entries, List<OutcomeResult> results)
+    {
+        for (int i = 0; i < entries.Count; i++)
+        {
+            entries[i].Reply.SetResult(results[i]);
+        }
+    }
+
+    private static void FailEntries(List<Entry> entries, Entry first, Exception error)
+    {
+        foreach (var entry in entries)
+        {
+            if (error is OperationCanceledException canceled)
+            {
+                entry.Reply.SetCanceled(canceled.CancellationToken);
+                continue;
+            }
+
+            entry.Reply.SetException(error is WorkflowCommitUncertainException && entry != first
+                ? new WorkflowCommitUncertainException(ExecutionTransaction.Outcome, entry.Address.InvocationId, error)
+                : error);
+        }
+    }
+
+#if NET11_0_OR_GREATER
+    private async Task<FlushOutcome> FlushOutcomeAsync(
+        List<Entry> entries, Entry first, bool sealBeforeOpen, CancellationToken batchCancellation)
+    {
+        try
+        {
+            return new FlushOutcome.Succeeded(await this.StageGroupAsync(entries, first, sealBeforeOpen, batchCancellation));
+        }
+        catch (Exception error)
+        {
+            this.Seal(entries);
+            if (CanSplit(entries, error))
+            {
+                return FlushOutcome.SplitRetry.Instance;
+            }
+
+            return error is OperationCanceledException canceled
+                ? new FlushOutcome.Canceled(canceled.CancellationToken)
+                : new FlushOutcome.Failed(error);
+        }
+    }
+
+    private static bool ApplyOutcome(List<Entry> entries, Entry first, FlushOutcome outcome)
+    {
+        switch (outcome)
+        {
+            case FlushOutcome.Succeeded succeeded:
+                CompleteEntries(entries, succeeded.Results);
+                return false;
+            case FlushOutcome.SplitRetry:
+                return true;
+            case FlushOutcome.Canceled canceled:
+                FailEntries(entries, first, new OperationCanceledException(canceled.Token));
+                return false;
+            case FlushOutcome.Failed failed:
+                FailEntries(entries, first, failed.Error);
+                return false;
+            default:
+                throw new InvalidOperationException("Unknown completion batch outcome.");
+        }
+    }
+#endif
 
     private Task<List<OutcomeResult>> ExecuteEntriesInScopeAsync(
         Entry first,
