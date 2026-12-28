@@ -187,8 +187,7 @@ internal static partial class Program
 
         if (!idle)
         {
-            Task[] runTasks = [run];
-            await Task.WhenAll(runTasks);
+            await run.WaitAsync(token);
         }
 
         var seconds = Stopwatch.GetElapsedTime(epoch).TotalSeconds;

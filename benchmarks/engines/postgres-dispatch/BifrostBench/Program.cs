@@ -447,7 +447,17 @@ internal static partial class Program
             HostedWarmupJobs,
             opPrefix: "warm-",
             pendingCapacity: capacity);
-        await WaitForHostedWarmupAsync(dispatcher, runTask);
+        while (dispatcher.CompletedCount < HostedWarmupJobs)
+        {
+            if (runTask.IsCompleted)
+            {
+                await runTask;
+                break;
+            }
+
+            await Task.Delay(5);
+        }
+
         await Task.Delay(TimeSpan.FromMilliseconds(1200));
         await CheckpointAndResetCountersAsync(monitorConn);
         var before = await ReadCountersAsync(monitorConn, dbName);
@@ -471,21 +481,6 @@ internal static partial class Program
         double drainSeconds = Stopwatch.GetElapsedTime(startTick).TotalSeconds;
         var cpuAfter = await BenchCpu.SnapshotAsync(monitorConn);
         return new CellTimingResult(totalCompleted - HostedWarmupJobs, startTick, readFirstHandlerTick(), drainSeconds, before, cpuBefore, cpuAfter, walStart);
-    }
-
-    private static async Task WaitForHostedWarmupAsync(PostgresWorkDispatcher dispatcher, Task<long> runTask)
-    {
-        while (dispatcher.CompletedCount < HostedWarmupJobs)
-        {
-            if (runTask.IsCompleted)
-            {
-                Task[] warmupTasks = [runTask];
-                await Task.WhenAll(warmupTasks);
-                return;
-            }
-
-            await Task.Delay(5);
-        }
     }
 
     private static async Task<CellTimingResult> RunPreseededDrainWindowAsync(

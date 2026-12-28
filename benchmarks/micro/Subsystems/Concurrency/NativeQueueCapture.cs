@@ -156,9 +156,8 @@ internal static class NativeQueueCapture
                 profile.Kill(entireProcessTree: true);
             }
 
-            await profile.WaitForExitAsync();
-            Task[] copyTasks = [copy];
-            await Task.WhenAll(copyTasks);
+            Task[] drain = [profile.WaitForExitAsync(), copy];
+            await Task.WhenAll(drain);
         }
     }
 }
