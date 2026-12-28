@@ -14,7 +14,7 @@
     <IsPublishable>false</IsPublishable>
     <IncludeSymbols>false</IncludeSymbols>
     <RootNamespace>Bifrost.Analyzers</RootNamespace>
-    <Description>Repository-only Roslyn rules (BFI) that enforce the engineering convention U-10 to U-19. Never packed.</Description>
+    <Description>Repository-only Roslyn rules (BFI) that enforce the engineering conventions U-10 to U-19 and U-21. Never packed.</Description>
   </PropertyGroup>
 
   <ItemGroup>

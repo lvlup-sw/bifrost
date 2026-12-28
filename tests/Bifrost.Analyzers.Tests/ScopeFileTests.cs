@@ -19,40 +19,42 @@ namespace Bifrost.Analyzers.Tests;
 /// </summary>
 public sealed class ScopeFileTests
 {
-    /// <summary>
-    /// The repository scope file names every scopable rule, and each rule of the first two waves (BFI001 to BFI018) is
-    /// active for a project. BFI019 to BFI026 have a block each, and the file may activate them one at a time.
-    /// </summary>
+    /// <summary>Every scopable rule has a real target and each target names a known assembly.</summary>
     [Test]
-    public async Task RepositoryScopeFileIsValidAndActivatesTheRulesOfTheFirstTwoWaves()
+    public async Task RepositoryScopeFileIsValidAndActivatesEveryRule()
     {
         var problems = ScopeFile.TryParse(RepositoryScope.Text, RepositoryScope.ProductProjects, out var scope);
-
         await Assert.That(problems).IsEmpty();
+        await Assert.That(scope).IsNotNull();
         await Assert.That(scope!.Rules.Keys.Order(StringComparer.Ordinal)).IsEquivalentTo(BfiCatalog.ScopableIds().ToList());
-        var active = scope.Rules.Where(rule => rule.Value.Projects.Length != 0).Select(rule => rule.Key).ToList();
-        string[] firstTwoWaves =
-        [
-            BfiCatalog.Bfi001,
-            BfiCatalog.Bfi002,
-            BfiCatalog.Bfi003,
-            BfiCatalog.Bfi004,
-            BfiCatalog.Bfi005,
-            BfiCatalog.Bfi006,
-            BfiCatalog.Bfi007,
-            BfiCatalog.Bfi008,
-            BfiCatalog.Bfi009,
-            BfiCatalog.Bfi010,
-            BfiCatalog.Bfi011,
-            BfiCatalog.Bfi012,
-            BfiCatalog.Bfi013,
-            BfiCatalog.Bfi014,
-            BfiCatalog.Bfi015,
-            BfiCatalog.Bfi016,
-            BfiCatalog.Bfi017,
-            BfiCatalog.Bfi018,
-        ];
-        await Assert.That(firstTwoWaves.Except(active, StringComparer.Ordinal).ToList()).IsEmpty();
+        var inactive = scope.Rules.Where(rule => rule.Value.Projects.IsEmpty).Select(rule => rule.Key).ToList();
+        await Assert.That(inactive).IsEmpty();
+    }
+
+    /// <summary>Only the compiler can see all transitive NuGet references, including those brought by other packages.</summary>
+    [Test]
+    [Arguments("Product")]
+    [Arguments("Test")]
+    [Arguments("Tool")]
+    public async Task NpgsqlReferenceRequiresPostgresRuleInEveryRing(string ring)
+    {
+        var settings = new BuildSettings
+        {
+            GlobalOptions = new Dictionary<string, string> { ["build_property.BifrostConventionRing"] = ring },
+        };
+        string scope = AnalyzerHarness.Scope(BfiCatalog.Bfi019, string.Empty);
+        var result = await AnalyzerHarness.RunAsync(
+            "class Consumer { }",
+            scope,
+            settings: settings,
+            productReferences: true);
+        var control = await AnalyzerHarness.RunAsync("class Consumer { }", scope, settings: settings);
+
+        await Assert.That(result.CompilerErrors).IsEmpty();
+        await Assert.That(result.Ids).IsEquivalentTo([BfiCatalog.Bfi000]);
+        await Assert.That(result.Diagnostics.Single().GetMessage()).Contains("references Npgsql");
+        await Assert.That(control.CompilerErrors).IsEmpty();
+        await Assert.That(control.Diagnostics).IsEmpty();
     }
 
     [Test]

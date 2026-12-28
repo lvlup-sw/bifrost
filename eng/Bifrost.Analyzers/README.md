@@ -58,7 +58,7 @@ BFI001, BFI004, BFI007 and BFI009 are active for `Bifrost.Server` (task 5.12).
 
 ## Substrate and zero-arrow rules (BFI019 to BFI026)
 
-BFI019 to BFI026 enforce U-21, `canonical-substrate-and-zero-arrow`: plumbing goes through one canonical owner, and control flow stays on the left margin. The catalog has the eight entries, `ConventionAnalyzer` calls the eight rule classes, and `scopes.json` has one block for each. A block with `"projects": []` is inactive. A rule class without checks reports nothing.
+U-21 applies to product, test and tool projects. `RepositoryEnrollmentInventoryTests` checks the rule scopes against tracked projects, including explicit assembly names. `ScopeFileTests` checks every rule has a target. The analyzer project cannot load itself during compilation, so `RoslynHelperHygieneRuleTests` runs BFI019 and BFI025 on its source with the repository scopes.
 
 The eight rules share one scope schema, so a rule needs no change to `Configuration/`:
 
@@ -74,41 +74,41 @@ The eight rules share one scope schema, so a rule needs no change to `Configurat
 
 A rule declares the names of its `lists` and `settings` beside its code, in the static properties `ListNames` and `SettingNames` of the rule class. The parser rejects every other name, so a misspelled name fails `ScopeFileTests` and the build (BFI000); it cannot leave a list silently empty. A declared list that the file omits is empty, and a declared setting that the file omits is `null`. A read of a name that the rule did not declare throws.
 
-An owner is one exact type from the scope file. A rule adds no exemption by class name, directory or file name. The only exemptions in source are the marker attributes that the plan of U-21 names for BFI026, `[ResourcePrimitive]` and `[RetryPolicy]`.
+An owner is one exact type from the scope file. A rule adds no exemption by class name, directory or file name. BFI026 recognizes the two source markers `[ResourcePrimitive]` and `[RetryPolicy]`.
 
 Many canonical owners are source-shared: several assemblies compile the same file of `src/Shared/`. `Compilation.GetTypeByMetadataName` returns `null` for a name that more than one assembly declares, so a rule compares such a type by `TypeNames.FullName` or finds it with `BfiSymbolCache.GetTypesByMetadataName`. `BfiSymbolCache.Type(name)` is the cached lookup for a framework type that has no named property; a rule keeps its metadata names in its own file.
 
 ### BFI019, `ZeroArrowControlFlowRule`
 
-No checks yet. It will reject control flow deeper than two levels in one callable, an `else` after a terminal jump, a staircase `if`, a tail-wrapping `if`, and a capturing closure in the hot-path assemblies.
+Each callable has a maximum control-flow depth of two. A guard that exits adds no depth. A nested callback or a LINQ iteration callback counts toward the limit. The rule also rejects an `else` after a jump, stacked single-child `if` statements and a final `if` wrapping multiple statements or nested control flow. Use a guard or extract a static helper. In `Bifrost`, `Bifrost.Durable` and `Bifrost.Server`, pass local state explicitly into lambdas and local functions.
 
 ### BFI020, `CanonicalPostgresPlumbingRule`
 
-No checks yet. It will reject raw Npgsql retry loops, commits, data source builders, command builders, array parameters, null checks, `AddWithValue` and interpolated SQL outside the canonical Postgres owners.
+Every project that references Npgsql must activate BFI020. The compiler checks transitive references and reports BFI000 when a target is missing. Use `PostgresTransientRetry`, `FencedCommit`, `BifrostNpgsqlDataSourceDefaults`, `PgParamBuilder` and `PgRowReader`. Command text accepts constants and identifiers returned by `PgIdentifier`. The rule also reports raw connection opens as BFI011 and direct notification handling as BFI001.
 
 ### BFI021, `BoundedBufferAndArrayPoolRule`
 
-No checks yet. It will reject raw `ArrayPool` rentals, buffer writer clones, unbounded stream and pipe framing loops, UTF-8 SHA-256 conversions and cosine wrappers outside the shared buffer owners.
+Product and tool code uses `PooledArrayLease<T>`, `PooledByteBufferWriter`, bounded stream and frame readers, `Utf8Sha256` and `VectorMath`. The rule reports raw pool calls, duplicate writers, unbounded read loops, pipe framing, UTF-8 hash conversions and duplicate cosine wrappers. Product code also gets BFI012 for raw HTTP ingress and response body reads.
 
 ### BFI022, `CanonicalJsonBufferRule`
 
-No checks yet. It will reject thread-static and direct `Utf8JsonWriter` use, ad-hoc canonical JSON and cloned document roots outside the canonical JSON owners.
+In product code, use `PooledJsonWriterScope` for writer lifetimes, `CanonicalJsonDigest` for property ordering and `DetachedJson` to detach a parsed root. Thread-static writer and byte-buffer caches belong in the shared owner.
 
 ### BFI023, `CancellationAndDeadlineScopeRule`
 
-No checks yet. It will reject linked and timed cancellation sources and untranslated deadline cancellation outside `DeadlineScope`.
+In product code, use `DeadlineScope` for linked and timed cancellation. Read a timed scope's token inside a `try` with a cancellation handler that uses `deadline.Translate(ex)` on the same scope and caught exception. A bounded cleanup can catch just the timeout with `when (deadline.Translate(ex) is TimeoutException)`. Raw semaphore gates and detached task stores also report BFI018 and BFI008 throughout Ring 1.
 
 ### BFI024, `BitsetAndGraphWalkRule`
 
-No checks yet. It will reject open-coded bitset word loops and ad-hoc graph walks over model types outside the shared collection owners.
+Use `BitMask64` to enumerate set bits and the shared graph walk and cycle detection helpers for graph and syntax models. Atomic compare-and-swap loops and integer solver worklists remain available.
 
 ### BFI025, `RoslynHelperHygieneRule`
 
-No checks yet. It will reject raw Roslyn location, nullable, wrapper and attribute-argument plumbing outside `RoslynUnwrap` and `RoslynSymbols`.
+The two generators and the internal analyzer share `RoslynUnwrap` for syntax and operation wrappers and `RoslynSymbols` for source locations, nullable types and safe attribute argument reads.
 
 ### BFI026, `UniversalLifecycleAndRetryCeremonyRule`
 
-No checks yet. It will reject unscoped disposables, inline `try`/`finally` teardown and inline loop-and-catch retries outside a resource primitive or a retry policy.
+In product code, keep teardown inside disposal or a `[ResourcePrimitive]` type. Move retry loops into a `[RetryPolicy]` driver or guard the catch with its `ShouldRetry` method. BFI011 also checks disposable acquisitions, including awaited factory results. Use `using var`, `await using var`, a disposable owner's member or an immediate ownership transfer.
 
 ## Build cost
 

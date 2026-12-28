@@ -42,6 +42,12 @@ public sealed class ConventionAnalyzer : DiagnosticAnalyzer
         context.RegisterCompilationStartAction(Start);
     }
 
+    // Package references alone miss the driver when a project receives it through a transitive dependency.
+    private static bool ReferencesNpgsql(AnalyzerOptions options, Compilation compilation) =>
+        options.AnalyzerConfigOptionsProvider.GlobalOptions.TryGetValue("build_property.BifrostConventionRing", out var ring)
+        && ring is "Product" or "Test" or "Tool"
+        && compilation.ReferencedAssemblyNames.Any(static reference => reference.Name == "Npgsql");
+
     private static void Start(CompilationStartAnalysisContext start)
     {
         var configuration = ConventionConfiguration.Load(start.Options, start.CancellationToken);
@@ -181,6 +187,10 @@ public sealed class ConventionAnalyzer : DiagnosticAnalyzer
             {
                 active = true;
                 CanonicalPostgresPlumbingRule.Register(start, postgres, symbols, reporter, ruleProblems);
+            }
+            else if (ReferencesNpgsql(start.Options, start.Compilation))
+            {
+                ruleProblems.Add("project '" + project + "' references Npgsql but is missing from rule '" + BfiCatalog.Bfi020 + "'");
             }
 
             if (configuration.ActiveFor(BfiCatalog.Bfi021, project) is { } buffers)
