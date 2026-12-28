@@ -2410,7 +2410,7 @@ public sealed class ServerDeploymentRegistry : IDisposable
             return await JsonSerializer.DeserializeAsync<HandlerDiscoveryManifestV1>(stream, WireOptions, effectiveToken)
                 ?? throw new DeploymentPreflightException("Worker discovery endpoint returned a null manifest.");
         }
-        catch (OperationCanceledException ex)
+        catch (OperationCanceledException ex) when (deadline.IsTimeout(ex))
         {
             throw deadline.Translate(ex, $"Worker discovery endpoint '{discoveryUri}' exceeded unary timeout ({this.unaryTimeout}).");
         }

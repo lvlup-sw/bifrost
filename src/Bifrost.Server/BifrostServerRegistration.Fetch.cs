@@ -147,7 +147,7 @@ public static partial class BifrostServerRegistration
             {
                 await binding.DiscoverAsync(client, WireOptions, deadline.Token);
             }
-            catch (OperationCanceledException error)
+            catch (OperationCanceledException error) when (deadline.IsTimeout(error))
             {
                 throw deadline.Translate(error, "Embedded Fetch discovery exceeded the handler timeout.");
             }

@@ -192,7 +192,7 @@ public sealed partial class ManagedRecoveryRuntimeGate
 
             throw new RecoveryGateException("Other hosts kept moving the managed recovery epoch. Retry the start.");
         }
-        catch (OperationCanceledException ex)
+        catch (OperationCanceledException ex) when (deadline.IsTimeout(ex))
         {
             throw deadline.Translate(
                 ex,

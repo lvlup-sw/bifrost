@@ -98,7 +98,7 @@ internal class AsyncPermitGate(int capacity) : IDisposable
         {
             return await this.AcquireAsync(deadline.Token);
         }
-        catch (OperationCanceledException ex)
+        catch (OperationCanceledException ex) when (deadline.IsTimeout(ex))
         {
             throw deadline.Translate(ex, "Timed out waiting to acquire a permit.");
         }

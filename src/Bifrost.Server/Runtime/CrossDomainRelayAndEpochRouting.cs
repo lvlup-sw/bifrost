@@ -1669,7 +1669,7 @@ internal sealed class CrossDomainHttpRelayClient : IDisposable
             using var bytes = await ReadRelayBodyAsync(response.Content, limit, deadline.Token);
             return (response.StatusCode, ReadReply<TResponse>(response.StatusCode, bytes.WrittenSpan));
         }
-        catch (OperationCanceledException ex)
+        catch (OperationCanceledException ex) when (deadline.IsTimeout(ex))
         {
             throw deadline.Translate(ex, "Cross-domain relay attempt timed out.");
         }

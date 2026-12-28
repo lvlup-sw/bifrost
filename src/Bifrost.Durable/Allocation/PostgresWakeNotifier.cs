@@ -485,7 +485,7 @@ public sealed class PostgresWakeNotifier : IPoolWakeNotifier
                 unlistenTimeout: TimeSpan.FromSeconds(2),
                 cancellationToken: openDeadline.Token);
         }
-        catch (OperationCanceledException ex)
+        catch (OperationCanceledException ex) when (openDeadline.IsTimeout(ex))
         {
             throw openDeadline.Translate(ex);
         }

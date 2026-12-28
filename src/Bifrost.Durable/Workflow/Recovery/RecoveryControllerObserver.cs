@@ -125,7 +125,7 @@ internal sealed class RecoveryControllerObserver
         {
             await process.WaitForExitAsync(stopDeadline.Token);
         }
-        catch (OperationCanceledException ex)
+        catch (OperationCanceledException ex) when (stopDeadline.IsTimeout(ex))
         {
             throw stopDeadline.Translate(
                 ex,

@@ -89,7 +89,7 @@ public sealed partial class BifrostClient
         {
             return await this.SendWorkflowAsync(path, body, replayable, policy, deadline.Token);
         }
-        catch (OperationCanceledException error)
+        catch (OperationCanceledException error) when (deadline.IsTimeout(error))
         {
             throw deadline.Translate(error, "Workflow call deadline elapsed. Query by scope before resubmitting.");
         }

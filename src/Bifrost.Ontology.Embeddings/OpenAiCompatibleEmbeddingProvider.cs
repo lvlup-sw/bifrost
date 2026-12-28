@@ -128,7 +128,7 @@ public sealed class OpenAiCompatibleEmbeddingProvider : IEmbeddingProvider
             using var response = await _httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, deadline.Token);
             return await ReadResponseAsync(response, deadline.Token);
         }
-        catch (OperationCanceledException exception)
+        catch (OperationCanceledException exception) when (deadline.IsTimeout(exception))
         {
             throw deadline.Translate(exception, "Embedding API request timed out.");
         }
