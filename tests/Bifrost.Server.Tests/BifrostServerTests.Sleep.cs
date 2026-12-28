@@ -20,8 +20,7 @@ public sealed partial class BifrostServerTests
     [RecoveryCase("Sleeping", CountHost.Server)]
     public async Task ServerExecutesStartSleepDispatchAndChainedSleepWakeAcrossHostRestartOverHttp2()
     {
-        Skip.When(GetBaseConnectionString() is null, "Set BIFROST_ALLOCATION_TEST_CONN to a disposable PostgreSQL server.");
-        string baseConn = GetBaseConnectionString()!;
+        string baseConn = ConnectionOrSkip();
 
         await using var db = await PrivateDatabase.CreateAsync(baseConn);
         int sleepWakeEvaluations = 0;
@@ -246,7 +245,7 @@ public sealed partial class BifrostServerTests
             await Assert.That(settled).IsNotNull();
             await Assert.That(settled!.Status).IsEqualTo(ServerWorkflowRunStatus.Succeeded);
             await Assert.That(settled.CurrentNode).IsNull();
-            var finalJson = (JsonElement)settled.State.Payload!;
+            var finalJson = (JsonElement)TestValue.Required(settled.State.Payload);
             await Assert.That(finalJson.GetProperty("stage").GetString()).IsEqualTo("settled");
             await Assert.That(finalJson.GetProperty("value").GetInt32()).IsEqualTo(58);
             await Assert.That(Volatile.Read(ref stepExecutions)).IsEqualTo(1);

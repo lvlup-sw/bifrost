@@ -142,7 +142,7 @@ public sealed partial class WorkflowCoordinatorTests
             },
             TimeSpan.FromMinutes(1),
             ct);
-        return found!;
+        return TestValue.Required(found);
     }
 
     private static async Task<object?> ReadProducerSqliteAsync(string sqlite, string sql, CancellationToken ct)

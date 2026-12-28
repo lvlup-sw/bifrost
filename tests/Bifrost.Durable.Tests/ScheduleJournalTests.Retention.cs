@@ -141,7 +141,7 @@ public sealed partial class ScheduleJournalTests
             var requestedAt = at ?? ScheduleOccurrenceCalculator.CanonicalUtc(DateTimeOffset.UtcNow);
             var registered = await journal.TriggerAsync(scope, new(1, 0), request, requestedAt, ct);
             var receipt = await DeliverNextAsync(requestedAt);
-            await Assert.That(receipt.Occurrence.Id).IsEqualTo(registered.OccurrenceId!);
+            await Assert.That(receipt.Occurrence.Id).IsEqualTo(TestValue.Required(registered.OccurrenceId));
             return receipt;
         }
 

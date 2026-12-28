@@ -20,7 +20,7 @@ public sealed partial class WorkflowCoordinatorTests
         var leftOwns = candidates[0].Disposition == WorkflowEffectDisposition.SendAuthorized;
         var winner = leftOwns ? left : right;
         var other = leftOwns ? right : left;
-        var initial = candidates.Single(result => result.Disposition == WorkflowEffectDisposition.SendAuthorized).Case!;
+        var initial = TestValue.Required(candidates.Single(result => result.Disposition == WorkflowEffectDisposition.SendAuthorized).Case);
 
         var excluded = await fixture.Effects.ObserveAsync(winner, initial.Id, initial.Revision, Exclude(initial));
         await Assert.That(excluded.Disposition).IsEqualTo(WorkflowEffectDisposition.Recorded);
@@ -39,11 +39,11 @@ public sealed partial class WorkflowCoordinatorTests
 
         var retried = (await fixture.Effects.AuthorizeExternalAsync(winner, effect)) ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That(retried.Disposition).IsEqualTo(WorkflowEffectDisposition.SendAuthorized);
-        await Assert.That(retried.Case!.Id).IsEqualTo(initial.Id);
+        await Assert.That(TestValue.Required(retried.Case).Id).IsEqualTo(initial.Id);
         await Assert.That(retried.Case.WorkId).IsEqualTo(winner.WorkId);
         await Assert.That(retried.Case.FirstSendAt).IsEqualTo(initial.FirstSendAt);
         await Assert.That(retried.Case.ReplayUntil).IsEqualTo(initial.ReplayUntil);
-        await Assert.That(retried.Case.LastSendRevision).IsEqualTo(excluded.Case!.Revision + 1L);
+        await Assert.That(retried.Case.LastSendRevision).IsEqualTo(TestValue.Required(excluded.Case).Revision + 1L);
 
         var distinctItem = effect with { Key = effect.Key with { ItemKey = "another-item" } };
         await Assert.That((await fixture.Effects.AuthorizeExternalAsync(other, distinctItem)).Disposition)
@@ -90,6 +90,6 @@ public sealed partial class WorkflowCoordinatorTests
         var saved = (await fixture.Effects.FindAsync(owner.Address, original.Id)) ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That(saved.LastSendRevision).IsEqualTo(1L);
         await Assert.That(saved.ReplayUntil).IsEqualTo(original.ReplayUntil);
-        await Assert.That((await fixture.Effects.FindAsync(other.Address, historicalCaseId))!.LastSendRevision).IsEqualTo(1L);
+        await Assert.That(TestValue.Required(await fixture.Effects.FindAsync(other.Address, historicalCaseId)).LastSendRevision).IsEqualTo(1L);
     }
 }

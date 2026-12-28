@@ -30,8 +30,7 @@ public sealed partial class BifrostServerTests
     [Test]
     public async Task ServerRejectsConflictingDuplicateSignalPayloadsWith409AndAllowsExactIdempotentReplayOverHttp2()
     {
-        Skip.When(GetBaseConnectionString() is null, "Set BIFROST_ALLOCATION_TEST_CONN to a disposable PostgreSQL server.");
-        string baseConn = GetBaseConnectionString()!;
+        string baseConn = ConnectionOrSkip();
 
         await using var db = await PrivateDatabase.CreateAsync(baseConn);
         await using var workerApp = await StartLoopbackHttp2AppAsync(endpoints =>
@@ -148,8 +147,7 @@ public sealed partial class BifrostServerTests
     [Test]
     public async Task ServerExecutesRbacApprovalDecisionsAndApprovalTimeoutsThroughInspectorEndpointsOverHttp2()
     {
-        Skip.When(GetBaseConnectionString() is null, "Set BIFROST_ALLOCATION_TEST_CONN to a disposable PostgreSQL server.");
-        string baseConn = GetBaseConnectionString()!;
+        string baseConn = ConnectionOrSkip();
 
         await using var db = await PrivateDatabase.CreateAsync(baseConn);
         var compiled = CompileServerApprovalCatalog();
@@ -185,7 +183,7 @@ public sealed partial class BifrostServerTests
                             Continuation = new SpeculativeContinuationV1
                             {
                                 ExpectedRunRevision = 0,
-                                NextState = item.CurrentState!,
+                                NextState = TestValue.Required(item.CurrentState),
                                 NextNode = shortTimeout ? "fast-expiring-approval" : "manager-approval",
                                 LoopIterations = new Dictionary<string, int>(StringComparer.Ordinal),
                             },

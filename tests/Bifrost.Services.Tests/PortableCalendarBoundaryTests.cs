@@ -18,10 +18,10 @@ public sealed class PortableCalendarBoundaryTests
         await Assert.ThrowsAsync<ArgumentOutOfRangeException>(async () => await journal.RegisterAsync(below));
         await Assert.That(await journal.ReadScheduleAsync(calendar.Scope)).IsNull();
         await journal.RegisterAsync(calendar);
-        await Assert.That((await journal.ReadScheduleAsync(calendar.Scope))!.NextAt).IsEqualTo(Anchor + Floor);
+        await Assert.That(TestValue.Required(await journal.ReadScheduleAsync(calendar.Scope)).NextAt).IsEqualTo(Anchor + Floor);
         var replacement = below with { Definition = below.Definition with { Generation = 2 } };
         await Assert.ThrowsAsync<ArgumentOutOfRangeException>(async () => await journal.ReplaceAsync(new(1, 0), replacement));
-        await Assert.That((await journal.ReadScheduleAsync(calendar.Scope))!.Schedule.Definition.Generation).IsEqualTo(1);
+        await Assert.That(TestValue.Required(await journal.ReadScheduleAsync(calendar.Scope)).Schedule.Definition.Generation).IsEqualTo(1);
     }
 
     [Test]

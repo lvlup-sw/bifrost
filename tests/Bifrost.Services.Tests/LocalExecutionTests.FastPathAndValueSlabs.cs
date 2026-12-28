@@ -230,7 +230,7 @@ public sealed partial class LocalExecutionTests
             var results = await Task.WhenAll(completions).WaitAsync(ct);
             await Assert.That(results.Length).IsEqualTo(perRound);
             await Assert.That(Volatile.Read(ref executed)).IsEqualTo(perRound);
-            var finalHealth = dispatcher.FindPoolHealth("work")!.Value;
+            var finalHealth = TestValue.Required(dispatcher.FindPoolHealth("work"));
             await Assert.That(finalHealth.Accepting).IsFalse();
             await Assert.That(finalHealth.Pending).IsEqualTo(0);
             await Assert.That(finalHealth.Concurrency.Active).IsEqualTo(0);
@@ -1050,7 +1050,7 @@ public sealed partial class LocalExecutionTests
         release.TrySetResult();
         await Assert.That(await (running.Ticket ?? throw new InvalidOperationException("Expected non-null value.")).Completion.WaitAsync(ct)).IsEqualTo("hold");
         await Assert.That(await ready.Ticket!.Completion.WaitAsync(ct)).IsEqualTo("ready");
-        await Assert.That(blocked.Ticket!.Completion.IsCanceled).IsTrue();
+        await Assert.That(TestValue.Required(blocked.Ticket).Completion.IsCanceled).IsTrue();
         await dispatcher.WaitForIdleAsync(ct);
 
         listener.RecordObservableInstruments();
@@ -1579,7 +1579,7 @@ public sealed partial class LocalExecutionTests
                 {
                     var adm = dispatcher.TryDispatch(job, new($"t-{i & 3}", Guid.NewGuid(), new($"stop-{round}-{i}"), deadline, i), stopSources[i].Token);
                     await Assert.That(adm.Outcome).IsEqualTo(LocalAdmissionOutcome.Accepted);
-                    stopTickets[i] = adm.Ticket!.Completion;
+                    stopTickets[i] = TestValue.Required(adm.Ticket).Completion;
                 }
 
                 dispatcher.SetPoolConcurrencyTarget("work", 0);
@@ -1593,7 +1593,7 @@ public sealed partial class LocalExecutionTests
                 {
                     goStop.Wait(ct);
                     await dispatcher.DisposeAsync().AsTask().WaitAsync(ct);
-                    if (!blocker.Ticket!.Completion.IsCompleted)
+                    if (!TestValue.Required(blocker.Ticket).Completion.IsCompleted)
                     {
                         throw new InvalidOperationException("Stop completed before running blocker settled.");
                     }
@@ -1747,7 +1747,7 @@ public sealed partial class LocalExecutionTests
                 .PerTenantConcurrency(8);
             var fastJobDecl = fastServiceBuilder.Job("compute", 1, intSchema, intSchema).In(fastPool).Handler("slab.fast.compute");
             var fastJob = TypedJob<int, int>.From(fastJobDecl);
-            var fastCompiled = ServiceCompiler.Compile(fastServiceBuilder.Build()).Service!;
+            var fastCompiled = TestValue.Required(ServiceCompiler.Compile(fastServiceBuilder.Build()).Service);
             var fastWorker = new WorkerBindings(fastCompiled.Worker, fastCompiled.Digest)
                 .Bind(fastJob, "slab.fast.compute", static (_, id, _) => ValueTask.FromResult((id * 7) + 3))
                 .Build();

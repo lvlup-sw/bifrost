@@ -507,7 +507,7 @@ public sealed partial class WorkflowCoordinatorTests
             },
             TimeSpan.FromMinutes(1),
             cancellationToken);
-        return found!;
+        return TestValue.Required(found);
     }
 
     private static WorkflowKernel.RunSnapshot ForkSnapshot(

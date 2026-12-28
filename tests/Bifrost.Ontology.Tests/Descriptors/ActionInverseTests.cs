@@ -1,6 +1,7 @@
 using System.Collections.Immutable;
 
 using Bifrost.Ontology.Descriptors;
+using Bifrost.Tests.Shared;
 
 namespace Bifrost.Ontology.Tests.Descriptors;
 
@@ -319,7 +320,7 @@ public sealed class ActionInverseTests
 
         await Assert.That(plan.Kind).IsEqualTo(ActionRollbackPlanKind.Leaf);
         await Assert.That(plan.IsCompensable).IsTrue();
-        await Assert.That(plan.Leaf!.UsesIdentityInverse).IsTrue();
+        await Assert.That(TestValue.Required(plan.Leaf).UsesIdentityInverse).IsTrue();
         await Assert.That(plan.Leaf.InverseAction).IsNull();
     }
 
@@ -369,7 +370,7 @@ public sealed class ActionInverseTests
                 (child.Leaf ?? throw new InvalidOperationException("Expected non-null value.")).ForwardAction.ActionName)))
             .IsEqualTo("second,first");
         await Assert.That(string.Join(",", plan.Children.Select(child =>
-                (child.Leaf!.InverseAction ?? throw new InvalidOperationException("Expected non-null value.")).ActionName)))
+                (TestValue.Required(child.Leaf).InverseAction ?? throw new InvalidOperationException("Expected non-null value.")).ActionName)))
             .IsEqualTo("undo-second,undo-first");
         await Assert.That(plan.IsCompensable).IsTrue();
     }

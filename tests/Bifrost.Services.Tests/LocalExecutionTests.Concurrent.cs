@@ -104,11 +104,11 @@ public sealed partial class LocalExecutionTests
             var admitted = blockers.Concat(accepted).Concat(readmitted).ToArray();
             await Task.WhenAll(admitted.Select(async entry =>
                 await Assert.That(await Completion(entry.Admission)).IsEqualTo(entry.Request.Input))).WaitAsync(ct);
-            await Assert.That(admitted.Select(entry => entry.Admission.Ticket!.WorkId).Distinct().Count())
+            await Assert.That(admitted.Select(entry => TestValue.Required(entry.Admission.Ticket).WorkId).Distinct().Count())
                 .IsEqualTo(producers + concurrency);
             await Assert.That(handled.Count).IsEqualTo(admitted.Length);
             await Assert.That(handled.ToArray()).IsEquivalentTo(
-                admitted.Select(entry => (entry.Request.Input, entry.Admission.Ticket!.WorkId)));
+                admitted.Select(entry => (entry.Request.Input, TestValue.Required(entry.Admission.Ticket).WorkId)));
         }
         finally
         {

@@ -201,11 +201,11 @@ public sealed partial class WorkflowCoordinatorTests
         var interactive = (await fixture.Coordinator.StartAsync(run, Json(10), window, WorkflowWorkClass.Interactive)) ?? throw new InvalidOperationException("Expected non-null value.");
         await fixture.Coordinator.StartAsync(fixture.NewRun(), Json(11), window, WorkflowWorkClass.Interactive);
         await Assert.That(((await fixture.ReadRunAsync(run)) ?? throw new InvalidOperationException("Expected non-null value.")).CurrentInvocation).IsEqualTo(interactive.InvocationId);
-        await Assert.That((await fixture.ReadRunAsync(run))!.WorkClass).IsEqualTo(WorkflowWorkClass.Interactive);
+        await Assert.That(TestValue.Required(await fixture.ReadRunAsync(run)).WorkClass).IsEqualTo(WorkflowWorkClass.Interactive);
         await Assert.That(await fixture.CountTenantPendingAsync(run.Tenant)).IsEqualTo(4L);
         var repeated = await fixture.Coordinator.StartAsync(run, Json(10), window, WorkflowWorkClass.Batch);
         await Assert.That(repeated?.InvocationId).IsEqualTo(interactive.InvocationId);
-        await Assert.That((await fixture.ReadRunAsync(run))!.WorkClass).IsEqualTo(WorkflowWorkClass.Interactive);
+        await Assert.That(TestValue.Required(await fixture.ReadRunAsync(run)).WorkClass).IsEqualTo(WorkflowWorkClass.Interactive);
     }
 
     [Test]

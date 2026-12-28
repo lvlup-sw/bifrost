@@ -56,7 +56,7 @@ public sealed partial class WorkflowCoordinatorTests
         runner.VerifyAuthority = replacement.VerifyLaunchAuthorityAsync;
         var takeover = (await replacement.ClaimAsync(claim.Address, claim.WorkId)) ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That(takeover.LeaseId).IsNotEqualTo(claim.LeaseId);
-        await Assert.That(await supervisor.VerifyLaunchAuthorityAsync(claim, waiting.LaunchId!.Value)).IsFalse();
+        await Assert.That(await supervisor.VerifyLaunchAuthorityAsync(claim, TestValue.Required(waiting.LaunchId))).IsFalse();
         await Assert.That((await supervisor.AdvanceAsync(claim)).Disposition).IsEqualTo(SupervisorDisposition.LeaseLost);
         await Assert.That((await replacement.AdvanceAsync(takeover)).LaunchId).IsEqualTo(waiting.LaunchId);
         await Assert.That(runner.StartCount).IsEqualTo(1);
@@ -160,7 +160,7 @@ public sealed partial class WorkflowCoordinatorTests
             await Assert.That(await fixture.ExternalWaitHistory.ReadAsync(new() { TenantId = "foreign", ActorId = "producer" }, job, claim.WorkId, 0, 5)).IsNull();
 
             var page = await client.FindExternalWaitHistoryAsync(principal.TenantId, job, claim.WorkId, limit: 1);
-            var wired = page!.Entries.Single();
+            var wired = TestValue.Required(page).Entries.Single();
             await Assert.That(wired.LaunchId).IsEqualTo(launch.ToString("D"));
             await Assert.That(wired.Observations).IsEqualTo((long)poll + 1);
             await Assert.That(wired.Deadline).IsEqualTo(deadline.Value);
@@ -177,7 +177,7 @@ public sealed partial class WorkflowCoordinatorTests
             await fixture.MakeExternalRecheckDueAsync(claim);
             supervisor = fixture.NewSupervisor(runner, limits);
             runner.VerifyAuthority = supervisor.VerifyLaunchAuthorityAsync;
-            var resumed = (await supervisor.ClaimAsync(claim.Address, claim.WorkId))!;
+            var resumed = TestValue.Required(await supervisor.ClaimAsync(claim.Address, claim.WorkId));
             await Assert.That(resumed.LeaseId).IsNotEqualTo(claim.LeaseId);
             claim = resumed;
         }
@@ -190,7 +190,7 @@ public sealed partial class WorkflowCoordinatorTests
         await FindAsync(JobStateV1.RetryScheduled);
         await fixture.WaitForAsync("retry eligible on the database clock", async () => (await CountsAsync()).RetryDue == 1L ? claim.WorkId : null);
         await FindAsync(JobStateV1.RetryDue);
-        var retried = (await supervisor.AdvanceAsync(claim)).LaunchId!.Value;
+        var retried = TestValue.Required((await supervisor.AdvanceAsync(claim)).LaunchId);
         await Assert.That((await CountsAsync()).RetryDue).IsEqualTo(0L);
         await Assert.That(retried).IsNotEqualTo(launch);
         await Assert.That(runner.EffectIdFor(retried)).IsEqualTo(runner.EffectIdFor(launch));
@@ -200,9 +200,9 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That((await supervisor.AdvanceAsync(claim)).Disposition).IsEqualTo(SupervisorDisposition.Waiting);
         await Assert.That((await CountsAsync()).Waiting).IsEqualTo(1L);
         await FindAsync(JobStateV1.Waiting);
-        var history = (await fixture.ExternalWaitHistory.ReadAsync(principal, job, claim.WorkId, 0, 5))!;
+        var history = TestValue.Required(await fixture.ExternalWaitHistory.ReadAsync(principal, job, claim.WorkId, 0, 5));
         await Assert.That(history.Count).IsEqualTo(2);
-        await Assert.That(history[1].Deadline).IsEqualTo(deadline!.Value);
+        await Assert.That(history[1].Deadline).IsEqualTo(TestValue.Required(deadline));
         var stored = await fixture.ReadSupervisorLaunchAsync(retried);
         await Assert.That(stored.GetProperty("InheritedWaitUntil").GetDateTimeOffset()).IsEqualTo(deadline.Value);
     }
@@ -346,13 +346,13 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(retryPending.Entries.Single().Kind).IsEqualTo(JobAttemptEventKindV2.Claimed);
         var next = await supervisor.AdvanceAsync(claim);
         await Assert.That(next.LaunchId).IsNotEqualTo(original.LaunchId);
-        await Assert.That(runner.EffectIdFor(next.LaunchId!.Value)).IsEqualTo(runner.EffectIdFor(original.LaunchId.Value));
+        await Assert.That(runner.EffectIdFor(TestValue.Required(next.LaunchId))).IsEqualTo(runner.EffectIdFor(original.LaunchId.Value));
         await Assert.That(runner.ProgressFor(original.LaunchId.Value)).IsEqualTo(new DurableAttemptProgress(1, 0, 0, null));
         await Assert.That(runner.ProgressFor(next.LaunchId.Value)).IsEqualTo(new DurableAttemptProgress(1, 1, 0, null));
         runner.Fail(next.LaunchId.Value);
         await Assert.That((await supervisor.AdvanceAsync(claim)).Disposition).IsEqualTo(SupervisorDisposition.Committed);
         await Assert.That(runner.StartCount).IsEqualTo(2);
-        var failed = (await fixture.FindOutcomeAsync(claim.Address.Tenant, claim.WorkId, 1))!;
+        var failed = TestValue.Required(await fixture.FindOutcomeAsync(claim.Address.Tenant, claim.WorkId, 1));
         await Assert.That(failed.Outcome.Kind).IsEqualTo(AllocationOutcomeKind.Failed);
         var history = (await fixture.RemoteAttemptHistoryV2.FindAttemptHistoryV2Async(principal, job, claim.WorkId, 0, 25)) ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That(history.Entries.Length).IsEqualTo(2);
@@ -379,7 +379,7 @@ public sealed partial class WorkflowCoordinatorTests
 
         var complete = await StartSupervisedAsync(fixture);
         var second = await supervisor.AdvanceAsync(complete);
-        Guid occurrence = runner.EffectIdFor(second.LaunchId!.Value);
+        Guid occurrence = runner.EffectIdFor(TestValue.Required(second.LaunchId));
         await ExcludeSendAsync(complete, occurrence, "first");
         await ExcludeSendAsync(complete, occurrence, "second");
         runner.Fail(second.LaunchId.Value);
@@ -388,7 +388,7 @@ public sealed partial class WorkflowCoordinatorTests
 
         var retry = await supervisor.AdvanceAsync(complete);
         await Assert.That(retry.LaunchId).IsNotEqualTo(second.LaunchId);
-        await Assert.That(runner.EffectIdFor(retry.LaunchId!.Value)).IsEqualTo(occurrence);
+        await Assert.That(runner.EffectIdFor(TestValue.Required(retry.LaunchId))).IsEqualTo(occurrence);
 
         async Task ExcludeSendAsync(SupervisedClaim claim, Guid effectId, string item)
         {
@@ -537,7 +537,7 @@ public sealed partial class WorkflowCoordinatorTests
 
         var outcome = await fixture.FindOutcomeAsync(intent.Run.Tenant, work, 1);
         await Assert.That(outcome?.Outcome.Kind).IsEqualTo(AllocationOutcomeKind.Succeeded);
-        var settled = (await fixture.ReadRunAsync(intent.Run))!;
+        var settled = TestValue.Required(await fixture.ReadRunAsync(intent.Run));
         await Assert.That(settled.TerminalOutcome).IsEqualTo(keyAvailable ? EdgeKind.Success : EdgeKind.ReviewRequired);
         await Assert.That(settled.State.GetInt32()).IsEqualTo(keyAvailable ? 27 : 2);
         if (keyAvailable)

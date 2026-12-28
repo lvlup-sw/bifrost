@@ -106,14 +106,15 @@ public sealed partial class WorkflowCoordinatorTests
         runner.VerifyAuthority = peer.VerifyLaunchAuthorityAsync;
         await Task.Delay(200, token);
         var lease = (await peer.ClaimAsync(claim.Address, claim.WorkId, token)) ?? throw new InvalidOperationException("Expected non-null value.");
-        var retry = (await peer.AdvanceAsync(lease, token)).LaunchId!.Value;
+        var retry = TestValue.Required((await peer.AdvanceAsync(lease, token)).LaunchId);
         await Assert.That(retry).IsNotEqualTo(id);
-        await Assert.That(runner.RequestFor(retry).PreviousFailure!.LaunchId).IsEqualTo(id);
-        await Assert.That(runner.RequestFor(retry).PreviousFailure!.Code).IsEqualTo("UPSTREAM_TIMEOUT");
+        var previousFailure = TestValue.Required(runner.RequestFor(retry).PreviousFailure);
+        await Assert.That(previousFailure.LaunchId).IsEqualTo(id);
+        await Assert.That(previousFailure.Code).IsEqualTo("UPSTREAM_TIMEOUT");
         foreach (var tenant in new[] { claim.Address.Tenant, "other" })
         {
             var sibling = await StartSupervisedAsync(host, tenant, token);
-            var other = (await peer.AdvanceAsync(sibling, token)).LaunchId!.Value;
+            var other = TestValue.Required((await peer.AdvanceAsync(sibling, token)).LaunchId);
             await Assert.That(runner.RequestFor(other).PreviousFailure).IsNull();
         }
     }

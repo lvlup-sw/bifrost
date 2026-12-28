@@ -2,6 +2,7 @@ using System.Text.Json;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
+using Bifrost.Tests.Shared;
 
 namespace Bifrost.Generators.Tests.Services;
 
@@ -31,7 +32,7 @@ public sealed partial class ServiceDeclarationTests
         await Assert.That(imported.Diagnostics).IsEmpty();
         await Assert.That(RoleArtifact(imported)).IsEqualTo(RoleArtifact(routes));
 
-        var service = ServiceCompiler.CompileJson(canonical).Service!;
+        var service = TestValue.Required(ServiceCompiler.CompileJson(canonical).Service);
         await Assert.That(service.Graph.Workflows.Length).IsEqualTo(2);
         var repair = service.Transitions.Single(t => t.Key.Name == "repair-finding");
         await Assert.That(repair.Entry).IsEqualTo("authorize-repair");

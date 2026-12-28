@@ -51,7 +51,8 @@ public sealed class ImperativeAuthoringGuardTests
         var before = Volatile.Read(ref s_bodyEntryCount);
         var method = typeof(ImperativeAuthoringGuardTests).GetMethod(
             nameof(GuardedBodyAsync),
-            BindingFlags.Static | BindingFlags.NonPublic)!;
+            BindingFlags.Static | BindingFlags.NonPublic)
+            ?? throw new MissingMethodException(typeof(ImperativeAuthoringGuardTests).FullName, nameof(GuardedBodyAsync));
 
         var exception = await Assert.That(() => method.Invoke(null, [new WorkflowContext<int>(), 42]))
             .Throws<TargetInvocationException>();

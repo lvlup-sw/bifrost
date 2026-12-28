@@ -23,7 +23,7 @@ public sealed partial class WorkflowCoordinatorTests
         var competing = await Task.WhenAll(fixture.Effects.AuthorizeExternalAsync(claim, effect),
             fixture.Effects.AuthorizeExternalAsync(claim, effect));
         var initial = competing.Single(item => item.Disposition == WorkflowEffectDisposition.SendAuthorized).Case ?? throw new InvalidOperationException("Expected non-null value.");
-        var existing = competing.Single(item => item.Disposition == WorkflowEffectDisposition.Existing).Case!;
+        var existing = TestValue.Required(competing.Single(item => item.Disposition == WorkflowEffectDisposition.Existing).Case);
         await Assert.That(initial.Id).IsEqualTo(existing.Id);
         await Assert.That(initial.FirstSendAt).IsEqualTo(existing.FirstSendAt);
         await Assert.That(initial.ReplayUntil).IsEqualTo(existing.ReplayUntil);
@@ -36,13 +36,13 @@ public sealed partial class WorkflowCoordinatorTests
             new WorkflowEffectObservation.ProvenNotApplied("empty lookup", initial.LastSendRevision ?? throw new InvalidOperationException("Expected non-null value.")))).Disposition)
             .IsEqualTo(WorkflowEffectDisposition.Ineligible);
 
-        var ambiguous = (await fixture.Effects.ObserveAsync(claim, initial.Id, initial.Revision,
-            new WorkflowEffectObservation.Unknown("original send could still arrive"))).Case!;
+        var ambiguous = TestValue.Required((await fixture.Effects.ObserveAsync(claim, initial.Id, initial.Revision,
+            new WorkflowEffectObservation.Unknown("original send could still arrive"))).Case);
         await Assert.That((await fixture.Effects.AuthorizeExternalAsync(claim, effect)).Disposition)
             .IsEqualTo(WorkflowEffectDisposition.Existing);
 
-        var excluded = (await fixture.Effects.ObserveAsync(claim, initial.Id, ambiguous.Revision, Exclude(initial))).Case!;
-        var repeated = (await fixture.Effects.AuthorizeExternalAsync(claim, effect)).Case!;
+        var excluded = TestValue.Required((await fixture.Effects.ObserveAsync(claim, initial.Id, ambiguous.Revision, Exclude(initial))).Case);
+        var repeated = TestValue.Required((await fixture.Effects.AuthorizeExternalAsync(claim, effect)).Case);
         await Assert.That(repeated.Id).IsEqualTo(initial.Id);
         await Assert.That(repeated.FirstSendAt).IsEqualTo(initial.FirstSendAt);
         await Assert.That(repeated.ReplayUntil).IsEqualTo(initial.ReplayUntil);
@@ -51,7 +51,7 @@ public sealed partial class WorkflowCoordinatorTests
             .IsEqualTo(WorkflowEffectDisposition.Ineligible);
 
         var expiring = NewEffect("short") with { ReplayWindow = TimeSpan.FromMicroseconds(1) };
-        var shortEffect = (await fixture.Effects.AuthorizeExternalAsync(claim, expiring)).Case!;
+        var shortEffect = TestValue.Required((await fixture.Effects.AuthorizeExternalAsync(claim, expiring)).Case);
         var beforeLeaseLoss = await fixture.Effects.ObserveAsync(claim, shortEffect.Id, shortEffect.Revision, Exclude(shortEffect));
         await Assert.That(beforeLeaseLoss.Disposition).IsEqualTo(WorkflowEffectDisposition.Recorded);
 
@@ -180,7 +180,7 @@ public sealed partial class WorkflowCoordinatorTests
             await Assert.That(await fixture.Effects.FindDecisionAuditAsync(other, two.Id, winner.DecisionId)).IsNull();
         }
 
-        await Assert.That((await fixture.Effects.FindAsync(intent.Address, two.Id))!.Owner).IsEqualTo("review-owner");
+        await Assert.That(TestValue.Required(await fixture.Effects.FindAsync(intent.Address, two.Id)).Owner).IsEqualTo("review-owner");
     }
 
     [Test]

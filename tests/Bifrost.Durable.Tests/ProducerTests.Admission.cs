@@ -81,7 +81,7 @@ public sealed partial class ProducerTests
 
             await Assert.That(await store.ExecuteBoundedAsync(admission, "red", accepted.First(),
                 _ => throw new InvalidOperationException("Replayed a committed command."), token)).IsEqualTo(ProducerAdmissionResult.Duplicate);
-            while ((long)(await count.ExecuteScalarAsync(token))! > baseline) await Task.Delay(100, token);
+            while ((long)TestValue.Required(await count.ExecuteScalarAsync(token)) > baseline) await Task.Delay(100, token);
 
             async Task<(Guid Id, ProducerAdmissionResult Result)> SubmitAsync(Guid id)
             {

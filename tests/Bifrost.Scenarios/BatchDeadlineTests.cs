@@ -55,6 +55,6 @@ public sealed class BatchDeadlineTests
         clock.Advance(TimeSpan.FromMilliseconds(1));
         var results = await Task.WhenAll(first.Completion, urgent.Completion).WaitAsync(TimeSpan.FromSeconds(10));
         await Assert.That(results.All(r => r.Disposition == BatchDisposition.Succeeded)).IsTrue();
-        await Assert.That(producer.Find("a", "scope", "1")!.FlushReason).IsEqualTo(BatchFlushReason.Deadline);
+        await Assert.That(producer.Find("a", "scope", "1")?.FlushReason).IsEqualTo(BatchFlushReason.Deadline);
     }
 }

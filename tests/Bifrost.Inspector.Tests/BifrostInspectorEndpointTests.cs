@@ -545,7 +545,7 @@ public sealed class BifrostInspectorEndpointTests
         var worker = new WorkerBindings(compiled.Worker, compiled.Digest)
             .Bind(validateJob, OrderFulfillmentCatalog.ValidateAndPrice.HandlerKey, async (ctx, req, ct) =>
             {
-                var scopes = hostScopes!;
+                var scopes = hostScopes ?? throw new InvalidOperationException("Worker started before the host was built.");
                 await using var scope = scopes.CreateAsyncScope();
                 var state = scope.ServiceProvider.GetRequiredService<InMemoryInspectorStateProvider>();
                 state.RecordJobStarted("keyed-relaxed", ctx.Tenant, req.CustomerKey, PoolWorkClass.Batch);

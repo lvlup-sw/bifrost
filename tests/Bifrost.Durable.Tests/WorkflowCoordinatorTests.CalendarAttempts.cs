@@ -126,9 +126,10 @@ public sealed partial class WorkflowCoordinatorTests
             var supervisor = host.Supervisor;
             runner.VerifyAuthority = supervisor.VerifyLaunchAuthorityAsync;
             var claim = (await supervisor.ClaimAsync(visit.Address, ((admitted ?? throw new InvalidOperationException("Expected non-null value.")).Receipt ?? throw new InvalidOperationException("Expected non-null value.")).WorkId, ct)) ?? throw new InvalidOperationException("Expected non-null value.");
-            var duration = spec.ExecutionTimeout!.Value < limits.ExecutionTimeout ? spec.ExecutionTimeout.Value : limits.ExecutionTimeout;
+            var executionTimeout = TestValue.Required(spec.ExecutionTimeout);
+            var duration = executionTimeout < limits.ExecutionTimeout ? executionTimeout : limits.ExecutionTimeout;
             var earliest = DateTimeOffset.UtcNow.Add(duration).AddMilliseconds(-1);
-            var launch = (await supervisor.AdvanceAsync(claim, ct)).LaunchId!.Value;
+            var launch = TestValue.Required((await supervisor.AdvanceAsync(claim, ct)).LaunchId);
             var deadline = runner.RequestFor(launch).ExecutionDeadline;
             await Assert.That(deadline).IsGreaterThanOrEqualTo(earliest);
             await Assert.That(deadline).IsLessThanOrEqualTo(DateTimeOffset.UtcNow.Add(duration).AddMilliseconds(1));

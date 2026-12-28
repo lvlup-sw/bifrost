@@ -31,7 +31,10 @@ public sealed class TerminalWireExampleTests
             case "version": emit["messageVersion"] = 0; break;
             case "input": emit["projection"]!["inputSchemas"]![1] = "another.schema"; break;
             case "projection": emit["projection"] = null; break;
-            case "nonterminal": (nodes.First(n => n!["emit"] is null) ?? throw new InvalidOperationException("Expected non-null value."))["emit"] = emit.DeepClone(); break;
+            case "nonterminal":
+                var nonterminal = nodes.Select(node => TestValue.Required(node)).First(node => node["emit"] is null);
+                nonterminal["emit"] = emit.DeepClone();
+                break;
         }
 
         var result = ServiceCompiler.CompileJson(graph.ToJsonString());

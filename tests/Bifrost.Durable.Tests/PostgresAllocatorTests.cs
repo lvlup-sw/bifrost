@@ -79,7 +79,7 @@ public sealed partial class PostgresAllocatorTests
             await using var transaction = await owner.BeginTransactionAsync();
             var admitted = await this.allocator.AdmitAsync(transaction, request, Limits);
             await Assert.That(admitted.Status).IsEqualTo(AdmissionStatus.Accepted);
-            var receipt = admitted.Receipt!;
+            var receipt = TestValue.Required(admitted.Receipt);
             await ExecuteAsync(owner, transaction,
                 "INSERT INTO public.bifrost_test_links (invocation_id, work_id) VALUES ($1, $2)", request.InvocationId, receipt.WorkId);
             await Assert.That(await LinkAsync()).IsNull();
@@ -128,7 +128,7 @@ public sealed partial class PostgresAllocatorTests
         await InTransactionAsync(first, tx => this.RecordAsync(tx, independent));
         var otherTenant = await InTransactionAsync(first, tx => this.allocator.AdmitAsync(tx, independent, Limits));
         await Assert.That(otherTenant.Status).IsEqualTo(AdmissionStatus.Accepted);
-        await Assert.That(otherTenant.Receipt!.WorkId).IsNotEqualTo(accepted.Receipt!.WorkId);
+        await Assert.That(TestValue.Required(otherTenant.Receipt).WorkId).IsNotEqualTo(TestValue.Required(accepted.Receipt).WorkId);
     }
 
     [Test]
@@ -347,7 +347,7 @@ public sealed partial class PostgresAllocatorTests
     private static async Task<DateTimeOffset> DatabaseNowAsync(NpgsqlConnection connection)
     {
         var value = await ExecuteAsync(connection, null, "SELECT clock_timestamp()");
-        return new((DateTime)value!, TimeSpan.Zero);
+        return new((DateTime)TestValue.Required(value), TimeSpan.Zero);
     }
 
     private static async Task WaitUntilBlockedAsync(NpgsqlConnection connection, int processId)

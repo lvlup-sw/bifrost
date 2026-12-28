@@ -147,7 +147,7 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(wait?.Reason).IsEqualTo("operation-capacity");
         await operations.DispatchAsync(first, owner.Grant, token);
         await operations.CompleteAsync(first, owner.Grant, Json(orders["red"]), token);
-        var remaining = wait!.At - DateTimeOffset.UtcNow;
+        var remaining = TestValue.Required(wait).At - DateTimeOffset.UtcNow;
         if (remaining > TimeSpan.Zero) await Task.Delay(remaining + TimeSpan.FromMilliseconds(5), token);
         var next = await operations.AcquireAsync(second, token);
         await Assert.That(next.Grant).IsNotEqualTo(Guid.Empty);

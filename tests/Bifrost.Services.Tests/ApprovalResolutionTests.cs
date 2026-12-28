@@ -76,7 +76,7 @@ public sealed class ApprovalResolutionTests
 
             if (valid)
             {
-                await Assert.That(portable.Service!.Digest).IsEqualTo(typed.Service!.Digest);
+                await Assert.That(TestValue.Required(portable.Service).Digest).IsEqualTo(TestValue.Required(typed.Service).Digest);
             }
         }
     }

@@ -55,8 +55,7 @@ public sealed partial class BifrostServerTests
     [Test]
     public async Task ServerExecutesTwoStepWorkflowSignalsQueriesAndAttachesOverHttp2()
     {
-        Skip.When(GetBaseConnectionString() is null, "Set BIFROST_ALLOCATION_TEST_CONN to a disposable PostgreSQL server.");
-        string baseConn = GetBaseConnectionString()!;
+        string baseConn = ConnectionOrSkip();
 
         await using var db = await PrivateDatabase.CreateAsync(baseConn);
         int bindingBatchRequests = 0;
@@ -257,8 +256,7 @@ public sealed partial class BifrostServerTests
     [Test]
     public async Task BatchedBindingsCoalesceAndPointerHintsAvoidRemoteCallsAndTracesSpanEndToEnd()
     {
-        Skip.When(GetBaseConnectionString() is null, "Set BIFROST_ALLOCATION_TEST_CONN to a disposable PostgreSQL server.");
-        string baseConn = GetBaseConnectionString()!;
+        string baseConn = ConnectionOrSkip();
 
         await using var db = await PrivateDatabase.CreateAsync(baseConn);
         var recordedActivities = new ConcurrentBag<Activity>();
@@ -449,8 +447,7 @@ public sealed partial class BifrostServerTests
     [Test]
     public async Task TenantScopedInspectionIsolatesWorkflowRunsAndPoolSlicesBehindDurableInspector()
     {
-        Skip.When(GetBaseConnectionString() is null, "Set BIFROST_ALLOCATION_TEST_CONN to a disposable PostgreSQL server.");
-        string baseConn = GetBaseConnectionString()!;
+        string baseConn = ConnectionOrSkip();
 
         await using var db = await PrivateDatabase.CreateAsync(baseConn);
         await using var workerApp = await StartLoopbackHttp2AppAsync(endpoints =>
@@ -561,8 +558,7 @@ public sealed partial class BifrostServerTests
     [Test]
     public async Task RecoveredWorkflowLeaseCannotConsumeThePreviousAttemptsContinuation()
     {
-        Skip.When(GetBaseConnectionString() is null, "Set BIFROST_ALLOCATION_TEST_CONN to a disposable PostgreSQL server.");
-        await using var db = await PrivateDatabase.CreateAsync(GetBaseConnectionString()!);
+        await using var db = await PrivateDatabase.CreateAsync(ConnectionOrSkip());
         var firstStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var releaseFirst = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         await using var worker = await StartLoopbackHttp2AppAsync(app =>
@@ -673,8 +669,7 @@ public sealed partial class BifrostServerTests
 
     private static async Task VerifyStreamCancellationAsync(bool overlap)
     {
-        Skip.When(GetBaseConnectionString() is null, "Set BIFROST_ALLOCATION_TEST_CONN to a disposable PostgreSQL server.");
-        string baseConn = GetBaseConnectionString()!;
+        string baseConn = ConnectionOrSkip();
 
         await using var db = await PrivateDatabase.CreateAsync(baseConn);
         var secondStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -788,8 +783,7 @@ public sealed partial class BifrostServerTests
     [Test]
     public async Task PreparedDirectClaimAndCompleteLanesHandleConcurrentBurstAndDeferredDispatchWithoutPendingRows()
     {
-        Skip.When(GetBaseConnectionString() is null, "Set BIFROST_ALLOCATION_TEST_CONN to a disposable PostgreSQL server.");
-        string baseConn = GetBaseConnectionString()!;
+        string baseConn = ConnectionOrSkip();
 
         await using var db = await PrivateDatabase.CreateAsync(baseConn);
         int executedSteps = 0;
@@ -854,7 +848,7 @@ public sealed partial class BifrostServerTests
 
         for (int i = 0; i < admitted.Length; i++)
         {
-            admitted[i].PostResponseDispatch!();
+            TestValue.Required(admitted[i].PostResponseDispatch)();
         }
 
         var receipts = admitted.Select(x => x.Receipt).ToArray();
@@ -892,8 +886,7 @@ public sealed partial class BifrostServerTests
     [Test]
     public async Task StartJobBatchDirectLeasesMonotonicBoundaryTableAndSpillsOverflowInFifoOrder()
     {
-        Skip.When(GetBaseConnectionString() is null, "Set BIFROST_ALLOCATION_TEST_CONN to a disposable PostgreSQL server.");
-        string baseConn = GetBaseConnectionString()!;
+        string baseConn = ConnectionOrSkip();
 
         await using var db = await PrivateDatabase.CreateAsync(baseConn);
         TaskCompletionSource<bool> releaseWorkers = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -1209,8 +1202,7 @@ public sealed partial class BifrostServerTests
     [Arguments(true)]
     public async Task TwoHostsOnAFullPoolKeepTheCountersEqualToCarriersPlusSlotsAndNeverPassTheCap(bool overflow)
     {
-        Skip.When(GetBaseConnectionString() is null, "Set BIFROST_ALLOCATION_TEST_CONN to a disposable PostgreSQL server.");
-        string baseConn = GetBaseConnectionString()!;
+        string baseConn = ConnectionOrSkip();
 
         await using var db = await PrivateDatabase.CreateAsync(baseConn);
         await using var workerApp = await StartLoopbackHttp2AppAsync(endpoints => MapHotThreeStepWorker(endpoints, TimeSpan.FromMilliseconds(15)));
@@ -2591,6 +2583,13 @@ public sealed partial class BifrostServerTests
 
     private static string? GetBaseConnectionString() =>
         Environment.GetEnvironmentVariable("BIFROST_ALLOCATION_TEST_CONN") is { Length: > 0 } conn ? conn : null;
+
+    private static string ConnectionOrSkip()
+    {
+        var connection = GetBaseConnectionString();
+        Skip.When(connection is null, "Set BIFROST_ALLOCATION_TEST_CONN to a disposable PostgreSQL server.");
+        return TestValue.Required(connection);
+    }
 
     private static StateEnvelopeV1 MakeStateEnvelope(JsonElement payload) =>
         new()

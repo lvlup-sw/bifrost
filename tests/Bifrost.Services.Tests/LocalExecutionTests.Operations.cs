@@ -393,7 +393,7 @@ public sealed partial class LocalExecutionTests
         await using var host = new LocalDispatcher(graph.Dispatcher, worker, graph.Digest, limits, clock, OperationCapabilities);
         using var timeout = new CancellationTokenSource(Timeout);
         await (host.TryDispatch(job, Request("a", "work", clock), timeout.Token).Ticket ?? throw new InvalidOperationException("Expected non-null value.")).Completion.WaitAsync(timeout.Token);
-        await Assert.ThrowsAsync<ObjectDisposedException>(() => Call(captured!, "stale"));
+        await Assert.ThrowsAsync<ObjectDisposedException>(() => Call(TestValue.Required(captured), "stale"));
         await Assert.That(sends).IsEqualTo(1);
     }
 

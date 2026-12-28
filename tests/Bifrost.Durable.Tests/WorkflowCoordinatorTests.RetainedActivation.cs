@@ -41,7 +41,7 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(seen[0].Executable).IsEqualTo(olderActivation.GetExecutable(older.Worker.Jobs[0].Key));
         await Assert.That(seen[1].ActivationId).IsEqualTo(currentActivation.Identity);
         await Assert.That(seen[1].Executable).IsEqualTo(currentActivation.GetExecutable(current.Worker.Jobs[0].Key));
-        await Assert.That(seen[1].Executable!.ArtifactDigest).IsNotEqualTo(seen[0].Executable!.ArtifactDigest);
+        await Assert.That(TestValue.Required(seen[1].Executable).ArtifactDigest).IsNotEqualTo(TestValue.Required(seen[0].Executable).ArtifactDigest);
     }
 
     [Test]

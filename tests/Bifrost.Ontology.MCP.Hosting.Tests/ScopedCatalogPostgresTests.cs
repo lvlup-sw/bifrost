@@ -13,6 +13,7 @@ using Bifrost.Ontology.Embeddings;
 using Bifrost.Ontology.Knowledge;
 using Bifrost.Ontology.Npgsql;
 using Bifrost.Ontology.ObjectSets;
+using Bifrost.Tests.Shared;
 
 using TUnit.Core;
 
@@ -122,11 +123,11 @@ public sealed partial class ProviderBoundDispatchTests
 
         response = await client.CallToolAsync("ontology_traverse", new Dictionary<string, object?>(AssociationArgs())
             { ["edgeFilter"] = new Dictionary<string, string> { ["Note"] = "visible-b" } });
-        await Assert.That(response.StructuredContent!.Value.GetProperty("endpoints").EnumerateArray().Select(ReadNote))
+        await Assert.That(TestValue.Required(response.StructuredContent).GetProperty("endpoints").EnumerateArray().Select(ReadNote))
             .IsEquivalentTo(new[] { "visible-b" });
 
         response = await client.CallToolAsync("ontology_traverse", AssociationArgs("P-3"));
-        await Assert.That(response.StructuredContent!.Value.GetProperty("endpoints").GetArrayLength()).IsEqualTo(0);
+        await Assert.That(TestValue.Required(response.StructuredContent).GetProperty("endpoints").GetArrayLength()).IsEqualTo(0);
 
         response = await client.CallToolAsync("ontology_traverse", new Dictionary<string, object?>(AssociationArgs())
             { ["linkName"] = "Orders" });
@@ -136,23 +137,23 @@ public sealed partial class ProviderBoundDispatchTests
         {
             response = await client.CallToolAsync("ontology_traverse", new Dictionary<string, object?>(AssociationArgs())
                 { ["linkName"] = "PeerEdges", ["depth"] = depth });
-            await Assert.That(response.StructuredContent!.Value.GetProperty("endpoints").EnumerateArray().Select(ReadNote))
+            await Assert.That(TestValue.Required(response.StructuredContent).GetProperty("endpoints").EnumerateArray().Select(ReadNote))
                 .IsEquivalentTo(new[] { note });
         }
 
         response = await client.CallToolAsync("ontology_traverse", new Dictionary<string, object?>(AssociationArgs("ORDER-ALLOWED"))
             { ["objectType"] = "TestOrder", ["direction"] = "ToSource", ["edgeFilter"] = new Dictionary<string, string> { ["Note"] = "visible-a" } });
-        await Assert.That(response.StructuredContent!.Value.GetProperty("endpoints")[0].GetProperty("destinationId").GetString()).IsEqualTo("P-1");
+        await Assert.That(TestValue.Required(response.StructuredContent).GetProperty("endpoints")[0].GetProperty("destinationId").GetString()).IsEqualTo("P-1");
 
         response = await client.CallToolAsync("ontology_traverse", AssociationArgs("P-4"));
-        var firstPage = response.StructuredContent!.Value;
+        var firstPage = TestValue.Required(response.StructuredContent);
         await Assert.That(firstPage.GetProperty("endpoints").GetArrayLength()).IsEqualTo(100);
         var cursor = firstPage.GetProperty("nextCursor").GetString()!;
         await Assert.That(response.Content.OfType<ResourceLinkBlock>().Single().Uri)
             .EndsWith(cursor);
         var continuation = new Dictionary<string, object?>(AssociationArgs("P-4")) { ["cursor"] = cursor };
         response = await client.CallToolAsync("ontology_traverse", continuation);
-        var secondPage = response.StructuredContent!.Value.GetProperty("endpoints");
+        var secondPage = TestValue.Required(response.StructuredContent).GetProperty("endpoints");
         await Assert.That(secondPage.GetArrayLength()).IsEqualTo(1);
         await Assert.That(response.StructuredContent.Value.TryGetProperty("nextCursor", out _)).IsFalse();
         var allNotes = firstPage.GetProperty("endpoints").EnumerateArray().Concat(secondPage.EnumerateArray()).Select(ReadNote);
@@ -181,7 +182,7 @@ public sealed partial class ProviderBoundDispatchTests
         visibility.DenyOrders = true;
         await RejectAsync(continuation);
         visibility.DenyOrders = false;
-        await Assert.That((await client.CallToolAsync("ontology_traverse", continuation)).StructuredContent!.Value
+        await Assert.That(TestValue.Required((await client.CallToolAsync("ontology_traverse", continuation)).StructuredContent)
             .GetProperty("endpoints").GetArrayLength()).IsEqualTo(1);
         return continuation;
 

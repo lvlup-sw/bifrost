@@ -55,7 +55,7 @@ public sealed partial class WorkflowCoordinatorTests
             [members[1], members[0], members[2]], input, lease, InvokeAsync, token));
         var attempts = await Task.WhenAll(Enumerable.Range(0, 12).Select(_ =>
             replay.RunGroupAttemptAsync(actor, group, members, input, lease, InvokeAsync, token)));
-        var successor = attempts.Where(r => r.Successor.HasValue).Select(r => r.Successor!.Value).Distinct().Single();
+        var successor = attempts.Where(r => r.Successor.HasValue).Select(r => TestValue.Required(r.Successor)).Distinct().Single();
         var result = await replay.RunGroupAttemptAsync(actor, group, members, input, lease, InvokeAsync, token);
         await Assert.That(result.Group.CommandId).IsEqualTo(first.Group.CommandId);
         await Assert.That(result.Group.Status).IsEqualTo(SharedCommandStatus.Succeeded);
@@ -84,6 +84,6 @@ public sealed partial class WorkflowCoordinatorTests
         expire.Parameters.AddWithValue(first.Group.CommandId);
         await expire.ExecuteNonQueryAsync(token);
         await Assert.That(await replay.PruneSharedAsync(actor, group.Queue, 1, token)).IsEqualTo(1);
-        await Assert.That((long)(await checkpoints.ExecuteScalarAsync(token))!).IsEqualTo(0L);
+        await Assert.That((long)TestValue.Required(await checkpoints.ExecuteScalarAsync(token))).IsEqualTo(0L);
     }
 }

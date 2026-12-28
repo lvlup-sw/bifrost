@@ -46,7 +46,7 @@ public sealed partial class WorkflowCoordinatorTests
         {
             var staged = await admission.SubmitAsync(committed, producer, request);
             await Assert.That(staged.Admission.Disposition).IsEqualTo(RemoteJobAdmissionDisposition.Admitted);
-            receipt = staged.Admission.Receipt!;
+            receipt = TestValue.Required(staged.Admission.Receipt);
             await InsertDomainRecordAsync(committed, intent.InvocationId, receipt.WorkId);
             await committed.CommitAsync();
             await staged.Commit.AfterCommitAsync();
@@ -55,7 +55,8 @@ public sealed partial class WorkflowCoordinatorTests
 
         await Assert.That(await CountDomainRecordsAsync(connection)).IsEqualTo(1L);
         await Assert.That((await fixture.Remote.FindReceiptAsync(producer, request)).Receipt).IsEqualTo(receipt);
-        await Assert.That((await fixture.ReadVisitAsync(intent.InvocationId))!.Visit.WorkId!.Value.ToString("N")).IsEqualTo(receipt.WorkId);
+        var visit = TestValue.Required(await fixture.ReadVisitAsync(intent.InvocationId));
+        await Assert.That(TestValue.Required(visit.Visit.WorkId).ToString("N")).IsEqualTo(receipt.WorkId);
         var replay = await fixture.Remote.SubmitAsync(producer, request);
         await Assert.That(replay.Disposition).IsEqualTo(RemoteJobAdmissionDisposition.Existing);
         await Assert.That(replay.Receipt).IsEqualTo(receipt);

@@ -452,7 +452,7 @@ public sealed class CrossDomainRelayAndEpochRoutingTests
                 opts.PeerDomainEndpoints["domain-b"] = uriB;
             }, ct);
             Uri uriA = new(appA.Urls.First());
-            optsB!.PeerDomainEndpoints["domain-a"] = uriA;
+            TestValue.Required(optsB).PeerDomainEndpoints["domain-a"] = uriA;
 
             workerB = await StartTwoStepWorkerAsync(uriB, ct);
             Uri workerUriB = new(workerB.Urls.First());
@@ -625,7 +625,7 @@ public sealed class CrossDomainRelayAndEpochRoutingTests
                 opts.PeerCellEndpoints["cell-b"] = uriB;
             }, ct);
             Uri uriA = new(appA.Urls.First());
-            optsB!.PeerCellEndpoints["cell-a"] = uriA;
+            TestValue.Required(optsB).PeerCellEndpoints["cell-a"] = uriA;
 
             using var clientA = CreateHttp2TenantClient(uriA, "tenant-escrow");
             using var clientB = CreateHttp2TenantClient(uriB, "tenant-escrow");

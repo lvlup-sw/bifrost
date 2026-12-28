@@ -568,7 +568,7 @@ public sealed partial class ServerRemediationClustersTests
             Resource = "stripe.charges",
             PayloadDigest = digest2,
         });
-        await Assert.That(mismatchPermit.Response!.Disposition).IsEqualTo(EffectPermitDispositionV1.QuarantinedReviewRequired);
+        await Assert.That(TestValue.Required(mismatchPermit.Response).Disposition).IsEqualTo(EffectPermitDispositionV1.QuarantinedReviewRequired);
         await Assert.That(await stepStore.HasUnconfirmedExternalEffectsAsync("tenant-fence", invA, workA)).IsTrue();
 
         await using (var verifyConn = new NpgsqlConnection(db.ConnectionString))
@@ -626,7 +626,7 @@ public sealed partial class ServerRemediationClustersTests
             PayloadDigest = digest1,
         });
         await Assert.That(reopenedPermit.Status).IsEqualTo(LeaseFenceStatus.Applied);
-        await Assert.That(reopenedPermit.Response!.Disposition).IsEqualTo(EffectPermitDispositionV1.Granted);
+        await Assert.That(TestValue.Required(reopenedPermit.Response).Disposition).IsEqualTo(EffectPermitDispositionV1.Granted);
 
         var observedReopened = await stepStore.ObserveEffectAsync(new EffectObserveRequestV1
         {
@@ -642,7 +642,7 @@ public sealed partial class ServerRemediationClustersTests
             Observation = new { chargeId = "ch_reopened_ok" },
         });
         await Assert.That(observedReopened.Status).IsEqualTo(LeaseFenceStatus.Applied);
-        await Assert.That(observedReopened.Response!.Acknowledged).IsTrue();
+        await Assert.That(TestValue.Required(observedReopened.Response).Acknowledged).IsTrue();
         await Assert.That(await stepStore.HasUnconfirmedExternalEffectsAsync("tenant-fence", invB, workB)).IsFalse();
     }
 

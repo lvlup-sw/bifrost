@@ -29,7 +29,7 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(rate.Reason).IsEqualTo("Rate");
         await Assert.That(rate.Pending).IsEqualTo(1);
         var refill = DateTimeOffset.Parse(rate.EligibleAt ?? throw new InvalidOperationException("Expected non-null value."), System.Globalization.CultureInfo.InvariantCulture);
-        await Assert.That((refill - waiting.Wait!.At).Duration()).IsLessThan(TimeSpan.FromMilliseconds(1));
+        await Assert.That((refill - TestValue.Required(waiting.Wait).At).Duration()).IsLessThan(TimeSpan.FromMilliseconds(1));
         var other = new BifrostClient(remote);
         var unknown = await other.ObserveAsync(query with { Key = "missing" });
         var hidden = await other.ObserveAsync(query);

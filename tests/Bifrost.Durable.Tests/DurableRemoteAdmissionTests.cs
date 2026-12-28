@@ -32,9 +32,10 @@ public sealed partial class WorkflowCoordinatorTests
             fixture.Remote.SubmitAsync(producer, portable).AsTask());
         await Assert.That(duplicatePair.Select(result => result.Disposition)).Contains(RemoteJobAdmissionDisposition.Admitted);
         await Assert.That(duplicatePair.Select(result => result.Disposition)).Contains(RemoteJobAdmissionDisposition.Existing);
-        var receipt = duplicatePair[0].Receipt!;
+        var receipt = TestValue.Required(duplicatePair[0].Receipt);
         await Assert.That(duplicatePair[1].Receipt).IsEqualTo(receipt);
-        await Assert.That((await fixture.ReadVisitAsync(intent.InvocationId))!.Visit.WorkId!.Value.ToString("N")).IsEqualTo(receipt.WorkId);
+        var visit = TestValue.Required(await fixture.ReadVisitAsync(intent.InvocationId));
+        await Assert.That(TestValue.Required(visit.Visit.WorkId).ToString("N")).IsEqualTo(receipt.WorkId);
         await Assert.That((await fixture.Remote.FindReceiptAsync(producer, portable)).Receipt).IsEqualTo(receipt);
         await Assert.That((await fixture.Remote.FindReceiptAsync(denied, portable)).Receipt).IsNull();
 

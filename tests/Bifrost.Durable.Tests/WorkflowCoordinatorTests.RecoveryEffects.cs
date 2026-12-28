@@ -48,8 +48,8 @@ public sealed partial class WorkflowCoordinatorTests
         query.Parameters.AddWithValue(epoch.Installation);
         query.Parameters.AddWithValue(latest.Id);
         query.Parameters.AddWithValue(workId);
-        query.Parameters.AddWithValue(original.FirstSendAt!.Value);
-        query.Parameters.AddWithValue(original.ReplayUntil!.Value);
+        query.Parameters.AddWithValue(TestValue.Required(original.FirstSendAt));
+        query.Parameters.AddWithValue(TestValue.Required(original.ReplayUntil));
         var revisions = (long[])((await query.ExecuteScalarAsync()) ?? throw new InvalidOperationException("Expected non-null value."));
         await Assert.That(revisions).IsEquivalentTo(new[] { original.LastSendRevision ?? throw new InvalidOperationException("Expected non-null value."), latest.LastSendRevision ?? throw new InvalidOperationException("Expected non-null value.") });
 

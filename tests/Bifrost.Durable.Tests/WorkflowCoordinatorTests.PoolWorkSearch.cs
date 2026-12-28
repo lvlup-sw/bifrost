@@ -39,7 +39,7 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(settled.Status).IsEqualTo(OutcomeStatus.Applied);
 
         await Assert.That(((await search.SearchAsync(principal, query with { WorkClass = WorkflowWorkClass.Batch })) ?? throw new InvalidOperationException("Expected non-null value.")).Items).IsEmpty();
-        var firstPage = (await search.SearchAsync(principal, query))!;
+        var firstPage = TestValue.Required(await search.SearchAsync(principal, query));
         await Assert.That(firstPage.Items.Single().Receipt.WorkId).IsEqualTo(recent.Receipt.WorkId.ToString("N"));
         await Assert.That(firstPage.Items.Single().State).IsEqualTo(JobStateV1.Succeeded);
         await Assert.That(firstPage.Next).IsNotNull();
@@ -84,12 +84,12 @@ public sealed partial class WorkflowCoordinatorTests
         access.Discovery = true;
         await Assert.That(await fixture.PruneReceiptAsync(firstRun.Tenant, recent.Receipt.WorkId)).IsTrue();
         await Assert.That(await search.SearchAsync(principal, next)).IsNull();
-        await Assert.That((await search.SearchAsync(principal, query))!.Items.Single().Receipt.WorkId)
+        await Assert.That(TestValue.Required(await search.SearchAsync(principal, query)).Items.Single().Receipt.WorkId)
             .IsEqualTo(first.Receipt.WorkId.ToString("N"));
 
         var seeded = await SeedUnlinkedPoolSearchReceiptsAsync(fixture, firstRun, pool, from.AddSeconds(1));
         await Assert.That(seeded).IsEqualTo(513L);
-        var bounded = (await search.SearchAsync(principal, query))!;
+        var bounded = TestValue.Required(await search.SearchAsync(principal, query));
         await Assert.That(bounded.WindowTooBroad).IsTrue();
         await Assert.That(bounded.Items).IsEmpty();
         await Assert.That(bounded.Next).IsNull();
@@ -102,7 +102,7 @@ public sealed partial class WorkflowCoordinatorTests
             var intent = (await fixture.StageDispatchAsync(run, Json(0), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)))) ?? throw new InvalidOperationException("Expected non-null value.");
             var admission = await fixture.Dispatcher.AdmitAsync(new(intent.Address));
             await Assert.That(admission.Status).IsEqualTo(AdmissionStatus.Accepted);
-            return (intent, admission.Receipt!);
+            return (intent, TestValue.Required(admission.Receipt));
         }
     }
 

@@ -1,5 +1,6 @@
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
+using Bifrost.Tests.Shared;
 
 namespace Bifrost.Generators.Tests.Services;
 
@@ -30,7 +31,7 @@ public sealed partial class ServiceDeclarationTests
             var dynamicSleep = flow.Nodes["dynamic-backoff"];
             await Assert.That(dynamicSleep.Kind).IsEqualTo(NodeKind.Sleep);
             await Assert.That(dynamicSleep.Timeout).IsNull();
-            await Assert.That(dynamicSleep.Function!.Id).IsEqualTo("payment.backoff");
+            await Assert.That(TestValue.Required(dynamicSleep.Function).Id).IsEqualTo("payment.backoff");
             await Assert.That(dynamicSleep.Function.OutputSchema).IsEqualTo(PlatformSchemas.Duration);
 
             var signal = flow.Nodes["await-webhook"];

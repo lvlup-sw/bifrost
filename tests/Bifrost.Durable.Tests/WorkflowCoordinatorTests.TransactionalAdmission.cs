@@ -37,7 +37,7 @@ public sealed partial class WorkflowCoordinatorTests
         {
             await pause.Entered.Task.WaitAsync(timeout.Token);
             await app.AssertCountsAsync(remaining: 1, converted: 0, pinned: 0, work: 0);
-            await Assert.That(await app.Fixture.ReadVisitAsync(Guid.Parse(pending!.InvocationId))).IsNull();
+            await Assert.That(await app.Fixture.ReadVisitAsync(Guid.Parse(TestValue.Required(pending).InvocationId))).IsNull();
             await Assert.That(await app.Fixture.ClaimAsync(app.Principal.TenantId, Guid.Parse(pending.WorkId))).IsNull();
             await Assert.That(await app.RecoverAsync(scope.ServiceProvider, delivery)).IsEqualTo(new JobStartResult.Rejected(JobStartFailure.NotFound));
         }
@@ -156,7 +156,7 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(rejected).IsEqualTo(new JobStartResult.Rejected(JobStartFailure.Conflict));
         await app.AssertCountsAsync(remaining: 1, converted: 0, pinned: 0, work: 0);
         await Assert.That(await app.RecoverAsync(oldOwner.ServiceProvider, delivery)).IsEqualTo(new JobStartResult.Rejected(JobStartFailure.NotFound));
-        await Assert.That(await app.Fixture.ClaimAsync(app.Principal.TenantId, Guid.Parse(rolledBack!.WorkId))).IsNull();
+        await Assert.That(await app.Fixture.ClaimAsync(app.Principal.TenantId, Guid.Parse(TestValue.Required(rolledBack).WorkId))).IsNull();
 
         var accepted = (JobStartResult.Accepted)await app.SubmitAsync(newOwner.ServiceProvider, delivery, replacement);
         await app.AssertCommittedAsync(newOwner.ServiceProvider, delivery, accepted);

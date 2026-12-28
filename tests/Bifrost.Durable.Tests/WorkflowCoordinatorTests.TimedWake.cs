@@ -38,7 +38,7 @@ public sealed partial class WorkflowCoordinatorTests
             await Assert.That(await fixture.FindReceiptAsync(waiting)).IsNull();
         }
 
-        var blocked = (await fixture.ReadVisitAsync(waiting.InvocationId))!;
+        var blocked = TestValue.Required(await fixture.ReadVisitAsync(waiting.InvocationId));
         await Assert.That(blocked.WakeAt ?? throw new InvalidOperationException("Expected non-null value.")).IsGreaterThan(initial.WakeAt ?? throw new InvalidOperationException("Expected non-null value."));
         await Assert.That(blocked.Visit.Phase).IsEqualTo(DispatchPhase.AwaitingAdmission);
         await Assert.That((await fixture.Dispatcher.AdmitAsync(new(waiting.Address, initial.WakeAt, initial.WakeToken))).Status)

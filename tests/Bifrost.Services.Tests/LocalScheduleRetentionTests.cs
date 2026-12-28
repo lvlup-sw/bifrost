@@ -70,30 +70,33 @@ public sealed class LocalScheduleRetentionTests
         await journal.ChangeLifecycleAsync(scope, initial, ScheduleControl.Pause, ct);
         await journal.ChangeLifecycleAsync(otherScope, initial, ScheduleControl.Pause, ct);
         var history = (await journal.ReadHistoryAsync(scope, WorkflowOccurrenceStatus.Delivered, cancellationToken: ct)).Occurrences;
-        var automatic = history.Where(receipt => receipt.Occurrence.Id != early.OccurrenceId && receipt.Occurrence.Id != late.OccurrenceId)
+        var earlyId = TestValue.Required(early.OccurrenceId);
+        var lateId = TestValue.Required(late.OccurrenceId);
+        var foreignId = TestValue.Required(foreign.OccurrenceId);
+        var automatic = history.Where(receipt => receipt.Occurrence.Id != earlyId && receipt.Occurrence.Id != lateId)
             .Select(receipt => receipt.Occurrence.Id).ToArray();
         await Assert.That(automatic.Length).IsEqualTo(3);
-        var original = (await journal.ReadOccurrenceAsync(scope, early.OccurrenceId ?? throw new InvalidOperationException("Expected non-null value."), ct)) ?? throw new InvalidOperationException("Expected non-null value.");
+        var original = TestValue.Required(await journal.ReadOccurrenceAsync(scope, earlyId, ct));
         await Assert.That(original.WorkId.HasValue).IsTrue();
 
         clock.Advance(TimeSpan.FromMinutes(2));
         await host.StartAsync(ct);
         await WaitArchivedAsync(automatic[0]);
-        await Assert.That(await IsHotAsync(scope, early.OccurrenceId ?? throw new InvalidOperationException("Expected non-null value."))).IsTrue();
+        await Assert.That(await IsHotAsync(scope, earlyId)).IsTrue();
         await Assert.That(await IsHotAsync(scope, automatic[1])).IsTrue();
-        await Assert.That(await IsHotAsync(scope, late.OccurrenceId!)).IsTrue();
-        await Assert.That(await IsHotAsync(otherScope, foreign.OccurrenceId!)).IsTrue();
-        foreach (string id in new[] { automatic[1], early.OccurrenceId!, late.OccurrenceId! })
+        await Assert.That(await IsHotAsync(scope, lateId)).IsTrue();
+        await Assert.That(await IsHotAsync(otherScope, foreignId)).IsTrue();
+        foreach (string id in new[] { automatic[1], earlyId, lateId })
         {
             clock.Advance(interval);
             await WaitArchivedAsync(id);
         }
 
         await Assert.That(await IsHotAsync(scope, automatic[^1])).IsTrue();
-        await Assert.That(await IsHotAsync(otherScope, foreign.OccurrenceId!)).IsTrue();
-        await Assert.That(await journal.ReadOccurrenceAsync(scope, early.OccurrenceId!, ct)).IsEqualTo(original);
+        await Assert.That(await IsHotAsync(otherScope, foreignId)).IsTrue();
+        await Assert.That(await journal.ReadOccurrenceAsync(scope, earlyId, ct)).IsEqualTo(original);
         await Assert.That(await journal.TriggerAsync(scope, initial, "early", clock.GetUtcNow(), ct))
-            .IsEqualTo(new ManualScheduleResult(ManualScheduleOutcome.Duplicate, early.OccurrenceId));
+            .IsEqualTo(new ManualScheduleResult(ManualScheduleOutcome.Duplicate, earlyId));
         await Assert.That((await journal.ReadHistoryAsync(scope, WorkflowOccurrenceStatus.Delivered, cancellationToken: ct)).Occurrences)
             .IsEquivalentTo(history);
         await host.StopAsync(ct);
