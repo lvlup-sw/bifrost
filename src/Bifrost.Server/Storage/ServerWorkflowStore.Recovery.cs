@@ -266,7 +266,7 @@ internal sealed partial class ServerWorkflowStore
                i.admitted_at,
                i.payload,
                FALSE AS lease_recoverable,
-               (i.outcome_kind IS NULL) AS has_open_intent,
+               (i.invocation_id IS NOT NULL AND i.outcome_kind IS NULL) AS has_open_intent,
                COALESCE(r.current_node, cp.node_key),
                COALESCE(r.current_effect_scope, cp.effect_scope),
                cp.state_envelope::text,

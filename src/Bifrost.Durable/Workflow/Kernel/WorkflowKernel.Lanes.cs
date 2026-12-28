@@ -680,8 +680,10 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
     /// The continuation lane commits a batch of continuations, each under its expected generation and revision. It takes
     /// its run rows in key order with <c>SKIP LOCKED</c>, so one run that another session holds never delays the other
     /// items of the batch (DR-7 rule 3). Each row of the result is an item ord and a code: 1 for applied, and 7 (Busy)
-    /// for an item whose run still matches its claim in the snapshot of the statement but is held by another session.
-    /// The lane sends a busy item again alone. An item with no row is not applied: its claim is stale.
+    /// for an item whose run still matches its claim in the snapshot of the statement but is held by another session, or
+    /// moved between that snapshot and the lock, as a lease renewal does. The update goes by tuple id, so it cannot reach
+    /// the moved version, but the next statement can. The lane sends a busy item again alone. An item with no row is not
+    /// applied: its claim is stale.
     /// </summary>
     private const string BatchUpdateContinuationsUnnestSql = """
         WITH input AS MATERIALIZED (
@@ -777,7 +779,11 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
         UNION ALL
         SELECT inp.ord, 7::smallint
         FROM input AS inp
-        WHERE NOT EXISTS (SELECT 1 FROM locked_runs AS lr WHERE lr.ord = inp.ord)
+        WHERE NOT EXISTS (
+              SELECT 1
+              FROM locked_runs AS lr
+              JOIN bifrost_server.workflow_run AS seen ON seen.ctid = lr.tid
+              WHERE lr.ord = inp.ord)
           AND EXISTS (
               SELECT 1
               FROM (

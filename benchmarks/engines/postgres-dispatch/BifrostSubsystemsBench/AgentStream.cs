@@ -39,13 +39,13 @@ internal static class AgentStream
         });
         DateTimeOffset deadline = DateTimeOffset.UtcNow + context.Load.Left;
         var clients = new SuiteClients(context.Profile);
-        var scopePool = new ConcurrentQueue<(AsyncServiceScope Scope, IWorkflowRunClient Client)>();
+        await using var scopes = new ClientScopes(host.Services);
         context.Load.Finished = async warmUp => (await ReadAsync(database.Harness, warmUp ? WarmUp : Measured)).Where(run => run.Status is "Succeeded" or "Failed" or "Cancelled").Select(run => run.Run);
         await using (var harness = new NpgsqlConnection(database.Harness))
         {
             await harness.OpenAsync();
             await context.Load.WarmUpAsync(
-                run => StartAsync(host, clients, scopePool, WarmUp, run, deadline),
+                run => StartAsync(clients, scopes, WarmUp, run, deadline),
                 async () =>
                 {
                     await using var cmd = new NpgsqlCommand(Terminal(WarmUp), harness);
@@ -57,16 +57,12 @@ internal static class AgentStream
         await counters.BeforeAsync(pool);
         context.Log.Reset();
         agent.Reset();
-        await context.Load.ClosedAsync(context.Cell.Depth, context.Cell.Number("ramp_s"), context.Cell.Number("window_s"), run => StartAsync(host, clients, scopePool, Measured, run, deadline));
+        await context.Load.ClosedAsync(context.Cell.Depth, context.Cell.Number("ramp_s"), context.Cell.Number("window_s"), run => StartAsync(clients, scopes, Measured, run, deadline));
         await context.Load.DrainAsync(() => counters.PollAsync(Terminal(Measured)));
         await CheckNothingIsOpenAsync(context, () => counters.PollAsync(database, SuiteBifrost.OpenWork(), SuiteBifrost.Kind));
         SuiteCost cost = await counters.AfterAsync(context.Load.Started, async () =>
         {
-            while (scopePool.TryDequeue(out var entry))
-            {
-                await entry.Scope.DisposeAsync();
-            }
-
+            await scopes.DisposeAsync();
             await StopAsync(host, pool);
         });
         await SuiteCounters.CheckCommitsAsync(database);
@@ -131,27 +127,16 @@ internal static class AgentStream
         return open;
     }
 
-    private static async Task StartAsync(
-        IHost host,
-        SuiteClients clients,
-        ConcurrentQueue<(AsyncServiceScope Scope, IWorkflowRunClient Client)> scopePool,
-        string scope,
-        int run,
-        DateTimeOffset deadline)
+    private static async Task StartAsync(SuiteClients clients, ClientScopes scopes, string scope, int run, DateTimeOffset deadline)
     {
-        if (!scopePool.TryDequeue(out var entry))
-        {
-            AsyncServiceScope services = host.Services.CreateAsyncScope();
-            entry = (services, services.ServiceProvider.GetRequiredService<IWorkflowRunClient>());
-        }
-
+        (AsyncServiceScope Scope, IWorkflowRunClient Client) entry = scopes.Rent();
         try
         {
             await clients.CallAsync(() => AdmitAsync(entry.Client, scope, run, deadline, CancellationToken.None));
         }
         finally
         {
-            scopePool.Enqueue(entry);
+            await scopes.ReturnAsync(entry);
         }
     }
 
@@ -214,6 +199,45 @@ internal static class AgentStream
         }
 
         return runs;
+    }
+
+    /// <summary>
+    /// The service scopes that the clients use again. A cell that fails still disposes them before its host, and a scope that a
+    /// client then holds is disposed when the client returns it.
+    /// </summary>
+    private sealed class ClientScopes(IServiceProvider services) : IAsyncDisposable
+    {
+        private readonly ConcurrentQueue<(AsyncServiceScope Scope, IWorkflowRunClient Client)> _idle = new();
+        private volatile bool _closed;
+
+        public (AsyncServiceScope Scope, IWorkflowRunClient Client) Rent()
+        {
+            if (_idle.TryDequeue(out var entry))
+            {
+                return entry;
+            }
+
+            AsyncServiceScope scope = services.CreateAsyncScope();
+            return (scope, scope.ServiceProvider.GetRequiredService<IWorkflowRunClient>());
+        }
+
+        public async ValueTask ReturnAsync((AsyncServiceScope Scope, IWorkflowRunClient Client) entry)
+        {
+            _idle.Enqueue(entry);
+            if (_closed)
+            {
+                await DisposeAsync();
+            }
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            _closed = true;
+            while (_idle.TryDequeue(out var entry))
+            {
+                await entry.Scope.DisposeAsync();
+            }
+        }
     }
 
     private sealed record StoredRun(string Scope, string Status, AgentReply? Reply, long StartNs, long TerminalNs)

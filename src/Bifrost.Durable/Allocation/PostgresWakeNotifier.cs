@@ -749,7 +749,6 @@ public sealed class PostgresWakeNotifier : IPoolWakeNotifier
         while (head is not null)
         {
             FallbackWaiter? next = head.NextDetached;
-            head.ClearDetachedNext();
             head.CompleteSignaled();
             head = next;
         }
@@ -774,9 +773,16 @@ public sealed class PostgresWakeNotifier : IPoolWakeNotifier
         public TaskCompletionSource<bool>? QueuedBatch;
     }
 
+    /// <summary>One pooled idle wait: a pulse, its fallback timer or its cancellation token ends it.</summary>
+    /// <remarks>
+    /// A waiter is pending exactly while <see cref="owner"/> names the pool whose list links it, and <see cref="owner"/>
+    /// changes only under the <see cref="PoolChannelState.WaitGate"/> of that pool. So the unlink is the claim: whoever
+    /// unlinks the waiter is the only one that completes it, and the waiter goes back to the pool only after that.
+    /// </remarks>
     private sealed class FallbackWaiter : IValueTaskSource<bool>
     {
         private const int MaxPooledWaiters = 256;
+        private const double MaxTimerDueMs = uint.MaxValue - 2;
         private static readonly ConcurrentQueue<FallbackWaiter> Pool = new();
         private static readonly TimerCallback TimerHandler = static s =>
         {
@@ -803,7 +809,7 @@ public sealed class PostgresWakeNotifier : IPoolWakeNotifier
         private FallbackWaiter? next;
         private FallbackWaiter? detachedNext;
         private CancellationTokenRegistration cancellationRegistration;
-        private int completed;
+        private long dueAt;
 
         private FallbackWaiter()
         {
@@ -835,7 +841,6 @@ public sealed class PostgresWakeNotifier : IPoolWakeNotifier
                 this.cancellationRegistration = default;
                 this.timer.Change(Timeout.Infinite, Timeout.Infinite);
                 this.core.Reset();
-                Volatile.Write(ref this.completed, 0);
                 Return(this);
             }
         }
@@ -845,6 +850,7 @@ public sealed class PostgresWakeNotifier : IPoolWakeNotifier
         public void OnCompleted(Action<object?> continuation, object? state, short token, ValueTaskSourceOnCompletedFlags flags) =>
             this.core.OnCompleted(continuation, state, token, flags);
 
+        /// <summary>Claims this waiter for a pulse that took the whole list of its pool. The caller holds the gate.</summary>
         public void DetachUnderGate()
         {
             this.detachedNext = this.next;
@@ -853,15 +859,12 @@ public sealed class PostgresWakeNotifier : IPoolWakeNotifier
             this.next = null;
         }
 
-        public void ClearDetachedNext() => this.detachedNext = null;
-
+        /// <summary>Completes a waiter that <see cref="DetachUnderGate"/> claimed. Do not touch the waiter after this call.</summary>
         public void CompleteSignaled()
         {
-            if (Interlocked.CompareExchange(ref this.completed, 1, 0) == 0)
-            {
-                this.timer.Change(Timeout.Infinite, Timeout.Infinite);
-                this.core.SetResult(true);
-            }
+            this.detachedNext = null;
+            this.timer.Change(Timeout.Infinite, Timeout.Infinite);
+            this.core.SetResult(true);
         }
 
         private static FallbackWaiter Rent()
@@ -900,104 +903,53 @@ public sealed class PostgresWakeNotifier : IPoolWakeNotifier
             CancellationToken cancellationToken)
         {
             short version = this.core.Version;
+            long dueMs = (long)Math.Min(MaxTimerDueMs, Math.Ceiling(fallbackDelay.TotalMilliseconds));
+            if (!this.TryLink(state, observedEpoch, dueMs))
+            {
+                Return(this);
+                return ValueTask.FromResult(true);
+            }
+
             if (cancellationToken.CanBeCanceled)
             {
                 this.cancellationRegistration = cancellationToken.UnsafeRegister(CancelHandler, this);
             }
 
-            long dueMs = fallbackDelay == Timeout.InfiniteTimeSpan
-                ? Timeout.Infinite
-                : (long)Math.Min((double)uint.MaxValue - 2, Math.Ceiling(fallbackDelay.TotalMilliseconds));
-            if (dueMs <= 0 && fallbackDelay > TimeSpan.Zero)
-            {
-                dueMs = 1;
-            }
-
-            bool earlySignal = false;
-            lock (state.WaitGate)
-            {
-                if (Volatile.Read(ref this.completed) != 0)
-                {
-                    return new ValueTask<bool>(this, version);
-                }
-
-                if (Volatile.Read(ref state.Epoch) != observedEpoch)
-                {
-                    if (Interlocked.CompareExchange(ref this.completed, 1, 0) != 0)
-                    {
-                        return new ValueTask<bool>(this, version);
-                    }
-
-                    earlySignal = true;
-                }
-                else
-                {
-                    this.owner = state;
-                    this.prev = null;
-                    this.next = state.WaitersHead;
-                    if (state.WaitersHead is not null)
-                    {
-                        state.WaitersHead.prev = this;
-                    }
-
-                    Volatile.Write(ref state.WaitersHead, this);
-                    Interlocked.MemoryBarrier();
-                    if (Volatile.Read(ref state.Epoch) != observedEpoch)
-                    {
-                        state.WaitersHead = this.next;
-                        if (this.next is not null)
-                        {
-                            this.next.prev = null;
-                        }
-
-                        this.owner = null;
-                        this.next = null;
-                        if (Interlocked.CompareExchange(ref this.completed, 1, 0) != 0)
-                        {
-                            return new ValueTask<bool>(this, version);
-                        }
-
-                        earlySignal = true;
-                    }
-                    else
-                    {
-                        this.timer.Change(dueMs, Timeout.Infinite);
-                    }
-                }
-            }
-
-            if (earlySignal)
-            {
-                this.cancellationRegistration.Dispose();
-                this.cancellationRegistration = default;
-                Volatile.Write(ref this.completed, 0);
-                Return(this);
-                return ValueTask.FromResult(true);
-            }
-
             return new ValueTask<bool>(this, version);
         }
 
+        private bool TryLink(PoolChannelState state, long observedEpoch, long dueMs)
+        {
+            lock (state.WaitGate)
+            {
+                this.owner = state;
+                this.prev = null;
+                this.next = state.WaitersHead;
+                if (state.WaitersHead is not null)
+                {
+                    state.WaitersHead.prev = this;
+                }
+
+                Volatile.Write(ref state.WaitersHead, this);
+                Interlocked.MemoryBarrier();
+                if (Volatile.Read(ref state.Epoch) != observedEpoch)
+                {
+                    this.UnlinkUnderGate(state);
+                    return false;
+                }
+
+                this.dueAt = Environment.TickCount64 + dueMs;
+                this.timer.Change(dueMs, Timeout.Infinite);
+                return true;
+            }
+        }
+
+        /// <summary>
+        /// Ends the wait when its delay has passed. <see cref="Timer.Change(long, long)"/> does not stop a callback that is
+        /// already queued, so this call can belong to an earlier wait of the same waiter. The due time tells them apart: a
+        /// wait that is not due stays linked and keeps its timer.
+        /// </summary>
         private void OnTimeout()
-        {
-            this.UnlinkFromOwner();
-            if (Interlocked.CompareExchange(ref this.completed, 1, 0) == 0)
-            {
-                this.core.SetResult(false);
-            }
-        }
-
-        private void OnCanceled(CancellationToken cancellationToken)
-        {
-            this.UnlinkFromOwner();
-            if (Interlocked.CompareExchange(ref this.completed, 1, 0) == 0)
-            {
-                this.timer.Change(Timeout.Infinite, Timeout.Infinite);
-                this.core.SetException(new OperationCanceledException(cancellationToken));
-            }
-        }
-
-        private void UnlinkFromOwner()
         {
             if (Volatile.Read(ref this.owner) is not { } state)
             {
@@ -1011,24 +963,63 @@ public sealed class PostgresWakeNotifier : IPoolWakeNotifier
                     return;
                 }
 
-                if (this.prev is not null)
+                long remainingMs = this.dueAt - Environment.TickCount64;
+                if (remainingMs > 0)
                 {
-                    this.prev.next = this.next;
-                }
-                else if (ReferenceEquals(state.WaitersHead, this))
-                {
-                    state.WaitersHead = this.next;
+                    this.timer.Change(remainingMs, Timeout.Infinite);
+                    return;
                 }
 
-                if (this.next is not null)
-                {
-                    this.next.prev = this.prev;
-                }
-
-                this.owner = null;
-                this.prev = null;
-                this.next = null;
+                this.UnlinkUnderGate(state);
             }
+
+            this.core.SetResult(false);
+        }
+
+        /// <summary>
+        /// Ends the wait with a cancellation. <see cref="Arm"/> registers this callback after it links the waiter, and
+        /// <see cref="GetResult"/> disposes the registration, which waits for a running callback, before the waiter is reused.
+        /// </summary>
+        private void OnCanceled(CancellationToken cancellationToken)
+        {
+            if (Volatile.Read(ref this.owner) is not { } state)
+            {
+                return;
+            }
+
+            lock (state.WaitGate)
+            {
+                if (!ReferenceEquals(this.owner, state))
+                {
+                    return;
+                }
+
+                this.UnlinkUnderGate(state);
+            }
+
+            this.timer.Change(Timeout.Infinite, Timeout.Infinite);
+            this.core.SetException(new OperationCanceledException(cancellationToken));
+        }
+
+        private void UnlinkUnderGate(PoolChannelState state)
+        {
+            if (this.prev is not null)
+            {
+                this.prev.next = this.next;
+            }
+            else
+            {
+                state.WaitersHead = this.next;
+            }
+
+            if (this.next is not null)
+            {
+                this.next.prev = this.prev;
+            }
+
+            this.owner = null;
+            this.prev = null;
+            this.next = null;
         }
     }
 }
