@@ -32,10 +32,7 @@ fi
 coverage_gate=(dotnet "$coverage_dll")
 
 THRESHOLD=80
-# Cost guards: one test project may run at most PROJECT_TIMEOUT before the
-# platform aborts it, and the first failing lane stops the others, so a hung or
-# failing suite ends the step in minutes instead of running to the step limit.
-PROJECT_TIMEOUT=${BIFROST_COVERAGE_PROJECT_TIMEOUT:-10m}
+# Bound each test project and stop the other lanes on the first failure.
 SOLUTION=bifrost.slnx
 ASSEMBLY_FILTERS='-*Tests;-JasperFx*;-Wolverine*;-Marten*;-Weasel*;-Npgsql*'
 PG_PORT=55432
@@ -222,10 +219,15 @@ run_project() {
   mkdir "$output" || return
   echo "--- Testing $project"
 
-  local parallel=()
+  local parallel=() project_timeout=10m
   case "$project" in
     */Bifrost.Durable.Tests.csproj) parallel=(--maximum-parallel-tests "$DURABLE_PARALLELISM") ;;
-    */Bifrost.Concurrency.Tests.csproj|*/Bifrost.Server.Tests.csproj|*/Bifrost.Server.Sdk.Tests.csproj) parallel=(--maximum-parallel-tests 2) ;;
+    */Bifrost.Server.Tests.csproj)
+      # The expanded PostgreSQL recovery and lock-wait cases exceed ten minutes at two tests at a time.
+      parallel=(--maximum-parallel-tests 2)
+      project_timeout=20m
+      ;;
+    */Bifrost.Concurrency.Tests.csproj|*/Bifrost.Server.Sdk.Tests.csproj) parallel=(--maximum-parallel-tests 2) ;;
     */Bifrost.Generators.Tests.csproj) parallel=(--maximum-parallel-tests "$GENERATOR_PARALLELISM") ;;
     */Bifrost.Generators.Behavioral.Tests.csproj|*/Bifrost.Ontology.Generators.Tests.csproj) parallel=(--maximum-parallel-tests "$BEHAVIORAL_PARALLELISM") ;;
   esac
@@ -240,7 +242,7 @@ run_project() {
     --coverage --coverage-settings "$PWD/scripts/ci/coverage-settings.xml" \
     --coverage-output-format cobertura --coverage-output "$output/coverage.cobertura.xml" \
     --report-trx --report-trx-filename tests.trx --results-directory "$output" \
-    --timeout "$PROJECT_TIMEOUT" --fail-fast "${parallel[@]}" || return
+    --timeout "${BIFROST_COVERAGE_PROJECT_TIMEOUT:-$project_timeout}" --fail-fast "${parallel[@]}" || return
   if (( ${#environment[@]} > 0 )); then
     require_lock_wait_cases "$output/lock-wait-ledger.tsv" "$(basename "$project" .csproj)"
   fi
