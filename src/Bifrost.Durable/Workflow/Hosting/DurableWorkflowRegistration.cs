@@ -52,7 +52,8 @@ public static class DurableWorkflowRegistration
         services.AddBifrostDurableWorkflowCore(
             configureWorkflow: null,
             roles,
-            s => s.AddBifrostWorkflowPostgresql(connectionString, schemas));
+            (connectionString, schemas),
+            static (s, storage) => s.AddBifrostWorkflowPostgresql(storage.connectionString, storage.schemas));
 
     /// <summary>Registers durable workflow storage, pure-SQL message routes, co-located fast-path options and the selected role services.</summary>
     /// <param name="services">Service collection for the durable host.</param>
@@ -73,7 +74,8 @@ public static class DurableWorkflowRegistration
         return services.AddBifrostDurableWorkflowCore(
             configureWorkflow,
             roles,
-            s => s.AddBifrostWorkflowPostgresql(connectionString, schemas));
+            (connectionString, schemas),
+            static (s, storage) => s.AddBifrostWorkflowPostgresql(storage.connectionString, storage.schemas));
     }
 
     /// <summary>Registers durable workflow storage on a configured data source, pure-SQL message routes and the selected role services.</summary>
@@ -92,7 +94,8 @@ public static class DurableWorkflowRegistration
         services.AddBifrostDurableWorkflowCore(
             configureWorkflow: null,
             roles,
-            s => s.AddBifrostWorkflowPostgresql(connectionString, configureDataSource, schemas));
+            (connectionString, configureDataSource, schemas),
+            static (s, storage) => s.AddBifrostWorkflowPostgresql(storage.connectionString, storage.configureDataSource, storage.schemas));
 
     /// <summary>Registers durable workflow storage on a configured data source, pure-SQL message routes, co-located fast-path options and the selected role services.</summary>
     /// <param name="services">Service collection for the durable host.</param>
@@ -115,7 +118,8 @@ public static class DurableWorkflowRegistration
         return services.AddBifrostDurableWorkflowCore(
             configureWorkflow,
             roles,
-            s => s.AddBifrostWorkflowPostgresql(connectionString, configureDataSource, schemas));
+            (connectionString, configureDataSource, schemas),
+            static (s, storage) => s.AddBifrostWorkflowPostgresql(storage.connectionString, storage.configureDataSource, storage.schemas));
     }
 
     /// <summary>Registers durable workflow storage on a data source from a factory, pure-SQL message routes and the selected role services.</summary>
@@ -132,7 +136,8 @@ public static class DurableWorkflowRegistration
         services.AddBifrostDurableWorkflowCore(
             configureWorkflow: null,
             roles,
-            s => s.AddBifrostWorkflowPostgresql(dataSourceFactory, schemas));
+            (dataSourceFactory, schemas),
+            static (s, storage) => s.AddBifrostWorkflowPostgresql(storage.dataSourceFactory, storage.schemas));
 
     /// <summary>Registers durable workflow storage on a data source from a factory, pure-SQL message routes, co-located fast-path options and the selected role services.</summary>
     /// <param name="services">Service collection for the durable host.</param>
@@ -153,14 +158,23 @@ public static class DurableWorkflowRegistration
         return services.AddBifrostDurableWorkflowCore(
             configureWorkflow,
             roles,
-            s => s.AddBifrostWorkflowPostgresql(dataSourceFactory, schemas));
+            (dataSourceFactory, schemas),
+            static (s, storage) => s.AddBifrostWorkflowPostgresql(storage.dataSourceFactory, storage.schemas));
     }
 
     internal static IServiceCollection AddBifrostDurableWorkflowCore(
         this IServiceCollection services,
         Action<DurableWorkflowOptions>? configureWorkflow,
         HostActivationCheck[] roles,
-        Action<IServiceCollection> useStorage)
+        Action<IServiceCollection> useStorage) =>
+        services.AddBifrostDurableWorkflowCore(configureWorkflow, roles, useStorage, static (s, install) => install(s));
+
+    internal static IServiceCollection AddBifrostDurableWorkflowCore<TStorage>(
+        this IServiceCollection services,
+        Action<DurableWorkflowOptions>? configureWorkflow,
+        HostActivationCheck[] roles,
+        TStorage storage,
+        Action<IServiceCollection, TStorage> useStorage)
     {
         ArgumentNullException.ThrowIfNull(services);
         ArgumentNullException.ThrowIfNull(roles);
@@ -186,7 +200,7 @@ public static class DurableWorkflowRegistration
             services.TryAddSingleton<DurableWorkflowOptions>();
         }
 
-        useStorage(services);
+        useStorage(services, storage);
 
         services.TryAddSingleton<DurableCapacityWakes>();
         AddDefaultPoolWakeNotifier(services);
@@ -305,10 +319,7 @@ public static class DurableWorkflowRegistration
     {
         ArgumentNullException.ThrowIfNull(services);
         ArgumentNullException.ThrowIfNull(dataSourceFactory);
-        return services.AddBifrostWorkflowPostgresqlCore(
-            provider => dataSourceFactory(provider)
-                ?? throw new InvalidOperationException("The durable workflow data source factory returned null."),
-            schemas);
+        return services.AddBifrostWorkflowPostgresqlCore(dataSourceFactory, schemas);
     }
 
     internal static string PrepareManagedConnectionString(IServiceCollection services, string connectionString)
@@ -317,18 +328,38 @@ public static class DurableWorkflowRegistration
         string normalizedConnectionString = ApplyDefaultDataSourceSettings(connectionString).ConnectionString;
         string listenerConnectionString = BuildUnpooledListenerConnectionString(normalizedConnectionString);
         services.AddKeyedSingleton<NpgsqlDataSource>(
-            ListenerDataSource, (_, _) => BifrostNpgsqlDataSourceDefaults.CreateDedicated(listenerConnectionString));
+            ListenerDataSource, new ManagedSourceFactory(listenerConnectionString).CreateListener);
         return normalizedConnectionString;
     }
 
     internal static Func<IServiceProvider, NpgsqlDataSource> CreateManagedDataSourceFactory(string normalizedConnectionString) =>
-        provider =>
+        new ManagedSourceFactory(normalizedConnectionString).CreatePrimary;
+
+    private sealed class ManagedSourceFactory(string connectionString)
+    {
+        internal NpgsqlDataSource CreateListener(IServiceProvider provider, object? key) =>
+            BifrostNpgsqlDataSourceDefaults.CreateDedicated(connectionString);
+
+        internal NpgsqlDataSource CreatePrimary(IServiceProvider provider)
         {
-            using var source = ResourceAcquisition.Own(BifrostNpgsqlDataSourceDefaults.CreatePooled(normalizedConnectionString));
+            using var source = ResourceAcquisition.Own(BifrostNpgsqlDataSourceDefaults.CreatePooled(connectionString));
             PostgresWakeNotifier.BindDedicatedListenerDataSource(
                 source.Value, provider.GetRequiredKeyedService<NpgsqlDataSource>(ListenerDataSource));
             return source.Transfer();
-        };
+        }
+    }
+
+    private sealed class ConfiguredSourceFactory(
+        string connectionString,
+        Action<IServiceProvider, NpgsqlDataSourceBuilder> configure)
+    {
+        internal ConfiguredWorkflowDataSources Create(IServiceProvider provider, object? key)
+        {
+            var builder = BifrostNpgsqlDataSourceDefaults.CreateBuilder(connectionString);
+            configure(provider, builder);
+            return new ConfiguredWorkflowDataSources(builder);
+        }
+    }
 
     internal static Func<IServiceProvider, NpgsqlDataSource> PrepareConfiguredDataSourceFactory(
         IServiceCollection services,
@@ -340,16 +371,11 @@ public static class DurableWorkflowRegistration
         string normalizedConnectionString = ApplyDefaultDataSourceSettings(connectionString).ConnectionString;
         services.AddKeyedSingleton<ConfiguredWorkflowDataSources>(
             ListenerDataSource,
-            (provider, _) =>
-            {
-                var builder = BifrostNpgsqlDataSourceDefaults.CreateBuilder(normalizedConnectionString);
-                configureDataSource(provider, builder);
-                return new ConfiguredWorkflowDataSources(builder);
-            });
+            new ConfiguredSourceFactory(normalizedConnectionString, configureDataSource).Create);
         services.AddKeyedSingleton<NpgsqlDataSource>(
             ListenerDataSource,
             (provider, _) => provider.GetRequiredKeyedService<ConfiguredWorkflowDataSources>(ListenerDataSource).TakeListener());
-        return provider =>
+        return static provider =>
         {
             var configured = provider.GetRequiredKeyedService<ConfiguredWorkflowDataSources>(ListenerDataSource);
             var listener = provider.GetRequiredKeyedService<NpgsqlDataSource>(ListenerDataSource);
@@ -375,11 +401,52 @@ public static class DurableWorkflowRegistration
 
         DurableSchemaPreflight.Register(services, "allocator");
         services.TryAddEnumerable(ServiceDescriptor.Singleton<IHostResourceSource, DurableHostResources>());
-        services.AddKeyedSingleton<NpgsqlDataSource>(
-            WorkflowDataSource, (provider, _) => dataSourceFactory(provider));
-        services.AddSingleton(provider => new VisitAndResultStore(DataSource(provider), schemas.Documents));
+        var registration = new WorkflowStoreRegistration(dataSourceFactory, schemas);
+        services.AddKeyedSingleton<NpgsqlDataSource>(WorkflowDataSource, registration.CreateDataSource);
+        services.AddSingleton(registration.CreateVisitStore);
         services.TryAddSingleton(TimeProvider.System);
-        services.TryAddSingleton(provider =>
+        services.TryAddSingleton<PostgresDurableMessageTransport>(registration.CreateTransport);
+        services.AddSingleton(registration.CreateWakeScope);
+        services.TryAddSingleton<ITerminalOutboxEmitter>(NoOpTerminalOutboxEmitter.Instance);
+        services.TryAddSingleton<IDurableTransactionOutbox>(provider => provider.GetRequiredService<PostgresDurableMessageTransport>());
+        services.TryAddSingleton<IDurableInboxTransaction>(provider => provider.GetRequiredService<PostgresDurableMessageTransport>());
+        services.TryAddEnumerable(ServiceDescriptor.Singleton<IHostedService, ActiveInternalTransportHostedService>());
+        services.TryAddSingleton<DurableTerminalMessages>();
+        services.TryAddSingleton<PostgresAttemptStepMemoizer>(provider => new PostgresAttemptStepMemoizer(DataSource(provider)));
+        services.TryAddSingleton<IAttemptStepMemoizer>(provider => provider.GetRequiredService<PostgresAttemptStepMemoizer>());
+        services.TryAddSingleton<IWorkflowInspectionSource>(provider => new PostgresWorkflowInspectionSource(
+            provider.GetRequiredService<VisitAndResultStore>(),
+            DataSource(provider),
+            provider.GetRequiredService<IServiceScopeFactory>()));
+        services.TryAddSingleton<IWorkerDemandSource>(registration.CreateDemandSource);
+        services.TryAddScoped(provider => new PostgresAllocator(provider.GetService<ITransactionObserver>()));
+        services.TryAddScoped(provider => new WorkflowTransactions(
+            DataSource(provider),
+            provider.GetRequiredService<VisitAndResultStore>(),
+            provider,
+            provider.GetRequiredService<ILogger<WorkflowTransactions>>(),
+            provider.GetRequiredService<TimeProvider>(),
+            provider.GetService<ITransactionObserver>(),
+            provider.GetService<RecoveryRuntimeSession>()) { RefillSlot = provider.GetService<SupervisorRefillSlot>() });
+        return services;
+    }
+
+    private sealed class WorkflowStoreRegistration(
+        Func<IServiceProvider, NpgsqlDataSource> dataSourceFactory,
+        DurableWorkflowSchemas schemas)
+    {
+        internal NpgsqlDataSource CreateDataSource(IServiceProvider provider, object? key) =>
+            dataSourceFactory(provider)
+                ?? throw new InvalidOperationException("The durable workflow data source factory returned null.");
+
+        internal VisitAndResultStore CreateVisitStore(IServiceProvider provider) =>
+            new(DataSource(provider), schemas.Documents);
+
+        internal IWorkerDemandSource CreateDemandSource(IServiceProvider provider) =>
+            new PostgresWorkerDemandSource(
+                DataSource(provider), schemas.Documents, provider.GetRequiredService<SupervisorLimits>(), provider.GetService<DurableDispatchRoutes>());
+
+        internal PostgresDurableMessageTransport CreateTransport(IServiceProvider provider)
         {
             var roles = provider.GetServices<HostActivationCheck>().ToArray();
             var queues = new List<string>(1);
@@ -397,8 +464,9 @@ public static class DurableWorkflowRegistration
             {
                 Drain = provider.GetService<Hosting.DurableWorkerDrain>(),
             };
-        });
-        services.AddSingleton(provider =>
+        }
+
+        internal Hosting.WorkflowWakeScope CreateWakeScope(IServiceProvider provider)
         {
             var kernel = provider.GetRequiredService<EmbeddedWorkflowKernelService>();
             var transport = provider.GetRequiredService<PostgresDurableMessageTransport>();
@@ -411,30 +479,7 @@ public static class DurableWorkflowRegistration
             return new Hosting.WorkflowWakeScope(DataSource(provider), schemas.Documents,
                 kernel.WakePools, transport.WakeQueues, kernel.Quiescent,
                 provider.GetService<SupervisorPollingPolicy>() is null ? null : provider.GetRequiredService<SupervisorLimits>().Budget);
-        });
-        services.TryAddSingleton<ITerminalOutboxEmitter>(NoOpTerminalOutboxEmitter.Instance);
-        services.TryAddSingleton<IDurableTransactionOutbox>(provider => provider.GetRequiredService<PostgresDurableMessageTransport>());
-        services.TryAddSingleton<IDurableInboxTransaction>(provider => provider.GetRequiredService<PostgresDurableMessageTransport>());
-        services.TryAddEnumerable(ServiceDescriptor.Singleton<IHostedService, ActiveInternalTransportHostedService>());
-        services.TryAddSingleton<DurableTerminalMessages>();
-        services.TryAddSingleton<PostgresAttemptStepMemoizer>(provider => new PostgresAttemptStepMemoizer(DataSource(provider)));
-        services.TryAddSingleton<IAttemptStepMemoizer>(provider => provider.GetRequiredService<PostgresAttemptStepMemoizer>());
-        services.TryAddSingleton<IWorkflowInspectionSource>(provider => new PostgresWorkflowInspectionSource(
-            provider.GetRequiredService<VisitAndResultStore>(),
-            DataSource(provider),
-            provider.GetRequiredService<IServiceScopeFactory>()));
-        services.TryAddSingleton<IWorkerDemandSource>(provider => new PostgresWorkerDemandSource(
-            DataSource(provider), schemas.Documents, provider.GetRequiredService<SupervisorLimits>(), provider.GetService<DurableDispatchRoutes>()));
-        services.TryAddScoped(provider => new PostgresAllocator(provider.GetService<ITransactionObserver>()));
-        services.TryAddScoped(provider => new WorkflowTransactions(
-            DataSource(provider),
-            provider.GetRequiredService<VisitAndResultStore>(),
-            provider,
-            provider.GetRequiredService<ILogger<WorkflowTransactions>>(),
-            provider.GetRequiredService<TimeProvider>(),
-            provider.GetService<ITransactionObserver>(),
-            provider.GetService<RecoveryRuntimeSession>()) { RefillSlot = provider.GetService<SupervisorRefillSlot>() });
-        return services;
+        }
     }
 
     /// <summary>Adds startup preflight for a coordinator, dispatcher or worker on the durable backend.</summary>
@@ -455,9 +500,9 @@ public static class DurableWorkflowRegistration
 
         if (activation.Role is ServiceRole.Coordinator or ServiceRole.Dispatcher)
         {
-            services.AddSingleton(provider => new DurableSchemaPreflight.RequiredStore(
-                activation.Role == ServiceRole.Coordinator ||
-                EmbeddedWorkflowKernelService.HasWorkflows(provider.GetService<WorkflowActivationCatalog>())
+            services.AddSingleton<DurableSchemaPreflight.RequiredStore>(activation.Role == ServiceRole.Coordinator
+                ? static _ => new("workflow")
+                : static provider => new(EmbeddedWorkflowKernelService.HasWorkflows(provider.GetService<WorkflowActivationCatalog>())
                     ? "workflow"
                     : "allocator"));
             services.TryAddSingleton<EmbeddedWorkflowKernelService>();
