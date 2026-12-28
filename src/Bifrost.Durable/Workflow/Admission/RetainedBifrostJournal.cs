@@ -1,4 +1,5 @@
 using Bifrost.Contracts;
+using Bifrost.Postgres;
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
 
@@ -27,7 +28,7 @@ public static class RetainedBifrostJournalRegistration
     {
         ArgumentNullException.ThrowIfNull(services);
         services.AddScoped<TAccess>();
-        services.AddScoped(provider => new RetainedBifrostJournal(source, sourceSchema, provider.GetRequiredService<TAccess>()));
+        services.AddScoped(ServiceFactory.Bind((source, sourceSchema), static (provider, state) => new RetainedBifrostJournal(state.source, state.sourceSchema, provider.GetRequiredService<TAccess>())));
         services.AddScoped<IRetainedBifrostJournal>(provider => provider.GetRequiredService<RetainedBifrostJournal>());
         return services.AddScoped<IRetainedBifrostDiscovery>(provider => provider.GetRequiredService<RetainedBifrostJournal>());
     }
@@ -72,21 +73,25 @@ public sealed partial class RetainedBifrostJournal : IRetainedBifrostJournal, IR
 
         var portable = this.schema != "bifrost_durable";
         bool includeAudit = portable && await this.AllowsAsync(principal, work, true, cancellationToken);
-        var external = portable ? ", e.failure_count, e.wait_count, e.wait_reason, e.next_eligible_at, e.external_deadline, e.dependency_permit_held, e.external_stop_actor, e.external_stop_evidence" : string.Empty;
-        await using var query = this.source.CreateCommand($"""
+        const string External = ", e.failure_count, e.wait_count, e.wait_reason, e.next_eligible_at, e.external_deadline, e.dependency_permit_held, e.external_stop_actor, e.external_stop_evidence";
+        const string Projection = """
             SELECT w.revision, w.history_expired, e.revision, e.kind, e.recorded_at, e.attempts, e.previous_state,
-                e.state, e.action_id, e.failure_code{external}
-            FROM "{this.schema}".work AS w
+                e.state, e.action_id, e.failure_code
+            """;
+        var schema = PgIdentifier.Quote(this.schema);
+        await using var query = this.source.CreateCommand((portable ? Projection + External : Projection) + " " + $"""
+            FROM {schema}.work AS w
             LEFT JOIN LATERAL (
-                SELECT * FROM "{this.schema}".work_event
+                SELECT * FROM {schema}.work_event
                 WHERE work_id = w.work_id AND revision > $4 ORDER BY revision LIMIT $5
             ) AS e ON true
             WHERE w.pool COLLATE pg_catalog."C" = $1 AND w.tenant COLLATE pg_catalog."C" = $2 AND w.work_id = $3
             ORDER BY e.revision
             """);
         Bind(query, principal, work);
-        query.Parameters.AddWithValue(afterRevision);
-        query.Parameters.AddWithValue(limit);
+        PgParamBuilder.For(query.Parameters)
+            .BigInt(afterRevision)
+            .Int(limit);
         await using var reader = await query.ExecuteReaderAsync(cancellationToken);
         if (!await reader.ReadAsync(cancellationToken))
         {
@@ -102,15 +107,17 @@ public sealed partial class RetainedBifrostJournal : IRetainedBifrostJournal, IR
         var expired = reader.GetBoolean(1);
         do
         {
-            if (!await reader.IsDBNullAsync(2, cancellationToken))
+            if (PgRowReader.Over(reader).IsNull(2))
             {
-                var externalEvidence = portable ? new ArchivedWorkWaitV1(reader.GetInt32(10), reader.GetInt64(11),
-                    reader.GetBoolean(15), Text(reader, 12), Optional<DateTimeOffset>(reader, 13), Optional<DateTimeOffset>(reader, 14),
-                    includeAudit ? Text(reader, 16) : null, includeAudit ? Text(reader, 17) : null) : null;
-                events.Add(new(reader.GetInt64(2), reader.GetInt32(3), await reader.GetFieldValueAsync<DateTimeOffset>(4, cancellationToken),
-                    reader.GetInt32(5), reader.GetInt32(7), Optional<int>(reader, 6), Optional<Guid>(reader, 8)?.ToString("D"),
-                    Text(reader, 9), externalEvidence));
+                continue;
             }
+
+            var externalEvidence = portable ? new ArchivedWorkWaitV1(reader.GetInt32(10), reader.GetInt64(11),
+                reader.GetBoolean(15), Text(reader, 12), Optional<DateTimeOffset>(reader, 13), Optional<DateTimeOffset>(reader, 14),
+                includeAudit ? Text(reader, 16) : null, includeAudit ? Text(reader, 17) : null) : null;
+            events.Add(new(reader.GetInt64(2), reader.GetInt32(3), await reader.GetFieldValueAsync<DateTimeOffset>(4, cancellationToken),
+                reader.GetInt32(5), reader.GetInt32(7), Optional<int>(reader, 6), Optional<Guid>(reader, 8)?.ToString("D"),
+                Text(reader, 9), externalEvidence));
         }
         while (await reader.ReadAsync(cancellationToken));
 
@@ -130,11 +137,11 @@ public sealed partial class RetainedBifrostJournal : IRetainedBifrostJournal, IR
 
         await using var query = this.source.CreateCommand($"""
             SELECT action_id, kind, actor, reason, evidence, expected_revision, disposition, resulting_revision, state, child_work_id
-            FROM "{this.schema}".work_action
+            FROM {PgIdentifier.Quote(this.schema)}.work_action
             WHERE pool COLLATE pg_catalog."C" = $1 AND tenant COLLATE pg_catalog."C" = $2 AND work_id = $3 AND action_id = $4
             """);
         Bind(query, principal, work);
-        query.Parameters.AddWithValue(actionId);
+        PgParamBuilder.For(query.Parameters).Uuid(actionId);
         await using var reader = await query.ExecuteReaderAsync(cancellationToken);
         return await reader.ReadAsync(cancellationToken)
             ? new(1, this.schema, principal.TenantId, work.Pool, work.WorkId.ToString("D"), reader.GetGuid(0).ToString("D"),
@@ -144,16 +151,17 @@ public sealed partial class RetainedBifrostJournal : IRetainedBifrostJournal, IR
     }
 
     private static T? Optional<T>(NpgsqlDataReader reader, int index) where T : struct =>
-        reader.IsDBNull(index) ? null : reader.GetFieldValue<T>(index);
+        PgRowReader.Over(reader).IsNull(index) ? null : reader.GetFieldValue<T>(index);
 
     private static string? Text(NpgsqlDataReader reader, int index) =>
-        reader.IsDBNull(index) ? null : reader.GetString(index);
+        PgRowReader.Over(reader).StringOrNull(index);
 
     private static void Bind(NpgsqlCommand query, RemoteJobPrincipal principal, RetainedBifrostWork work)
     {
-        query.Parameters.AddWithValue(work.Pool);
-        query.Parameters.AddWithValue(principal.TenantId);
-        query.Parameters.AddWithValue(work.WorkId);
+        PgParamBuilder.For(query.Parameters)
+            .Text(work.Pool)
+            .Text(principal.TenantId)
+            .Uuid(work.WorkId);
     }
 
     private ValueTask<bool> AllowsAsync(RemoteJobPrincipal principal, RetainedBifrostWork work, bool audit, CancellationToken cancellationToken)

@@ -3,6 +3,7 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 
+using Bifrost.Execution;
 namespace Bifrost.Durable.Workflow.Recovery;
 
 /// <summary>Opts a host into the managed PostgreSQL recovery profile.</summary>
@@ -36,16 +37,16 @@ public static class ManagedRecoveryRegistration
                 "The host already has a recovery profile. Register either the managed or the protected recovery profile, not both.");
         }
 
-        services.AddSingleton(provider =>
+        services.AddSingleton(ServiceFactory.Bind(options, static (provider, options) =>
         {
             var resolved = options.Copy();
             resolved.HighWater ??= provider.GetService<IManagedRecoveryHighWater>();
             resolved.Observer ??= provider.GetService<IEffectDestinationObserver>();
             return new ManagedRecoveryRuntimeGate(DurableWorkflowRegistration.DataSource(provider), resolved,
                 provider.GetService<ILogger<ManagedRecoveryRuntimeGate>>());
-        });
-        services.AddSingleton(provider => new RecoveryRuntimeSession(provider.GetRequiredService<ManagedRecoveryRuntimeGate>(),
-            new RecoveryEpoch(options.Installation, 1)));
+        }));
+        services.AddSingleton(ServiceFactory.Bind(options, static (provider, options) => new RecoveryRuntimeSession(provider.GetRequiredService<ManagedRecoveryRuntimeGate>(),
+            new RecoveryEpoch(options.Installation, 1))));
         services.TryAddEnumerable(ServiceDescriptor.Singleton<IHostedService, ManagedRecoveryStartup>());
         return services;
     }

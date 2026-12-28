@@ -1,3 +1,4 @@
+using Bifrost.Collections;
 using Bifrost.Contracts;
 
 using Microsoft.Extensions.DependencyInjection;
@@ -82,19 +83,7 @@ internal sealed class DurableWorkflowRunCensus(
                 cancellationToken);
             foreach (var kRun in kernelRuns)
             {
-                var key = ((string?)kRun.ActivationId, kRun.GraphDigest, kRun.Workflow.Name, (long)kRun.Workflow.Version);
-                if (!groups.TryGetValue(key, out var group))
-                {
-                    if (groups.Count == MaxEntries)
-                    {
-                        throw new InvalidOperationException(
-                            $"The run census has more than {MaxEntries} activation and workflow entries. Filter by tenant or activation.");
-                    }
-
-                    groups[key] = group = new OpenGroup(kRun.Workflow);
-                }
-
-                group.Add(kRun.NextNode);
+                AddUnfinishedRun(groups, kRun);
             }
         }
 
@@ -105,6 +94,25 @@ internal sealed class DurableWorkflowRunCensus(
             .ThenBy(entry => entry.WorkflowVersion)
             .ToArray();
         return new(1, service, entries, tenant, activationId);
+
+        static void AddUnfinishedRun(
+            Dictionary<(string? Activation, string Graph, string Workflow, long Version), OpenGroup> groups,
+            (string ActivationId, string GraphDigest, VersionedKey Workflow, string NextNode) kRun)
+        {
+            var key = ((string?)kRun.ActivationId, kRun.GraphDigest, kRun.Workflow.Name, (long)kRun.Workflow.Version);
+            if (!groups.TryGetValue(key, out var group))
+            {
+                if (groups.Count == MaxEntries)
+                {
+                    throw new InvalidOperationException(
+                        $"The run census has more than {MaxEntries} activation and workflow entries. Filter by tenant or activation.");
+                }
+
+                groups[key] = group = new OpenGroup(kRun.Workflow);
+            }
+
+            group.Add(kRun.NextNode);
+        }
     }
 
     private WorkflowRunCensusEntryV1 Entry(string? activationId, string graphDigest, OpenGroup group)
@@ -112,7 +120,7 @@ internal sealed class DurableWorkflowRunCensus(
         var activation = activationId is null ? null : catalog.Find(activationId);
         var standing = activation is null ? WorkflowActivationStandingV1.NotServed
             : ReferenceEquals(activation, catalog.Current) ? WorkflowActivationStandingV1.Current : WorkflowActivationStandingV1.Retained;
-        var nodes = activation?.Coordinator.Workflows.FirstOrDefault(flow => flow.Key == group.Workflow)?.Nodes
+        var nodes = activation?.Coordinator.Workflows.FirstOrDefault(group, static (group, flow) => flow.Key == group.Workflow)?.Nodes
             .ToDictionary(node => node.Key, node => node.Kind, StringComparer.Ordinal);
         long sleeping = 0, signal = 0, approval = 0;
         foreach (var (node, count) in group.ByNextNode)

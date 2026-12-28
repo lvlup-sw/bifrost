@@ -3,9 +3,11 @@ using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text.Json;
 
+using Bifrost.Buffers;
 using Bifrost.Durable.Allocation;
 using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
+using Bifrost.Postgres;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
 
@@ -35,7 +37,7 @@ public sealed partial class DurableCoordinator(
     internal static Guid ChildCallId(WorkflowRunIdentity parent, long revision, string node)
     {
         var identity = FormattableString.Invariant($"bifrost-child-call-v1:{WorkflowRunDocument.Key(parent):N}:{revision}:{node}");
-        return new Guid(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(identity)).AsSpan(0, 16));
+        return Utf8Sha256.DeterministicGuid(identity);
     }
 
     /// <summary>Persists the first cursor and admission intent for an activated workflow.</summary>
@@ -107,38 +109,45 @@ public sealed partial class DurableCoordinator(
             run.Workflow.Version,
             run.Generation,
             id,
-            async () =>
-            {
-                var (handled, firstIntent) = await this.TryStartCoordinatorOnKernelAsync(
-                    kernelService,
-                    id,
-                    run,
-                    initialState,
-                    inputs,
-                    ingressActor,
-                    workClass,
-                    cancellationToken);
-                if (handled)
-                {
-                    return firstIntent;
-                }
+            (owner: this, kernelService, id, run, initialState, inputs, ingressActor, workClass, cancellationToken),
+            static args => args.owner.StartOnKernelAsync(args.kernelService, args.id, args.run, args.initialState,
+                args.inputs, args.ingressActor, args.workClass, args.cancellationToken));
+    }
 
-                await using var conn = await transactions.DataSource.OpenConnectionAsync(cancellationToken);
-                await using var tx = await conn.BeginTransactionAsync(cancellationToken);
-                var (existingFound, existingIntent) = await this.TryResolveExistingKernelCoordinatorStartAsync(
-                    conn,
-                    tx,
-                    run,
-                    initialState,
-                    inputs,
-                    cancellationToken);
-                if (existingFound)
-                {
-                    return existingIntent;
-                }
+    private async Task<DispatchIntent?> StartOnKernelAsync(
+        EmbeddedWorkflowKernelService kernelService, Guid id, WorkflowRunIdentity run, JsonElement initialState,
+        WorkflowActivationInputs inputs, string? ingressActor, WorkflowWorkClass? workClass, CancellationToken cancellationToken)
+    {
+        var (handled, firstIntent) = await this.TryStartCoordinatorOnKernelAsync(
+            kernelService,
+            id,
+            run,
+            initialState,
+            inputs,
+            ingressActor,
+            workClass,
+            cancellationToken);
+        if (handled)
+        {
+            return firstIntent;
+        }
 
-                throw new WorkflowStartConflictException();
-            });
+        await using var connScope = await WorkflowConnectionScope.OpenAsync(transactions.DataSource, cancellationToken);
+        var conn = connScope.Connection;
+        await using var tx = await conn.BeginTransactionAsync(cancellationToken);
+        var (existingFound, existingIntent) = await this.TryResolveExistingKernelCoordinatorStartAsync(
+            conn,
+            tx,
+            run,
+            initialState,
+            inputs,
+            cancellationToken);
+        if (existingFound)
+        {
+            return existingIntent;
+        }
+
+        throw new WorkflowStartConflictException();
     }
 
     private CoordinatorExecution GetExecution(
@@ -297,14 +306,7 @@ public sealed partial class DurableCoordinator(
 
     private sealed record Cursor(string? Node, JsonElement State, ImmutableDictionary<string, int> Iterations, string? End = null);
 
-    private const int MaxPooledJoinBufferCapacity = 64 * 1024;
     private static readonly ConditionalWeakTable<WorkflowTransitionTable, System.Collections.Concurrent.ConcurrentDictionary<string, WorkflowForkPlan?>> ForkPlans = new();
-
-    [ThreadStatic]
-    private static System.Buffers.ArrayBufferWriter<byte>? joinMergeBuffer;
-
-    [ThreadStatic]
-    private static Utf8JsonWriter? joinMergeWriter;
 
     internal static WorkflowForkPlan? FindCachedFork(WorkflowTransitionTable table, string node)
     {
@@ -320,61 +322,28 @@ public sealed partial class DurableCoordinator(
         JsonElement seed,
         ImmutableArray<KernelForkArmOutcome> arms)
     {
-        var buffer = joinMergeBuffer;
-        if (buffer is null)
+        using var json = PooledJsonWriterScope.Rent();
+        var writer = json.Writer;
+        writer.WriteStartArray();
+        foreach (var arm in arms)
         {
-            buffer = new System.Buffers.ArrayBufferWriter<byte>(512);
-        }
-        else
-        {
-            joinMergeBuffer = null;
-            buffer.Clear();
-        }
-
-        var writer = joinMergeWriter;
-        if (writer is null)
-        {
-            writer = new Utf8JsonWriter(buffer, new JsonWriterOptions { SkipValidation = true });
-        }
-        else
-        {
-            joinMergeWriter = null;
-            writer.Reset(buffer);
+            writer.WriteStartObject();
+            writer.WriteString("arm"u8, arm.Label);
+            writer.WriteString(
+                "outcome"u8,
+                arm.Terminal is not null && bindings is Execution.Portable.PortableFunctions
+                    ? Execution.Portable.PortableInputs.ArmOutcome(arm.Terminal)
+                    : arm.Terminal);
+            writer.WritePropertyName("state"u8);
+            writer.WriteRawValue(JsonMarshal.GetRawUtf8Value(arm.State), skipInputValidation: true);
+            writer.WriteEndObject();
         }
 
-        try
-        {
-            writer.WriteStartArray();
-            foreach (var arm in arms)
-            {
-                writer.WriteStartObject();
-                writer.WriteString("arm"u8, arm.Label);
-                writer.WriteString(
-                    "outcome"u8,
-                    arm.Terminal is not null && bindings is Execution.Portable.PortableFunctions
-                        ? Execution.Portable.PortableInputs.ArmOutcome(arm.Terminal)
-                        : arm.Terminal);
-                writer.WritePropertyName("state"u8);
-                writer.WriteRawValue(JsonMarshal.GetRawUtf8Value(arm.State), skipInputValidation: true);
-                writer.WriteEndObject();
-            }
+        writer.WriteEndArray();
+        writer.Flush();
 
-            writer.WriteEndArray();
-            writer.Flush();
-
-            using var valuesDoc = JsonDocument.Parse(buffer.WrittenMemory);
-            return bindings.Invoke(merge, [seed, valuesDoc.RootElement]).Clone();
-        }
-        finally
-        {
-            writer.Reset(Stream.Null);
-            joinMergeWriter = writer;
-            if (buffer.Capacity <= MaxPooledJoinBufferCapacity)
-            {
-                buffer.Clear();
-                joinMergeBuffer = buffer;
-            }
-        }
+        using var valuesDoc = JsonDocument.Parse(json.WrittenMemory);
+        return bindings.Invoke(merge, [seed, valuesDoc.RootElement]).Clone();
     }
 
     internal static string OutcomeName(EdgeKind outcome) => outcome switch

@@ -233,7 +233,8 @@ public sealed partial class DurableCoordinator
 
         return transactions.ExecuteScopedAsync(ExecutionTransaction.Outcome, rerun.Parent.InvocationId, null,
             new RecoveryScope(rerun.Parent.Tenant, rerun.Parent.Scope),
-            (context, cancellationToken) => this.IssueRerunCoreAsync(context, principal, rerun, access, effects, journal, cancellationToken), cancellationToken);
+            (owner: this, principal, rerun, access, effects, journal),
+            static (state, context, cancellationToken) => state.owner.IssueRerunCoreAsync(context, state.principal, state.rerun, state.access, state.effects, state.journal, cancellationToken), cancellationToken);
     }
 
     private async Task<WorkflowWorkRerunResult> IssueRerunCoreAsync(

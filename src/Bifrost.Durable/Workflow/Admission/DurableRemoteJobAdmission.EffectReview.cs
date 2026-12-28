@@ -1,5 +1,6 @@
 using System.Text;
 using Bifrost.Contracts;
+using Bifrost.Postgres;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Npgsql;
@@ -83,20 +84,32 @@ internal sealed partial class DurableRemoteJobAdmission
                 new(applied.ResultSchema ?? throw new InvalidOperationException("ConfirmResult completion requires ResultSchema."), applied.Result)),
         };
 
-        bool authorized = false;
-        var receipt = await journal.DecideCoreAsync(initial.Visit.Intent.Address, target.CaseId, decision, completion, null, cancellationToken,
-            async (context, effect, token) =>
-            {
-                var visit = await this.ReadLineageVisitAsync(context.Transaction, context.Documents, principal, target.Job,
-                    target.WorkId, token);
-                authorized = visit is not null && effect.WorkId == target.WorkId && effect.Address == visit.Document.Visit.Intent.Address &&
-                    await access.AllowsDecisionAsync(context.Transaction, principal, visit.Document.Visit.Intent, effect,
-                        target.DecisionId, command, token);
-                return authorized;
-            });
+        var review = new ReviewAuthorization(this, access, principal, target, command);
+        var receipt = await journal.DecideCoreAsync(initial.Visit.Intent.Address, target.CaseId, decision, completion, null,
+            cancellationToken, review.AllowsAsync);
         return receipt is { Disposition: WorkflowEffectDisposition.Recorded, CaseRevision: { } revision }
             ? new(EffectReviewStatus.Recorded, ToEffectReceipt(principal, target, revision, receipt.WorkRevision))
-            : new(authorized ? EffectReviewStatus.Conflict : EffectReviewStatus.NotFound);
+            : new(review.Authorized ? EffectReviewStatus.Conflict : EffectReviewStatus.NotFound);
+    }
+
+    /// <summary>Rechecks the exact lineage and actor inside each decision transaction.</summary>
+    private sealed class ReviewAuthorization(
+        DurableRemoteJobAdmission store, IWorkflowEffectReviewAccess access, RemoteJobPrincipal principal,
+        EffectReviewTarget target, EffectReviewCommandV1 command)
+    {
+        internal bool Authorized { get; private set; }
+
+        internal async ValueTask<bool> AllowsAsync(
+            WorkflowTransactionContext context, WorkflowEffectCase effect, CancellationToken token)
+        {
+            var visit = await store.ReadLineageVisitAsync(context.Transaction, context.Documents, principal, target.Job,
+                target.WorkId, token);
+            this.Authorized = visit is not null && effect.WorkId == target.WorkId &&
+                effect.Address == visit.Document.Visit.Intent.Address &&
+                await access.AllowsDecisionAsync(context.Transaction, principal, visit.Document.Visit.Intent, effect,
+                    target.DecisionId, command, token);
+            return this.Authorized;
+        }
     }
 
     internal async ValueTask<EffectReviewAuditV1?> ReadEffectAuditAsync(IWorkflowEffectReviewAccess access,
@@ -107,7 +120,8 @@ internal sealed partial class DurableRemoteJobAdmission
             return null;
         }
 
-        await using var connection = await database.OpenConnectionAsync(cancellationToken);
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(database, cancellationToken);
+        var connection = connectionScope.Connection;
         await using var tx = await VisitAndResultStore.BeginReadOnlySnapshotAsync(connection, cancellationToken);
         await using var session = documents.LightweightSession(tx);
         var visit = await this.ReadLineageVisitAsync(tx, session, principal, target.Job, target.WorkId, cancellationToken);

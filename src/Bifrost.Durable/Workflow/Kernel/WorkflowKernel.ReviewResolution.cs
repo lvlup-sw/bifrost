@@ -5,8 +5,8 @@
 // =============================================================================
 
 using Bifrost.Conventions;
+using Bifrost.Postgres;
 using Npgsql;
-using NpgsqlTypes;
 
 namespace Bifrost.Durable.Workflow.Kernel;
 
@@ -19,12 +19,12 @@ namespace Bifrost.Durable.Workflow.Kernel;
 internal abstract partial class WorkflowKernel
 {
     /// <summary>The call of <c>migrate_run_v1</c> with its 21 arguments in order.</summary>
-    internal static readonly string MigrateRunCallSql =
-        "SELECT o_code, o_generation, o_revision, o_now FROM bifrost_server.migrate_run_v1(" + Placeholders(21) + ")";
+    internal const string MigrateRunCallSql =
+        "SELECT o_code, o_generation, o_revision, o_now FROM bifrost_server.migrate_run_v1(" + Arguments21 + ")";
 
     /// <summary>The call of <c>abandon_run_v1</c> with its 14 arguments in order.</summary>
-    internal static readonly string AbandonRunCallSql =
-        "SELECT o_code, o_generation, o_revision, o_now, o_parent_released FROM bifrost_server.abandon_run_v1(" + Placeholders(14) + ")";
+    internal const string AbandonRunCallSql =
+        "SELECT o_code, o_generation, o_revision, o_now, o_parent_released FROM bifrost_server.abandon_run_v1(" + Arguments14 + ")";
 
     /// <summary>
     /// Moves a run in review to another program at <see cref="RunMigration.Node"/>, with a new generation. The host made
@@ -43,26 +43,27 @@ internal abstract partial class WorkflowKernel
         }
 
         await using var cmd = new NpgsqlCommand(MigrateRunCallSql);
-        AddScalar(cmd, NpgsqlDbType.Text, this.ServiceSchema);
-        AddScalar(cmd, NpgsqlDbType.Text, migration.Run.Tenant);
-        AddScalar(cmd, NpgsqlDbType.Text, migration.Run.WorkflowName);
-        AddScalar(cmd, NpgsqlDbType.Integer, migration.Run.WorkflowVersion);
-        AddScalar(cmd, NpgsqlDbType.Text, migration.Run.Scope);
-        AddScalar(cmd, NpgsqlDbType.Bigint, migration.Generation.Value);
-        AddScalar(cmd, NpgsqlDbType.Integer, migration.Revision.Value);
-        AddScalar(cmd, NpgsqlDbType.Text, migration.TargetDigest);
-        AddScalar(cmd, NpgsqlDbType.Text, migration.TargetDeployment);
-        AddScalar(cmd, NpgsqlDbType.Smallint, migration.TargetFormat);
-        AddScalar(cmd, NpgsqlDbType.Text, migration.Node);
-        AddScalar(cmd, NpgsqlDbType.Text, migration.StateJson);
-        AddScalar(cmd, NpgsqlDbType.Text, migration.LoopsJson);
-        AddScalar(cmd, NpgsqlDbType.Text, migration.MigrationDigest);
-        AddScalar(cmd, NpgsqlDbType.Text, migration.Actor);
-        AddScalar(cmd, NpgsqlDbType.Text, migration.Reason);
-        AddScalar(cmd, NpgsqlDbType.Text, migration.Pool);
-        AddScalar(cmd, NpgsqlDbType.Uuid, migration.Invocation.Value);
+        PgParamBuilder.For(cmd.Parameters)
+            .Text(this.ServiceSchema)
+            .Text(migration.Run.Tenant)
+            .Text(migration.Run.WorkflowName)
+            .Int(migration.Run.WorkflowVersion)
+            .Text(migration.Run.Scope)
+            .BigInt(migration.Generation.Value)
+            .Int(migration.Revision.Value)
+            .Text(migration.TargetDigest)
+            .Text(migration.TargetDeployment)
+            .SmallInt(migration.TargetFormat)
+            .Text(migration.Node)
+            .Text(migration.StateJson)
+            .Text(migration.LoopsJson)
+            .Text(migration.MigrationDigest)
+            .Text(migration.Actor)
+            .Text(migration.Reason)
+            .Text(migration.Pool)
+            .Uuid(migration.Invocation.Value);
         AddRecoveryEpoch(cmd, null);
-        AddScalar(cmd, NpgsqlDbType.Text, migration.StagedJson);
+        PgParamBuilder.For(cmd.Parameters).Text(migration.StagedJson);
         return await this.CallReviewResolutionAsync(cmd, parentColumn: false, cancellationToken);
     }
 
@@ -83,18 +84,19 @@ internal abstract partial class WorkflowKernel
         }
 
         await using var cmd = new NpgsqlCommand(AbandonRunCallSql);
-        AddScalar(cmd, NpgsqlDbType.Text, this.ServiceSchema);
-        AddScalar(cmd, NpgsqlDbType.Text, abandon.Run.Tenant);
-        AddScalar(cmd, NpgsqlDbType.Text, abandon.Run.WorkflowName);
-        AddScalar(cmd, NpgsqlDbType.Integer, abandon.Run.WorkflowVersion);
-        AddScalar(cmd, NpgsqlDbType.Text, abandon.Run.Scope);
-        AddScalar(cmd, NpgsqlDbType.Bigint, abandon.Generation.Value);
-        AddScalar(cmd, NpgsqlDbType.Integer, abandon.Revision.Value);
-        AddScalar(cmd, NpgsqlDbType.Text, abandon.Actor);
-        AddScalar(cmd, NpgsqlDbType.Text, abandon.Reason);
-        AddScalar(cmd, NpgsqlDbType.Smallint, abandon.Parent.Kind);
-        AddScalar(cmd, NpgsqlDbType.Uuid, abandon.Parent.Id);
-        AddScalar(cmd, NpgsqlDbType.Integer, abandon.Parent.Index);
+        PgParamBuilder.For(cmd.Parameters)
+            .Text(this.ServiceSchema)
+            .Text(abandon.Run.Tenant)
+            .Text(abandon.Run.WorkflowName)
+            .Int(abandon.Run.WorkflowVersion)
+            .Text(abandon.Run.Scope)
+            .BigInt(abandon.Generation.Value)
+            .Int(abandon.Revision.Value)
+            .Text(abandon.Actor)
+            .Text(abandon.Reason)
+            .SmallInt(abandon.Parent.Kind)
+            .Uuid(abandon.Parent.Id)
+            .Int(abandon.Parent.Index);
         AddRecoveryEpoch(cmd, null);
         return await this.CallReviewResolutionAsync(cmd, parentColumn: true, cancellationToken);
     }
@@ -110,17 +112,29 @@ internal abstract partial class WorkflowKernel
     {
         ArgumentNullException.ThrowIfNull(source);
         await using var command = source.CreateCommand(ReadReviewRunSql);
-        command.Parameters.AddWithValue(run.Tenant);
-        command.Parameters.AddWithValue(run.WorkflowName);
-        command.Parameters.AddWithValue(run.WorkflowVersion);
-        command.Parameters.AddWithValue(run.Scope);
-        command.Parameters.AddWithValue(serviceSchema);
+        PgParamBuilder.For(command.Parameters)
+            .Text(run.Tenant)
+            .Text(run.WorkflowName)
+            .Int(run.WorkflowVersion)
+            .Text(run.Scope)
+            .Text(serviceSchema);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-        return await reader.ReadAsync(cancellationToken)
-            ? new ReviewResolution.ReviewRun(
-                reader.GetGuid(0), reader.GetInt64(1), reader.GetInt32(2), reader.GetString(3), reader.GetString(4), reader.GetString(5), reader.GetString(6), reader.GetString(7),
-                reader.GetBoolean(8))
-            : null;
+        if (!await reader.ReadAsync(cancellationToken))
+        {
+            return null;
+        }
+
+        var row = PgRowReader.Over(reader);
+        return new ReviewResolution.ReviewRun(
+            row.Guid(0),
+            row.Int64(1),
+            row.Int32(2),
+            row.String(3),
+            row.String(4),
+            row.String(5),
+            row.String(6),
+            row.String(7),
+            row.Boolean(8));
     }
 
     /// <summary>
@@ -146,24 +160,29 @@ internal abstract partial class WorkflowKernel
     {
         ArgumentNullException.ThrowIfNull(source);
         await using var command = source.CreateCommand(ReadOperatorReplaySql);
-        command.Parameters.AddWithValue(run.Tenant);
-        command.Parameters.AddWithValue(run.WorkflowName);
-        command.Parameters.AddWithValue(run.WorkflowVersion);
-        command.Parameters.AddWithValue(run.Scope);
-        command.Parameters.AddWithValue(action);
-        command.Parameters.AddWithValue(priorGeneration);
-        command.Parameters.AddWithValue(actor);
-        AddScalar(command, NpgsqlDbType.Text, expectedTargetDigest);
+        PgParamBuilder.For(command.Parameters)
+            .Text(run.Tenant)
+            .Text(run.WorkflowName)
+            .Int(run.WorkflowVersion)
+            .Text(run.Scope)
+            .Text(action)
+            .BigInt(priorGeneration)
+            .Text(actor)
+            .Text(expectedTargetDigest);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-        return await reader.ReadAsync(cancellationToken)
-            ? new DurableReviewResolved(
-                reader.GetGuid(0),
-                reader.GetInt64(1),
-                await reader.IsDBNullAsync(2, cancellationToken) ? null : reader.GetString(2),
-                await reader.IsDBNullAsync(3, cancellationToken) ? null : reader.GetString(3),
-                Replayed: true,
-                ParentReleased: reader.GetBoolean(4))
-            : null;
+        if (!await reader.ReadAsync(cancellationToken))
+        {
+            return null;
+        }
+
+        var row = PgRowReader.Over(reader);
+        return new DurableReviewResolved(
+            row.Guid(0),
+            row.Int64(1),
+            row.StringOrNull(2),
+            row.StringOrNull(3),
+            Replayed: true,
+            ParentReleased: row.Boolean(4));
     }
 
     private const string ReadReviewRunSql =
@@ -200,35 +219,10 @@ internal abstract partial class WorkflowKernel
     {
         try
         {
-            return await this.CallAsync(
+            return await this.CallAsync<ReviewResolutionResult>(
                 cmd,
                 callerTransaction: null,
-                async (reader, ct) =>
-                {
-                    if (!await reader.ReadAsync(ct))
-                    {
-                        return new StoredReviewResolutionResult(WaitInputCode.Invalid, null, new WaitInvalid("The operator function returned no row."));
-                    }
-
-                    var code = ReadCode(reader.GetInt16(0));
-                    if (!await reader.IsDBNullAsync(3, ct))
-                    {
-                        this.ObserveDatabaseTime(await reader.GetFieldValueAsync<DateTimeOffset>(3, ct));
-                    }
-
-                    if (code != WaitInputCode.Applied)
-                    {
-                        return new StoredReviewResolutionResult(
-                            code, null, code == WaitInputCode.Invalid ? new WaitInvalid("The database refused the operator command.") : null);
-                    }
-
-                    var resolved = new ResolvedRun(
-                        RunGeneration.From(reader.GetInt64(1)),
-                        RunRevision.From(reader.GetInt32(2)),
-                        await reader.GetFieldValueAsync<DateTimeOffset>(3, ct),
-                        parentColumn && reader.GetBoolean(4));
-                    return new StoredReviewResolutionResult(code, resolved, null);
-                },
+                parentColumn ? this.ReadReviewResolutionWithParentAsync : this.ReadReviewResolutionWithoutParentAsync,
                 cancellationToken);
         }
         catch (PostgresException exception) when (IsItemFault(exception))
@@ -236,6 +230,43 @@ internal abstract partial class WorkflowKernel
             return new StoredReviewResolutionResult(
                 WaitInputCode.Invalid, null, new WaitInvalid($"The database refused the operator command with SQLSTATE {exception.SqlState}."));
         }
+    }
+
+    private ValueTask<ReviewResolutionResult> ReadReviewResolutionWithParentAsync(NpgsqlDataReader reader, CancellationToken cancellationToken) =>
+        this.ReadReviewResolutionRowAsync(reader, parentColumn: true, cancellationToken);
+
+    private ValueTask<ReviewResolutionResult> ReadReviewResolutionWithoutParentAsync(NpgsqlDataReader reader, CancellationToken cancellationToken) =>
+        this.ReadReviewResolutionRowAsync(reader, parentColumn: false, cancellationToken);
+
+    private async ValueTask<ReviewResolutionResult> ReadReviewResolutionRowAsync(
+        NpgsqlDataReader reader,
+        bool parentColumn,
+        CancellationToken cancellationToken)
+    {
+        if (!await reader.ReadAsync(cancellationToken))
+        {
+            return new StoredReviewResolutionResult(WaitInputCode.Invalid, null, new WaitInvalid("The operator function returned no row."));
+        }
+
+        var row = PgRowReader.Over(reader);
+        var code = ReadCode(row.Int16(0));
+        if (row.DateTimeOffsetOrNull(3) is { } observedNow)
+        {
+            this.ObserveDatabaseTime(observedNow);
+        }
+
+        if (code != WaitInputCode.Applied)
+        {
+            return new StoredReviewResolutionResult(
+                code, null, code == WaitInputCode.Invalid ? new WaitInvalid("The database refused the operator command.") : null);
+        }
+
+        var resolved = new ResolvedRun(
+            RunGeneration.From(row.Int64(1)),
+            RunRevision.From(row.Int32(2)),
+            row.DateTimeOffset(3),
+            parentColumn && row.Boolean(4));
+        return new StoredReviewResolutionResult(code, resolved, null);
     }
 
     /// <summary>
@@ -290,13 +321,21 @@ internal abstract partial class WorkflowKernel
         internal required InvocationId Invocation { get; init; }
 
         /// <summary>Returns the reason for which PostgreSQL cannot store the command, or null.</summary>
-        internal string? FindFault() =>
-            string.IsNullOrEmpty(this.Actor) || string.IsNullOrEmpty(this.Node) || string.IsNullOrEmpty(this.Pool) || string.IsNullOrEmpty(this.TargetDigest)
-                ? "A migration needs an actor, a target program, a target step and a pool."
-                : HasNul(this.TargetDigest) || HasNul(this.TargetDeployment) || HasNul(this.Node) || HasNul(this.StateJson) || HasNul(this.LoopsJson)
-                    || HasNul(this.StagedJson) || HasNul(this.MigrationDigest) || HasNul(this.Actor) || HasNul(this.Reason) || HasNul(this.Pool)
-                    ? "The migration has text with the NUL character."
-                    : null;
+        internal string? FindFault()
+        {
+            if (string.IsNullOrEmpty(this.Actor) || string.IsNullOrEmpty(this.Node) || string.IsNullOrEmpty(this.Pool) || string.IsNullOrEmpty(this.TargetDigest))
+            {
+                return "A migration needs an actor, a target program, a target step and a pool.";
+            }
+
+            if (HasNul(this.TargetDigest) || HasNul(this.TargetDeployment) || HasNul(this.Node) || HasNul(this.StateJson) || HasNul(this.LoopsJson)
+                || HasNul(this.StagedJson) || HasNul(this.MigrationDigest) || HasNul(this.Actor) || HasNul(this.Reason) || HasNul(this.Pool))
+            {
+                return "The migration has text with the NUL character.";
+            }
+
+            return null;
+        }
     }
 
     /// <summary>The abandon of one run in review: the expected claim, the operator, and the parent that the abandon releases.</summary>

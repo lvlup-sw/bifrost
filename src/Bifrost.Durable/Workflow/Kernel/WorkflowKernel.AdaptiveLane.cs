@@ -5,7 +5,8 @@
 // =============================================================================
 
 using System.Security.Cryptography;
-using System.Text;
+using Bifrost.Buffers;
+using Bifrost.Postgres;
 using Npgsql;
 using NpgsqlTypes;
 
@@ -264,8 +265,12 @@ internal sealed record DurableLaneOperation(
     string? Tenant,
     string ResultJson)
 {
-    internal static byte[] ComputeInputDigest(string canonicalPayload) =>
-        SHA256.HashData(Encoding.UTF8.GetBytes(canonicalPayload));
+    internal static byte[] ComputeInputDigest(string canonicalPayload)
+    {
+        byte[] digest = new byte[SHA256.HashSizeInBytes];
+        Bifrost.Buffers.Utf8Sha256.WriteDigest(canonicalPayload, digest);
+        return digest;
+    }
 }
 
 /// <summary>Per-operation outcome returned by <see cref="DurableLaneBatchCommitter"/>.</summary>
@@ -315,13 +320,12 @@ internal abstract partial class WorkflowKernel
         await using var cmd = new NpgsqlCommand(
             "SELECT lane_version, ordinary_cursor FROM bifrost_server.workflow_lane_state WHERE pool = $1",
             conn);
-        cmd.Parameters.AddWithValue(pool);
+        Bifrost.Postgres.PgParamBuilder.For(cmd.Parameters).Text(pool);
         await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
         if (await reader.ReadAsync(cancellationToken))
         {
-            return new DurableLaneState(
-                reader.GetInt64(0),
-                await reader.IsDBNullAsync(1, cancellationToken) ? null : reader.GetString(1));
+            var row = Bifrost.Postgres.PgRowReader.Over(reader);
+            return new DurableLaneState(row.Int64(0), row.StringOrNull(1));
         }
 
         return new DurableLaneState(0, null);
@@ -332,8 +336,8 @@ internal abstract partial class WorkflowKernel
         string pool,
         CancellationToken cancellationToken = default)
     {
-        await using var conn = await dataSource.OpenConnectionAsync(cancellationToken);
-        return await ReadLaneStateOnConnectionAsync(conn, pool, cancellationToken);
+        await using var connScope = await Bifrost.Postgres.WorkflowConnectionScope.OpenAsync(dataSource, cancellationToken);
+        return await ReadLaneStateOnConnectionAsync(connScope.Connection, pool, cancellationToken);
     }
 
     internal async Task<DurableLaneState> HydrateLaneStateAsync(CancellationToken cancellationToken = default)
@@ -413,12 +417,12 @@ internal abstract partial class WorkflowKernel
         }
 
         int n = operations.Count;
-        var opIds = new Guid[n];
-        var attempts = new int[n];
-        var digests = new byte[n][];
-        var classes = new short[n];
-        var tenants = new string?[n];
-        var results = new string[n];
+        using var opIds = Bifrost.Postgres.PooledUnnestColumn<Guid>.Rent(n);
+        using var attempts = Bifrost.Postgres.PooledUnnestColumn<int>.Rent(n);
+        using var digests = Bifrost.Postgres.PooledUnnestColumn<byte[]>.Rent(n);
+        using var classes = Bifrost.Postgres.PooledUnnestColumn<short>.Rent(n);
+        using var tenants = Bifrost.Postgres.PooledUnnestColumn<string?>.Rent(n);
+        using var results = Bifrost.Postgres.PooledUnnestColumn<string>.Rent(n);
         for (int i = 0; i < n; i++)
         {
             var op = operations[i];
@@ -430,41 +434,43 @@ internal abstract partial class WorkflowKernel
             results[i] = op.ResultJson;
         }
 
-        await using var conn = await dataSource.OpenConnectionAsync(cancellationToken);
-        await using var tx = await conn.BeginTransactionAsync(cancellationToken);
+        await using var connScope = await Bifrost.Postgres.WorkflowConnectionScope.OpenAsync(dataSource, cancellationToken);
+        await using var tx = await connScope.Connection.BeginTransactionAsync(cancellationToken);
         await using var cmd = new NpgsqlCommand(
             "SELECT o_ord, o_status, o_lane_version, o_ordinary_cursor, o_result::text " +
             "FROM bifrost_server.commit_lane_batch_v1($1, $2, $3, $4, $5, $6, $7, $8, $9)",
-            conn,
+            connScope.Connection,
             tx);
-        cmd.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = pool });
-        cmd.Parameters.Add(new NpgsqlParameter<long> { NpgsqlDbType = NpgsqlDbType.Bigint, TypedValue = expectedLaneVersion });
-        cmd.Parameters.Add(new NpgsqlParameter<Guid[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, TypedValue = opIds });
-        cmd.Parameters.Add(new NpgsqlParameter<int[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, TypedValue = attempts });
-        cmd.Parameters.Add(new NpgsqlParameter<byte[][]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Bytea, TypedValue = digests });
-        cmd.Parameters.Add(new NpgsqlParameter<short[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Smallint, TypedValue = classes });
-        cmd.Parameters.Add(new NpgsqlParameter<string?[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = tenants });
-        cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Jsonb, TypedValue = results });
-        cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)nextOrdinaryCursor ?? DBNull.Value });
+        Bifrost.Postgres.PgParamBuilder.For(cmd.Parameters)
+            .Text(pool)
+            .BigInt(expectedLaneVersion)
+            .Array(NpgsqlDbType.Uuid, opIds)
+            .Array(NpgsqlDbType.Integer, attempts)
+            .Array(NpgsqlDbType.Bytea, digests)
+            .Array(NpgsqlDbType.Smallint, classes)
+            .Array(NpgsqlDbType.Text, tenants)
+            .Array(NpgsqlDbType.Jsonb, results)
+            .Text(nextOrdinaryCursor);
 
         var outcomes = new List<DurableLaneOperationOutcome>(n);
         await using (var reader = await cmd.ExecuteReaderAsync(cancellationToken))
         {
             while (await reader.ReadAsync(cancellationToken))
             {
-                int ord = reader.GetInt32(0) - 1;
+                var row = Bifrost.Postgres.PgRowReader.Over(reader);
+                int ord = row.Int32(0) - 1;
                 outcomes.Add(new DurableLaneOperationOutcome(
                     ord,
                     operations[ord].OperationId,
                     operations[ord].Attempt,
-                    (LaneReceiptStatus)reader.GetInt16(1),
-                    reader.GetInt64(2),
-                    await reader.IsDBNullAsync(3, cancellationToken) ? null : reader.GetString(3),
-                    await reader.IsDBNullAsync(4, cancellationToken) ? null : reader.GetString(4)));
+                    (LaneReceiptStatus)row.Int16(1),
+                    row.Int64(2),
+                    row.StringOrNull(3),
+                    row.StringOrNull(4)));
             }
         }
 
-        await tx.CommitAsync(cancellationToken);
+        await FencedCommit.CommitOnceAsync(tx, cancellationToken);
         afterCommitBeforeAck?.Invoke();
         return outcomes;
     }

@@ -1,10 +1,9 @@
 using System.Collections.Immutable;
 using System.Globalization;
-using System.Security.Cryptography;
-using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
+using Bifrost.Buffers;
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow.Supervisor;
 using Bifrost.Execution.Continuation;
@@ -70,7 +69,7 @@ public sealed record WorkflowRunDocument(
         ArgumentNullException.ThrowIfNull(run);
         var key = FormattableString.Invariant(
             $"bifrost-run-v1:{run.Tenant.Length}:{run.Tenant}{run.Scope.Length}:{run.Scope}{run.Generation}:{run.Workflow.Version}:{run.Workflow.Name}");
-        return new Guid(SHA256.HashData(Encoding.UTF8.GetBytes(key)).AsSpan(0, 16));
+        return Utf8Sha256.DeterministicGuid(key);
     }
 }
 
@@ -252,11 +251,10 @@ public sealed record WorkflowResultDocument(
         {
             return Payload is { ValueKind: not JsonValueKind.Undefined } payload
                 ? payload.Clone()
-                : JsonDocument.Parse("null").RootElement.Clone();
+                : DetachedJson.ParseElement("null"u8);
         }
 
-        using var document = JsonDocument.Parse(Json);
-        return document.RootElement.Clone();
+        return DetachedJson.ParseElement(Json);
     }
 
     internal bool HasAuthenticDigest()

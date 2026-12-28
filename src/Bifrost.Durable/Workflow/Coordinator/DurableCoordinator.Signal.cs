@@ -216,15 +216,17 @@ public sealed partial class DurableCoordinator
         bool foundSignalName = false;
         foreach (var candidate in table.Nodes.Values)
         {
-            if (candidate.Kind == NodeKind.Signal
+            if (!(candidate.Kind == NodeKind.Signal
                 && candidate.Signal is { } sig
-                && StringComparer.Ordinal.Equals(sig.SignalName, signalName))
+                && StringComparer.Ordinal.Equals(sig.SignalName, signalName)))
             {
-                foundSignalName = true;
-                if (StringComparer.Ordinal.Equals(sig.PayloadSchema, payloadSchema))
-                {
-                    return candidate;
-                }
+                continue;
+            }
+
+            foundSignalName = true;
+            if (StringComparer.Ordinal.Equals(sig.PayloadSchema, payloadSchema))
+            {
+                return candidate;
             }
         }
 

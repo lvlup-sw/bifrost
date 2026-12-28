@@ -1,6 +1,8 @@
 using System.Diagnostics;
+using Bifrost.Buffers;
+using Bifrost.Concurrency;
+using Bifrost.Conventions;
 using Bifrost.Durable.Workflow.Supervisor.Runner;
-using CommunityToolkit.HighPerformance.Buffers;
 
 namespace Bifrost.Durable.Workflow.Recovery;
 
@@ -47,31 +49,35 @@ internal sealed class RecoveryControllerObserver
         }
 
         start.ArgumentList.Add(verb);
-        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        deadline.CancelAfter(this.timeout);
+        using var deadline = DeadlineScope.Start(cancellationToken, this.timeout);
+        using var abort = new CancellationTokenSource();
         if (!SuspendedProcessLauncher.TryStart(start, this.beforeResume, out var startedProcess) || startedProcess is null)
         {
             return null;
         }
 
         using var process = startedProcess;
-
+        await using var stopScope = new ProcessStopScope(process);
         try
         {
-            var response = ReadResponseAsync(process.StandardOutput.BaseStream, maximumResponseBytes, deadline);
-            await Task.WhenAll(response, WriteRequestAsync(process, input, deadline.Token),
-                process.StandardError.BaseStream.CopyToAsync(Stream.Null, deadline.Token), process.WaitForExitAsync(deadline.Token));
+            using var execution = DeadlineScope.Link(deadline.Token, abort.Token);
+            var response = ReadResponseAsync(process.StandardOutput.BaseStream, maximumResponseBytes, abort, execution.Token);
+            await Task.WhenAll(
+                response,
+                WriteRequestAsync(process, input, execution.Token),
+                process.StandardError.BaseStream.CopyToAsync(Stream.Null, execution.Token),
+                process.WaitForExitAsync(execution.Token));
             cancellationToken.ThrowIfCancellationRequested();
             return process.ExitCode == 0 ? await response : null;
+        }
+        catch (OperationCanceledException error) when (deadline.Translate(error) is TimeoutException)
+        {
+            return null;
         }
         catch (Exception error) when (error is OperationCanceledException or IOException)
         {
             cancellationToken.ThrowIfCancellationRequested();
             return null;
-        }
-        finally
-        {
-            await StopAsync(process);
         }
     }
 
@@ -81,31 +87,24 @@ internal sealed class RecoveryControllerObserver
         await stream.WriteAsync(input, cancellationToken);
     }
 
-    private static async Task<byte[]?> ReadResponseAsync(Stream output, int maximumResponseBytes, CancellationTokenSource deadline)
+    private static async Task<byte[]?> ReadResponseAsync(
+        Stream output,
+        int maximumResponseBytes,
+        CancellationTokenSource abort,
+        CancellationToken cancellationToken)
     {
-        using var response = new ArrayPoolBufferWriter<byte>();
-        while (true)
+        try
         {
-            var memory = response.GetMemory(8192);
-            int size = await output.ReadAsync(memory, deadline.Token);
-            if (size == 0)
-            {
-                break;
-            }
-
-            if (response.WrittenCount + size > maximumResponseBytes)
-            {
-                await deadline.CancelAsync();
-                return null;
-            }
-
-            response.Advance(size);
+            return await BoundedStreamReader.ReadToByteArrayAsync(output, maximumResponseBytes, cancellationToken: cancellationToken);
         }
-
-        return response.WrittenSpan.ToArray();
+        catch (InvalidDataException)
+        {
+            await abort.CancelAsync();
+            return null;
+        }
     }
 
-    private static async Task StopAsync(Process process)
+    private static async ValueTask StopAsync(Process process)
     {
         if (process.HasExited)
         {
@@ -121,14 +120,23 @@ internal sealed class RecoveryControllerObserver
             return;
         }
 
-        using var stopDeadline = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+        using var stopDeadline = DeadlineScope.Start(CancellationToken.None, TimeSpan.FromSeconds(2));
         try
         {
             await process.WaitForExitAsync(stopDeadline.Token);
         }
-        catch (OperationCanceledException) when (stopDeadline.IsCancellationRequested)
+        catch (OperationCanceledException ex) when (stopDeadline.IsTimeout(ex))
         {
-            throw new RecoveryGateException("The recovery controller did not exit after its evidence check was stopped.");
+            throw stopDeadline.Translate(
+                ex,
+                static () => new RecoveryGateException("The recovery controller did not exit after its evidence check was stopped."));
         }
+    }
+
+    [MustScopeResource]
+    [ResourcePrimitive]
+    private readonly struct ProcessStopScope(Process process) : IAsyncDisposable
+    {
+        public ValueTask DisposeAsync() => StopAsync(process);
     }
 }

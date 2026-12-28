@@ -1,4 +1,3 @@
-using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
 using Bifrost.Contracts;
 using Bifrost.Services;
@@ -9,12 +8,11 @@ namespace Bifrost.Durable.Workflow;
 /// <summary>Pins trusted per-submission limits from a declared standalone job and its typed input.</summary>
 public sealed class DurableSubmissionBinding
 {
-    private delegate StandaloneSubmissionPolicy Projection(ReadOnlySpan<byte> input);
-    private readonly Projection projection;
+    private readonly DurableInputProjection<StandaloneSubmissionPolicy> projection;
     private readonly string inputSchema;
     private readonly string service;
 
-    private DurableSubmissionBinding(string graphDigest, JobKeyV1 job, string input, string result, Projection projection)
+    private DurableSubmissionBinding(string graphDigest, JobKeyV1 job, string input, string result, DurableInputProjection<StandaloneSubmissionPolicy> projection)
     {
         GraphDigest = graphDigest;
         Job = new(job.Job, checked((int)job.Version));
@@ -40,10 +38,11 @@ public sealed class DurableSubmissionBinding
         ArgumentNullException.ThrowIfNull(job);
         ArgumentNullException.ThrowIfNull(codec);
         ArgumentNullException.ThrowIfNull(select);
-        return new(graphDigest, job.Key, job.InputSchema, job.ResultSchema, input => select(JsonSerializer.Deserialize(input, codec)!));
+        return new(graphDigest, job.Key, job.InputSchema, job.ResultSchema,
+            DurableInputProjection<StandaloneSubmissionPolicy>.Create(codec, select));
     }
 
-    internal StandaloneSubmissionPolicy Select(ReadOnlySpan<byte> input) => projection(input);
+    internal StandaloneSubmissionPolicy Select(ReadOnlySpan<byte> input) => projection.Read(input);
 }
 
 /// <summary>Trusted standalone admission cutoff, first grant instant, work class and optional authored failure ceiling.</summary>
