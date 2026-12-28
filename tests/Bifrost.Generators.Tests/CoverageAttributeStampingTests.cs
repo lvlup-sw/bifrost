@@ -245,19 +245,20 @@ public sealed class CoverageAttributeStampingTests
     {
         foreach (var member in members)
         {
-            switch (member)
+            if (member is BaseTypeDeclarationSyntax or DelegateDeclarationSyntax)
             {
-                case BaseTypeDeclarationSyntax or DelegateDeclarationSyntax:
-                    yield return member;
-                    break;
+                yield return member;
+                continue;
+            }
 
-                case BaseNamespaceDeclarationSyntax nestedNamespace:
-                    foreach (var nested in EnumerateNamespaceScopedMembers(nestedNamespace.Members))
-                    {
-                        yield return nested;
-                    }
+            if (member is not BaseNamespaceDeclarationSyntax nestedNamespace)
+            {
+                continue;
+            }
 
-                    break;
+            foreach (var nested in EnumerateNamespaceScopedMembers(nestedNamespace.Members))
+            {
+                yield return nested;
             }
         }
     }
