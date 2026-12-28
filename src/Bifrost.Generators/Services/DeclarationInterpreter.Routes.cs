@@ -156,7 +156,7 @@ internal sealed partial class DeclarationInterpreter
         ? value : throw Unsupported(operation, "Supply a constant or a named static binding of the required type.");
 
     private static IOperation Unwrap(IOperation value) =>
-        RoslynUnwrap.ImplicitConversions(value) ?? value;
+        RoslynUnwrap.ImplicitBuiltInConversions(value);
 
     private static T Reference<T>(IOperation value, Dictionary<ISymbol, T> symbols) =>
         value is IPropertyReferenceOperation { Instance: null } reference && symbols.TryGetValue(reference.Property, out var result)

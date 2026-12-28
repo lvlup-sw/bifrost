@@ -74,6 +74,19 @@ internal static class RoslynUnwrap
         return current;
     }
 
+    /// <summary>Removes only implicit conversions that do not call a user-defined operator.</summary>
+    /// <param name="operation">The catalog expression to inspect.</param>
+    /// <returns>The original value beneath implicit built-in conversions.</returns>
+    public static IOperation ImplicitBuiltInConversions(IOperation operation)
+    {
+        while (operation is IConversionOperation { IsImplicit: true, OperatorMethod: null } conversion)
+        {
+            operation = conversion.Operand;
+        }
+
+        return operation;
+    }
+
     /// <summary>Strips non-constant built-in conversions without discarding constant folding or user-defined operators.</summary>
     /// <param name="operation">The operation to inspect.</param>
     /// <returns>The operation that the interpreter must evaluate.</returns>
