@@ -56,18 +56,16 @@ internal sealed class NdjsonPipeReader : IAsyncDisposable
         while (!this.completed)
         {
             ReadResult result = await this.reader.ReadAsync(cancellationToken);
+            if (result.IsCanceled)
+            {
+                this.reader.AdvanceTo(result.Buffer.Start);
+                throw new OperationCanceledException(cancellationToken);
+            }
+
             if (this.TryConsumeNextLine(result, out var line))
             {
                 return line;
             }
-
-            if (!result.IsCompleted)
-            {
-                continue;
-            }
-
-            this.completed = true;
-            return null;
         }
 
         return null;
@@ -76,6 +74,7 @@ internal sealed class NdjsonPipeReader : IAsyncDisposable
     /// <inheritdoc/>
     public async ValueTask DisposeAsync()
     {
+        this.completed = true;
         var rented = Interlocked.Exchange(ref this.scratch, null);
         if (rented is not null)
         {
@@ -140,6 +139,7 @@ internal sealed class NdjsonPipeReader : IAsyncDisposable
             return false;
         }
 
+        this.completed = true;
         if (buffer.IsEmpty)
         {
             this.reader.AdvanceTo(buffer.End);

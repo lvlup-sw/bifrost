@@ -8,6 +8,8 @@
 
 using System;
 using System.IO;
+using System.IO.Pipelines;
+using System.Net.Http;
 using System.Threading;
 using System.Threading.Tasks;
 using Bifrost.Conventions;
@@ -22,6 +24,72 @@ namespace Bifrost.Buffers;
 internal static class BoundedStreamReader
 {
     private const int DefaultChunkSize = 8192;
+
+    /// <summary>Maximum size of one JSON message outside the smaller receipt and manifest protocols.</summary>
+    public const int DefaultMaxBytes = 16 * 1024 * 1024;
+
+    /// <summary>Buffers a finite response within the operation's limit, including chunked responses.</summary>
+    public static async Task<byte[]> ReadContentAsync(HttpContent content, int maxBytes, CancellationToken cancellationToken)
+    {
+        await BufferContentAsync(content, maxBytes, cancellationToken);
+        return await content.ReadAsByteArrayAsync(cancellationToken);
+    }
+
+    /// <summary>Opens a bounded response for a deserializer that consumes streams.</summary>
+    public static async ValueTask<Stream> OpenContentAsync(HttpContent content, CancellationToken cancellationToken, int maxBytes = DefaultMaxBytes)
+    {
+        await BufferContentAsync(content, maxBytes, cancellationToken);
+        return await content.ReadAsStreamAsync(cancellationToken);
+    }
+
+    /// <summary>Opens a streaming response with a bound on each record. Completing the pipe releases the stream.</summary>
+    public static async ValueTask<NdjsonPipeReader> OpenLinesAsync(HttpContent content, int maxLineBytes, CancellationToken cancellationToken)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxLineBytes);
+        var stream = await content.ReadAsStreamAsync(cancellationToken);
+        return new NdjsonPipeReader(PipeReader.Create(stream), maxLineBytes);
+    }
+
+    /// <summary>Opens a handler response whose lifetime is owned by the enclosing HTTP response.</summary>
+    public static async ValueTask<BoundedNdjsonFrameReader> OpenFramesAsync(
+        HttpContent content,
+        int maxFrameBytes,
+        CancellationToken cancellationToken,
+        bool requireTrailingNewline = false,
+        long maxTotalBytes = long.MaxValue)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxFrameBytes);
+        var stream = await content.ReadAsStreamAsync(cancellationToken);
+        return new BoundedNdjsonFrameReader(stream, maxFrameBytes, maxTotalBytes, requireTrailingNewline);
+    }
+
+    /// <summary>Reads a response body into one pooled buffer. The response owns its underlying stream.</summary>
+    public static async ValueTask<PooledByteBufferWriter> ReadToPooledWriterAsync(
+        HttpContent content,
+        int maxBytes,
+        CancellationToken cancellationToken)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxBytes);
+        if (content.Headers.ContentLength > maxBytes)
+        {
+            throw new InvalidDataException($"Stream payload exceeds the {maxBytes}-byte limit.");
+        }
+
+        var stream = await content.ReadAsStreamAsync(cancellationToken);
+        return await ReadToPooledWriterAsync(stream, maxBytes, cancellationToken);
+    }
+
+    private static async Task BufferContentAsync(HttpContent content, int maxBytes, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(content);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxBytes);
+        if (content.Headers.ContentLength > maxBytes)
+        {
+            throw new HttpRequestException($"Response content exceeds the {maxBytes}-byte limit.");
+        }
+
+        await content.LoadIntoBufferAsync(maxBytes, cancellationToken);
+    }
 
     /// <summary>Strips a leading UTF-8 byte-order mark (<c>0xEF 0xBB 0xBF</c>) when present.</summary>
     /// <param name="payload">The UTF-8 byte span.</param>
@@ -87,22 +155,23 @@ internal static class BoundedStreamReader
         int maxBytes,
         CancellationToken cancellationToken)
     {
-        int chunkHint = Math.Min(DefaultChunkSize, maxBytes);
-        while (true)
+        while (writer.WrittenCount < maxBytes)
         {
-            var destination = writer.GetMemory(chunkHint);
+            int remaining = maxBytes - writer.WrittenCount;
+            var destination = writer.GetMemory(Math.Min(DefaultChunkSize, remaining));
             int bytesRead = await stream.ReadAsync(destination, cancellationToken);
             if (bytesRead == 0)
             {
                 return;
             }
 
-            if (bytesRead > maxBytes - writer.WrittenCount)
-            {
-                throw new InvalidDataException($"Stream payload exceeds the {maxBytes}-byte limit.");
-            }
-
             writer.Advance(bytesRead);
+        }
+
+        using var probe = PooledArrayLease<byte>.Rent(1);
+        if (await stream.ReadAsync(probe.Memory, cancellationToken) != 0)
+        {
+            throw new InvalidDataException($"Stream payload exceeds the {maxBytes}-byte limit.");
         }
     }
 }

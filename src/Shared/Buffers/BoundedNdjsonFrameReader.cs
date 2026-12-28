@@ -35,6 +35,7 @@ internal sealed class BoundedNdjsonFrameReader : IDisposable
     private byte[]? readBuffer;
     private int bufStart;
     private int bufLen;
+    private int scanned;
     private long totalReceived;
     private bool eof;
     private bool checkedBom;
@@ -70,6 +71,22 @@ internal sealed class BoundedNdjsonFrameReader : IDisposable
     /// <summary>Gets a value indicating whether unread bytes remain buffered after the current frame.</summary>
     public bool HasBufferedBytes => this.bufLen > 0;
 
+    /// <summary>Gets a value indicating whether the peer has closed the response.</summary>
+    public bool EndOfStream => this.eof;
+
+    /// <summary>Interrupts a pending read even if the HTTP transport ignores its cancellation token.</summary>
+    public void Abort() => this.stream.Close();
+
+    /// <summary>Drains the remainder of a closed request before reusing its connection.</summary>
+    public async ValueTask DrainAsync(CancellationToken cancellationToken)
+    {
+        var buffer = this.RequireBuffer();
+        while (!this.eof)
+        {
+            this.eof = await this.stream.ReadAsync(buffer, cancellationToken) == 0;
+        }
+    }
+
     /// <summary>
     /// Reads the next non-whitespace NDJSON line frame. The returned <see cref="ReadOnlyMemory{T}"/>
     /// remains valid until the next call on this reader or <see cref="Dispose"/>.
@@ -81,9 +98,15 @@ internal sealed class BoundedNdjsonFrameReader : IDisposable
         var buffer = this.RequireBuffer();
         while (true)
         {
+            int before = this.bufLen;
             if (this.TryExtractBufferedFrame(buffer, out var frame))
             {
                 return frame;
+            }
+
+            if (before > this.bufLen && this.HasBufferedBytes)
+            {
+                continue;
             }
 
             if (this.eof)
@@ -158,7 +181,7 @@ internal sealed class BoundedNdjsonFrameReader : IDisposable
             return false;
         }
 
-        if (!this.checkedBom && (this.bufLen >= 3 || this.eof))
+        if (!this.checkedBom && (this.bufLen >= 3 || this.eof || buffer[this.bufStart] != 0xEF))
         {
             this.StripLeadingBomIfPresent(buffer);
             if (this.bufLen == 0)
@@ -167,14 +190,17 @@ internal sealed class BoundedNdjsonFrameReader : IDisposable
             }
         }
 
-        var active = buffer.AsSpan(this.bufStart, this.bufLen);
-        int nlOffset = active.IndexOf((byte)'\n');
-        if (nlOffset >= 0)
+        var unread = buffer.AsSpan(this.bufStart + this.scanned, this.bufLen - this.scanned);
+        int newline = unread.IndexOf((byte)'\n');
+        if (newline >= 0)
         {
-            return this.ConsumeDelimitedLine(buffer, nlOffset, out frame);
+            int offset = this.scanned + newline;
+            this.scanned = 0;
+            return this.ConsumeDelimitedLine(buffer, offset, out frame);
         }
 
-        if (this.bufLen > this.maxFrameBytes)
+        this.scanned = this.bufLen;
+        if (this.bufLen > this.maxFrameBytes && this.checkedBom)
         {
             throw new InvalidDataException($"NDJSON frame exceeds the {this.maxFrameBytes}-byte limit.");
         }
@@ -200,6 +226,7 @@ internal sealed class BoundedNdjsonFrameReader : IDisposable
 
         this.bufStart += 3;
         this.bufLen -= 3;
+        this.scanned = 0;
     }
 
     private bool ConsumeDelimitedLine(byte[] buffer, int nlOffset, out ReadOnlyMemory<byte> frame)
@@ -261,7 +288,13 @@ internal sealed class BoundedNdjsonFrameReader : IDisposable
         buffer = this.GrowIfFull(buffer);
 
         int writableOffset = this.bufStart + this.bufLen;
-        int writableCount = buffer.Length - writableOffset;
+        long frameBudget = (long)this.maxFrameBytes + (this.checkedBom ? 1 : 4) - this.bufLen;
+        int writableCount = (int)Math.Min(buffer.Length - writableOffset, frameBudget);
+        if (this.maxTotalBytes - this.totalReceived < writableCount)
+        {
+            writableCount = (int)(this.maxTotalBytes - this.totalReceived) + 1;
+        }
+
         int bytesRead = await this.stream.ReadAsync(buffer.AsMemory(writableOffset, writableCount), cancellationToken);
         if (bytesRead == 0)
         {
@@ -269,12 +302,12 @@ internal sealed class BoundedNdjsonFrameReader : IDisposable
             return buffer;
         }
 
-        this.totalReceived += bytesRead;
-        if (this.totalReceived > this.maxTotalBytes)
+        if (bytesRead > this.maxTotalBytes - this.totalReceived)
         {
             throw new InvalidDataException($"NDJSON stream exceeds the {this.maxTotalBytes}-byte limit.");
         }
 
+        this.totalReceived += bytesRead;
         this.bufLen += bytesRead;
         return buffer;
     }

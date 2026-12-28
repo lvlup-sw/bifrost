@@ -123,6 +123,75 @@ public sealed class ZeroArrowPrimitivesTests
     }
 
     [Test]
+    public async Task BoundedStreamReader_AllowsExactLimitWithNonPowerOfTwoRental()
+    {
+        using var stream = new MemoryStream(new byte[17]);
+        using var writer = await BoundedStreamReader.ReadToPooledWriterAsync(stream, maxBytes: 17, initialCapacity: 3);
+        await Assert.That(writer.WrittenCount).IsEqualTo(17);
+        await Assert.That(writer.Capacity).IsEqualTo(17);
+        await Assert.That(() => writer.Advance(-1)).Throws<ArgumentOutOfRangeException>();
+        await Assert.That(() => writer.GetMemory(1)).Throws<InvalidDataException>();
+        await Assert.That(() => writer.GetMemory(int.MaxValue)).Throws<InvalidDataException>();
+        await Assert.That(writer.WrittenCount).IsEqualTo(17);
+    }
+
+    [Test]
+    public async Task BoundedNdjsonFrameReader_SkipsBlankLinesWithoutReadingPastAnAvailableFrame()
+    {
+        var pipe = new Pipe();
+        await pipe.Writer.WriteAsync("\n \r\n{}\n"u8.ToArray());
+        await using var stream = pipe.Reader.AsStream();
+        using var reader = new BoundedNdjsonFrameReader(stream);
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var frame = await reader.ReadNextFrameAsync(limit.Token);
+        await Assert.That(Encoding.UTF8.GetString(frame!.Value.Span)).IsEqualTo("{}");
+        await pipe.Writer.CompleteAsync();
+        await reader.VerifyNoTrailingDataAsync("Unexpected trailing data.");
+        await Assert.That(reader.EndOfStream).IsTrue();
+    }
+
+    [Test]
+    public async Task BoundedNdjsonFrameReader_HandlesFragmentedBomAndRejectsExtraBytes()
+    {
+        using var stream = new ByteAtATimeStream("\uFEFF{}\r\nx"u8.ToArray());
+        using var reader = new BoundedNdjsonFrameReader(stream, maxFrameBytes: 3, requireTrailingNewline: true);
+        var frame = await reader.ReadNextFrameAsync();
+        await Assert.That(Encoding.UTF8.GetString(frame!.Value.Span)).IsEqualTo("{}");
+        await Assert.That(async () => await reader.VerifyNoTrailingDataAsync("Trailing data.")).Throws<InvalidDataException>();
+    }
+
+    [Test]
+    public async Task BoundedNdjsonFrameReader_EnforcesCumulativeLimitAndTerminalNewline()
+    {
+        using var stream = new ByteAtATimeStream("a\nb\nc\n"u8.ToArray());
+        using var reader = new BoundedNdjsonFrameReader(stream, maxFrameBytes: 1, maxTotalBytes: 4);
+        await Assert.That(await reader.ReadNextFrameAsync()).IsNotNull();
+        await Assert.That(await reader.ReadNextFrameAsync()).IsNotNull();
+        await Assert.That(async () => await reader.ReadNextFrameAsync()).Throws<InvalidDataException>();
+        using var tail = new MemoryStream("a"u8.ToArray());
+        using var strict = new BoundedNdjsonFrameReader(tail, maxFrameBytes: 1, requireTrailingNewline: true);
+        await Assert.That(async () => await strict.ReadNextFrameAsync()).Throws<InvalidDataException>();
+    }
+
+    [Test]
+    public async Task NdjsonPipeReader_PreservesRecordsAfterBlankLinesInACompletedPipe()
+    {
+        var pipe = new Pipe();
+        await pipe.Writer.WriteAsync("\r\n \t\n{}\nabc"u8.ToArray());
+        await pipe.Writer.CompleteAsync();
+        await using var reader = new NdjsonPipeReader(pipe.Reader, maxLineBytes: 2);
+        var line = await reader.ReadNextLineAsync();
+        await Assert.That(Encoding.UTF8.GetString(line!.Value.Span)).IsEqualTo("{}");
+        await Assert.That(async () => await reader.ReadNextLineAsync()).Throws<InvalidDataException>();
+    }
+
+    private sealed class ByteAtATimeStream(byte[] bytes) : MemoryStream(bytes)
+    {
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default) =>
+            base.ReadAsync(buffer[..Math.Min(1, buffer.Length)], cancellationToken);
+    }
+
+    [Test]
     public async Task PooledJsonWriterScope_IsReentrancySafeAndSupportsStreamingTargets()
     {
         using var outer = PooledJsonWriterScope.RentRelaxed();

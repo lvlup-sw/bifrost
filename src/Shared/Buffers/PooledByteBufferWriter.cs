@@ -29,6 +29,7 @@ internal sealed class PooledByteBufferWriter : IBufferWriter<byte>, IDisposable
     private readonly int maxBytes;
     private byte[]? buffer;
     private int index;
+    private bool pendingSend;
 
     /// <summary>Initializes a new instance of the <see cref="PooledByteBufferWriter"/> class.</summary>
     /// <param name="initialCapacity">The initial minimum rental size in bytes.</param>
@@ -45,13 +46,22 @@ internal sealed class PooledByteBufferWriter : IBufferWriter<byte>, IDisposable
     public int WrittenCount => this.index;
 
     /// <summary>Gets the current capacity of the underlying buffer.</summary>
-    public int Capacity => this.buffer?.Length ?? 0;
+    public int Capacity => Math.Min(this.buffer?.Length ?? 0, this.maxBytes);
 
     /// <summary>Gets the written bytes as a <see cref="ReadOnlyMemory{T}"/>.</summary>
     public ReadOnlyMemory<byte> WrittenMemory => this.RequireBuffer().AsMemory(0, this.index);
 
     /// <summary>Gets the written bytes as a <see cref="ReadOnlySpan{T}"/>.</summary>
     public ReadOnlySpan<byte> WrittenSpan => this.RequireBuffer().AsSpan(0, this.index);
+
+    /// <summary>
+    /// Prevents a failed or cancelled HTTP send from returning bytes the transport could still be reading.
+    /// A normal response releases this hold through <see cref="MarkConfirmedConsumed"/>.
+    /// </summary>
+    public void MarkSendStarted() => this.pendingSend = true;
+
+    /// <summary>Allows the completed request's bytes to return to the pool on disposal.</summary>
+    public void MarkConfirmedConsumed() => this.pendingSend = false;
 
     /// <inheritdoc/>
     public void Advance(int count)
@@ -76,14 +86,14 @@ internal sealed class PooledByteBufferWriter : IBufferWriter<byte>, IDisposable
     public Memory<byte> GetMemory(int sizeHint = 0)
     {
         this.EnsureSpace(sizeHint);
-        return this.RequireBuffer().AsMemory(this.index);
+        return this.RequireBuffer().AsMemory(this.index, this.Capacity - this.index);
     }
 
     /// <inheritdoc/>
     public Span<byte> GetSpan(int sizeHint = 0)
     {
         this.EnsureSpace(sizeHint);
-        return this.RequireBuffer().AsSpan(this.index);
+        return this.RequireBuffer().AsSpan(this.index, this.Capacity - this.index);
     }
 
     /// <summary>Resets the write cursor to zero while retaining the rented buffer for reuse.</summary>
@@ -106,7 +116,7 @@ internal sealed class PooledByteBufferWriter : IBufferWriter<byte>, IDisposable
     {
         var rented = Interlocked.Exchange(ref this.buffer, null);
         this.index = 0;
-        if (rented is not null)
+        if (rented is not null && !this.pendingSend)
         {
             ArrayPool<byte>.Shared.Return(rented);
         }
@@ -119,7 +129,17 @@ internal sealed class PooledByteBufferWriter : IBufferWriter<byte>, IDisposable
     {
         ArgumentOutOfRangeException.ThrowIfNegative(sizeHint);
         var current = this.RequireBuffer();
+        if (this.pendingSend)
+        {
+            throw new InvalidOperationException("The HTTP transport still owns this buffer.");
+        }
+
         int needed = sizeHint == 0 ? 1 : sizeHint;
+        if (needed > this.maxBytes - this.index)
+        {
+            throw new InvalidDataException($"Buffered payload exceeds the {this.maxBytes}-byte limit.");
+        }
+
         int available = current.Length - this.index;
         if (needed <= available)
         {
@@ -127,13 +147,8 @@ internal sealed class PooledByteBufferWriter : IBufferWriter<byte>, IDisposable
         }
 
         long requiredTotal = (long)this.index + needed;
-        if (requiredTotal > MaxArrayLength)
-        {
-            throw new InvalidDataException($"Buffered payload exceeds the maximum buffer capacity ({MaxArrayLength} bytes).");
-        }
-
         long doubled = Math.Max((long)current.Length * 2, requiredTotal);
-        int nextCapacity = (int)Math.Min(doubled, MaxArrayLength);
+        int nextCapacity = (int)Math.Min(doubled, this.maxBytes);
         byte[] grown = ArrayPool<byte>.Shared.Rent(nextCapacity);
         if (this.index > 0)
         {
