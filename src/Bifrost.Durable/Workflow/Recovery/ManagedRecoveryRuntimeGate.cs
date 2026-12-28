@@ -87,24 +87,15 @@ public sealed partial class ManagedRecoveryRuntimeGate : IRecoveryRuntimeGate
         ArgumentOutOfRangeException.ThrowIfLessThan((int)mutation, 0);
         ArgumentOutOfRangeException.ThrowIfGreaterThan((int)mutation, (int)RecoveryMutation.Callback);
         await this.AdmitAsync(epoch, cancellationToken);
-        var permit = new ManagedPermit(this, epoch);
-        ServerState? stale;
-        try
+        await using (var permit = ResourceAcquisition.OwnAsync(new ManagedPermit(this, epoch)))
         {
-            (stale, _) = await this.CheckAsync(epoch, cancellationToken);
-        }
-        catch
-        {
-            permit.Release();
-            throw;
+            var (stale, _) = await this.CheckAsync(epoch, cancellationToken);
+            if (stale is null)
+            {
+                return permit.Transfer();
+            }
         }
 
-        if (stale is null)
-        {
-            return permit;
-        }
-
-        permit.Release();
         throw await this.RefuseStaleAsync(epoch, cancellationToken);
     }
 
@@ -119,18 +110,10 @@ public sealed partial class ManagedRecoveryRuntimeGate : IRecoveryRuntimeGate
         ArgumentNullException.ThrowIfNull(transaction);
         ArgumentNullException.ThrowIfNull(epoch);
         await this.AdmitAsync(epoch, cancellationToken);
-        var permit = new ManagedPermit(this, epoch);
-        try
-        {
-            await StageAsync(transaction, epoch, cancellationToken);
-            await this.CheckGenerationAsync(transaction, epoch, cancellationToken);
-            return permit;
-        }
-        catch
-        {
-            permit.Release();
-            throw;
-        }
+        await using var permit = ResourceAcquisition.OwnAsync(new ManagedPermit(this, epoch));
+        await StageAsync(transaction, epoch, cancellationToken);
+        await this.CheckGenerationAsync(transaction, epoch, cancellationToken);
+        return permit.Transfer();
     }
 
     /// <summary>Checks that an external send prepared under the epoch may go out now. Returns whether the restore mark is set.</summary>

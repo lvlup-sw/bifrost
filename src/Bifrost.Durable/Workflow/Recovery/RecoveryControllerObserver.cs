@@ -1,8 +1,8 @@
 using System.Diagnostics;
+using Bifrost.Buffers;
 using Bifrost.Concurrency;
 using Bifrost.Conventions;
 using Bifrost.Durable.Workflow.Supervisor.Runner;
-using CommunityToolkit.HighPerformance.Buffers;
 
 namespace Bifrost.Durable.Workflow.Recovery;
 
@@ -51,7 +51,6 @@ internal sealed class RecoveryControllerObserver
         start.ArgumentList.Add(verb);
         using var deadline = DeadlineScope.Start(cancellationToken, this.timeout);
         using var abort = new CancellationTokenSource();
-        using var execution = DeadlineScope.Link(deadline.Token, abort.Token);
         if (!SuspendedProcessLauncher.TryStart(start, this.beforeResume, out var startedProcess) || startedProcess is null)
         {
             return null;
@@ -61,6 +60,7 @@ internal sealed class RecoveryControllerObserver
         await using var stopScope = new ProcessStopScope(process);
         try
         {
+            using var execution = DeadlineScope.Link(deadline.Token, abort.Token);
             var response = ReadResponseAsync(process.StandardOutput.BaseStream, maximumResponseBytes, abort, execution.Token);
             await Task.WhenAll(
                 response,
@@ -69,6 +69,10 @@ internal sealed class RecoveryControllerObserver
                 process.WaitForExitAsync(execution.Token));
             cancellationToken.ThrowIfCancellationRequested();
             return process.ExitCode == 0 ? await response : null;
+        }
+        catch (OperationCanceledException error) when (deadline.Translate(error) is TimeoutException)
+        {
+            return null;
         }
         catch (Exception error) when (error is OperationCanceledException or IOException)
         {
@@ -89,26 +93,15 @@ internal sealed class RecoveryControllerObserver
         CancellationTokenSource abort,
         CancellationToken cancellationToken)
     {
-        using var response = new ArrayPoolBufferWriter<byte>();
-        while (true)
+        try
         {
-            var memory = response.GetMemory(8192);
-            int size = await output.ReadAsync(memory, cancellationToken);
-            if (size == 0)
-            {
-                break;
-            }
-
-            if (response.WrittenCount + size > maximumResponseBytes)
-            {
-                await abort.CancelAsync();
-                return null;
-            }
-
-            response.Advance(size);
+            return await BoundedStreamReader.ReadToByteArrayAsync(output, maximumResponseBytes, cancellationToken: cancellationToken);
         }
-
-        return response.WrittenSpan.ToArray();
+        catch (InvalidDataException)
+        {
+            await abort.CancelAsync();
+            return null;
+        }
     }
 
     private static async ValueTask StopAsync(Process process)
@@ -142,7 +135,7 @@ internal sealed class RecoveryControllerObserver
 
     [MustScopeResource]
     [ResourcePrimitive]
-    private sealed class ProcessStopScope(Process process) : IAsyncDisposable
+    private readonly struct ProcessStopScope(Process process) : IAsyncDisposable
     {
         public ValueTask DisposeAsync() => StopAsync(process);
     }

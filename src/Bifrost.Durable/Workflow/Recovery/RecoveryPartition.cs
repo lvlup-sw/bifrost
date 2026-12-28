@@ -192,15 +192,15 @@ public sealed class RecoveryPartition
             throw new JsonException("Expected a compiled definition.");
         }
 
-        return await this.SettleAsync(lease, async (tx, ct) =>
+        return await this.SettleCoreAsync(lease, (Owner: this, Revision: lease.Revision, Body: body), static async (state, tx, ct) =>
         {
-            await using var write = this.Command(tx, """
+            await using var write = state.Owner.Command(tx, """
                 INSERT INTO bifrost_partition.definition(tenant,partition,revision,compiled) VALUES ($1,$2,$3,$4::jsonb)
                 ON CONFLICT(tenant,partition) DO UPDATE SET revision=excluded.revision,compiled=excluded.compiled
                 """);
             PgParamBuilder.For(write.Parameters)
-                .Text(lease.Revision)
-                .Text(body.GetRawText());
+                .Text(state.Revision)
+                .Text(state.Body.GetRawText());
             await write.ExecuteNonQueryAsync(ct);
         }, cancellationToken);
     }
@@ -223,6 +223,12 @@ public sealed class RecoveryPartition
     {
         ArgumentNullException.ThrowIfNull(lease);
         ArgumentNullException.ThrowIfNull(decide);
+        return await this.SettleCoreAsync(lease, decide, static (callback, tx, token) => callback(tx, token), cancellationToken);
+    }
+
+    private async Task<bool> SettleCoreAsync<TState>(RecoveryLease lease, TState state,
+        Func<TState, NpgsqlTransaction, CancellationToken, Task> decide, CancellationToken cancellationToken)
+    {
         if (lease.Tenant != this.tenant || lease.Partition != this.partition)
         {
             return false;
@@ -243,7 +249,7 @@ public sealed class RecoveryPartition
             return false;
         }
 
-        await decide(tx, cancellationToken);
+        await decide(state, tx, cancellationToken);
         await using var finish = this.Command(tx, "UPDATE bifrost_partition.owner SET token=NULL, expires_at=NULL " + fence);
         PgParamBuilder.For(finish.Parameters)
             .BigInt(lease.Generation)
