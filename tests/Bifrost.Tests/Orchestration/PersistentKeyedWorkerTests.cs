@@ -104,11 +104,10 @@ public class PersistentKeyedWorkerTests
             await started.Task.WaitAsync(TimeSpan.FromSeconds(10));
             await Assert.That(await DrainBehindGateAsync(gate, resume, finished)).IsTrue();
             await Assert.That(await Task.WhenAll(tasks)).IsEquivalentTo(Enumerable.Range(0, jobs).ToArray());
-            if (workers == 1)
-            {
-                var expectedRotation = ExpectedRotation();
-                await Assert.That(observedKeys.ToArray().SequenceEqual(expectedRotation)).IsTrue();
-            }
+            if (workers != 1) return;
+
+            var expectedRotation = ExpectedRotation();
+            await Assert.That(observedKeys.ToArray().SequenceEqual(expectedRotation)).IsTrue();
         }
         finally
         {

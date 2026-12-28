@@ -100,15 +100,14 @@ public sealed partial class BifrostServerTests
         await Assert.That(after).IsTypeOf<WorkflowWakePlan.Idle>();
         var settled = await ScanAsync();
         await Assert.That(settled.Candidates.Count).IsZero();
-        if (Environment.GetEnvironmentVariable("BIFROST_MODEL_CAPTURE") is { } folder)
-        {
-            int[][] frames = [[stagedOnRun ? 1 : 0, (int)grace.TotalMilliseconds,
-                (int)(scheduled.ObservedAt + scheduled.Delay - updated).TotalMilliseconds,
-                fresh.SawFreshUnadmitted ? 1 : 0, fresh.Candidates.Count, due is WorkflowWakePlan.Ready ? 1 : 0,
-                stale.Candidates.Count, after is WorkflowWakePlan.Idle ? 1 : 0, settled.Candidates.Count]];
-            await File.WriteAllTextAsync(Path.Combine(folder, stagedOnRun ? "staged_run.json" : "staged_latest.json"),
-                JsonSerializer.Serialize(frames), token);
-        }
+        if (Environment.GetEnvironmentVariable("BIFROST_MODEL_CAPTURE") is not { } folder) return;
+
+        int[][] frames = [[stagedOnRun ? 1 : 0, (int)grace.TotalMilliseconds,
+            (int)(scheduled.ObservedAt + scheduled.Delay - updated).TotalMilliseconds,
+            fresh.SawFreshUnadmitted ? 1 : 0, fresh.Candidates.Count, due is WorkflowWakePlan.Ready ? 1 : 0,
+            stale.Candidates.Count, after is WorkflowWakePlan.Idle ? 1 : 0, settled.Candidates.Count]];
+        await File.WriteAllTextAsync(Path.Combine(folder, stagedOnRun ? "staged_run.json" : "staged_latest.json"),
+            JsonSerializer.Serialize(frames), token);
 
         Task<(List<ServerWorkflowRuntime.RecoverableWorkflowCandidate> Candidates, bool SawFreshUnadmitted)> ScanAsync() =>
             ServerWorkflowStore.ScanRecoverableWorkflowCandidatesAsync(source, ["default"], 64, true, grace, null, token);
