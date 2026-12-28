@@ -696,30 +696,6 @@ public sealed class ZeroArrowControlFlowRuleTests
         await AssertCleanAsync(after);
     }
 
-    /// <summary>
-    /// The rule holds for its own sources and for the tool and tests beside it. The analyzer project is outside the
-    /// rings, so no build checks it; the measuring tool does, and through it this test.
-    /// </summary>
-    [Test]
-    public async Task TheRuleItsToolAndItsTestsPassTheRule()
-    {
-        var output = new StringWriter(CultureInfo.InvariantCulture);
-        string[] own =
-        [
-            "eng/Bifrost.Analyzers/Rules/ZeroArrowControlFlowRule.cs",
-            "eng/Bifrost.Analyzers/Rules/ZeroArrowWalker.cs",
-            "eng/Bifrost.Analyzers/Rules/ZeroArrowClosureGuard.cs",
-            "tests/Bifrost.Analyzers.Tests/ZeroArrowCli.cs",
-            "tests/Bifrost.Analyzers.Tests/ZeroArrowCliTests.cs",
-            "tests/Bifrost.Analyzers.Tests/ZeroArrowControlFlowRuleTests.cs",
-        ];
-
-        var exit = await ZeroArrowCli.RunAsync([.. own, "--hot-path"], RepoRoot.Path, output, CancellationToken.None);
-
-        await Assert.That(output.ToString()).Contains("total: 0 in 0 of 6 files");
-        await Assert.That(exit).IsEqualTo(0);
-    }
-
     /// <summary>The repository scope activates the rule for every project of the three rings, each named once, and the closure guard for the three runtime assemblies.</summary>
     [Test]
     public async Task TheRepositoryScopeActivatesTheRuleForTheThreeRings()
@@ -728,8 +704,8 @@ public sealed class ZeroArrowControlFlowRuleTests
 
         await Assert.That(problems).IsEmpty();
         var rule = (scope ?? throw new InvalidOperationException("The repository scope file did not parse.")).Rules[BfiCatalog.Bfi019];
-        await Assert.That(rule.Projects.Length).IsEqualTo(107);
-        await Assert.That(rule.Projects.Distinct(StringComparer.Ordinal).Count()).IsEqualTo(107);
+        await Assert.That(rule.Projects.Length).IsEqualTo(108);
+        await Assert.That(rule.Projects.Distinct(StringComparer.Ordinal).Count()).IsEqualTo(108);
         await Assert.That(rule.Projects).Contains("Bifrost").And.Contains("Bifrost.Analyzers.Tests").And.Contains("bifrost-recovery");
         await Assert.That(rule.Owners).IsEmpty();
         await Assert.That(rule.List(ZeroArrowControlFlowRule.HotPathProjects)).IsEquivalentTo(["Bifrost", "Bifrost.Durable", "Bifrost.Server"]);
