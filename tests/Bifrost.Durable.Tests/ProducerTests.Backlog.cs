@@ -27,13 +27,14 @@ public sealed partial class ProducerTests
                 await Task.Delay(TimeSpan.FromMilliseconds(17), ct);
                 await WriteEffectAsync(delivery, tx, ct);
             }, () => Volatile.Read(ref accepting) == 1, stop.Token);
+            var watch = new SubscriptionWatch(run, token);
             try
             {
-                await UntilAsync(() => route.Health.Ready, run, token);
+                await watch.UntilAsync(() => route.Health.Ready);
                 await SendAsync(broker, queue, token);
-                await UntilAsync(() => route.Health.LastDelivery.HasValue, run, token);
+                await watch.UntilAsync(() => route.Health.LastDelivery.HasValue);
                 Volatile.Write(ref accepting, 0);
-                await UntilAsync(() => route.Health.Paused, run, token);
+                await watch.UntilAsync(() => route.Health.Paused);
                 await using var publisher = await BrokerAsync();
                 await using var publishing = await publisher.CreateChannelAsync(cancellationToken: token);
                 var paused = clock.Elapsed;

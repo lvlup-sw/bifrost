@@ -22,16 +22,17 @@ public sealed partial class ProducerTests
             int accepting = 1;
             using var stop = CancellationTokenSource.CreateLinkedTokenSource(token);
             var run = route.RunAsync(WriteEffectAsync, () => Volatile.Read(ref accepting) == 1, stop.Token);
+            var watch = new SubscriptionWatch(run, token);
             try
             {
-                await UntilAsync(() => route.Health.Ready, run, token);
+                await watch.UntilAsync(() => route.Health.Ready);
                 Volatile.Write(ref accepting, 0);
-                await UntilAsync(() => route.Health.Paused, run, token);
+                await watch.UntilAsync(() => route.Health.Paused);
                 var key = await SendAsync(broker, queue, token);
                 await whilePaused();
                 await Assert.That(await broker.MessageCountAsync(queue, token)).IsEqualTo(1u);
                 Volatile.Write(ref accepting, 1);
-                await UntilAsync(() => route.Health.LastDelivery.HasValue, run, token);
+                await watch.UntilAsync(() => route.Health.LastDelivery.HasValue);
                 await afterRestore(key);
                 await Assert.That(await EffectCountAsync(source, token)).IsEqualTo(1);
             }
