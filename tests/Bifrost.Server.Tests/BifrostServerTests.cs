@@ -1667,7 +1667,7 @@ public sealed partial class BifrostServerTests
         {
             endpoints.MapPost("/bifrost/v1/steps:execute", async (HttpContext http) =>
             {
-                await ProcessJsonSerializerAsync(callbackBaseUri, callbackClient, http);
+                await ExecutePermitStepAsync(Volatile.Read(ref callbackBaseUri), callbackClient, http);
             });
         });
 
@@ -1907,12 +1907,12 @@ public sealed partial class BifrostServerTests
         await Assert.That(clean2048.StmtsPerJob).IsLessThanOrEqualTo(0.15);
         await Assert.That(clean2048.WalPerJob).IsLessThan(900.0);
 
-        static async ValueTask ProcessJsonSerializerAsync(Uri? callbackBaseUri, HttpClient callbackClient, HttpContext http)
+        static async ValueTask ExecutePermitStepAsync(Uri? callbackBaseUri, HttpClient callbackClient, HttpContext http)
         {
             var req = (await JsonSerializer.DeserializeAsync<StepExecuteRequestV1>(http.Request.Body, WireOptions, http.RequestAborted)) ?? throw new InvalidOperationException("Expected non-null value.");
             if (string.Equals(req.JobName, "permit-job", StringComparison.Ordinal))
             {
-                await HandleProcessJsonSerializerAsync(callbackBaseUri, callbackClient, http, req);
+                await AuthorizePermitEffectAsync(callbackBaseUri, callbackClient, http, req);
             }
 
             http.Response.StatusCode = StatusCodes.Status200OK;
@@ -1929,7 +1929,7 @@ public sealed partial class BifrostServerTests
                 },
                 http.RequestAborted);
 
-            static async ValueTask HandleProcessJsonSerializerAsync(
+            static async ValueTask AuthorizePermitEffectAsync(
                 Uri? callbackBaseUri,
                 HttpClient callbackClient,
                 HttpContext http,
@@ -1939,7 +1939,7 @@ public sealed partial class BifrostServerTests
                     ? el
                     : JsonSerializer.SerializeToElement(req.Input, WireOptions);
                 string mode = inputElement.GetProperty("mode").GetString()!;
-                Uri serverUri = Volatile.Read(ref callbackBaseUri) ?? throw new InvalidOperationException("Expected non-null value.");
+                Uri serverUri = callbackBaseUri ?? throw new InvalidOperationException("The callback server has not started.");
 
                 if (string.Equals(mode, "none", StringComparison.Ordinal))
                 {
