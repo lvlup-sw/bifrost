@@ -26,6 +26,16 @@ internal static partial class Program
 
         try
         {
+            return ProcessOperatingSystem(args);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            await Console.Error.WriteLineAsync(error.Message);
+            return 1;
+        }
+
+        static int ProcessOperatingSystem(string[] args)
+        {
             if (!OperatingSystem.IsLinux())
             {
                 throw new IOException("The WAL hook requires a Linux POSIX archive mount.");
@@ -49,19 +59,21 @@ internal static partial class Program
                         throw new IOException("Archive source changed during transfer.");
                     }
 
-                    if (Link(staged, archived) != 0)
+                    if (Link(staged, archived) == 0)
                     {
-                        const int alreadyExists = 17;
-                        var error = Marshal.GetLastPInvokeError();
-                        if (error != alreadyExists)
-                        {
-                            throw new IOException("Could not link the staged archive.", new Win32Exception(error));
-                        }
+                        return;
+                    }
 
-                        if (new FileInfo(archived).LinkTarget is not null || !HashFile(archived).AsSpan().SequenceEqual(expected))
-                        {
-                            throw new IOException("Archive already contains different bytes at this name.");
-                        }
+                    const int alreadyExists = 17;
+                    var error = Marshal.GetLastPInvokeError();
+                    if (error != alreadyExists)
+                    {
+                        throw new IOException("Could not link the staged archive.", new Win32Exception(error));
+                    }
+
+                    if (new FileInfo(archived).LinkTarget is not null || !HashFile(archived).AsSpan().SequenceEqual(expected))
+                    {
+                        throw new IOException("Archive already contains different bytes at this name.");
                     }
                 });
             }
@@ -77,11 +89,6 @@ internal static partial class Program
             }
 
             return 0;
-        }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException)
-        {
-            await Console.Error.WriteLineAsync(error.Message);
-            return 1;
         }
     }
 

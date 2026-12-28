@@ -7,11 +7,11 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Net;
-using System.Security.Cryptography;
-using System.Text;
 using System.Text.Json;
 
+using Bifrost.Buffers;
 using Bifrost.Durable.Workflow.Kernel;
+using Bifrost.Postgres;
 using Bifrost.Schema;
 using Bifrost.Server;
 using Npgsql;
@@ -185,11 +185,11 @@ internal sealed class SuiteMultiCell(SuiteContext context, SuiteProbe? probe)
             _load.Finished = _ => SuiteStore.FinishedIndexesAsync(cell.Database.Harness, SuiteStore.WarmUp);
             await _load.WarmUpAsync(
                 run => cell.Client.StartRunAsync(SuiteClient.Tenant, _workload.Program, SuiteStore.WarmUp + run, _workload.Start(SuiteWorkload.WarmBase + run)),
-                async () => (await SuiteStore.ReadAsync(cell.Database.Harness, SuiteStore.Finished(SuiteStore.WarmUp), row => row.GetInt64(0))).Single());
+                () => ReadSingleInt64Async(cell.Database.Harness, SuiteStore.Finished(SuiteStore.WarmUp)));
         }
 
-        await using NpgsqlDataSource storeA = NpgsqlDataSource.Create(_a.Database.Worker("bifrost-operator"));
-        await using NpgsqlDataSource storeB = NpgsqlDataSource.Create(_b.Database.Worker("bifrost-operator"));
+        await using NpgsqlDataSource storeA = BifrostNpgsqlDataSourceDefaults.CreatePooled(_a.Database.Worker("bifrost-operator"));
+        await using NpgsqlDataSource storeB = BifrostNpgsqlDataSourceDefaults.CreatePooled(_b.Database.Worker("bifrost-operator"));
         await AssignBucketsAsync(storeA, storeB, [.. moving, .. staying]);
         await BeginAsync(storeA, storeB);
         ConcurrentBag<int> moved = [];
@@ -254,6 +254,7 @@ internal sealed class SuiteMultiCell(SuiteContext context, SuiteProbe? probe)
             throw new InvalidOperationException($"{depth} runs cannot all be inside a handler.");
         }
 
+        var entriesDatabase = _entries ?? throw new InvalidOperationException("Missing entries database.");
         await WarmUpForwardAsync();
         await BeginAsync();
         long begin = Stopwatch.GetTimestamp();
@@ -262,7 +263,7 @@ internal sealed class SuiteMultiCell(SuiteContext context, SuiteProbe? probe)
         {
             int first = trial * 2 * depth;
             await _load.FixedAsync(depth, depth, ForwardAsync);
-            await SuiteStore.UntilAsync(_load, async () => (await SuiteStore.ReadAsync(_entries!.Harness, SuiteEntryTable.Inside("hold", trial, first), row => row.GetInt64(0))).Single(), depth, "runs entered hold");
+            await SuiteStore.UntilAsync(_load, () => ReadSingleInt64Async(entriesDatabase.Harness, SuiteEntryTable.Inside("hold", trial, first)), depth, "runs entered hold");
             await SuiteStore.CheckHeldAsync(_counters, _b.Database, _workload, "hold", Enumerable.Range(first, depth), 0);
             killedNs[trial] = BenchLatency.NowUnixNs();
             _b.Crash();
@@ -274,12 +275,11 @@ internal sealed class SuiteMultiCell(SuiteContext context, SuiteProbe? probe)
 
         double elapsedS = Stopwatch.GetElapsedTime(begin).TotalSeconds;
         SuiteCost cost = await EndAsync(_load.Started);
-        List<SuiteEntry> entries = await SuiteEntryTable.ReadAsync(_entries!.Harness);
+        List<SuiteEntry> entries = await SuiteEntryTable.ReadAsync(entriesDatabase.Harness);
         (SuiteFindings found, _) = await CheckForwardedAsync([.. entries.Select(entry => new SuiteCellEntry(SuiteClient.Tenant, entry.Run, entry.Step, entry.Attempt))]);
         SuiteCensus.Same(
             "processes of the steps",
-            Enumerable.Range(0, _load.Started).SelectMany(run => _workload.Facts(run).Steps.SelectMany(step => Enumerable.Range(1, step.Attempts)
-                .Select(attempt => (run, step.Step, attempt, (run / (2 * depth)) + (run / depth % 2 == 0 && (step.Step == "prepare" || (step.Step == "hold" && attempt == 1)) ? 0 : 1))))),
+            ExpectedCrashStepProcesses(_workload, _load.Started, depth),
             entries.Select(entry => (entry.Run, entry.Step, entry.Attempt, entry.Worker)));
         double[] takeoverMs = [.. killedNs
             .Select((killed, trial) => (entries.Where(entry => entry.Step == "hold" && entry.Attempt == 2 && entry.Run / (2 * depth) == trial).Min(entry => entry.AtNs) - killed) / 1e6).Order()];
@@ -291,6 +291,22 @@ internal sealed class SuiteMultiCell(SuiteContext context, SuiteProbe? probe)
 
         return Row(cost, found with { Retries = entries.Count(entry => entry.Attempt > 1) }).Set("re_executions", entries.Count - entries.DistinctBy(entry => (entry.Run, entry.Step)).Count())
             .Set(LoadResult.Fixed(elapsedS, takeoverMs, _cell.Int("min_samples"))).Set("takeover_ms", SuiteRow.NearestRank(takeoverMs, 50));
+    }
+
+    private static async Task<long> ReadSingleInt64Async(string connectionString, string sql) =>
+        (await SuiteStore.ReadAsync(connectionString, sql, static row => row.GetInt64(0))).Single();
+
+    private static IEnumerable<(int Run, string Step, int Attempt, int Worker)> ExpectedCrashStepProcesses(SuiteWorkload workload, int started, int depth) =>
+        Enumerable.Range(0, started).SelectMany(run => ExpandCrashRunProcesses(workload, run, depth));
+
+    private static IEnumerable<(int Run, string Step, int Attempt, int Worker)> ExpandCrashRunProcesses(SuiteWorkload workload, int run, int depth) =>
+        workload.Facts(run).Steps.SelectMany(step => Enumerable.Range(1, step.Attempts)
+            .Select(attempt => (run, step.Step, attempt, ResolveCrashStepWorker(run, step.Step, attempt, depth))));
+
+    private static int ResolveCrashStepWorker(int run, string step, int attempt, int depth)
+    {
+        bool firstProcess = run / depth % 2 == 0 && (step == "prepare" || (step == "hold" && attempt == 1));
+        return (run / (2 * depth)) + (firstProcess ? 0 : 1);
     }
 
     /// <summary>Only the worker of cell B is killed. The one of cell A keeps its entries, and the census checks that it has none of a forwarded run.</summary>
@@ -317,10 +333,12 @@ internal sealed class SuiteMultiCell(SuiteContext context, SuiteProbe? probe)
     /// <summary>The barrier of a probe for a call that a client makes: when the call returns, a second connection must find its one row.</summary>
     private async Task CheckCommittedAsync(SuiteCellNode cell, string what, string count)
     {
-        if (probe is not null)
+        if (probe is null)
         {
-            SuiteCensus.Equal($"committed rows when {what} returned", 1, (await _checkers.CallAsync(() => SuiteStore.ReadAsync(cell.Database.Harness, count, row => row.GetInt64(0)))).Single());
+            return;
         }
+
+        SuiteCensus.Equal($"committed rows when {what} returned", 1, await _checkers.CallAsync(() => ReadSingleInt64Async(cell.Database.Harness, count)));
     }
 
     private Task StartAsync(SuiteCellNode cell, string tenant, int run) => cell.Client.StartRunAsync(tenant, _workload.Program, _workload.Measured + run, _workload.Start(run));
@@ -429,15 +447,15 @@ internal sealed class SuiteMultiCell(SuiteContext context, SuiteProbe? probe)
     /// <summary>Gives cell B all units of a pool. No route of the server creates a pool.</summary>
     private async Task SeedUnitsAsync(string pool, int units)
     {
-        await using NpgsqlDataSource storeA = NpgsqlDataSource.Create(_a.Database.Harness);
-        await using NpgsqlDataSource storeB = NpgsqlDataSource.Create(_b.Database.Harness);
+        await using NpgsqlDataSource storeA = BifrostNpgsqlDataSourceDefaults.CreatePooled(_a.Database.Harness);
+        await using NpgsqlDataSource storeB = BifrostNpgsqlDataSourceDefaults.CreatePooled(_b.Database.Harness);
         await CrossDomainRelayAndEpochRouting.SeedEscrowPoolAsync(storeA, pool, units, null, 0, []);
         await CrossDomainRelayAndEpochRouting.SeedEscrowPoolAsync(storeB, pool, units, null, 0, UnitsOf(units));
     }
 
     private static string[] UnitsOf(int units) => [.. Enumerable.Range(0, units).Select(unit => $"unit-{unit}")];
 
-    private static Guid TransferOf(string pool, int transfer) => new(SHA256.HashData(Encoding.UTF8.GetBytes($"{pool}-{transfer}")).AsSpan(0, 16));
+    private static Guid TransferOf(string pool, int transfer) => Utf8Sha256.DeterministicGuid($"{pool}-{transfer}");
 
     private static string Credited(string pool) => $"SELECT count(*) FROM bifrost_allocation.capacity_transfer_receipt WHERE pool = '{pool}'";
 
@@ -531,10 +549,11 @@ internal sealed class SuiteMultiCell(SuiteContext context, SuiteProbe? probe)
     {
         foreach (NpgsqlDataSource store in (NpgsqlDataSource[])[storeA, storeB])
         {
-            await using NpgsqlConnection connection = await store.OpenConnectionAsync();
+            await using var connectionScope = await WorkflowConnectionScope.OpenAsync(store);
+            var connection = connectionScope.Connection;
             await using NpgsqlTransaction transaction = await connection.BeginTransactionAsync();
             await SchemaMigrator.ApplyAsync("control", SchemaMigrator.CurrentTarget("control"), transaction);
-            await transaction.CommitAsync();
+            await FencedCommit.CommitOnceAsync(transaction);
         }
 
         foreach (string tenant in tenants)

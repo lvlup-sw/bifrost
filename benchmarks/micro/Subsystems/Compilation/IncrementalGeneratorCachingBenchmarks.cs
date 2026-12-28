@@ -358,12 +358,14 @@ public class IncrementalGeneratorCachingBenchmarks
                 + string.Join("; ", errors.Select(static d => d.ToString())));
         }
 
-        if (result.GeneratedTrees.Length < 2)
+        if (result.GeneratedTrees.Length >= 2)
         {
-            var allDiags = string.Join("; ", result.Diagnostics.Select(static d => d.ToString()));
-            throw new InvalidOperationException(
-                $"Generator benchmark fixture '{label}' emitted too few trees ({result.GeneratedTrees.Length}). Diagnostics: {allDiags}");
+            return;
         }
+
+        var allDiags = string.Join("; ", result.Diagnostics.Select(static d => d.ToString()));
+        throw new InvalidOperationException(
+            $"Generator benchmark fixture '{label}' emitted too few trees ({result.GeneratedTrees.Length}). Diagnostics: {allDiags}");
     }
 
     private static SyntaxTree[] BuildBackgroundTrees(CSharpParseOptions parseOptions, int count)

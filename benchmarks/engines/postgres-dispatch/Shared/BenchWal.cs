@@ -1,5 +1,7 @@
 using System.Globalization;
 
+using Bifrost.Postgres;
+
 using Npgsql;
 
 namespace PostgresDispatchBench;
@@ -14,8 +16,8 @@ internal static class BenchWal
             return null;
         }
 
-        await using var conn = new NpgsqlConnection(connection);
-        await conn.OpenAsync();
+        await using var connScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(connection);
+        var conn = connScope.Connection;
         await using var command = new NpgsqlCommand("/* comparison-harness */ SELECT pg_current_wal_insert_lsn()::text", conn);
         return (string)(await command.ExecuteScalarAsync())!;
     }
@@ -31,8 +33,8 @@ internal static class BenchWal
             return;
         }
 
-        await using var conn = new NpgsqlConnection(connection);
-        await conn.OpenAsync();
+        await using var connScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(connection);
+        var conn = connScope.Connection;
         await using (var extension = new NpgsqlCommand("CREATE EXTENSION IF NOT EXISTS pg_walinspect", conn))
         {
             await extension.ExecuteNonQueryAsync();
@@ -57,8 +59,7 @@ internal static class BenchWal
             LEFT JOIN relations r USING (space, db, node)
             GROUP BY 1, 2, 3 ORDER BY 5 DESC
             """, conn) { CommandTimeout = 300 };
-        command.Parameters.AddWithValue(start);
-        command.Parameters.AddWithValue(end);
+        PgParamBuilder.For(command.Parameters).Text(start).Text(end);
         await using var reader = await command.ExecuteReaderAsync();
         long total = 0, unknown = 0, span = 0;
         while (await reader.ReadAsync())

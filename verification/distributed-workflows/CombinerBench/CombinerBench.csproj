@@ -8,7 +8,9 @@
     <GenerateDocumentationFile>false</GenerateDocumentationFile>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../../../src/Shared/Buffers/PooledArrayLease.cs" Link="Shared/PooledArrayLease.cs" />
     <Compile Include="../../../benchmarks/engines/postgres-dispatch/Shared/BenchCpu.cs" Link="Shared/BenchCpu.cs" />
     <PackageReference Include="Npgsql" />
   </ItemGroup>
+  <Import Project="../../../src/Shared/Postgres/Consumer.props" />
 </Project>

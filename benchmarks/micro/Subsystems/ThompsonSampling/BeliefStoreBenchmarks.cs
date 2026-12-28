@@ -75,13 +75,7 @@ public class BeliefStoreBenchmarks
             for (int c = 0; c < categoriesPerAgent && beliefIndex < BeliefCount; c++)
             {
                 var category = categories[c % categories.Length];
-                var belief = AgentBelief.CreatePrior(agentId, category);
-
-                for (int i = 0; i < (a % 5) + 1; i++)
-                {
-                    belief = belief.WithSuccess();
-                }
-
+                var belief = CreateBeliefWithHistory(agentId, category, (a % 5) + 1);
                 await _store.SaveBeliefAsync(belief, CancellationToken.None);
                 beliefIndex++;
             }
@@ -89,6 +83,17 @@ public class BeliefStoreBenchmarks
 
         _testAgentId = "agent-0000";
         _testCategory = "code";
+    }
+
+    private static AgentBelief CreateBeliefWithHistory(string agentId, string category, int successes)
+    {
+        var belief = AgentBelief.CreatePrior(agentId, category);
+        for (int i = 0; i < successes; i++)
+        {
+            belief = belief.WithSuccess();
+        }
+
+        return belief;
     }
 
     /// <summary>

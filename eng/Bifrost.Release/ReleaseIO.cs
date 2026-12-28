@@ -24,9 +24,7 @@ internal class ReleaseIO
             if (response.StatusCode == HttpStatusCode.NotFound && allowMissing) return null;
             if (redirect && (int)response.StatusCode is 301 or 302 or 303 or 307 or 308 && response.Headers.Location is { } location)
             {
-                var next = new Uri(uri, location);
-                if (next.Authority != uri.Authority) bearer = null;
-                uri = next;
+                UpdateBearer(ref uri, location, ref bearer);
                 continue;
             }
 
@@ -45,6 +43,13 @@ internal class ReleaseIO
         }
 
         throw new InvalidDataException("Too many package service redirects.");
+
+        static void UpdateBearer(ref Uri uri, Uri location, ref string? bearer)
+        {
+            var next = new Uri(uri, location);
+            if (next.Authority != uri.Authority) bearer = null;
+            uri = next;
+        }
     }
 
     internal virtual (int Code, string Output, string Error) Execute(string binary, string[] args, byte[]? input = null)

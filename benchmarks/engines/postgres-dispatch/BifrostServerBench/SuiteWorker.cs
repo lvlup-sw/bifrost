@@ -5,6 +5,7 @@
 // =============================================================================
 
 using System.Net;
+using System.Security.Cryptography.X509Certificates;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
@@ -41,10 +42,13 @@ internal static class SuiteWorker
             kestrel.Listen(IPAddress.Loopback, port, listen =>
             {
                 listen.Protocols = HttpProtocols.Http2;
-                if (keys?.Tls is { } tls)
+                if (keys?.Tls is not { } tls)
                 {
-                    SuiteTls.Listen(listen, tls.LoadWorker(), tls.LoadServer());
+                    return;
                 }
+
+                using X509Certificate2 peer = tls.LoadServer();
+                SuiteTls.Listen(listen, tls.LoadWorker(), peer);
             });
         });
         builder.Services.AddBifrostHandlerSdk(
@@ -59,12 +63,15 @@ internal static class SuiteWorker
                     sdk.TransportSigningKeyId = SuiteKeys.TransportId;
                 }
 
-                if (keys?.Tls is { } tls)
+                if (keys?.Tls is not { } tls)
                 {
-                    sdk.RequireClientCertificate = true;
-                    sdk.AllowedClientCertificateThumbprints.Add(tls.LoadServer().Thumbprint);
-                    sdk.ServerHttpMessageHandlerFactory = () => SuiteTls.Dial(tls.LoadWorker(), tls.LoadServer());
+                    return;
                 }
+
+                sdk.RequireClientCertificate = true;
+                using X509Certificate2 server = tls.LoadServer();
+                sdk.AllowedClientCertificateThumbprints.Add(server.Thumbprint);
+                sdk.ServerHttpMessageHandlerFactory = () => SuiteTls.Dial(tls.LoadWorker(), tls.LoadServer());
             },
             registry =>
             {
@@ -81,10 +88,10 @@ internal static class SuiteWorker
                     }).AddRawJobHandler(
                         job,
                         1,
-                        async (context, input, cancellationToken) =>
+                        (context, input, cancellationToken) =>
                         {
-                            var step = new SuiteStep(context, job, input.Deserialize<SuiteState>(StateJson)!, site);
-                            return ToJson(await around(step, () => workload.Body(step, cancellationToken).AsTask()));
+                            var state = input.Deserialize<SuiteState>(StateJson) ?? throw new InvalidOperationException("Missing step state.");
+                            return RunAroundAsync(new SuiteStep(context, job, state, site), workload, around, cancellationToken);
                         },
                         SuiteProgram.Schema,
                         SuiteProgram.Schema);
@@ -95,4 +102,11 @@ internal static class SuiteWorker
         await app.StartAsync();
         return new Program.RunningApp(app, new Uri(app.Urls.First()));
     }
+
+    private static async ValueTask<JsonElement> RunAroundAsync(
+        SuiteStep step,
+        SuiteWorkload workload,
+        Func<SuiteStep, Func<Task<SuiteState>>, Task<SuiteState>> around,
+        CancellationToken cancellationToken) =>
+        ToJson(await around(step, () => workload.Body(step, cancellationToken).AsTask()));
 }

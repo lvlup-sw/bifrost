@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
 
+using Bifrost.Postgres;
 using Npgsql;
 
 namespace PostgresDispatchBench;
@@ -96,8 +97,8 @@ internal sealed class SuiteDatabase : IAsyncDisposable
 
     private async Task MaintainAsync(string sql)
     {
-        await using var connection = new NpgsqlConnection(Monitor);
-        await connection.OpenAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(Monitor);
+        var connection = connectionScope.Connection;
         await using var command = new NpgsqlCommand(sql, connection);
         await command.ExecuteNonQueryAsync();
     }
@@ -192,8 +193,8 @@ internal sealed class SuiteCounters(
 
     private static async Task CheckStatementsAsync(SuiteDatabase database, string what, string pattern)
     {
-        await using var connection = new NpgsqlConnection(database.Monitor);
-        await connection.OpenAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(database.Monitor);
+        var connection = connectionScope.Connection;
         await using var statements = new NpgsqlCommand("""
             SELECT count(*), count(*) FILTER (WHERE s.query ~* $2)
             FROM pg_stat_statements s JOIN pg_database d ON d.oid = s.dbid WHERE d.datname = $1
@@ -286,7 +287,7 @@ internal sealed class SuiteCounters(
         {
             while (held.Count < size)
             {
-                NpgsqlConnection connection = await pool.OpenConnectionAsync(full.Token);
+                NpgsqlConnection connection = await WorkflowConnectionScope.OpenRetainedAsync(pool, full.Token);
                 held.Add(connection);
                 await ScalarAsync(connection, Flush);
             }
@@ -346,9 +347,7 @@ internal sealed class SuiteCounters(
 
     private static async Task<NpgsqlConnection> OpenAsync(string connectionString)
     {
-        var connection = new NpgsqlConnection(connectionString);
-        await connection.OpenAsync();
-        return connection;
+        return await WorkflowConnectionScope.OpenRetainedAsync(connectionString);
     }
 
     private static async Task<object?> ScalarAsync(NpgsqlConnection connection, string sql)
@@ -368,7 +367,7 @@ internal sealed class SuiteCounters(
         List<NpgsqlConnection> held = [];
         try
         {
-            held.Add(await pool.OpenConnectionAsync(full.Token));
+            held.Add(await WorkflowConnectionScope.OpenRetainedAsync(pool, full.Token));
             HashSet<int> left = [.. (await SuitePool.BackendsAsync(held[0])).Where(stale.ContainsKey)];
             while (true)
             {
@@ -380,7 +379,7 @@ internal sealed class SuiteCounters(
                     break;
                 }
 
-                held.Add(await pool.OpenConnectionAsync(full.Token));
+                held.Add(await WorkflowConnectionScope.OpenRetainedAsync(pool, full.Token));
             }
         }
         catch (OperationCanceledException) when (full.IsCancellationRequested)
@@ -409,12 +408,22 @@ internal sealed class SuiteCounters(
         }
     }
 
-    private async Task<Dictionary<int, string>> BackendsAsync(NpgsqlConnection monitor, string sql, params object[] more)
+    private async Task<Dictionary<int, string>> BackendsAsync(NpgsqlConnection monitor, string sql, DateTime? warmUpEnd = null)
     {
         await using var command = new NpgsqlCommand(sql, monitor);
-        foreach (object value in (object[])[_names, _harness.Values.Select(connection => connection.ProcessID).ToArray(), .. more])
+        using var pids = Bifrost.Postgres.PooledUnnestColumn<int>.Rent(_harness.Count);
+        int index = 0;
+        foreach (NpgsqlConnection connection in _harness.Values)
         {
-            command.Parameters.AddWithValue(value);
+            pids[index++] = connection.ProcessID;
+        }
+
+        var p = Bifrost.Postgres.PgParamBuilder.For(command.Parameters);
+        p.TextArray(_names)
+            .Array(NpgsqlTypes.NpgsqlDbType.Integer, pids);
+        if (warmUpEnd is { } cutoff)
+        {
+            p.TimestampTz(cutoff);
         }
 
         Dictionary<int, string> backends = [];
@@ -442,17 +451,20 @@ internal sealed class SuiteCounters(
     /// </summary>
     private async Task<Totals> ReadAsync(NpgsqlConnection monitor)
     {
-        string walSyncs = monitor.PostgreSqlVersion.Major >= 18
-            ? "SELECT coalesce(sum(fsyncs), 0) FROM pg_stat_io WHERE object = 'wal' AND context = 'normal'"
-            : "SELECT wal_sync FROM pg_stat_wal";
-        await using var command = new NpgsqlCommand($"""
+        const string CountersSql = """
             SELECT (SELECT sum(xact_commit)::bigint FROM pg_stat_database WHERE datname = ANY($1)),
                    coalesce(sum(s.calls), 0)::bigint, coalesce(sum(s.wal_bytes), 0)::bigint,
                    coalesce(sum(s.total_exec_time + s.total_plan_time), 0)::float8,
-                   ({walSyncs})::bigint, (SELECT dealloc FROM pg_stat_statements_info)
+            """;
+        const string SourceSql = """
+            ::bigint, (SELECT dealloc FROM pg_stat_statements_info)
             FROM pg_stat_statements s JOIN pg_database d ON d.oid = s.dbid WHERE d.datname = ANY($1)
-            """, monitor);
-        command.Parameters.AddWithValue(_names);
+            """;
+        string sql = monitor.PostgreSqlVersion.Major >= 18
+            ? CountersSql + " (SELECT coalesce(sum(fsyncs), 0) FROM pg_stat_io WHERE object = 'wal' AND context = 'normal')" + SourceSql
+            : CountersSql + " (SELECT wal_sync FROM pg_stat_wal)" + SourceSql;
+        await using var command = new NpgsqlCommand(sql, monitor);
+        Bifrost.Postgres.PgParamBuilder.For(command.Parameters).TextArray(_names);
         await using NpgsqlDataReader reader = await command.ExecuteReaderAsync();
         await reader.ReadAsync();
         return new Totals(reader.GetInt64(0), reader.GetInt64(1), reader.GetInt64(2), reader.GetDouble(3), reader.GetInt64(4), reader.GetInt64(5));

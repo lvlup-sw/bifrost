@@ -1,3 +1,4 @@
+using Bifrost.Postgres;
 using Npgsql;
 
 namespace PostgresDispatchBench;
@@ -34,22 +35,7 @@ internal static class SuitePool
         List<NpgsqlConnection> held = [];
         try
         {
-            while (held.Count < size)
-            {
-                if (await TryOpenAsync(pool) is { } connection)
-                {
-                    held.Add(connection);
-                }
-                else if (held.Count > 0 && (await BackendsAsync(held[0])).Count >= size)
-                {
-                    break;
-                }
-                else if (Environment.TickCount64 > end)
-                {
-                    throw new TimeoutException($"The pool did not get to its {size} connections in {Limit.TotalSeconds} s. It gave {held.Count}.");
-                }
-            }
-
+            await AcquireUntilFullAsync(pool, size, end, held);
             return size;
         }
         finally
@@ -61,6 +47,28 @@ internal static class SuitePool
         }
     }
 
+    private static async Task AcquireUntilFullAsync(NpgsqlDataSource pool, int size, long end, List<NpgsqlConnection> held)
+    {
+        while (held.Count < size)
+        {
+            if (await TryOpenAsync(pool) is { } connection)
+            {
+                held.Add(connection);
+                continue;
+            }
+
+            if (held.Count > 0 && (await BackendsAsync(held[0])).Count >= size)
+            {
+                break;
+            }
+
+            if (Environment.TickCount64 > end)
+            {
+                throw new TimeoutException($"The pool did not get to its {size} connections in {Limit.TotalSeconds} s. It gave {held.Count}.");
+            }
+        }
+    }
+
     /// <summary>The connections of a cell with <paramref name="pools"/> filled worker pools and <paramref name="killedWorkers"/> workers that write their entries to the store.</summary>
     public static int Needed(BenchProfile profile, int pools, int killedWorkers) =>
         (pools * profile.Int("contract.worker_db_connections")) + (killedWorkers * EntryConnections) + HarnessConnections;
@@ -68,8 +76,8 @@ internal static class SuitePool
     /// <summary>Fails a cell at its start if the store cannot give it <paramref name="needed"/> connections.</summary>
     public static async Task CheckStoreAsync(string connectionString, int needed)
     {
-        await using var connection = new NpgsqlConnection(connectionString);
-        await connection.OpenAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(connectionString);
+        var connection = connectionScope.Connection;
         await using var command = new NpgsqlCommand("SELECT current_setting('max_connections')::int - current_setting('superuser_reserved_connections')::int", connection);
         if (await command.ExecuteScalarAsync() is int has && has < needed)
         {
@@ -83,16 +91,20 @@ internal static class SuitePool
     /// </summary>
     public static async Task<NpgsqlDataSource> OpenEntriesAsync(string connectionString)
     {
-        var entries = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(connectionString)
+        var entries = BifrostNpgsqlDataSourceDefaults.CreatePooled(new NpgsqlConnectionStringBuilder(connectionString)
         {
             Pooling = true, MaxPoolSize = EntryConnections, NoResetOnClose = true, ConnectionIdleLifetime = 3600,
         });
-        foreach (NpgsqlConnection connection in await Task.WhenAll(Enumerable.Range(0, EntryConnections).Select(_ => entries.OpenConnectionAsync().AsTask())))
+        try
         {
-            await connection.DisposeAsync();
+            await using var warm = await WorkflowConnectionScope.OpenBatchAsync(entries, EntryConnections);
+            return entries;
         }
-
-        return entries;
+        catch
+        {
+            await entries.DisposeAsync();
+            throw;
+        }
     }
 
     /// <summary>The processes of all connections with the name and the database of this one. An engine can also have a few that are not in its pool.</summary>
@@ -118,7 +130,7 @@ internal static class SuitePool
         using var blocked = new CancellationTokenSource(Blocked);
         try
         {
-            return await pool.OpenConnectionAsync(blocked.Token);
+            return await WorkflowConnectionScope.OpenRetainedAsync(pool, blocked.Token);
         }
         catch (OperationCanceledException) when (blocked.IsCancellationRequested)
         {

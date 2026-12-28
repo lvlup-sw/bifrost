@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Globalization;
 
+using Bifrost.Postgres;
 using Hangfire;
 using Hangfire.PostgreSql;
 using Hangfire.PostgreSql.Factories;
@@ -140,32 +141,46 @@ internal static class Program
 
         foreach (string mode in modes)
         {
-            if (mode.EndsWith("-latency", StringComparison.Ordinal))
-            {
-                foreach (int rate in BenchLatency.Rates())
-                {
-                    await OrchestrateCellAsync(selfExe, selfDll, pgHost, monitorConn, mode, rate);
-                }
+            await RunPostgresSchedulerModeAsync(selfExe, selfDll, pgHost, monitorConn, mode, depths, fileWriter);
+        }
+    }
 
-                continue;
+    private static async Task RunPostgresSchedulerModeAsync(
+        string selfExe,
+        string selfDll,
+        string pgHost,
+        string monitorConn,
+        string mode,
+        int[] depths,
+        StreamWriter? fileWriter)
+    {
+        if (mode.EndsWith("-latency", StringComparison.Ordinal))
+        {
+            foreach (int rate in BenchLatency.Rates())
+            {
+                await OrchestrateCellAsync(selfExe, selfDll, pgHost, monitorConn, mode, rate);
             }
 
-            foreach (int jobs in depths)
-            {
-                string row = await OrchestrateCellAsync(selfExe, selfDll, pgHost, monitorConn, mode, jobs);
-                await EmitLineAsync(fileWriter, row);
-            }
+            return;
+        }
+
+        foreach (int jobs in depths)
+        {
+            string row = await OrchestrateCellAsync(selfExe, selfDll, pgHost, monitorConn, mode, jobs);
+            await EmitLineAsync(fileWriter, row);
         }
     }
 
     private static async Task EmitLineAsync(StreamWriter? writer, string line)
     {
         Console.WriteLine(line);
-        if (writer is not null)
+        if (writer is null)
         {
-            await writer.WriteLineAsync(line);
-            await writer.FlushAsync();
+            return;
         }
+
+        await writer.WriteLineAsync(line);
+        await writer.FlushAsync();
     }
 
     private static async Task RunRestateSuiteAsync(
@@ -193,27 +208,39 @@ internal static class Program
 
         foreach (string mode in modes)
         {
-            if (mode.EndsWith("-latency", StringComparison.Ordinal))
-            {
-                foreach (int rate in BenchLatency.Rates())
-                {
-                    await RestateBenchRunner.RunCellInFreshContainerAsync(containerEngine, restateImage, mode, rate, storeCpuset);
-                }
+            await RunRestateModeAsync(containerEngine, restateImage, mode, depths, repeats, storeCpuset, fileWriter);
+        }
+    }
 
-                continue;
+    private static async Task RunRestateModeAsync(
+        string containerEngine,
+        string restateImage,
+        string mode,
+        int[] depths,
+        int repeats,
+        string storeCpuset,
+        StreamWriter? fileWriter)
+    {
+        if (mode.EndsWith("-latency", StringComparison.Ordinal))
+        {
+            foreach (int rate in BenchLatency.Rates())
+            {
+                await RestateBenchRunner.RunCellInFreshContainerAsync(containerEngine, restateImage, mode, rate, storeCpuset);
             }
 
-            foreach (int jobs in depths)
+            return;
+        }
+
+        foreach (int jobs in depths)
+        {
+            for (int run = 1; run <= repeats; run++)
             {
-                for (int run = 1; run <= repeats; run++)
-                {
-                    string row = await RestateBenchRunner
-                        .RunCellInFreshContainerAsync(containerEngine, restateImage, mode, jobs, storeCpuset);
-                    string completed = mode.EndsWith("-workflow", StringComparison.Ordinal)
-                        ? jobs.ToString(CultureInfo.InvariantCulture)
-                        : string.Empty;
-                    await EmitLineAsync(fileWriter, string.Create(CultureInfo.InvariantCulture, $"{row},{completed},{run}"));
-                }
+                string row = await RestateBenchRunner
+                    .RunCellInFreshContainerAsync(containerEngine, restateImage, mode, jobs, storeCpuset);
+                string completed = mode.EndsWith("-workflow", StringComparison.Ordinal)
+                    ? jobs.ToString(CultureInfo.InvariantCulture)
+                    : string.Empty;
+                await EmitLineAsync(fileWriter, string.Create(CultureInfo.InvariantCulture, $"{row},{completed},{run}"));
             }
         }
     }
@@ -334,8 +361,8 @@ internal static class Program
         else
         {
             var scheduler = workerHost.Services.GetRequiredService<ITickerQHostScheduler>();
-            await using var conn = new NpgsqlConnection(harnessConn);
-            await conn.OpenAsync();
+            await using var connScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(harnessConn);
+            var conn = connScope.Connection;
             await using var tx = await conn.BeginTransactionAsync();
             DateTime due = DateTime.UtcNow;
             await using (var release = new NpgsqlCommand(
@@ -343,12 +370,12 @@ internal static class Program
                 conn,
                 tx))
             {
-                release.Parameters.AddWithValue(due);
+                Bifrost.Postgres.PgParamBuilder.For(release.Parameters).TimestampTz(due);
                 await release.ExecuteNonQueryAsync();
             }
 
             startTick = Stopwatch.GetTimestamp();
-            await tx.CommitAsync();
+            await FencedCommit.CommitOnceAsync(tx);
             scheduler.RestartIfNeeded(due);
         }
 
@@ -431,9 +458,9 @@ internal static class Program
 
         BenchJobs.Reset(jobs);
         long startTick;
-        await using (var conn = new NpgsqlConnection(harnessConn))
+        await using (var connScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(harnessConn))
         {
-            await conn.OpenAsync();
+            var conn = connScope.Connection;
             await using var tx = await conn.BeginTransactionAsync();
             await using (var release = new NpgsqlCommand(
                 CommentPrefix + "UPDATE hangfire.jobqueue SET queue = 'default' WHERE queue = 'parked'",
@@ -444,7 +471,7 @@ internal static class Program
             }
 
             startTick = Stopwatch.GetTimestamp();
-            await tx.CommitAsync();
+            await FencedCommit.CommitOnceAsync(tx);
         }
 
         await BenchJobs.WaitHandledAsync(TimeSpan.FromMinutes(10));
@@ -490,8 +517,8 @@ internal static class Program
     /// <summary>Seeds idle TickerQ rows with no execution time, which neither the scheduler nor its fallback selects.</summary>
     private static async Task SeedTickerQParkedAsync(string harnessConn, string tableSql, int jobs)
     {
-        await using var conn = new NpgsqlConnection(harnessConn);
-        await conn.OpenAsync();
+        await using var connScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(harnessConn);
+        var conn = connScope.Connection;
         string sql = CommentPrefix + $"""
             INSERT INTO {tableSql}
                 ("Id", "Function", "Status", "ExecutionTime", "CreatedAt", "UpdatedAt", "ElapsedTime", "Retries", "RetryCount")
@@ -499,7 +526,7 @@ internal static class Program
             FROM generate_series(1, $1)
             """;
         await using var cmd = new NpgsqlCommand(sql, conn);
-        cmd.Parameters.AddWithValue(jobs);
+        Bifrost.Postgres.PgParamBuilder.For(cmd.Parameters).Int(jobs);
         await cmd.ExecuteNonQueryAsync();
     }
 
@@ -652,8 +679,8 @@ internal static class Program
     private static async Task<long[]> ReadLatencyCompletionsAsync(string harnessConn, string sql, Func<string, int> indexOf, int total)
     {
         long[] completeNs = new long[total];
-        await using var conn = new NpgsqlConnection(harnessConn);
-        await conn.OpenAsync();
+        await using var connScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(harnessConn);
+        var conn = connScope.Connection;
         await using var cmd = new NpgsqlCommand(sql, conn);
         await using var r = await cmd.ExecuteReaderAsync();
         while (await r.ReadAsync())
@@ -688,8 +715,8 @@ internal static class Program
 
     private static async Task ClearHangfireJobsAsync(string harnessConn)
     {
-        await using var conn = new NpgsqlConnection(harnessConn);
-        await conn.OpenAsync();
+        await using var connScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(harnessConn);
+        var conn = connScope.Connection;
         await using var cmd = new NpgsqlCommand(
             CommentPrefix + "TRUNCATE TABLE hangfire.job, hangfire.jobqueue, hangfire.state, hangfire.jobparameter RESTART IDENTITY CASCADE;",
             conn);
@@ -699,8 +726,8 @@ internal static class Program
     private static async Task WaitHangfireSucceededAsync(string harnessConn, int expected, TimeSpan timeout)
     {
         long start = Stopwatch.GetTimestamp();
-        await using var conn = new NpgsqlConnection(harnessConn);
-        await conn.OpenAsync();
+        await using var connScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(harnessConn);
+        var conn = connScope.Connection;
         while (true)
         {
             await using var cmd = new NpgsqlCommand(
@@ -723,8 +750,8 @@ internal static class Program
 
     private static async Task<double> ReadHangfireEventSpanAsync(string harnessConn, int expected)
     {
-        await using var conn = new NpgsqlConnection(harnessConn);
-        await conn.OpenAsync();
+        await using var connScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(harnessConn);
+        var conn = connScope.Connection;
         string sql = CommentPrefix + """
             SELECT count(*)::bigint, coalesce(extract(epoch FROM max(createdat) - min(createdat))::float8, 0)
             FROM hangfire.state
@@ -745,8 +772,8 @@ internal static class Program
     private static async Task WaitTickerQDurableDoneAsync(string harnessConn, string tableSql, int expected, TimeSpan timeout)
     {
         long start = Stopwatch.GetTimestamp();
-        await using var conn = new NpgsqlConnection(harnessConn);
-        await conn.OpenAsync();
+        await using var connScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(harnessConn);
+        var conn = connScope.Connection;
         while (true)
         {
             await using var cmd = new NpgsqlCommand(
@@ -779,8 +806,8 @@ internal static class Program
 
     private static async Task<double> ReadTickerQEventSpanAsync(string harnessConn, string tableSql, int expected)
     {
-        await using var conn = new NpgsqlConnection(harnessConn);
-        await conn.OpenAsync();
+        await using var connScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(harnessConn);
+        var conn = connScope.Connection;
         string sql = CommentPrefix + $"""
             SELECT count(*)::bigint, coalesce(extract(epoch FROM max("ExecutedAt") - min("ExecutedAt"))::float8, 0)
             FROM {tableSql}
@@ -853,16 +880,16 @@ internal static class Program
 
     private static async Task ClearJobsAsync(string harnessConn, string tableSql)
     {
-        await using var conn = new NpgsqlConnection(harnessConn);
-        await conn.OpenAsync();
+        await using var connScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(harnessConn);
+        var conn = connScope.Connection;
         await using var cmd = new NpgsqlCommand(CommentPrefix + $"TRUNCATE TABLE {tableSql} CASCADE;", conn);
         await cmd.ExecuteNonQueryAsync();
     }
 
     private static async Task VacuumAnalyzeAsync(string harnessConn)
     {
-        await using var conn = new NpgsqlConnection(harnessConn);
-        await conn.OpenAsync();
+        await using var connScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(harnessConn);
+        var conn = connScope.Connection;
         await using var cmd = new NpgsqlCommand(CommentPrefix + "VACUUM ANALYZE;", conn);
         await cmd.ExecuteNonQueryAsync();
     }
@@ -870,9 +897,9 @@ internal static class Program
     private static async Task DropStaleBenchDatabasesAsync(string monitorConn)
     {
         var dbs = new List<string>();
-        await using (var conn = new NpgsqlConnection(monitorConn))
+        await using (var connScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(monitorConn))
         {
-            await conn.OpenAsync();
+            var conn = connScope.Connection;
             await using var cmd = new NpgsqlCommand(
                 "SELECT datname FROM pg_database WHERE datname LIKE 'tqb_%' OR datname LIKE 'hfb_%'",
                 conn);
@@ -892,33 +919,33 @@ internal static class Program
     private static async Task RecreateDatabaseAsync(string monitorConn, string dbName)
     {
         await DropDatabaseAsync(monitorConn, dbName);
-        await using var conn = new NpgsqlConnection(monitorConn);
-        await conn.OpenAsync();
-        await using var cmd = new NpgsqlCommand($"CREATE DATABASE \"{dbName}\"", conn);
+        await using var connScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(monitorConn);
+        var conn = connScope.Connection;
+        await using var cmd = new NpgsqlCommand($"CREATE DATABASE {PgIdentifier.Quote(dbName)}", conn);
         await cmd.ExecuteNonQueryAsync();
     }
 
     private static async Task DropDatabaseAsync(string monitorConn, string dbName)
     {
-        await using var conn = new NpgsqlConnection(monitorConn);
-        await conn.OpenAsync();
+        await using var connScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(monitorConn);
+        var conn = connScope.Connection;
         await using (var term = new NpgsqlCommand(
             "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = @db AND pid <> pg_backend_pid()",
             conn))
         {
-            term.Parameters.AddWithValue("db", dbName);
+            Bifrost.Postgres.PgParamBuilder.For(term.Parameters).Text("db", dbName);
             await term.ExecuteNonQueryAsync();
         }
 
-        await using var cmd = new NpgsqlCommand($"DROP DATABASE IF EXISTS \"{dbName}\"", conn);
+        await using var cmd = new NpgsqlCommand($"DROP DATABASE IF EXISTS {PgIdentifier.Quote(dbName)}", conn);
         await cmd.ExecuteNonQueryAsync();
     }
 
     /// <summary>Forces a checkpoint so no cell inherits another cell's checkpoint phase, then resets statement counters.</summary>
     private static async Task CheckpointAndResetCountersAsync(string monitorConn)
     {
-        await using var conn = new NpgsqlConnection(monitorConn);
-        await conn.OpenAsync();
+        await using var connScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(monitorConn);
+        var conn = connScope.Connection;
         await using (var checkpoint = new NpgsqlCommand("CHECKPOINT", conn))
         {
             await checkpoint.ExecuteNonQueryAsync();
@@ -930,8 +957,8 @@ internal static class Program
 
     private static async Task<Counters> ReadCountersAsync(string monitorConn, string dbName)
     {
-        await using var conn = new NpgsqlConnection(monitorConn);
-        await conn.OpenAsync();
+        await using var connScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(monitorConn);
+        var conn = connScope.Connection;
         await using (var flush = new NpgsqlCommand("SELECT pg_stat_force_next_flush()", conn))
         {
             await flush.ExecuteNonQueryAsync();
@@ -952,7 +979,7 @@ internal static class Program
                 {walSyncExpr}
             """;
         await using var cmd = new NpgsqlCommand(sql, conn);
-        cmd.Parameters.AddWithValue("db", dbName);
+        Bifrost.Postgres.PgParamBuilder.For(cmd.Parameters).Text("db", dbName);
         await using var r = await cmd.ExecuteReaderAsync();
         await r.ReadAsync();
         return new Counters(r.GetInt64(0), r.GetInt64(1), r.GetDouble(2), r.GetInt64(3), r.GetInt64(4));

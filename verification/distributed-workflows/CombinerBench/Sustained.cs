@@ -1,7 +1,9 @@
 using System.Diagnostics;
 using System.Globalization;
 using System.Text.Json;
+using Bifrost.Postgres;
 using Npgsql;
+using NpgsqlTypes;
 using PostgresDispatchBench;
 
 // Three publishers offer precharged terminal jobs on an absolute time grid.
@@ -96,19 +98,20 @@ internal sealed class Sustained(string socket, string policy, int cap, string fa
 
     private async Task OpenAsync(int port)
     {
-        db = new NpgsqlConnection(new NpgsqlConnectionStringBuilder
+        db = await WorkflowConnectionScope.OpenRetainedAsync(new NpgsqlConnectionStringBuilder
         {
             Host = socket, Port = port, Username = "probe", Database = "postgres", Pooling = false,
             ApplicationName = "sustained", CommandTimeout = 45,
         }.ConnectionString);
         warning = false;
         db.Notice += (_, e) => warning |= e.Notice.InvariantSeverity == "WARNING";
-        await db.OpenAsync();
-        if (policy is "compact" or "sweep")
+        if (policy is not ("compact" or "sweep"))
         {
-            compact = new CompactDrain(db);
-            await compact.PrepareAsync();
+            return;
         }
+
+        compact = new CompactDrain(db);
+        await compact.PrepareAsync();
     }
 
     private async Task CloseAsync()
@@ -185,33 +188,8 @@ internal sealed class Sustained(string socket, string policy, int cap, string fa
 
     private async Task WatchRepairsAsync()
     {
-        while (true)
+        while (TryScheduleRepairWatch(out var wait))
         {
-            Task? wait = null;
-            lock (gate)
-            {
-                if (nextRepair > latency.Length)
-                {
-                    return;
-                }
-
-                if (owner)
-                {
-                    idle = new(TaskCreationOptions.RunContinuationsAsynchronously);
-                    wait = idle.Task;
-                }
-                else if (Due(nextRepair) > Now)
-                {
-                    timers[2]++;
-                    wait = Task.Delay(Math.Max(1, (int)Math.Ceiling(Due(nextRepair) - Now)));
-                }
-                else
-                {
-                    CollectDue();
-                    owner = true;
-                }
-            }
-
             if (wait is null)
             {
                 _ = DrainAsync();
@@ -220,6 +198,36 @@ internal sealed class Sustained(string socket, string policy, int cap, string fa
             {
                 await wait;
             }
+        }
+    }
+
+    private bool TryScheduleRepairWatch(out Task? wait)
+    {
+        wait = null;
+        lock (gate)
+        {
+            if (nextRepair > latency.Length)
+            {
+                return false;
+            }
+
+            if (owner)
+            {
+                idle = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                wait = idle.Task;
+                return true;
+            }
+
+            if (Due(nextRepair) > Now)
+            {
+                timers[2]++;
+                wait = Task.Delay(Math.Max(1, (int)Math.Ceiling(Due(nextRepair) - Now)));
+                return true;
+            }
+
+            CollectDue();
+            owner = true;
+            return true;
         }
     }
 
@@ -251,43 +259,53 @@ internal sealed class Sustained(string socket, string policy, int cap, string fa
         minTarget = Math.Min(minTarget, target);
         long began = Stopwatch.GetTimestamp(), changed = began;
         int seen = Depth();
-        while (true)
+        while (!TryCompleteFillPoll(target, began, ref seen, ref changed))
         {
-            lock (gate)
-            {
-                CollectDue();
-                int depth = Depth();
-                if (depth >= target)
-                {
-                    targetHits++;
-                    return;
-                }
-
-                double now = Now;
-                for (int i = 0; i < queues.Length; i++)
-                {
-                    if (queues[i].TryPeek(out int id) && now - Due(id) >= (i == 2 ? .25 : 1))
-                    {
-                        urgent++;
-                        return;
-                    }
-                }
-
-                if (depth != seen)
-                {
-                    seen = depth;
-                    changed = Stopwatch.GetTimestamp();
-                }
-
-                if (Stopwatch.GetElapsedTime(changed).TotalMicroseconds >= 50 ||
-                    Stopwatch.GetElapsedTime(began).TotalMilliseconds >= 1)
-                {
-                    return;
-                }
-            }
-
             await Task.Yield();
         }
+    }
+
+    private bool TryCompleteFillPoll(int target, long began, ref int seen, ref long changed)
+    {
+        lock (gate)
+        {
+            CollectDue();
+            int depth = Depth();
+            if (depth >= target)
+            {
+                targetHits++;
+                return true;
+            }
+
+            if (HasUrgentQueueHead(Now))
+            {
+                urgent++;
+                return true;
+            }
+
+            if (depth != seen)
+            {
+                seen = depth;
+                changed = Stopwatch.GetTimestamp();
+            }
+
+            return Stopwatch.GetElapsedTime(changed).TotalMicroseconds >= 50 ||
+                Stopwatch.GetElapsedTime(began).TotalMilliseconds >= 1;
+        }
+    }
+
+    private bool HasUrgentQueueHead(double now)
+    {
+        for (int i = 0; i < queues.Length; i++)
+        {
+            double limit = i == 2 ? .25 : 1;
+            if (queues[i].TryPeek(out int id) && now - Due(id) >= limit)
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     // Keep selected IDs immutable through confirmation or reconciliation.
@@ -327,13 +345,18 @@ internal sealed class Sustained(string socket, string policy, int cap, string fa
             if (repairs > 0 && normal > 0)
             {
                 mixed++;
-                if (ids.Count(i => Kind(i) == 2) < repairs || ids.All(i => Kind(i) == 2))
-                {
-                    throw new InvalidOperationException("class reservation");
-                }
+                ValidateClassReservation(ids, repairs);
             }
 
             return (ids, next);
+        }
+    }
+
+    private static void ValidateClassReservation(int[] ids, int repairs)
+    {
+        if (ids.Count(i => Kind(i) == 2) < repairs || ids.All(i => Kind(i) == 2))
+        {
+            throw new InvalidOperationException("class reservation");
         }
     }
 
@@ -392,35 +415,7 @@ internal sealed class Sustained(string socket, string policy, int cap, string fa
         int port = int.Parse((await Console.In.ReadLineAsync())!, CultureInfo.InvariantCulture);
         await OpenAsync(port);
         cuts++;
-        await using (var command = new NpgsqlCommand("""
-            SELECT s.term,s.version,s.turn,
-              (SELECT count(*) FROM receipt r JOIN job j USING(id,tenant,attempt)
-               WHERE id=ANY($1) AND attempt=id+100 AND j.revision=2 AND r.digest=md5(j.payload)),
-              (SELECT count(*) FROM receipt) FROM scheduler s
-            """, db))
-        {
-            command.Parameters.AddWithValue(ids);
-            await using var reader = await command.ExecuteReaderAsync();
-            if (!await reader.ReadAsync())
-            {
-                throw new InvalidOperationException("missing cursor");
-            }
-
-            int present = checked((int)reader.GetInt64(3));
-            if ((present != 0 && present != ids.Length) || reader.GetInt64(4) != completed + present ||
-                reader.GetInt32(0) != term + 1 ||
-                reader.GetInt64(1) != (Persistent ? version + (present > 0 ? 1 : 0) : 0) ||
-                reader.GetInt32(2) != (present > 0 ? next : turn))
-            {
-                throw new InvalidOperationException("split cursor or receipt history");
-            }
-
-            term = reader.GetInt32(0);
-            version = restoredVersion = reader.GetInt64(1);
-            turn = restoredTurn = reader.GetInt32(2);
-            reconciled = present;
-        }
-
+        await ReconcileAfterCutAsync(ids, next);
         if (reconciled == 0)
         {
             retries = ids.Length;
@@ -430,108 +425,173 @@ internal sealed class Sustained(string socket, string policy, int cap, string fa
         outageMs = Now - cutMs;
     }
 
+    private async Task ReconcileAfterCutAsync(int[] ids, int next)
+    {
+        await using var command = new NpgsqlCommand("""
+            SELECT s.term,s.version,s.turn,
+              (SELECT count(*) FROM receipt r JOIN job j USING(id,tenant,attempt)
+               WHERE id=ANY($1) AND attempt=id+100 AND j.revision=2 AND r.digest=md5(j.payload)),
+              (SELECT count(*) FROM receipt) FROM scheduler s
+            """, db);
+        using var idsColumn = PooledUnnestColumn<int>.CopyFrom((ReadOnlySpan<int>)ids);
+        PgParamBuilder.For(command.Parameters).Array(NpgsqlDbType.Integer, idsColumn);
+        await using var reader = await command.ExecuteReaderAsync();
+        if (!await reader.ReadAsync())
+        {
+            throw new InvalidOperationException("missing cursor");
+        }
+
+        int present = checked((int)reader.GetInt64(3));
+        long versionDelta = present > 0 ? 1 : 0;
+        long expectedVersion = Persistent ? version + versionDelta : 0;
+        int expectedTurn = present > 0 ? next : turn;
+        if ((present != 0 && present != ids.Length) || reader.GetInt64(4) != completed + present ||
+            reader.GetInt32(0) != term + 1 ||
+            reader.GetInt64(1) != expectedVersion ||
+            reader.GetInt32(2) != expectedTurn)
+        {
+            throw new InvalidOperationException("split cursor or receipt history");
+        }
+
+        term = reader.GetInt32(0);
+        version = restoredVersion = reader.GetInt64(1);
+        turn = restoredTurn = reader.GetInt32(2);
+        reconciled = present;
+    }
+
     private async Task DrainAsync()
     {
         try
         {
-            while (true)
+            while (await DrainBatchAsync())
             {
-                lock (gate)
-                {
-                    CollectDue();
-                    if (Depth() == 0)
-                    {
-                        RetireOwner();
-                        return;
-                    }
-                }
-
-                long began = Stopwatch.GetTimestamp();
-                await FillAsync();
-                fill.Add(Stopwatch.GetElapsedTime(began).TotalMicroseconds);
-                var (ids, next) = Select();
-                long sql = Stopwatch.GetTimestamp();
-                if (fault != "none" && cuts == 0 && Now >= 1200)
-                {
-                    await FailoverAsync(ids, next);
-                }
-                else
-                {
-                    await ApplyAsync(ids, next);
-                }
-
-                if (Persistent)
-                {
-                    version = service.Count + 1L;
-                }
-
-                turn = next;
-                previous = ids.Length;
-                double end = Now;
-                service.Add(Stopwatch.GetElapsedTime(sql).TotalMilliseconds);
-                if (ids.Any(id => Kind(id) == 2))
-                {
-                    if (cuts > 0 && firstRepairMs == 0)
-                    {
-                        firstRepairMs = end - cutMs;
-                    }
-
-                    maxRepairGapMs = Math.Max(maxRepairGapMs, end - lastRepairMs);
-                    lastRepairMs = end;
-                    recoveryDrains++;
-                }
-
-                peak = Math.Max(peak, Math.Min(latency.Length, 1 + (int)(end * rate / 1000)) - completed);
-                int before = repairCount;
-                foreach (int id in ids)
-                {
-                    latency[id - 1] = end - Due(id);
-                    if (Kind(id) == 2)
-                    {
-                        repairCount++;
-                    }
-
-                    if (compact is null)
-                    {
-                        Permits(Kind(id)).Release();
-                    }
-                }
-
-                if (compact is not null)
-                {
-                    int repairs = repairCount - before;
-                    if (repairs > 0)
-                    {
-                        recovery.Release(repairs);
-                    }
-
-                    if (ids.Length > repairs)
-                    {
-                        ordinary.Release(ids.Length - repairs);
-                    }
-                }
-
-                completed += ids.Length;
-                if (end <= 1000 * Seconds)
-                {
-                    duringOffer = completed;
-                }
-
-                if (completed == latency.Length)
-                {
-                    lock (gate)
-                    {
-                        RetireOwner();
-                    }
-
-                    finished.SetResult();
-                    return;
-                }
             }
         }
         catch (Exception error)
         {
             finished.TrySetException(error);
+        }
+    }
+
+    private async Task<bool> DrainBatchAsync()
+    {
+        if (TryRetireWhenEmpty())
+        {
+            return false;
+        }
+
+        long began = Stopwatch.GetTimestamp();
+        await FillAsync();
+        fill.Add(Stopwatch.GetElapsedTime(began).TotalMicroseconds);
+        var (ids, next) = Select();
+        long sql = Stopwatch.GetTimestamp();
+        if (fault != "none" && cuts == 0 && Now >= 1200)
+        {
+            await FailoverAsync(ids, next);
+        }
+        else
+        {
+            await ApplyAsync(ids, next);
+        }
+
+        if (Persistent)
+        {
+            version = service.Count + 1L;
+        }
+
+        turn = next;
+        previous = ids.Length;
+        double end = Now;
+        service.Add(Stopwatch.GetElapsedTime(sql).TotalMilliseconds);
+        RecordBatchOutcome(ids, end);
+        if (completed != latency.Length)
+        {
+            return true;
+        }
+
+        lock (gate)
+        {
+            RetireOwner();
+        }
+
+        finished.SetResult();
+        return false;
+    }
+
+    private bool TryRetireWhenEmpty()
+    {
+        lock (gate)
+        {
+            CollectDue();
+            if (Depth() != 0)
+            {
+                return false;
+            }
+
+            RetireOwner();
+            return true;
+        }
+    }
+
+    private void RecordBatchOutcome(int[] ids, double end)
+    {
+        if (ContainsRepair(ids))
+        {
+            RecordRepairDrain(end);
+        }
+
+        peak = Math.Max(peak, Math.Min(latency.Length, 1 + (int)(end * rate / 1000)) - completed);
+        int before = repairCount;
+        foreach (int id in ids)
+        {
+            latency[id - 1] = end - Due(id);
+            if (Kind(id) == 2)
+            {
+                repairCount++;
+            }
+
+            if (compact is null)
+            {
+                Permits(Kind(id)).Release();
+            }
+        }
+
+        if (compact is not null)
+        {
+            ReleaseCompactPermits(ids.Length, repairCount - before);
+        }
+
+        completed += ids.Length;
+        if (end <= 1000 * Seconds)
+        {
+            duringOffer = completed;
+        }
+    }
+
+    private static bool ContainsRepair(int[] ids) => ids.Any(id => Kind(id) == 2);
+
+    private void RecordRepairDrain(double end)
+    {
+        if (cuts > 0 && firstRepairMs == 0)
+        {
+            firstRepairMs = end - cutMs;
+        }
+
+        maxRepairGapMs = Math.Max(maxRepairGapMs, end - lastRepairMs);
+        lastRepairMs = end;
+        recoveryDrains++;
+    }
+
+    private void ReleaseCompactPermits(int batchLength, int repairs)
+    {
+        if (repairs > 0)
+        {
+            recovery.Release(repairs);
+        }
+
+        if (batchLength > repairs)
+        {
+            ordinary.Release(batchLength - repairs);
         }
     }
 

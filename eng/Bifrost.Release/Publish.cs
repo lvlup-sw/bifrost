@@ -99,13 +99,15 @@ internal static partial class Program
             if (kind == "npm" && Field(row, "version").Contains('-')) args.AddRange(["--tag", "next"]);
             if (kind == "nuget") args.Add("--no-symbols");
             var result = io.Execute(command, args.ToArray());
-            if (result.Code != 0)
+            if (result.Code == 0)
             {
-                var key = kind == "nuget" ? io.Env("NUGET_API_KEY") : null;
-                Console.Error.WriteLine($"{command} exited {result.Code} for {Path.GetFileName(path)}:");
-                Console.Error.WriteLine(Redact(result.Output + result.Error, key));
-                Require(Served(io, row, directory), "Registry did not confirm " + Path.GetFileName(path));
+                continue;
             }
+
+            var key = kind == "nuget" ? io.Env("NUGET_API_KEY") : null;
+            Console.Error.WriteLine($"{command} exited {result.Code} for {Path.GetFileName(path)}:");
+            Console.Error.WriteLine(Redact(result.Output + result.Error, key));
+            Require(Served(io, row, directory), "Registry did not confirm " + Path.GetFileName(path));
         }
     }
 
