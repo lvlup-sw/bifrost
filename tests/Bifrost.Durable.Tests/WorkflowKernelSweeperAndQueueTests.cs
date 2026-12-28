@@ -208,11 +208,11 @@ public sealed class WorkflowKernelSweeperAndQueueTests
             dataSource,
             "INSERT INTO bifrost_allocation.pool (pool, active_count, workflow_capacity, workflow_tenant_capacity, virtual_policy) VALUES ('pool-a', 128, 1000, 1000, 'fifo:1')");
 
-        var scopes = new string[128];
+        using var scopes = PooledUnnestColumn<string>.Rent(128);
         await using (var connScope = await WorkflowConnectionScope.OpenAsync(dataSource))
         {
             var conn = connScope.Connection;
-            for (int i = 0; i < scopes.Length; i++)
+            for (int i = 0; i < scopes.Count; i++)
             {
                 scopes[i] = $"snap-{i:D3}";
                 await InsertKernelRunWithSlotAsync(conn, "pool-a", "tenant-snap", scopes[i], $"eff-{i:D3}", expired: false, priorAttempt: 0);
@@ -229,13 +229,18 @@ public sealed class WorkflowKernelSweeperAndQueueTests
 
         await using var readerScope = await WorkflowConnectionScope.OpenAsync(dataSource);
         var reader = readerScope.Connection;
+        using var tenants = PooledUnnestColumn<string>.Rent(scopes.Count);
+        using var names = PooledUnnestColumn<string>.Rent(scopes.Count);
+        using var versions = PooledUnnestColumn<int>.Rent(scopes.Count);
+        tenants.Span.Fill("tenant-snap");
+        names.Span.Fill("flow");
+        versions.Span.Fill(1);
         await using var cmd = new NpgsqlCommand(WorkflowKernel.ReadSnapshotsCallSql, reader);
         PgParamBuilder.For(cmd.Parameters)
-            .TextArray(Enumerable.Repeat("tenant-snap", 128).ToArray())
-            .TextArray(Enumerable.Repeat("flow", 128).ToArray());
-        PgParamBuilder.For(cmd.Parameters).Array(NpgsqlDbType.Integer, PooledUnnestColumn<int>.WrapBorrowed(Enumerable.Repeat(1, 128).ToArray()));
-        PgParamBuilder.For(cmd.Parameters)
-            .TextArray(scopes)
+            .Array(NpgsqlDbType.Text, tenants)
+            .Array(NpgsqlDbType.Text, names)
+            .Array(NpgsqlDbType.Integer, versions)
+            .Array(NpgsqlDbType.Text, scopes)
             .TextArray(Array.Empty<string>())
             .Int(16777216);
 

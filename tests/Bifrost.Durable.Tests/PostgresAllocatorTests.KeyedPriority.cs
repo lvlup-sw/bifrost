@@ -6,7 +6,6 @@ using Npgsql;
 
 using Bifrost.Durable.Allocation;
 using Bifrost.Execution;
-using NpgsqlTypes;
 
 namespace Bifrost.Durable.Tests;
 
@@ -277,9 +276,8 @@ public sealed partial class PostgresAllocatorTests
             List<(string Tenant, Guid WorkId, Guid LeaseId)> shard0Leases,
             NpgsqlCommand shardComplete)
         {
-            PgParamBuilder.For(shardComplete.Parameters).TextArray(shard0Leases.Select(static x => x.Tenant).ToArray());
-            PgParamBuilder.For(shardComplete.Parameters).Array(NpgsqlDbType.Uuid, PooledUnnestColumn<Guid>.WrapBorrowed(shard0Leases.Select(static x => x.WorkId).ToArray()));
-            PgParamBuilder.For(shardComplete.Parameters).Array(NpgsqlDbType.Uuid, PooledUnnestColumn<Guid>.WrapBorrowed(shard0Leases.Select(static x => x.LeaseId).ToArray()));
+            using var columns = PooledUnnestBatch.Open();
+            ShardLeaseColumns.Append(shardComplete.Parameters, columns, shard0Leases);
             PgParamBuilder.For(shardComplete.Parameters).Text(pool);
             int completedShard0 = (int)((await shardComplete.ExecuteScalarAsync()) ?? throw new InvalidOperationException("Expected non-null value."));
             await Assert.That(completedShard0).IsEqualTo(shard0Leases.Count);
@@ -304,9 +302,8 @@ public sealed partial class PostgresAllocatorTests
                 """,
                 connection,
                 txHandoff);
-            PgParamBuilder.For(cmd.Parameters).TextArray(handoffBatch.Select(static x => x.Tenant).ToArray());
-            PgParamBuilder.For(cmd.Parameters).Array(NpgsqlDbType.Uuid, PooledUnnestColumn<Guid>.WrapBorrowed(handoffBatch.Select(static x => x.WorkId).ToArray()));
-            PgParamBuilder.For(cmd.Parameters).Array(NpgsqlDbType.Uuid, PooledUnnestColumn<Guid>.WrapBorrowed(handoffBatch.Select(static x => x.LeaseId).ToArray()));
+            using var columns = PooledUnnestBatch.Open();
+            ShardLeaseColumns.Append(cmd.Parameters, columns, handoffBatch);
             PgParamBuilder.For(cmd.Parameters).Text(pool);
             int finishedCount = 0;
             await using (var reader = await cmd.ExecuteReaderAsync())

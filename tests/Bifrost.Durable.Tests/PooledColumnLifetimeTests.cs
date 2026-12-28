@@ -115,6 +115,27 @@ public sealed class PooledColumnLifetimeTests
     }
 
     [Test]
+    public async Task OptionalTextColumnKeepsSqlNullDistinctFromEmptyAndNullElements()
+    {
+        await using var command = new NpgsqlCommand();
+        using var empty = PooledUnnestColumn<string?>.WrapBorrowed([]);
+        using var present = PooledUnnestColumn<string?>.WrapBorrowed([null, "second"]);
+        PgParamBuilder.For(command.Parameters)
+            .OptionalArray(NpgsqlDbType.Text, empty, present: false)
+            .OptionalArray(NpgsqlDbType.Text, empty, present: true)
+            .OptionalArray(NpgsqlDbType.Text, present, present: true);
+
+        await Assert.That(command.Parameters[0].Value).IsEqualTo(DBNull.Value);
+        await Assert.That(command.Parameters[0].NpgsqlDbType).IsEqualTo(PgParamBuilder.ArrayType(NpgsqlDbType.Text));
+        var zero = (NpgsqlParameter<ArraySegment<string?>>)command.Parameters[1];
+        var two = (NpgsqlParameter<ArraySegment<string?>>)command.Parameters[2];
+        await Assert.That(zero.TypedValue.Count).IsZero();
+        await Assert.That(two.TypedValue.Count).IsEqualTo(2);
+        await Assert.That(two.TypedValue[0]).IsNull();
+        await Assert.That(two.TypedValue[1]).IsEqualTo("second");
+    }
+
+    [Test]
     public async Task SteadyStateColumnAndBatchRentalsAllocateZeroBytes()
     {
         await using var command = new NpgsqlCommand();

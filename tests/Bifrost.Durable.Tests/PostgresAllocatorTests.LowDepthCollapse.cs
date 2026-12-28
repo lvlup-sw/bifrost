@@ -377,6 +377,7 @@ public sealed partial class PostgresAllocatorTests
 
         await Assert.That(leaseIds.Count).IsEqualTo(12);
         await SetCollapseAsync(connection, pool, collapsed: true);
+        using var workColumn = PooledUnnestColumn<Guid>.CopyFrom(workIds);
         int handedOff;
         await using (var handoff = new NpgsqlCommand(
             """
@@ -388,11 +389,13 @@ public sealed partial class PostgresAllocatorTests
             """,
             connection))
         {
+            using var tenantColumn = PooledUnnestColumn<string>.CopyFrom(tenants);
+            using var leaseColumn = PooledUnnestColumn<Guid>.CopyFrom(leaseIds);
             PgParamBuilder.For(handoff.Parameters)
                 .Text(pool)
-                .TextArray(tenants.ToArray());
-            PgParamBuilder.For(handoff.Parameters).Array(NpgsqlDbType.Uuid, PooledUnnestColumn<Guid>.WrapBorrowed(workIds.ToArray()));
-            PgParamBuilder.For(handoff.Parameters).Array(NpgsqlDbType.Uuid, PooledUnnestColumn<Guid>.WrapBorrowed(leaseIds.ToArray()));
+                .Array(NpgsqlDbType.Text, tenantColumn)
+                .Array(NpgsqlDbType.Uuid, workColumn)
+                .Array(NpgsqlDbType.Uuid, leaseColumn);
             handedOff = (int)(await handoff.ExecuteScalarAsync())!;
         }
 
@@ -411,7 +414,7 @@ public sealed partial class PostgresAllocatorTests
             """,
             connection);
         PgParamBuilder.For(census.Parameters).Text(pool);
-        PgParamBuilder.For(census.Parameters).Array(NpgsqlDbType.Uuid, PooledUnnestColumn<Guid>.WrapBorrowed(workIds.ToArray()));
+        PgParamBuilder.For(census.Parameters).Array(NpgsqlDbType.Uuid, workColumn);
         await using var reader = await census.ExecuteReaderAsync();
         await reader.ReadAsync();
         await Assert.That(reader.GetInt64(0)).IsEqualTo(0L);
@@ -519,9 +522,8 @@ public sealed partial class PostgresAllocatorTests
             """,
             conn0))
         {
-            PgParamBuilder.For(completeEight.Parameters).TextArray(releasedEight.Select(static x => x.Tenant).ToArray());
-            PgParamBuilder.For(completeEight.Parameters).Array(NpgsqlDbType.Uuid, PooledUnnestColumn<Guid>.WrapBorrowed(releasedEight.Select(static x => x.WorkId).ToArray()));
-            PgParamBuilder.For(completeEight.Parameters).Array(NpgsqlDbType.Uuid, PooledUnnestColumn<Guid>.WrapBorrowed(releasedEight.Select(static x => x.LeaseId).ToArray()));
+            using var columns = PooledUnnestBatch.Open();
+            ShardLeaseColumns.Append(completeEight.Parameters, columns, releasedEight);
             PgParamBuilder.For(completeEight.Parameters).Text(pool);
             int completed = (int)((await completeEight.ExecuteScalarAsync()) ?? throw new InvalidOperationException("Expected non-null value."));
             await Assert.That(completed).IsEqualTo(8);
@@ -544,9 +546,8 @@ public sealed partial class PostgresAllocatorTests
             """,
             conn1))
         {
-            PgParamBuilder.For(shard1Handoff.Parameters).TextArray(shard1Expanded.Select(static x => x.Tenant).ToArray());
-            PgParamBuilder.For(shard1Handoff.Parameters).Array(NpgsqlDbType.Uuid, PooledUnnestColumn<Guid>.WrapBorrowed(shard1Expanded.Select(static x => x.WorkId).ToArray()));
-            PgParamBuilder.For(shard1Handoff.Parameters).Array(NpgsqlDbType.Uuid, PooledUnnestColumn<Guid>.WrapBorrowed(shard1Expanded.Select(static x => x.LeaseId).ToArray()));
+            using var columns = PooledUnnestBatch.Open();
+            ShardLeaseColumns.Append(shard1Handoff.Parameters, columns, shard1Expanded);
             PgParamBuilder.For(shard1Handoff.Parameters).Text(pool);
             int handoffGranted = (int)((await shard1Handoff.ExecuteScalarAsync()) ?? throw new InvalidOperationException("Expected non-null value."));
             await Assert.That(handoffGranted).IsGreaterThanOrEqualTo(8);

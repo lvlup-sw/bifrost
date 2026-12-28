@@ -22,7 +22,6 @@ using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
-using NpgsqlTypes;
 
 namespace Bifrost.Durable.Tests;
 
@@ -1240,9 +1239,8 @@ public sealed class PostgresAllocatorOptimizationTests
             List<(string Tenant, Guid WorkId, Guid LeaseId)> shard0Leases,
             NpgsqlCommand shardCompleteCmd)
         {
-            PgParamBuilder.For(shardCompleteCmd.Parameters).TextArray(shard0Leases.Select(static x => x.Tenant).ToArray());
-            PgParamBuilder.For(shardCompleteCmd.Parameters).Array(NpgsqlDbType.Uuid, PooledUnnestColumn<Guid>.WrapBorrowed(shard0Leases.Select(static x => x.WorkId).ToArray()));
-            PgParamBuilder.For(shardCompleteCmd.Parameters).Array(NpgsqlDbType.Uuid, PooledUnnestColumn<Guid>.WrapBorrowed(shard0Leases.Select(static x => x.LeaseId).ToArray()));
+            using var columns = PooledUnnestBatch.Open();
+            ShardLeaseColumns.Append(shardCompleteCmd.Parameters, columns, shard0Leases);
             PgParamBuilder.For(shardCompleteCmd.Parameters).Text(sqlPool);
             int completedShard0 = (int)((await shardCompleteCmd.ExecuteScalarAsync()) ?? throw new InvalidOperationException("Expected non-null value."));
             await Assert.That(completedShard0).IsEqualTo(shard0Leases.Count);
@@ -1266,9 +1264,8 @@ public sealed class PostgresAllocatorOptimizationTests
                 """,
                 harnessConn,
                 txHandoff);
-            PgParamBuilder.For(handoffCmd.Parameters).TextArray(handoffSlice.Select(static x => x.Tenant).ToArray());
-            PgParamBuilder.For(handoffCmd.Parameters).Array(NpgsqlDbType.Uuid, PooledUnnestColumn<Guid>.WrapBorrowed(handoffSlice.Select(static x => x.WorkId).ToArray()));
-            PgParamBuilder.For(handoffCmd.Parameters).Array(NpgsqlDbType.Uuid, PooledUnnestColumn<Guid>.WrapBorrowed(handoffSlice.Select(static x => x.LeaseId).ToArray()));
+            using var columns = PooledUnnestBatch.Open();
+            ShardLeaseColumns.Append(handoffCmd.Parameters, columns, handoffSlice);
             PgParamBuilder.For(handoffCmd.Parameters).Text(sqlPool);
 
             int finishedCount = 0;

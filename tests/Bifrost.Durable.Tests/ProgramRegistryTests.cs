@@ -225,13 +225,13 @@ public sealed class ProgramRegistryTests
 
         async Task ReadSnapshotAsync()
         {
+            using var columns = PooledUnnestBatch.Open();
             await using var read = counted.DataSource.CreateCommand(ReadSnapshotsCallSql);
             PgParamBuilder.For(read.Parameters)
-                .TextArray(new[] { "t" })
-                .TextArray(new[] { "flow" });
-            PgParamBuilder.For(read.Parameters).Array(NpgsqlDbType.Integer, PooledUnnestColumn<int>.WrapBorrowed(new[] { 1 }));
-            PgParamBuilder.For(read.Parameters)
-                .TextArray(new[] { "pinned" })
+                .Single(NpgsqlDbType.Text, columns, "t")
+                .Single(NpgsqlDbType.Text, columns, "flow")
+                .Single(NpgsqlDbType.Integer, columns, 1)
+                .Single(NpgsqlDbType.Text, columns, "pinned")
                 .TextArray(resolver.HeldDigests("t"))
                 .Int(16 * 1024 * 1024);
             await using var reader = await read.ExecuteReaderAsync();
