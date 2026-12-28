@@ -221,11 +221,21 @@ internal abstract partial class WorkflowKernel
         short QueueKind = 0);
 
     /// <summary>Claims expired or due kernel leases across every registered kernel pool using keyset paging.</summary>
-    internal async Task<List<RecoveredStep>> ClaimExpiredLeasesAsync(
+    internal Task<List<RecoveredStep>> ClaimExpiredLeasesAsync(
         CancellationToken cancellationToken,
         int pageSize = 64,
         int? maxTotal = null,
-        Action<RecoveredStep>? onClaimed = null)
+        Action<RecoveredStep>? onClaimed = null) =>
+        this.ClaimExpiredLeasesAsync(cancellationToken, pageSize, onClaimed,
+            static (callback, step) => callback?.Invoke(step), maxTotal);
+
+    /// <summary>Passes each newly recovered step to the host with its explicit dispatch state.</summary>
+    internal async Task<List<RecoveredStep>> ClaimExpiredLeasesAsync<TState>(
+        CancellationToken cancellationToken,
+        int pageSize,
+        TState state,
+        Action<TState, RecoveredStep> onClaimed,
+        int? maxTotal = null)
     {
         int effectivePageSize = Math.Max(1, pageSize);
         int remaining = maxTotal ?? int.MaxValue;
@@ -241,6 +251,7 @@ internal abstract partial class WorkflowKernel
                 effectivePageSize,
                 remaining,
                 taken,
+                state,
                 onClaimed,
                 cancellationToken);
         }
@@ -248,13 +259,14 @@ internal abstract partial class WorkflowKernel
         return taken;
     }
 
-    private async ValueTask<int> ClaimExpiredPoolLeasesAsync(
+    private async ValueTask<int> ClaimExpiredPoolLeasesAsync<TState>(
         NpgsqlConnection conn,
         string pool,
         int effectivePageSize,
         int remaining,
         List<RecoveredStep> taken,
-        Action<RecoveredStep>? onClaimed,
+        TState state,
+        Action<TState, RecoveredStep> onClaimed,
         CancellationToken cancellationToken)
     {
         string? afterTenant = null;
@@ -278,7 +290,7 @@ internal abstract partial class WorkflowKernel
                 taken,
                 cancellationToken);
 
-            NotifyClaimedSteps(taken, pageStart, onClaimed);
+            NotifyClaimedSteps(taken, pageStart, state, onClaimed);
             remaining -= pageCount;
             if (pageCount < limit)
             {
@@ -289,16 +301,12 @@ internal abstract partial class WorkflowKernel
         return remaining;
     }
 
-    private static void NotifyClaimedSteps(List<RecoveredStep> taken, int pageStart, Action<RecoveredStep>? onClaimed)
+    private static void NotifyClaimedSteps<TState>(
+        List<RecoveredStep> taken, int pageStart, TState state, Action<TState, RecoveredStep> onClaimed)
     {
-        if (onClaimed is null)
-        {
-            return;
-        }
-
         for (int i = pageStart; i < taken.Count; i++)
         {
-            onClaimed(taken[i]);
+            onClaimed(state, taken[i]);
         }
     }
 

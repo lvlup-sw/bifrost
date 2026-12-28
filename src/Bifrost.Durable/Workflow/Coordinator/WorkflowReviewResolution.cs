@@ -250,10 +250,12 @@ internal static partial class EmbeddedWorkflowKernelStore
             request.Actor,
             target.Manifest.GraphDigest,
             result,
-            resolved =>
+            (transactions, row.RunId, planned.NextIntent, pool, target.Manifest.GraphDigest, plan.Node),
+            static (state, resolved) =>
             {
-                NotifyKernelAfterTransitionCommit(transactions, new KernelAppliedTransitionOutcome(true, planned.NextIntent, pool, null, QueuedDispatch: true));
-                return new DurableReviewResolved(row.RunId, resolved.Generation.Value, target.Manifest.GraphDigest, plan.Node, false, false);
+                var (transactions, runId, nextIntent, pool, graphDigest, node) = state;
+                NotifyKernelAfterTransitionCommit(transactions, new KernelAppliedTransitionOutcome(true, nextIntent, pool, null, QueuedDispatch: true));
+                return new DurableReviewResolved(runId, resolved.Generation.Value, graphDigest, node, false, false);
             },
             cancellationToken);
     }
@@ -294,8 +296,10 @@ internal static partial class EmbeddedWorkflowKernelStore
             request.Actor,
             expectedTargetDigest: null,
             result,
-            resolved =>
+            (transactions, row.RunId, pool),
+            static (state, resolved) =>
             {
+                var (transactions, runId, pool) = state;
                 if (resolved.ParentReleased)
                 {
                     NotifyKernelAfterTransitionCommit(
@@ -303,7 +307,7 @@ internal static partial class EmbeddedWorkflowKernelStore
                         new KernelAppliedTransitionOutcome(true, null, null, null, false, [new KernelPoolNotification(pool, QueuedDispatch: false, ScheduledWakeAtUtc: resolved.Now)]));
                 }
 
-                return new DurableReviewResolved(row.RunId, resolved.Generation.Value, null, null, false, resolved.ParentReleased);
+                return new DurableReviewResolved(runId, resolved.Generation.Value, null, null, false, resolved.ParentReleased);
             },
             cancellationToken);
     }
@@ -410,10 +414,12 @@ internal static class ReviewResolution
     /// <param name="actor">The operator.</param>
     /// <param name="expectedTargetDigest">For a migration, the target digest that the command requested; null for an abandon.</param>
     /// <param name="result">The result of the kernel call.</param>
+    /// <typeparam name="TState">Host state needed on successful resolution.</typeparam>
+    /// <param name="state">Host state passed to the success callback.</param>
     /// <param name="applied">Makes the answer of an applied call and wakes the host.</param>
     /// <param name="cancellationToken">A token that cancels a read.</param>
     /// <returns>The result.</returns>
-    internal static Task<DurableReviewResolution> FinishAsync(
+    internal static Task<DurableReviewResolution> FinishAsync<TState>(
         NpgsqlDataSource source,
         WorkflowKernel.RunKey key,
         string action,
@@ -421,20 +427,30 @@ internal static class ReviewResolution
         string actor,
         string? expectedTargetDigest,
         WorkflowKernel.ReviewResolutionResult result,
-        Func<WorkflowKernel.ResolvedRun, DurableReviewResolved> applied,
-        CancellationToken cancellationToken) =>
-        result.Match(
-            applied: resolved => Task.FromResult<DurableReviewResolution>(new DurableReviewResolution.Resolved(applied(resolved))),
-            stale: static () => Task.FromResult(Refuse(DurableReviewRefusalKind.Stale, "The run moved after the host read it.")),
-            busy: static () => Task.FromResult(Refuse(DurableReviewRefusalKind.Busy, "A lease of the run is still live.")),
-            conflict: static () => Task.FromResult(Refuse(
-                DurableReviewRefusalKind.Conflict, "The target program is retired, the run left review, or an effect permit of the generation is open.")),
-            notFound: static () => Task.FromResult(Refuse(DurableReviewRefusalKind.NotFound, "The run or the target program does not exist.")),
-            superseded: () => ReplayOrAsync(
-                source, key, action, run.Generation, actor, expectedTargetDigest, new(DurableReviewRefusalKind.Superseded, "The generation of the run moved."), cancellationToken),
-            terminal: () => ReplayOrAsync(
-                source, key, action, run.Generation, actor, expectedTargetDigest, new(DurableReviewRefusalKind.NotInReview, "The run is in a final state."), cancellationToken),
-            invalid: static invalid => Task.FromResult(Refuse(DurableReviewRefusalKind.Invalid, invalid.Reason)));
+        TState state,
+        Func<TState, WorkflowKernel.ResolvedRun, DurableReviewResolved> applied,
+        CancellationToken cancellationToken)
+    {
+        var answer = result.Match<(WorkflowKernel.ResolvedRun? Run, DurableReviewRefusal? Refusal)>(
+            applied: static resolved => (resolved, null),
+            stale: static () => (null, new(DurableReviewRefusalKind.Stale, "The run moved after the host read it.")),
+            busy: static () => (null, new(DurableReviewRefusalKind.Busy, "A lease of the run is still live.")),
+            conflict: static () => (null, new(DurableReviewRefusalKind.Conflict,
+                "The run is not in review, the target program is retired, or an effect permit is open.")),
+            notFound: static () => (null, new(DurableReviewRefusalKind.NotFound, "The run or the target program does not exist.")),
+            superseded: static () => (null, new(DurableReviewRefusalKind.Superseded, "The generation of the run moved.")),
+            terminal: static () => (null, new(DurableReviewRefusalKind.NotInReview, "The run is in a final state.")),
+            invalid: static invalid => (null, new(DurableReviewRefusalKind.Invalid, invalid.Reason)));
+        if (answer.Run is { } resolved)
+        {
+            return Task.FromResult<DurableReviewResolution>(new DurableReviewResolution.Resolved(applied(state, resolved)));
+        }
+
+        var refusal = answer.Refusal ?? throw new InvalidOperationException("The kernel returned no review decision.");
+        return refusal.Kind is DurableReviewRefusalKind.Superseded or DurableReviewRefusalKind.NotInReview
+            ? ReplayOrAsync(source, key, action, run.Generation, actor, expectedTargetDigest, refusal, cancellationToken)
+            : Task.FromResult<DurableReviewResolution>(new DurableReviewResolution.Refused(refusal));
+    }
 
     /// <summary>
     /// Plans the migration of a run in review (DR-5): the run migration that the target workflow declares for the program
