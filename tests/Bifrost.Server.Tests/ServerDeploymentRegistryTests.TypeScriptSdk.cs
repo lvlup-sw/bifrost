@@ -502,6 +502,22 @@ public sealed partial class ServerDeploymentRegistryTests
         return merged.ToJsonString();
     }
 
+    private static string? CheckFrameMembers(JsonObject frame, JsonElement expected, int index)
+    {
+        foreach (var member in expected.EnumerateObject())
+        {
+            bool equal = member.Name.EndsWith("AtUtc", StringComparison.Ordinal)
+                ? DateTimeOffset.Parse(frame[member.Name]!.GetValue<string>(), CultureInfo.InvariantCulture) == DateTimeOffset.Parse(member.Value.GetString()!, CultureInfo.InvariantCulture)
+                : JsonNode.DeepEquals(frame[member.Name], JsonNode.Parse(member.Value.GetRawText()));
+            if (!equal)
+            {
+                return $"frame {index} member {member.Name} is {frame[member.Name]?.ToJsonString() ?? "absent"}, expected {member.Value.GetRawText()}";
+            }
+        }
+
+        return null;
+    }
+
     private static string? CheckCase(JsonElement entry, CaseAnswer answer)
     {
         var expect = entry.GetProperty("expect");
@@ -526,17 +542,12 @@ public sealed partial class ServerDeploymentRegistryTests
             int index = 0;
             foreach (var expected in expectedFrames.EnumerateArray())
             {
-                var frame = frames[index++];
-                foreach (var member in expected.EnumerateObject())
+                if (CheckFrameMembers(frames[index], expected, index) is { } mismatch)
                 {
-                    bool equal = member.Name.EndsWith("AtUtc", StringComparison.Ordinal)
-                        ? DateTimeOffset.Parse(frame[member.Name]!.GetValue<string>(), CultureInfo.InvariantCulture) == DateTimeOffset.Parse(member.Value.GetString()!, CultureInfo.InvariantCulture)
-                        : JsonNode.DeepEquals(frame[member.Name], JsonNode.Parse(member.Value.GetRawText()));
-                    if (!equal)
-                    {
-                        return $"frame {index - 1} member {member.Name} is {frame[member.Name]?.ToJsonString() ?? "absent"}, expected {member.Value.GetRawText()}";
-                    }
+                    return mismatch;
                 }
+
+                index++;
             }
         }
 
