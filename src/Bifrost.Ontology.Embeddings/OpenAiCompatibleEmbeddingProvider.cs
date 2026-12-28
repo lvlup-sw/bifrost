@@ -147,8 +147,8 @@ public sealed class OpenAiCompatibleEmbeddingProvider : IEmbeddingProvider
         }
 
         var maxBytes = (int)Math.Min(_httpClient.MaxResponseContentBufferSize, BoundedStreamReader.DefaultMaxBytes);
-        await BoundedStreamReader.BufferContentAsync(response.Content, maxBytes, cancellationToken);
-        var result = await response.Content.ReadFromJsonAsync(EmbeddingsJsonContext.Default.EmbeddingResponse, cancellationToken);
+        var result = await BoundedStreamReader.ReadJsonAsync(
+            response.Content, EmbeddingsJsonContext.Default.EmbeddingResponse, maxBytes, cancellationToken);
         return result?.Data ?? [];
     }
 

@@ -36,6 +36,8 @@ internal static class BoundedBufferNames
 
     private static readonly string[] SystemNetHttp = { "System", "Net", "Http" };
 
+    private static readonly string[] SystemNetHttpJson = { "System", "Net", "Http", "Json" };
+
     private static readonly string[] AspNetCoreHttp = { "Microsoft", "AspNetCore", "Http" };
 
     /// <summary>Tells whether a type is <c>System.Buffers.ArrayPool&lt;T&gt;</c> or derives from it.</summary>
@@ -77,6 +79,21 @@ internal static class BoundedBufferNames
     /// <param name="type">The type that declares the member in use.</param>
     /// <returns><see langword="true"/> for HTTP content.</returns>
     public static bool IsHttpContent(ITypeSymbol? type) => DerivesFrom(type, "HttpContent", SystemNetHttp);
+
+    /// <summary>
+    /// Tells whether a method reads a whole HTTP response body in one call: a <c>Get*Async</c> shortcut of
+    /// <c>HttpClient</c>, or the JSON extension of <c>HttpContent</c> or <c>HttpClient</c>. The JSON extension of an
+    /// ASP.NET Core <c>HttpRequest</c> is another type and is not one of them.
+    /// </summary>
+    /// <param name="method">The method in use.</param>
+    /// <returns><see langword="true"/> for a shortcut that takes no byte limit.</returns>
+    public static bool IsHttpBodyShortcut(IMethodSymbol method) => method.Name switch
+    {
+        "ReadFromJsonAsync" => Is(method.ContainingType, "HttpContentJsonExtensions", SystemNetHttpJson),
+        "GetFromJsonAsync" => Is(method.ContainingType, "HttpClientJsonExtensions", SystemNetHttpJson),
+        "GetStringAsync" or "GetByteArrayAsync" or "GetStreamAsync" => DerivesFrom(method.ContainingType, "HttpClient", SystemNetHttp),
+        _ => false,
+    };
 
     /// <summary>Tells whether a type is <c>Microsoft.AspNetCore.Http.HttpRequest</c> or derives from it.</summary>
     /// <param name="type">The type that declares the member in use.</param>

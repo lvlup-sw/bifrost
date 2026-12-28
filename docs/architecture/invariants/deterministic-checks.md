@@ -551,7 +551,7 @@ Five existing rules are tightened for the same owners:
 | `BFI001` | `NpgsqlConnection.Notification` and `NpgsqlConnection.WaitAsync` | `PostgresNotificationSession` |
 | `BFI008` | In every Ring 1 project, an unawaited `Task` stored in a field or a collection | `TrackedLoopOwner` |
 | `BFI011` | `OpenConnectionAsync`, `OpenConnection`, `CreateConnection` and `new NpgsqlConnection` | `WorkflowConnectionScope` |
-| `BFI012` | In every Ring 1 project, `HttpRequest.BodyReader`, `HttpContent.ReadAsStreamAsync` and `HttpContent.ReadAsByteArrayAsync` | `BoundedIngress`, `Http2RelayClient`, `BoundedStreamReader` |
+| `BFI012` | In every Ring 1 project, `HttpRequest.BodyReader`, `HttpContent.ReadAsStreamAsync`, `HttpContent.ReadAsByteArrayAsync`, `HttpContent.ReadFromJsonAsync`, and `HttpClient.GetStringAsync`, `GetByteArrayAsync`, `GetStreamAsync` and `GetFromJsonAsync` | `BoundedIngress`, `Http2RelayClient`, `BoundedStreamReader` |
 | `BFI018` | In every Ring 1 project, `new SemaphoreSlim(0, ...)`, `new SemaphoreSlim(1, 1)`, `SemaphoreSlim.WaitAsync` and a `ConcurrentDictionary` whose values are `SemaphoreSlim` | `AsyncMonotonicWakeSignal`, `AsyncMutex`, `KeyedAsyncMutex<TKey>` |
 
 Expected: zero diagnostics. An owner is one exact type in `scopes.json`; a class name, a directory or a file name grants nothing. The in-memory APIs (`Span<T>`, `System.Buffers`, `SearchValues<T>`, `SequenceReader<T>`, `MemoryMarshal`, `BitOperations`, `TensorPrimitives`, `System.IO.Pipelines`) are not restricted.
