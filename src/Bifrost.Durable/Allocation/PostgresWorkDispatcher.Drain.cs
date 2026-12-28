@@ -137,21 +137,21 @@ public sealed partial class PostgresWorkDispatcher
         return await handler(grant, drain.Cutoff);
     }
 
-    private Task<AllocationOutcome> StartGuardedHandlerTask(
+    private async Task<AllocationOutcome> StartGuardedHandlerTask(
         AllocatedWorkGrant grant,
         Func<AllocatedWorkGrant, CancellationToken, ValueTask<AllocationOutcome>> handler,
         DurableWorkerDrain drain,
-        CancellationToken attemptToken) =>
-        Task.Run(async () =>
+        CancellationToken attemptToken)
+    {
+        await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
+        using var activity = drain.TryBeginActivity();
+        if (activity is null)
         {
-            using var activity = drain.TryBeginActivity();
-            if (activity is null)
-            {
-                return await this.ReturnUnusedAsync(grant);
-            }
+            return await this.ReturnUnusedAsync(grant);
+        }
 
-            return await handler(grant, attemptToken);
-        }, CancellationToken.None);
+        return await handler(grant, attemptToken);
+    }
 
     private async ValueTask<bool> WaitWithHeartbeatAsync(
         AllocatedWorkGrant grant,
@@ -170,11 +170,13 @@ public sealed partial class PostgresWorkDispatcher
                 break;
             }
 
-            if (!await tick || !await this.RefreshAsync(grant, attemptToken))
+            if (await tick && await this.RefreshAsync(grant, attemptToken))
             {
-                await localAbort.CancelAsync();
-                return false;
+                continue;
             }
+
+            await localAbort.CancelAsync();
+            return false;
         }
 
         return true;
@@ -220,9 +222,8 @@ public sealed partial class PostgresWorkDispatcher
                 .Uuid(lease.LeaseId);
             await command.ExecuteNonQueryAsync(deadline.Token);
         }
-        catch (OperationCanceledException ex)
+        catch (OperationCanceledException ex) when (deadline.Translate(ex) is TimeoutException)
         {
-            _ = deadline.Translate(ex);
         }
         catch (Exception error) when (error is NpgsqlException or TimeoutException)
         {

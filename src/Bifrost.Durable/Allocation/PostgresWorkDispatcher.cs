@@ -93,6 +93,9 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
     private readonly AllocationLimits limits;
     private readonly RelaxedDispatchTopology? topology;
     private readonly Func<AllocatedWorkGrant, CancellationToken, ValueTask<AllocationOutcome>> handler;
+    private readonly Func<AllocatedWorkGrant, CancellationToken, ValueTask<AllocationOutcome>> innerHandler;
+    private readonly Hosting.DurableWorkerDrain? handlerDrain;
+    private readonly TrackedLoopOwner maintenance = new();
     private bool operatorQueue;
     private readonly PostgresWorkDispatcherOptions options;
     private readonly IPoolWakeNotifier? wakeNotifier;
@@ -171,11 +174,13 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
             }
 
             created ??= new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-            if (Interlocked.CompareExchange(ref this.directSlotReleasedSignal, created, existing) == existing)
+            if (Interlocked.CompareExchange(ref this.directSlotReleasedSignal, created, existing) != existing)
             {
-                current = created;
-                break;
+                continue;
             }
+
+            current = created;
+            break;
         }
 
         if (this.AvailableDirectSlots != 0)
@@ -188,9 +193,8 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
         {
             await current.Task.WaitAsync(deadline.Token);
         }
-        catch (OperationCanceledException ex) when (deadline.IsDeadlineExpired)
+        catch (OperationCanceledException ex) when (deadline.Translate(ex) is TimeoutException)
         {
-            _ = deadline.Translate(ex);
         }
     }
 
@@ -235,7 +239,9 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
         this.limits = limits;
         this.topology = boundTopology;
         if (resolved.Drain is not null) resolved.RequireCommittedLease = true;
-        this.handler = this.CreateEffectiveHandler(handler, resolved.Drain);
+        this.innerHandler = handler;
+        this.handlerDrain = resolved.Drain;
+        this.handler = this.HandleAsync;
         this.options = resolved;
         this.wakeNotifier = resolved.EnableListenNotifyWake && resolved.PollDelay > TimeSpan.Zero
             ? (resolved.WakeNotifier ?? PostgresWakeNotifier.Shared(dataSource).Notifier)
@@ -245,16 +251,16 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
         this.flushThreshold = Math.Min(resolved.CompletionBatchSize, this.targetWindow);
     }
 
-    private Func<AllocatedWorkGrant, CancellationToken, ValueTask<AllocationOutcome>> CreateEffectiveHandler(
-        Func<AllocatedWorkGrant, CancellationToken, ValueTask<AllocationOutcome>> innerHandler,
-        Hosting.DurableWorkerDrain? drain)
+    private ValueTask<AllocationOutcome> HandleAsync(AllocatedWorkGrant grant, CancellationToken token)
     {
-        if (drain is null)
+        if (this.operatorQueue)
         {
-            return (grant, token) => this.operatorQueue ? this.RunOperatorAsync(grant, innerHandler, token) : innerHandler(grant, token);
+            return this.RunOperatorAsync(grant, this.innerHandler, token);
         }
 
-        return (grant, token) => this.operatorQueue ? this.RunOperatorAsync(grant, innerHandler, token) : this.RunGuardedAsync(grant, innerHandler, drain);
+        return this.handlerDrain is { } drain
+            ? this.RunGuardedAsync(grant, this.innerHandler, drain)
+            : this.innerHandler(grant, token);
     }
 
     /// <summary>Total number of outcomes durably applied by this dispatcher instance.</summary>
@@ -307,23 +313,26 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
             return tcs.Task;
         }
 
-        var registration = cancellationToken.Register(
-            static state =>
+        return this.WaitForCompletionSignalAsync((targetCount, tcs), cancellationToken);
+    }
+
+    private async Task<long> WaitForCompletionSignalAsync(
+        (long Target, TaskCompletionSource<long> Signal) waiter,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await waiter.Signal.Task.WaitAsync(cancellationToken);
+        }
+        catch (OperationCanceledException)
+        {
+            lock (this.completionWaitersGate)
             {
-                var (dispatcher, signal) = ((PostgresWorkDispatcher, TaskCompletionSource<long>))state!;
-                lock (dispatcher.completionWaitersGate)
-                {
-                    dispatcher.completionWaiters?.RemoveAll(waiter => ReferenceEquals(waiter.Signal, signal));
-                }
-            },
-            (this, tcs));
-        _ = tcs.Task.ContinueWith(
-            static (_, state) => ((CancellationTokenRegistration)state!).Dispose(),
-            registration,
-            CancellationToken.None,
-            TaskContinuationOptions.ExecuteSynchronously,
-            TaskScheduler.Default);
-        return tcs.Task.WaitAsync(cancellationToken);
+                this.completionWaiters?.Remove(waiter);
+            }
+
+            throw;
+        }
     }
 
     private static int ReserveCompletionBudget(PumpState state, int desired)
@@ -825,7 +834,7 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
 
         if (context.QueuedAnyOverflow && Interlocked.Exchange(ref this.analyzedFirstOverflow, 1) == 0)
         {
-            _ = Task.Run(this.AnalyzeFirstOverflowAsync, CancellationToken.None);
+            this.ScheduleAnalyzeFirstOverflow();
         }
 
         Action?[]? deferredDispatches = deferLocalDispatchMask is not null ? new Action?[requests.Count] : null;
@@ -1250,12 +1259,14 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
                 continue;
             }
 
-            if (outcomes is null && recorded != IntentStatus.Duplicate)
+            if (outcomes is not null || recorded == IntentStatus.Duplicate)
             {
-                await tx.RollbackAsync(CancellationToken.None);
-                throw new InvalidOperationException(
-                    $"Request {i} was not admitted ({recorded}). No request in the batch was committed.");
+                continue;
             }
+
+            await tx.RollbackAsync(CancellationToken.None);
+            throw new InvalidOperationException(
+                $"Request {i} was not admitted ({recorded}). No request in the batch was committed.");
         }
 
         return anyQueuedPending;
@@ -1263,8 +1274,10 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
 
     private static readonly Action NoOpDispatchAction = static () => { };
 
-    private static Action CreateDeferredDirectDispatchAction(ActiveBatchRun activeRun, AllocatedWorkGrant grant) =>
-        () => _ = DispatchDirectGrantToActiveRun(activeRun, grant, pulsePump: true);
+    private sealed class DeferredDirectDispatch(ActiveBatchRun activeRun, AllocatedWorkGrant grant)
+    {
+        public void Dispatch() => _ = DispatchDirectGrantToActiveRun(activeRun, grant, pulsePump: true);
+    }
 
     private static int DispatchCommittedDirectGrants(
         ActiveBatchRun? activeRun,
@@ -1284,7 +1297,7 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
             var (reqIndex, grant) = directGrants[i];
             if (IsDeferredIndex(deferLocalDispatchMask, reqIndex))
             {
-                deferredDispatches![reqIndex] = CreateDeferredDirectDispatchAction(activeRun, grant);
+                deferredDispatches![reqIndex] = new DeferredDirectDispatch(activeRun, grant).Dispatch;
                 continue;
             }
 
@@ -1491,19 +1504,34 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
         }
     }
 
+    private void ScheduleAnalyzeFirstOverflow()
+    {
+        try
+        {
+            _ = this.maintenance.StartLoop(this.AnalyzeFirstOverflowAsync);
+        }
+        catch (ObjectDisposedException)
+        {
+            Interlocked.Exchange(ref this.analyzedFirstOverflow, 0);
+        }
+    }
+
     /// <summary>
     /// Refreshes planner statistics once after the first overflow. It runs apart from admission, so a failure
     /// here cannot hold back committed grants or change the admission result.
     /// </summary>
-    private async Task AnalyzeFirstOverflowAsync()
+    private async Task AnalyzeFirstOverflowAsync(CancellationToken cancellationToken)
     {
         try
         {
-            await using var scope = await WorkflowConnectionScope.OpenAsync(this.dataSource, CancellationToken.None);
+            await using var scope = await WorkflowConnectionScope.OpenAsync(this.dataSource, cancellationToken);
             await using var analyzeCmd = new NpgsqlCommand(
                 "ANALYZE bifrost_allocation.workflow_pending, bifrost_allocation.intent",
                 scope.Connection);
-            await analyzeCmd.ExecuteNonQueryAsync(CancellationToken.None);
+            await analyzeCmd.ExecuteNonQueryAsync(cancellationToken);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
         }
         catch (Exception ex) when (ex is NpgsqlException or InvalidOperationException or TimeoutException or ObjectDisposedException)
         {
@@ -1546,6 +1574,7 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
     /// <inheritdoc />
     public async ValueTask DisposeAsync()
     {
+        await using var lifetime = this.maintenance;
         if (Interlocked.Exchange(ref this.warmSessions, null) is { } unused)
         {
             await unused.DisposeAsync();
@@ -1738,12 +1767,16 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
         await Task.WhenAll(tasks);
     }
 
-    private Task StartPrewarmShardSlotTask(
+    private async Task StartPrewarmShardSlotTask(
         ShardSessionArrayScope shardScope,
         int slot,
         int expectedShards,
-        CancellationToken cancellationToken) =>
-        Task.Run(() => this.PrewarmSingleShardSlotAsync(shardScope, slot, expectedShards, cancellationToken), cancellationToken);
+        CancellationToken cancellationToken)
+    {
+        await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
+        cancellationToken.ThrowIfCancellationRequested();
+        await this.PrewarmSingleShardSlotAsync(shardScope, slot, expectedShards, cancellationToken);
+    }
 
     private async Task PrewarmSingleShardSlotAsync(
         ShardSessionArrayScope shardScope,
@@ -1786,13 +1819,17 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
         await Task.WhenAll(initTasks);
     }
 
-    private Task StartPrepareShardSlotTask(
+    private async Task StartPrepareShardSlotTask(
         ShardSessionArrayScope shardScope,
         int shard,
         int shardCount,
         bool warmPlpgsqlPlans,
-        CancellationToken cancellationToken) =>
-        Task.Run(() => this.PrepareSingleShardSlotAsync(shardScope, shard, shardCount, warmPlpgsqlPlans, cancellationToken), cancellationToken);
+        CancellationToken cancellationToken)
+    {
+        await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
+        cancellationToken.ThrowIfCancellationRequested();
+        await this.PrepareSingleShardSlotAsync(shardScope, shard, shardCount, warmPlpgsqlPlans, cancellationToken);
+    }
 
     private async Task PrepareSingleShardSlotAsync(
         ShardSessionArrayScope shardScope,
@@ -1886,17 +1923,17 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
             AllowSynchronousContinuations = false,
         });
 
-        var state = new PumpState(this.options.WorkerCount, expectedCompletions);
+        using var state = new PumpState(this.options.WorkerCount, expectedCompletions);
         var activeRun = !stopWhenDrained ? new ActiveBatchRun(state, workChannel.Writer, expectedCompletions) : null;
         if (activeRun is not null)
         {
             Interlocked.CompareExchange(ref this.activeBatchRun, activeRun, null);
         }
 
-        var workers = new Task[this.options.WorkerCount];
-        for (int i = 0; i < workers.Length; i++)
+        await using var workers = new TrackedLoopOwner();
+        for (int i = 0; i < this.options.WorkerCount; i++)
         {
-            workers[i] = this.RunWorkerAsync(workChannel.Reader, completionChannel.Writer, state);
+            workers.TrackPending(this.RunWorkerAsync(workChannel.Reader, completionChannel.Writer, state));
         }
 
         var ctx = new BatchPumpContext(
@@ -2190,8 +2227,6 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
         return await this.ExecuteStandardBatchGrantStepAsync(ctx, wanted, wakeEpoch, grantSettlement, cancellationToken);
     }
 
-    private static bool IsCompletedTask(Task task) => task.IsCompleted;
-
     private async Task<BatchGrantStepAction> ExecuteInlineWakeClaimStepAsync(
         BatchPumpContext ctx,
         int wanted,
@@ -2199,11 +2234,6 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
         GrantReservationSettlementScope grantSettlement,
         CancellationToken cancellationToken)
     {
-        if (ctx.WakeAsyncTasks.Count > 0)
-        {
-            ctx.WakeAsyncTasks.RemoveAll(IsCompletedTask);
-        }
-
         WakeClaimOutcome wakeClaim = await ctx.Session.ExecuteWakeGrantAndCompleteAsync(
             wanted,
             this.options.WorkerCount,
@@ -2212,7 +2242,7 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
             ctx.InlineWakeCompletions,
             ctx.CompletionChannel.Writer,
             ctx.State,
-            ctx.WakeAsyncTasks,
+            ctx.Workers,
             cancellationToken);
 
         int retainedBudget = wakeClaim.InlineApplied + wakeClaim.AsyncInFlight + wakeClaim.QueuedToWorkers;
@@ -2421,7 +2451,7 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
         Channel<AllocationCompletionItem> completionChannel,
         PumpState state,
         ActiveBatchRun? activeRun,
-        Task[] workers,
+        TrackedLoopOwner workers,
         bool stopWhenDrained,
         long? expectedCompletions,
         bool sweepsIdleTurns,
@@ -2439,7 +2469,7 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
 
         public ActiveBatchRun? ActiveRun { get; } = activeRun;
 
-        public Task[] Workers { get; } = workers;
+        public TrackedLoopOwner Workers { get; } = workers;
 
         public bool StopWhenDrained { get; } = stopWhenDrained;
 
@@ -2450,8 +2480,6 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
         public List<AllocationCompletionItem> PendingCompletions { get; } = new(completionBatchSize);
 
         public List<AllocationCompletionItem> InlineWakeCompletions { get; } = new(workerCount);
-
-        public List<Task> WakeAsyncTasks { get; } = [];
 
         public List<AllocatedWorkGrant> GrantBuffer { get; } = new(targetWindow);
 
@@ -2590,12 +2618,7 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
             }
 
             ctx.WorkChannel.Writer.TryComplete();
-            await Task.WhenAll(ctx.Workers);
-            if (ctx.WakeAsyncTasks.Count > 0)
-            {
-                await Task.WhenAll(ctx.WakeAsyncTasks);
-            }
-
+            await ctx.Workers.StopAsync();
             await dispatcher.DrainLeftoverBatchCompletionsAsync(ctx);
         }
     }
@@ -2911,27 +2934,25 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
         {
             Collapsed = this.CanCollapseLowDepth(stopWhenDrained, actualShards) ? 1 : 0,
         };
-        var workers = new Task[this.options.WorkerCount];
-        for (int w = 0; w < workers.Length; w++)
+        await using var workers = new TrackedLoopOwner();
+        for (int w = 0; w < this.options.WorkerCount; w++)
         {
-            workers[w] = this.RunShardedWorkerAsync(w, workQueue, slotTable, completionChannels, state);
+            workers.TrackPending(this.RunShardedWorkerAsync(w, workQueue, slotTable, completionChannels, state));
         }
-
-        var pumps = this.StartMonitoredShardPumps(
-            actualShards,
-            sessions,
-            workQueue,
-            slotTable,
-            completionChannels,
-            state,
-            stopWhenDrained,
-            expectedCompletions,
-            cancellationToken);
 
         await using (var drainScope = new ShardedWorkersDrainScope(this, state, workers, completionChannels, sessions))
         {
             _ = drainScope;
-            await Task.WhenAll(pumps);
+            await this.RunMonitoredShardPumpsAsync(
+                actualShards,
+                sessions,
+                workQueue,
+                slotTable,
+                completionChannels,
+                state,
+                stopWhenDrained,
+                expectedCompletions,
+                cancellationToken);
         }
 
         return Interlocked.Read(ref state.RunApplied);
@@ -3045,7 +3066,7 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
         return completionChannels;
     }
 
-    private Task[] StartMonitoredShardPumps(
+    private async Task RunMonitoredShardPumpsAsync(
         int actualShards,
         PreparedShardSession?[] sessions,
         ConcurrentPriorityQueue<int, long> workQueue,
@@ -3077,7 +3098,7 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
                 cancellationToken);
         }
 
-        return pumps;
+        await Task.WhenAll(pumps);
     }
 
     private async Task RunMonitoredShardPumpAsync(
@@ -3177,7 +3198,7 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
     private readonly struct ShardedWorkersDrainScope(
         PostgresWorkDispatcher dispatcher,
         ShardedPumpState state,
-        Task[] workers,
+        TrackedLoopOwner workers,
         Channel<AllocationCompletionItem>[] completionChannels,
         PreparedShardSession?[] sessions) : IAsyncDisposable
     {
@@ -3185,7 +3206,7 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
         {
             Volatile.Write(ref state.WorkersStop, 1);
             state.PulseWorkers();
-            await Task.WhenAll(workers);
+            await workers.StopAsync();
             await dispatcher.DrainAllLeftoverShardCompletionsAsync(completionChannels, sessions, state);
         }
     }
@@ -5364,9 +5385,8 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
             {
                 await this.SetCollapsedAsync(false, deadline.Token);
             }
-            catch (OperationCanceledException ex)
+            catch (OperationCanceledException ex) when (deadline.Translate(ex) is TimeoutException)
             {
-                _ = deadline.Translate(ex);
             }
             catch (Exception ex) when (ex is NpgsqlException or InvalidOperationException or ObjectDisposedException or TimeoutException)
             {
@@ -5457,7 +5477,7 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
         }
     }
 
-    internal sealed class PumpState(int workerCount, long? completionBudget = null)
+    internal sealed class PumpState(int workerCount, long? completionBudget = null) : IDisposable
     {
         public readonly ResettableWakeSignal PumpWake = new();
 
@@ -5473,6 +5493,8 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
         public int PendingOverflowSeen;
         public long RunApplied;
         public long BudgetClaimed;
+
+        public void Dispose() => this.HandlerSlots.Dispose();
     }
 
     private sealed class ActiveBatchRun(
@@ -5855,13 +5877,9 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
             }
 
             this.nextRecoveryFloorProbeTicks = now + this.recoveryFloorProbeTicks;
-            if (await Workflow.Kernel.WorkflowKernel.HasExpiredLeaseCoreAsync(this.connection, this.pool, this.ExcludedRecoveryScopePrefix, cancellationToken))
-            {
-                this.recoveryFloorActive = true;
-                return true;
-            }
-
-            return false;
+            this.recoveryFloorActive = await Workflow.Kernel.WorkflowKernel.HasExpiredLeaseCoreAsync(
+                this.connection, this.pool, this.ExcludedRecoveryScopePrefix, cancellationToken);
+            return this.recoveryFloorActive;
         }
 
         public async Task SweepIdleTurnsAsync(string pool, CancellationToken cancellationToken)
@@ -5879,7 +5897,7 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
             List<AllocationCompletionItem> inlineCompletions,
             ChannelWriter<AllocationCompletionItem> completionWriter,
             PumpState state,
-            List<Task> asyncTasksOut,
+            TrackedLoopOwner observers,
             CancellationToken cancellationToken)
         {
             destination.Clear();
@@ -5909,7 +5927,7 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
                 inlineCompletions,
                 completionWriter,
                 state,
-                asyncTasksOut);
+                observers);
 
             TrimConsumedInlineGrants(destination, inlineState.NextIndex, claimed);
             return new WakeClaimOutcome(claimed, applied, inlineState.AsyncCount, destination.Count);
@@ -5947,7 +5965,7 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
             List<AllocationCompletionItem> inlineCompletions,
             ChannelWriter<AllocationCompletionItem> completionWriter,
             PumpState state,
-            List<Task> asyncTasksOut)
+            TrackedLoopOwner observers)
         {
             try
             {
@@ -5958,7 +5976,7 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
                     inlineCompletions,
                     completionWriter,
                     state,
-                    asyncTasksOut);
+                    observers);
                 int applied = await this.PersistInlineWakeOutcomesAsync(tx, inlineState, destination, inlineCompletions);
                 await FencedCommit.CommitOnceAsync(tx, CancellationToken.None);
                 inlineState.PublishCommittedAsyncLeases(state);
@@ -5978,7 +5996,7 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
             List<AllocationCompletionItem> inlineCompletions,
             ChannelWriter<AllocationCompletionItem> completionWriter,
             PumpState state,
-            List<Task> asyncTasksOut)
+            TrackedLoopOwner observers)
         {
             for (; inlineState.NextIndex < inlineState.Claimed && inlineState.NextIndex < inlineState.MaxInlineBatch; inlineState.NextIndex++)
             {
@@ -6001,7 +6019,7 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
                     inlineCompletions,
                     completionWriter,
                     state,
-                    asyncTasksOut);
+                    observers);
             }
 
             if (inlineState.NextIndex < inlineState.Claimed)
@@ -6017,12 +6035,12 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
             List<AllocationCompletionItem> inlineCompletions,
             ChannelWriter<AllocationCompletionItem> completionWriter,
             PumpState state,
-            List<Task> asyncTasksOut)
+            TrackedLoopOwner observers)
         {
             ValueTask<AllocationOutcome> vt = InvokeInlineHandlerSafe(handler, grant);
             if (!vt.IsCompleted)
             {
-                inlineState.TrackPendingAsyncHandler(grant, vt.AsTask(), completionWriter, state, asyncTasksOut);
+                inlineState.TrackPendingAsyncHandler(grant, vt.AsTask(), completionWriter, state, observers);
                 return;
             }
 
@@ -6197,13 +6215,13 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
                 Task<AllocationOutcome> runningTask,
                 ChannelWriter<AllocationCompletionItem> completionWriter,
                 PumpState state,
-                List<Task> asyncTasksOut)
+                TrackedLoopOwner observers)
             {
                 this.AllSucceededSync = false;
                 this.AsyncCount++;
                 this.commitGate ??= new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
                 Interlocked.Increment(ref state.ActiveWorkers);
-                asyncTasksOut.Add(ObserveWakeAsyncHandlerAsync(
+                observers.TrackPending(ObserveWakeAsyncHandlerAsync(
                     grant,
                     [runningTask],
                     [this.commitGate.Task],
