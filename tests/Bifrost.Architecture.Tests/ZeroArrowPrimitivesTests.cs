@@ -345,6 +345,61 @@ public sealed class ZeroArrowPrimitivesTests
         await Assert.That(async () => await reader.ReadNextLineAsync()).Throws<InvalidDataException>();
     }
 
+    [Test]
+    public async Task FragmentedLinesAdvanceThePipeWithoutRescanningThePrefix()
+    {
+        const int Limit = 1025;
+        string payload = new string('x', Limit);
+        byte[] data = Encoding.UTF8.GetBytes(payload + "\n" + payload);
+        using var stream = new ByteAtATimeStream(data);
+        var pipe = new MeteredPipeReader(PipeReader.Create(stream));
+        await using var reader = new NdjsonPipeReader(pipe, Limit);
+        for (int i = 0; i < 2; i++)
+        {
+            var record = await reader.ReadNextLineAsync() ?? throw new InvalidOperationException("Expected a record.");
+            await Assert.That(Encoding.UTF8.GetString(record.Span)).IsEqualTo(payload);
+        }
+
+        await Assert.That(await reader.ReadNextLineAsync()).IsNull();
+        await Assert.That(pipe.Offered).IsEqualTo((long)data.Length);
+    }
+
+    [Test]
+    public async Task FragmentedLinesChargeEveryChunkAgainstTheSameLimit()
+    {
+        using var stream = new ByteAtATimeStream("\uFEFF{}\r\nabcde\n"u8.ToArray());
+        await using var reader = new NdjsonPipeReader(stream, maxLineBytes: 6);
+        var record = await reader.ReadNextLineAsync() ?? throw new InvalidOperationException("Expected a record.");
+        await Assert.That(Encoding.UTF8.GetString(record.Span)).IsEqualTo("{}");
+        using var tooLong = new ByteAtATimeStream("abcdefg"u8.ToArray());
+        await using var strict = new NdjsonPipeReader(tooLong, maxLineBytes: 6);
+        await Assert.That(() => strict.ReadNextLineAsync().AsTask()).Throws<InvalidDataException>();
+    }
+
+    private sealed class MeteredPipeReader(PipeReader inner) : PipeReader
+    {
+        internal long Offered { get; private set; }
+
+        public override void AdvanceTo(SequencePosition consumed) => inner.AdvanceTo(consumed);
+
+        public override void AdvanceTo(SequencePosition consumed, SequencePosition examined) => inner.AdvanceTo(consumed, examined);
+
+        public override void CancelPendingRead() => inner.CancelPendingRead();
+
+        public override void Complete(Exception? exception = null) => inner.Complete(exception);
+
+        public override ValueTask CompleteAsync(Exception? exception = null) => inner.CompleteAsync(exception);
+
+        public override bool TryRead(out ReadResult result) => inner.TryRead(out result);
+
+        public override async ValueTask<ReadResult> ReadAsync(CancellationToken cancellationToken = default)
+        {
+            var result = await inner.ReadAsync(cancellationToken);
+            this.Offered += result.Buffer.Length;
+            return result;
+        }
+    }
+
     private sealed class ByteAtATimeStream(byte[] bytes) : MemoryStream(bytes)
     {
         public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default) =>

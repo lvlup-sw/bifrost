@@ -29,6 +29,7 @@ internal sealed class NdjsonPipeReader : IAsyncDisposable
     private readonly int maxLineBytes;
     private readonly bool completeReaderOnDispose;
     private byte[]? scratch;
+    private int partialLength;
     private bool checkedBom;
     private bool completed;
 
@@ -47,7 +48,7 @@ internal sealed class NdjsonPipeReader : IAsyncDisposable
         ArgumentNullException.ThrowIfNull(reader);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxLineBytes);
         this.reader = reader;
-        this.maxLineBytes = maxLineBytes;
+        this.maxLineBytes = Math.Min(maxLineBytes, Array.MaxLength);
         this.completeReaderOnDispose = completeReaderOnDispose;
     }
 
@@ -61,6 +62,7 @@ internal sealed class NdjsonPipeReader : IAsyncDisposable
     {
         while (!this.completed)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             ReadResult result = await this.reader.ReadAsync(cancellationToken);
             if (result.IsCanceled)
             {
@@ -107,67 +109,60 @@ internal sealed class NdjsonPipeReader : IAsyncDisposable
         return true;
     }
 
+    /// <summary>
+    /// Advance through each fragment as soon as it is copied. Retaining an unfinished line in the
+    /// pipe would search the entire prefix again on every read, including one-byte reads.
+    /// </summary>
     private bool TryConsumeNextLine(ReadResult result, out ReadOnlyMemory<byte> line)
     {
         line = default;
-        ReadOnlySequence<byte> buffer = result.Buffer;
-        SequencePosition? newline = buffer.PositionOf((byte)'\n');
-        if (newline is { } nlPos)
+        var buffer = result.Buffer;
+        var newline = buffer.PositionOf((byte)'\n');
+        var end = newline ?? buffer.End;
+        var consumed = newline.HasValue ? buffer.GetPosition(1, end) : end;
+        try
         {
-            ReadOnlySequence<byte> rawLine = buffer.Slice(0, nlPos);
-            SequencePosition nextPos = buffer.GetPosition(1, nlPos);
-            if (rawLine.Length > this.maxLineBytes)
-            {
-                this.reader.AdvanceTo(nextPos);
-                throw new InvalidDataException($"NDJSON line exceeds the {this.maxLineBytes}-byte limit.");
-            }
-
-            var materialized = this.MaterializeLine(rawLine);
-            this.reader.AdvanceTo(nextPos);
-            if (IsAsciiWhitespace(materialized.Span))
-            {
-                return false;
-            }
-
-            line = materialized;
-            return true;
+            this.Append(buffer.Slice(0, end));
+        }
+        finally
+        {
+            this.reader.AdvanceTo(consumed);
         }
 
-        if (buffer.Length > this.maxLineBytes)
+        this.completed = !newline.HasValue && result.IsCompleted;
+        if (!newline.HasValue && !this.completed)
         {
-            this.reader.AdvanceTo(buffer.End);
+            return false;
+        }
+
+        line = this.FinishLine();
+        return !IsAsciiWhitespace(line.Span);
+    }
+
+    private void Append(ReadOnlySequence<byte> fragment)
+    {
+        if (fragment.Length > this.maxLineBytes - this.partialLength)
+        {
+            this.partialLength = 0;
             throw new InvalidDataException($"NDJSON line exceeds the {this.maxLineBytes}-byte limit.");
         }
 
-        if (!result.IsCompleted)
+        if (fragment.IsEmpty)
         {
-            this.reader.AdvanceTo(buffer.Start, buffer.End);
-            return false;
+            return;
         }
 
-        this.completed = true;
-        if (buffer.IsEmpty)
-        {
-            this.reader.AdvanceTo(buffer.End);
-            return false;
-        }
-
-        var tail = this.MaterializeLine(buffer);
-        this.reader.AdvanceTo(buffer.End);
-        if (IsAsciiWhitespace(tail.Span))
-        {
-            return false;
-        }
-
-        line = tail;
-        return true;
+        int total = this.partialLength + (int)fragment.Length;
+        var target = this.EnsureScratch(total);
+        fragment.CopyTo(target.AsSpan(this.partialLength));
+        this.partialLength = total;
     }
 
-    private ReadOnlyMemory<byte> MaterializeLine(ReadOnlySequence<byte> slice)
+    private ReadOnlyMemory<byte> FinishLine()
     {
-        int len = (int)slice.Length;
-        byte[] target = this.EnsureScratch(len);
-        slice.CopyTo(target);
+        int len = this.partialLength;
+        this.partialLength = 0;
+        var target = this.scratch ?? Array.Empty<byte>();
         int start = 0;
         if (!this.checkedBom)
         {
@@ -189,15 +184,17 @@ internal sealed class NdjsonPipeReader : IAsyncDisposable
 
     private byte[] EnsureScratch(int required)
     {
-        int needed = Math.Max(required, 256);
-        if (this.scratch is { } current && current.Length >= needed)
+        if (this.scratch is { } current && current.Length >= required)
         {
             return current;
         }
 
+        long doubled = this.scratch is null ? 256 : 2L * this.scratch.Length;
+        int needed = (int)Math.Min(this.maxLineBytes, Math.Max(required, doubled));
         byte[] next = ArrayPool<byte>.Shared.Rent(needed);
         if (this.scratch is { } previous)
         {
+            previous.AsSpan(0, this.partialLength).CopyTo(next);
             ArrayPool<byte>.Shared.Return(previous);
         }
 
