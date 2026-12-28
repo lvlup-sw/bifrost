@@ -93,7 +93,7 @@ public sealed class ManagedRecoveryFailoverTests
                 try
                 {
                     await host.VerifySendAsync(epoch, CancellationToken.None);
-                    destination.GetOrAdd(effect, _ => []).Add(epoch.Value);
+                    RecordEffectEpoch(destination, effect, epoch);
                     return;
                 }
                 catch (RecoveryGateException)
@@ -107,6 +107,14 @@ public sealed class ManagedRecoveryFailoverTests
             }
 
             throw new InvalidOperationException($"Effect {effect} was not sent after 50 attempts.");
+
+            static void RecordEffectEpoch(
+                ConcurrentDictionary<int, ConcurrentBag<long>> destination,
+                int effect,
+                RecoveryEpoch epoch)
+            {
+                destination.GetOrAdd(effect, _ => []).Add(epoch.Value);
+            }
         }
     }
 
