@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Transactions;
+using Bifrost.Postgres;
 using Npgsql;
 
 namespace Bifrost.Durable.EntityFrameworkCore;
@@ -146,7 +147,7 @@ public sealed partial class ProducerStore
             using var commit = ProducerAdmission.Trace.StartActivity("producer.commit");
             try
             {
-                await transaction.CommitAsync(cancellationToken);
+                await FencedCommit.CommitOnceAsync(transaction, cancellationToken);
             }
             catch (Exception error)
             {

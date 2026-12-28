@@ -6,6 +6,7 @@
 
 using Bifrost.Durable.Workflow.Kernel;
 using Bifrost.Durable.Workflow.Recovery;
+using Bifrost.Postgres;
 using Bifrost.Services;
 using Microsoft.Extensions.Logging;
 using Npgsql;
@@ -390,7 +391,8 @@ internal sealed partial class TerminalMessageRelay : IAsyncDisposable
         try
         {
             await using var fence = await WorkflowKernel.EnterFenceAsync(KernelRecoveryFence.Of(this.dataSource), cancellationToken);
-            await using var connection = await this.dataSource.OpenConnectionAsync(cancellationToken);
+            await using var connectionScope = await WorkflowConnectionScope.OpenAsync(this.dataSource, cancellationToken);
+            var connection = connectionScope.Connection;
             await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
             foreach (var relay in relays)
             {
@@ -406,7 +408,7 @@ internal sealed partial class TerminalMessageRelay : IAsyncDisposable
             Interlocked.Increment(ref this.statementCount);
             if (codes.All(code => code == 1))
             {
-                await transaction.CommitAsync(cancellationToken);
+                await FencedCommit.CommitOnceAsync(transaction, cancellationToken);
                 await fence.CommittedAsync();
             }
             else

@@ -159,11 +159,7 @@ internal abstract partial class WorkflowKernel
         AddArray(cmd, NpgsqlDbType.Text, loops);
         AddScalar(cmd, NpgsqlDbType.Uuid, start.Consumed?.Value);
         AddScalar(cmd, NpgsqlDbType.Text, start.MembersJson);
-        cmd.Parameters.Add(new NpgsqlParameter
-        {
-            NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Jsonb,
-            Value = anyCarrier ? carriers : DBNull.Value,
-        });
+        AddArray(cmd, NpgsqlDbType.Jsonb, anyCarrier ? carriers : null);
         AddScalar(cmd, NpgsqlDbType.Uuid, start.LapsedCarrier?.Value);
         return cmd;
     }

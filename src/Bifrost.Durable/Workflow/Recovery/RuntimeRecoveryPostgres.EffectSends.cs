@@ -65,6 +65,6 @@ public sealed partial class PostgresRecoveryRuntimeGate
             throw new RecoveryGateException("The independent journal could not establish authority for this external send.");
         }
 
-        await transaction.CommitAsync(CancellationToken.None);
+        await FencedCommit.CommitOnceAsync(transaction, CancellationToken.None);
     }
 }

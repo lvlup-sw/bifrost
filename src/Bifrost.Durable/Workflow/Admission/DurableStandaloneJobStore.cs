@@ -5,6 +5,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
 
 using Bifrost.Contracts;
+using Bifrost.Postgres;
 using Npgsql;
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow.Recovery;
@@ -349,7 +350,8 @@ public sealed partial class DurableStandaloneJobStore(
             return new JobStartResult.Rejected(JobStartFailure.NotFound);
         }
 
-        await using var connection = await database.OpenConnectionAsync(cancellationToken);
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(database, cancellationToken);
+        var connection = connectionScope.Connection;
         await using var tx = await connection.BeginTransactionAsync(cancellationToken);
         return await this.ReplayAsync(tx, visit, cancellationToken);
     }
@@ -368,8 +370,8 @@ public sealed partial class DurableStandaloneJobStore(
         if (routes.HasBatches && await Supervisor.SqlSupervisorAndBatchStore.LoadBatchItemAsync(database, serviceSchema, workId, cancellationToken) is { } member)
             return member.Visible(principal, job) ? (member.Status, member) : default;
         await using var session = documents.QuerySession();
-        await using (var connection = await database.OpenConnectionAsync(cancellationToken))
-        await using (var tx = await connection.BeginTransactionAsync(cancellationToken))
+        await using (var connectionScope = await WorkflowConnectionScope.OpenAsync(database, cancellationToken))
+        await using (var tx = await connectionScope.Connection.BeginTransactionAsync(cancellationToken))
         {
             var id = await PostgresAllocator.FindRetainedInvocationAsync(tx, principal.TenantId, workId, cancellationToken);
             if (id is { } invocation)

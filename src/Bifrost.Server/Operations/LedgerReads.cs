@@ -2,6 +2,7 @@ using System.Globalization;
 
 using Bifrost.Contracts.Generated;
 using Bifrost.Durable.Allocation;
+using Bifrost.Postgres;
 using Npgsql;
 using NpgsqlTypes;
 
@@ -56,22 +57,24 @@ public sealed partial class OperationsStore
             FROM (VALUES (1)) seed(n)
             LEFT JOIN bifrost_allocation.intent i ON i.tenant=$1 AND i.invocation_id=$2
             """);
-        command.Parameters.AddWithValue(tenant);
-        command.Parameters.AddWithValue(invocation);
+        PgParamBuilder.For(command.Parameters)
+            .Text(tenant)
+            .Uuid(invocation);
         await using var row = await command.ExecuteReaderAsync(token);
         await row.ReadAsync(token);
         return new()
         {
             ObservedAt = FormatTime(row.GetDateTime(0)), Status = row.GetString(4),
-            WorkId = await row.IsDBNullAsync(1, token) ? null : row.GetGuid(1).ToString("D"),
-            AdmittedAt = await row.IsDBNullAsync(2, token) ? null : FormatTime(row.GetDateTime(2)),
-            Revision = await row.IsDBNullAsync(3, token) ? null : row.GetInt64(3).ToString(CultureInfo.InvariantCulture),
+            WorkId = PgRowReader.Over(row).IsNull(1) ? null : row.GetGuid(1).ToString("D"),
+            AdmittedAt = PgRowReader.Over(row).IsNull(2) ? null : FormatTime(row.GetDateTime(2)),
+            Revision = PgRowReader.Over(row).IsNull(3) ? null : row.GetInt64(3).ToString(CultureInfo.InvariantCulture),
         };
     }
 
     private async Task<OperationsObservationV1> CapacityAsync(string tenant, string pool, string? key, CancellationToken token)
     {
-        await using var connection = await this.source.OpenConnectionAsync(token);
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(this.source, token);
+        var connection = connectionScope.Connection;
         await using var tx = await connection.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, token);
         await using var command = new NpgsqlCommand("""
             WITH items AS (
@@ -92,9 +95,10 @@ public sealed partial class OperationsStore
                 EXISTS(SELECT 1 FROM bifrost_allocation.intent WHERE tenant=$1 AND pool=$2 AND ($3 IS NULL OR fairness_key=$3))
             FROM items
             """, connection, tx);
-        command.Parameters.AddWithValue(tenant);
-        command.Parameters.AddWithValue(pool);
-        command.Parameters.AddWithValue(NpgsqlDbType.Text, (object?)key ?? DBNull.Value);
+        PgParamBuilder.For(command.Parameters)
+            .Text(tenant)
+            .Text(pool)
+            .Text(key);
         OperationsObservationV1 observed;
         await using (var row = await command.ExecuteReaderAsync(token))
         {
@@ -104,13 +108,13 @@ public sealed partial class OperationsStore
             observed = new()
             {
                 ObservedAt = at, Status = "Known", Active = row.GetInt32(1), Pending = row.GetInt32(2), Blocked = row.GetInt32(3),
-                OldestPendingAt = await row.IsDBNullAsync(4, token) ? null : FormatTime(row.GetDateTime(4)),
-                EligibleAt = await row.IsDBNullAsync(5, token) ? null : FormatTime(row.GetDateTime(5)),
+                OldestPendingAt = PgRowReader.Over(row).IsNull(4) ? null : FormatTime(row.GetDateTime(4)),
+                EligibleAt = PgRowReader.Over(row).IsNull(5) ? null : FormatTime(row.GetDateTime(5)),
             };
         }
 
         var policy = await PostgresAllocator.ReadCapacityAsync(tx, pool, tenant, key, token);
-        await tx.CommitAsync(token);
+        await FencedCommit.CommitOnceAsync(tx, token);
         var blocked = Math.Max(observed.Blocked!.Value, checked((int)(policy?.Blocked ?? 0)));
         return observed with
         {
@@ -134,12 +138,12 @@ public sealed partial class OperationsStore
                     count(*) FILTER(WHERE state='quarantined')::int,count(*) FILTER(WHERE state='delivered')::int
                 FROM bifrost_producer.delivery WHERE tenant=$1
                 """);
-            command.Parameters.AddWithValue(name);
+            PgParamBuilder.For(command.Parameters).Text(name);
             await using var row = await command.ExecuteReaderAsync(token);
             await row.ReadAsync(token);
             var clock = row.GetDateTime(0);
             if (observed is null || clock < observed) observed = clock;
-            if (!await row.IsDBNullAsync(1, token) && (oldest is null || row.GetDateTime(1) < oldest)) oldest = row.GetDateTime(1);
+            if (!PgRowReader.Over(row).IsNull(1) && (oldest is null || row.GetDateTime(1) < oldest)) oldest = row.GetDateTime(1);
             checked
             {
                 pending += row.GetInt32(2);

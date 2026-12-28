@@ -5,6 +5,7 @@ using Bifrost.Contracts;
 
 using Bifrost.Durable.Allocation;
 using Bifrost.Execution;
+using Bifrost.Postgres;
 using Bifrost.Transport;
 
 namespace Bifrost.Durable.Workflow;
@@ -164,7 +165,8 @@ internal sealed partial class DurableRemoteJobAdmission
     private async Task<IReadOnlyList<AllocationReceipt>> ReadSearchBatchAsync(
         string tenant, RetainedWorkSelection selection, AllocationReceipt? cursor, CancellationToken cancellationToken, int limit = SearchBatchSize)
     {
-        await using var connection = await database.OpenConnectionAsync(cancellationToken);
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(database, cancellationToken);
+        var connection = connectionScope.Connection;
         await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
         return selection.Generation is { } generation
             ? await PostgresAllocator.FindRetainedScopePageAsync(transaction, tenant, selection.Key, generation,

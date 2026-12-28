@@ -118,7 +118,7 @@ internal static partial class RecoveryPostgresSnapshot
         }
 
         await CheckPositionAsync(snapshot, witness, cancellationToken);
-        await snapshot.CommitAsync(cancellationToken);
+        await FencedCommit.CommitOnceAsync(snapshot, cancellationToken);
         return new(definitions, registrations.ToImmutable());
     }
 

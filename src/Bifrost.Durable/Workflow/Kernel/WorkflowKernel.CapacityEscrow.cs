@@ -221,7 +221,7 @@ internal sealed class CapacityEscrowCoordinator
         EscrowTransferCertificate? existing = await WorkflowKernel.ReadEscrowOutboxByTransferIdAsync(tx, transferId, ct);
         if (existing is not null)
         {
-            await tx.CommitAsync(ct);
+            await FencedCommit.CommitOnceAsync(tx, ct);
             return string.Equals(existing.Pool, pool, StringComparison.Ordinal) &&
                 string.Equals(existing.SourceCell, sourceCell, StringComparison.Ordinal) &&
                 string.Equals(existing.TargetCell, targetCell, StringComparison.Ordinal)
@@ -233,20 +233,20 @@ internal sealed class CapacityEscrowCoordinator
             await WorkflowKernel.ReadEscrowLendingCandidateAsync(tx, pool, ct);
         if (!found)
         {
-            await tx.CommitAsync(ct);
+            await FencedCommit.CommitOnceAsync(tx, ct);
             return (EscrowDebitStatus.Unavailable, null);
         }
 
         if (frozen)
         {
-            await tx.CommitAsync(ct);
+            await FencedCommit.CommitOnceAsync(tx, ct);
             return (EscrowDebitStatus.Frozen, null);
         }
 
         int remainingFree = freeUnits.Count - 1;
         if (remainingFree < Math.Max(0, localReserveFloor) || remainingFree + protGranted < protFloor)
         {
-            await tx.CommitAsync(ct);
+            await FencedCommit.CommitOnceAsync(tx, ct);
             return (EscrowDebitStatus.Unavailable, null);
         }
 
@@ -266,7 +266,7 @@ internal sealed class CapacityEscrowCoordinator
             throw new InvalidOperationException("Escrow policy revision changed while policy lock was held.");
         }
 
-        await tx.CommitAsync(ct);
+        await FencedCommit.CommitOnceAsync(tx, ct);
 
         if (status is EscrowDebitStatus.Debited or EscrowDebitStatus.IdempotentReplay)
         {
@@ -291,7 +291,7 @@ internal sealed class CapacityEscrowCoordinator
         EscrowTransferCertificate? existing = await WorkflowKernel.ReadEscrowOutboxByTransferIdAsync(tx, transferId, ct);
         if (existing is not null)
         {
-            await tx.CommitAsync(ct);
+            await FencedCommit.CommitOnceAsync(tx, ct);
             return string.Equals(existing.Pool, pool, StringComparison.Ordinal) &&
                 string.Equals(existing.UnitId, unitId, StringComparison.Ordinal) &&
                 string.Equals(existing.SourceCell, sourceCell, StringComparison.Ordinal) &&
@@ -316,7 +316,7 @@ internal sealed class CapacityEscrowCoordinator
             throw new InvalidOperationException("Escrow policy revision changed while policy share lock was held.");
         }
 
-        await tx.CommitAsync(ct);
+        await FencedCommit.CommitOnceAsync(tx, ct);
 
         if (status is EscrowDebitStatus.Debited or EscrowDebitStatus.IdempotentReplay)
         {
@@ -339,7 +339,7 @@ internal sealed class CapacityEscrowCoordinator
         await using var connScope = await WorkflowConnectionScope.OpenAsync(targetCellDb, ct);
         await using var tx = await connScope.Connection.BeginTransactionAsync(ct);
         EscrowCreditStatus status = await WorkflowKernel.EscrowCreditTransferAsync(tx, authorized, ct);
-        await tx.CommitAsync(ct);
+        await FencedCommit.CommitOnceAsync(tx, ct);
         return status;
     }
 
@@ -398,7 +398,7 @@ internal sealed class CapacityEscrowCoordinator
         await using var connScope = await WorkflowConnectionScope.OpenAsync(sourceCellDb, ct);
         await using var tx = await connScope.Connection.BeginTransactionAsync(ct);
         IReadOnlyList<EscrowTransferCertificate> pending = await WorkflowKernel.ReadPendingEscrowOutboxAsync(tx, pool, ct);
-        await tx.CommitAsync(ct);
+        await FencedCommit.CommitOnceAsync(tx, ct);
         return pending;
     }
 
@@ -410,7 +410,7 @@ internal sealed class CapacityEscrowCoordinator
         await using var connScope = await WorkflowConnectionScope.OpenAsync(sourceCellDb, ct);
         await using var tx = await connScope.Connection.BeginTransactionAsync(ct);
         await WorkflowKernel.EscrowAckTransferAsync(tx, transferId, ct);
-        await tx.CommitAsync(ct);
+        await FencedCommit.CommitOnceAsync(tx, ct);
     }
 
     /// <summary>
@@ -535,7 +535,7 @@ internal sealed class CapacityEscrowCoordinator
             await using var connScope = await WorkflowConnectionScope.OpenAsync(cellDb, ct);
             await using var tx = await connScope.Connection.BeginTransactionAsync(ct);
             (bool acquired, long observedRevision) = await WorkflowKernel.EscrowTryAcquireFreezeAsync(tx, pool, ct);
-            await tx.CommitAsync(ct);
+            await FencedCommit.CommitOnceAsync(tx, ct);
             if (!acquired)
             {
                 return new EscrowResizeOutcome(
@@ -600,7 +600,7 @@ internal sealed class CapacityEscrowCoordinator
         await using var tx = await connScope.Connection.BeginTransactionAsync(ct);
         (long rev, _, int pendingOutbox, List<string> freeUnits, List<string> allUnits, int granted, int protGr) =
             await WorkflowKernel.ReadEscrowCellStateAsync(tx, pool, ct);
-        await tx.CommitAsync(ct);
+        await FencedCommit.CommitOnceAsync(tx, ct);
         return (rev, pendingOutbox, freeUnits, allUnits, granted, protGr);
     }
 
@@ -760,7 +760,7 @@ internal sealed class CapacityEscrowCoordinator
             await using var connScope = await WorkflowConnectionScope.OpenAsync(cellDb, ct);
             await using var tx = await connScope.Connection.BeginTransactionAsync(ct);
             await WorkflowKernel.EscrowUpsertResizeDecisionAsync(tx, pool, decision, ct);
-            await tx.CommitAsync(ct);
+            await FencedCommit.CommitOnceAsync(tx, ct);
         }
     }
 
@@ -867,7 +867,7 @@ internal sealed class CapacityEscrowCoordinator
                 await using var connScope = await WorkflowConnectionScope.OpenAsync(cellDb, cleanupDeadline.Token);
                 await using var tx = await connScope.Connection.BeginTransactionAsync(cleanupDeadline.Token);
                 await WorkflowKernel.EscrowClearResizeDecisionAndUnfreezeAsync(tx, poolName, cleanupDeadline.Token);
-                await tx.CommitAsync(cleanupDeadline.Token);
+                await FencedCommit.CommitOnceAsync(tx, cleanupDeadline.Token);
             }
             catch (OperationCanceledException oce)
             {
@@ -934,7 +934,7 @@ internal sealed class CapacityEscrowCoordinator
         await using var connScope = await WorkflowConnectionScope.OpenAsync(cellDb, ct);
         await using var tx = await connScope.Connection.BeginTransactionAsync(ct);
         WorkflowKernel.EscrowResizeDecisionRow? decision = await WorkflowKernel.EscrowReadResizeDecisionAsync(tx, pool, ct);
-        await tx.CommitAsync(ct);
+        await FencedCommit.CommitOnceAsync(tx, ct);
         return decision;
     }
 
@@ -946,7 +946,7 @@ internal sealed class CapacityEscrowCoordinator
         await using var connScope = await WorkflowConnectionScope.OpenAsync(cellDb, ct);
         await using var tx = await connScope.Connection.BeginTransactionAsync(ct);
         await WorkflowKernel.EscrowClearResizeDecisionAndUnfreezeIfFrozenAsync(tx, pool, ct);
-        await tx.CommitAsync(ct);
+        await FencedCommit.CommitOnceAsync(tx, ct);
     }
 
     private static async Task<List<string>> CollectAddedUnitsAcrossCellsAsync(
@@ -979,7 +979,7 @@ internal sealed class CapacityEscrowCoordinator
             await using var connScope = await WorkflowConnectionScope.OpenAsync(cellDb, ct);
             await using var tx = await connScope.Connection.BeginTransactionAsync(ct);
             await WorkflowKernel.EscrowApplyDecidedResizeCellAsync(tx, pool, cellName, targetRevision, ct);
-            await tx.CommitAsync(ct);
+            await FencedCommit.CommitOnceAsync(tx, ct);
         }
 
         for (int index = orderedCells.Count - 1; index >= 0; index--)
@@ -987,7 +987,7 @@ internal sealed class CapacityEscrowCoordinator
             await using var connScope = await WorkflowConnectionScope.OpenAsync(orderedCells[index].Value, ct);
             await using var tx = await connScope.Connection.BeginTransactionAsync(ct);
             await WorkflowKernel.EscrowFinalizeResizeDecisionCellAsync(tx, pool, targetRevision, ct);
-            await tx.CommitAsync(ct);
+            await FencedCommit.CommitOnceAsync(tx, ct);
         }
     }
 
@@ -1072,7 +1072,7 @@ internal sealed class CapacityEscrowCoordinator
         await using var connScope = await WorkflowConnectionScope.OpenAsync(cellDb, ct);
         await using var tx = await connScope.Connection.BeginTransactionAsync(ct);
         var snapshot = await WorkflowKernel.ReadEscrowAuditDataAsync(tx, pool, ct);
-        await tx.CommitAsync(ct);
+        await FencedCommit.CommitOnceAsync(tx, ct);
         return snapshot;
     }
 

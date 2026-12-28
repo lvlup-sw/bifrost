@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 
 using Bifrost.Contracts;
+using Bifrost.Postgres;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Bifrost.Durable.Workflow.Supervisor;
@@ -113,9 +114,9 @@ public sealed partial class RetainedBifrostJournal
             """);
         Bind(query, principal, work);
         await using var row = await query.ExecuteReaderAsync(cancellationToken);
-        if (!await row.ReadAsync(cancellationToken) || await row.IsDBNullAsync(1, cancellationToken) || await row.IsDBNullAsync(3, cancellationToken) || await row.IsDBNullAsync(6, cancellationToken)) return null;
+        if (!await row.ReadAsync(cancellationToken) || PgRowReader.Over(row).IsNull(1) || PgRowReader.Over(row).IsNull(3) || PgRowReader.Over(row).IsNull(6)) return null;
         return new(principal.TenantId, work, row.GetInt64(0), row.GetString(1), row.GetInt32(2), row.GetString(3),
-            await row.IsDBNullAsync(4, cancellationToken) ? null : row.GetGuid(4), await row.IsDBNullAsync(5, cancellationToken) ? null : row.GetGuid(5), row.GetString(6));
+            PgRowReader.Over(row).GuidOrNull(4), PgRowReader.Over(row).GuidOrNull(5), row.GetString(6));
     }
 }
 

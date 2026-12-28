@@ -327,7 +327,7 @@ public sealed partial class PostgresWorkflowScheduleJournal
             await change.ExecuteNonQueryAsync(cancellationToken);
         }
 
-        await transaction.CommitAsync(cancellationToken);
+        await FencedCommit.CommitOnceAsync(transaction, cancellationToken);
         return previous;
     }
 

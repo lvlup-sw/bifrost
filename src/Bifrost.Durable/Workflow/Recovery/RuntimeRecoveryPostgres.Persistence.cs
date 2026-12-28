@@ -91,7 +91,7 @@ public sealed partial class PostgresRecoveryRuntimeGate
             .Uuid(id)
             .SmallInt(disposition);
         await update.ExecuteNonQueryAsync(cancellationToken);
-        await transaction.CommitAsync(cancellationToken);
+        await FencedCommit.CommitOnceAsync(transaction, cancellationToken);
     }
 
     private static void EpochParameters(NpgsqlCommand command, RecoveryEpoch epoch) =>

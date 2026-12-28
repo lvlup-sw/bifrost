@@ -325,7 +325,7 @@ public sealed partial class PostgresAllocator
 
         var renewedAt = await RenewLockedSupervisedLeaseAsync(
             transaction, address, claim.WorkId, claim.LeaseId, duration, cancellationToken);
-        await transaction.CommitAsync(cancellationToken);
+        await FencedCommit.CommitOnceAsync(transaction, cancellationToken);
         return renewedAt.HasValue;
     }
 }

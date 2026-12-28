@@ -4834,43 +4834,14 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
 
     private static CompletionSegmentParameters AddCompletionSegmentParameters(NpgsqlParameterCollection parameters)
     {
-        var tenants = new NpgsqlParameter<ArraySegment<string>>
-        {
-            NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text,
-            TypedValue = ArraySegment<string>.Empty,
-        };
-        var workIds = new NpgsqlParameter<ArraySegment<Guid>>
-        {
-            NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid,
-            TypedValue = ArraySegment<Guid>.Empty,
-        };
-        var leaseIds = new NpgsqlParameter<ArraySegment<Guid>>
-        {
-            NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid,
-            TypedValue = ArraySegment<Guid>.Empty,
-        };
-        var kinds = new NpgsqlParameter<ArraySegment<short>>
-        {
-            NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Smallint,
-            TypedValue = ArraySegment<short>.Empty,
-        };
-        var results = new NpgsqlParameter<ArraySegment<string>>
-        {
-            NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text,
-            TypedValue = ArraySegment<string>.Empty,
-        };
-        var reasons = new NpgsqlParameter<ArraySegment<string>>
-        {
-            NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text,
-            TypedValue = ArraySegment<string>.Empty,
-        };
-        parameters.Add(tenants);
-        parameters.Add(workIds);
-        parameters.Add(leaseIds);
-        parameters.Add(kinds);
-        parameters.Add(results);
-        parameters.Add(reasons);
-        return new CompletionSegmentParameters(tenants, workIds, leaseIds, kinds, results, reasons);
+        var builder = PgParamBuilder.For(parameters);
+        return new CompletionSegmentParameters(
+            builder.AddReusableColumn<string>(NpgsqlDbType.Text),
+            builder.AddReusableColumn<Guid>(NpgsqlDbType.Uuid),
+            builder.AddReusableColumn<Guid>(NpgsqlDbType.Uuid),
+            builder.AddReusableColumn<short>(NpgsqlDbType.Smallint),
+            builder.AddReusableColumn<string>(NpgsqlDbType.Text),
+            builder.AddReusableColumn<string>(NpgsqlDbType.Text));
     }
 
     private struct ReusableCompletionBuffers
@@ -5700,21 +5671,21 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
                 fastWakeLock.Parameters.Add(new NpgsqlParameter<TimeSpan> { NpgsqlDbType = NpgsqlDbType.Interval, TypedValue = leaseDuration });
 
                 fastWakeSucceeded = new PlannerPinnedCommand(PostgresAllocator.FinalizeWakeFifoSucceededSql, connection, alreadyPinnedInFunction: true);
-                fastWakeSucceeded.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = [] });
-                fastWakeSucceeded.Parameters.Add(new NpgsqlParameter<Guid[]> { NpgsqlDbType = NpgsqlDbType.Uuid | NpgsqlDbType.Array, TypedValue = [] });
-                fastWakeSucceeded.Parameters.Add(new NpgsqlParameter<Guid[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, TypedValue = [] });
-                fastWakeSucceeded.Parameters.Add(new NpgsqlParameter<Guid[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, TypedValue = [] });
-                fastWakeSucceeded.Parameters.Add(new NpgsqlParameter<DateTimeOffset[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.TimestampTz, TypedValue = [] });
-                fastWakeSucceeded.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = [] });
+                fastWakeSucceeded.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = PgParamBuilder.ArrayType(NpgsqlDbType.Text), TypedValue = [] });
+                fastWakeSucceeded.Parameters.Add(new NpgsqlParameter<Guid[]> { NpgsqlDbType = PgParamBuilder.ArrayType(NpgsqlDbType.Uuid), TypedValue = [] });
+                fastWakeSucceeded.Parameters.Add(new NpgsqlParameter<Guid[]> { NpgsqlDbType = PgParamBuilder.ArrayType(NpgsqlDbType.Uuid), TypedValue = [] });
+                fastWakeSucceeded.Parameters.Add(new NpgsqlParameter<Guid[]> { NpgsqlDbType = PgParamBuilder.ArrayType(NpgsqlDbType.Uuid), TypedValue = [] });
+                fastWakeSucceeded.Parameters.Add(new NpgsqlParameter<DateTimeOffset[]> { NpgsqlDbType = PgParamBuilder.ArrayType(NpgsqlDbType.TimestampTz), TypedValue = [] });
+                fastWakeSucceeded.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = PgParamBuilder.ArrayType(NpgsqlDbType.Text), TypedValue = [] });
                 fastWakeSucceeded.Parameters.Add(new NpgsqlParameter<TimeSpan> { NpgsqlDbType = NpgsqlDbType.Interval, TypedValue = retention });
 
                 fastWakeLease = new PlannerPinnedCommand(PostgresAllocator.FinalizeWakeFifoLeaseSql, connection);
-                fastWakeLease.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = [] });
-                fastWakeLease.Parameters.Add(new NpgsqlParameter<Guid[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, TypedValue = [] });
-                fastWakeLease.Parameters.Add(new NpgsqlParameter<Guid[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, TypedValue = [] });
-                fastWakeLease.Parameters.Add(new NpgsqlParameter<Guid[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, TypedValue = [] });
-                fastWakeLease.Parameters.Add(new NpgsqlParameter<DateTimeOffset[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.TimestampTz, TypedValue = [] });
-                fastWakeLease.Parameters.Add(new NpgsqlParameter<DateTimeOffset[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.TimestampTz, TypedValue = [] });
+                fastWakeLease.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = PgParamBuilder.ArrayType(NpgsqlDbType.Text), TypedValue = [] });
+                fastWakeLease.Parameters.Add(new NpgsqlParameter<Guid[]> { NpgsqlDbType = PgParamBuilder.ArrayType(NpgsqlDbType.Uuid), TypedValue = [] });
+                fastWakeLease.Parameters.Add(new NpgsqlParameter<Guid[]> { NpgsqlDbType = PgParamBuilder.ArrayType(NpgsqlDbType.Uuid), TypedValue = [] });
+                fastWakeLease.Parameters.Add(new NpgsqlParameter<Guid[]> { NpgsqlDbType = PgParamBuilder.ArrayType(NpgsqlDbType.Uuid), TypedValue = [] });
+                fastWakeLease.Parameters.Add(new NpgsqlParameter<DateTimeOffset[]> { NpgsqlDbType = PgParamBuilder.ArrayType(NpgsqlDbType.TimestampTz), TypedValue = [] });
+                fastWakeLease.Parameters.Add(new NpgsqlParameter<DateTimeOffset[]> { NpgsqlDbType = PgParamBuilder.ArrayType(NpgsqlDbType.TimestampTz), TypedValue = [] });
                 fastWakeLease.Parameters.Add(new NpgsqlParameter<TimeSpan> { NpgsqlDbType = NpgsqlDbType.Interval, TypedValue = retention });
             }
 
@@ -5865,7 +5836,7 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
             int claimed = destination.Count;
             if (claimed == 0)
             {
-                await tx.CommitAsync(CancellationToken.None);
+                await FencedCommit.CommitOnceAsync(tx, CancellationToken.None);
                 return new WakeClaimOutcome(0, 0, 0, 0);
             }
 
@@ -5934,7 +5905,7 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
                     state,
                     asyncTasksOut);
                 int applied = await this.PersistInlineWakeOutcomesAsync(tx, inlineState, destination, inlineCompletions);
-                await tx.CommitAsync(CancellationToken.None);
+                await FencedCommit.CommitOnceAsync(tx, CancellationToken.None);
                 inlineState.PublishCommittedAsyncLeases(state);
                 return applied;
             }

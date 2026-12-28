@@ -470,7 +470,7 @@ internal abstract partial class WorkflowKernel
             }
         }
 
-        await tx.CommitAsync(cancellationToken);
+        await FencedCommit.CommitOnceAsync(tx, cancellationToken);
         afterCommitBeforeAck?.Invoke();
         return outcomes;
     }

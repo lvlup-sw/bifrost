@@ -1,6 +1,7 @@
 using Bifrost.Contracts;
 using Bifrost.Durable.Workflow.Recovery;
 using Bifrost.Execution;
+using Bifrost.Postgres;
 
 namespace Bifrost.Durable.Workflow;
 
@@ -11,7 +12,8 @@ public sealed partial class DurableStandaloneJobStore : IBatchItemStore
     {
         if (await this.DenialAsync(caller, job, JobStartOperation.Read, cancellationToken) is not null) return null;
         string serviceSchema = documents.Options.DatabaseSchemaName;
-        await using var conn = await database.OpenConnectionAsync(cancellationToken);
+        await using var connScope = await WorkflowConnectionScope.OpenAsync(database, cancellationToken);
+        var conn = connScope.Connection;
         var item = await Supervisor.SqlSupervisorAndBatchStore.LoadBatchItemAsync(conn, null, serviceSchema, id, cancellationToken);
         if (item is null || !item.Visible(caller, job)) return null;
         var group = await Supervisor.SqlSupervisorAndBatchStore.LoadBatchGroupAsync(conn, null, serviceSchema, item.Group, cancellationToken);

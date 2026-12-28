@@ -63,7 +63,7 @@ public sealed partial class PostgresWorkflowScheduleJournal(
         await using var transaction = await connectionScope.Connection.BeginTransactionAsync(cancellationToken);
         await this.allocator.InitializeAsync(transaction, cancellationToken);
         await SchemaMigrator.ApplyAsync("scheduler", SchemaMigrator.CurrentTarget("scheduler"), transaction, cancellationToken);
-        await transaction.CommitAsync(cancellationToken);
+        await FencedCommit.CommitOnceAsync(transaction, cancellationToken);
     }
 
     /// <inheritdoc />
@@ -642,7 +642,7 @@ public sealed partial class PostgresWorkflowScheduleJournal(
     {
         await PostgresRecoveryRuntimeGate.StageWorkloadReceiptAsync(transaction, permit, cancellationToken);
         cancellationToken.ThrowIfCancellationRequested();
-        await transaction.CommitAsync(permit is null ? cancellationToken : CancellationToken.None);
+        await FencedCommit.CommitOnceAsync(transaction, permit is null ? cancellationToken : CancellationToken.None);
         if (permit is not null)
         {
             await permit.RecordCommittedAsync(CancellationToken.None);

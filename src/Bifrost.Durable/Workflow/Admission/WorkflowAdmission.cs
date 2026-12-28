@@ -3,6 +3,7 @@ using System.Text.Json;
 using Bifrost.Contracts;
 using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
+using Bifrost.Postgres;
 using Bifrost.Services;
 using Npgsql;
 
@@ -243,7 +244,8 @@ public sealed partial class DurableCoordinator
         await KernelDeliveryFenceGate.WaitAsync(cancellationToken);
         try
         {
-            await using var fenceConn = await transactions.DataSource.OpenConnectionAsync(cancellationToken);
+            await using var fenceConnScope = await WorkflowConnectionScope.OpenAsync(transactions.DataSource, cancellationToken);
+            var fenceConn = fenceConnScope.Connection;
             await using var fenceTx = await fenceConn.BeginTransactionAsync(cancellationToken);
             await EmbeddedWorkflowKernelStore.AcquireDeliveryLockAsync(fenceConn, fenceTx, request.Delivery, cancellationToken);
 

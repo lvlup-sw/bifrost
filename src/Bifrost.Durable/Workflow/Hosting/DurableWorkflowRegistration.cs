@@ -13,6 +13,7 @@ using Bifrost.Durable.Workflow.Registry;
 using Bifrost.Durable.Workflow.Supervisor;
 using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
+using Bifrost.Postgres;
 using Bifrost.Schema;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
@@ -29,8 +30,6 @@ namespace Bifrost.Durable.Workflow;
 /// <summary>Registers one PostgreSQL database for durable workflow state, allocation and internal messaging.</summary>
 public static class DurableWorkflowRegistration
 {
-    private const int DefaultMaxAutoPrepare = 64;
-    private const int DefaultAutoPrepareMinUsages = 2;
     private static readonly object WorkflowDataSource = new();
     private static readonly object ListenerDataSource = new();
     internal static readonly TimeSpan DefaultQueuePollingInterval = TimeSpan.FromMilliseconds(100);
@@ -317,14 +316,14 @@ public static class DurableWorkflowRegistration
         string normalizedConnectionString = ApplyDefaultDataSourceSettings(connectionString).ConnectionString;
         string listenerConnectionString = BuildUnpooledListenerConnectionString(normalizedConnectionString);
         services.AddKeyedSingleton<NpgsqlDataSource>(
-            ListenerDataSource, (_, _) => NpgsqlDataSource.Create(listenerConnectionString));
+            ListenerDataSource, (_, _) => BifrostNpgsqlDataSourceDefaults.CreateDedicated(listenerConnectionString));
         return normalizedConnectionString;
     }
 
     internal static Func<IServiceProvider, NpgsqlDataSource> CreateManagedDataSourceFactory(string normalizedConnectionString) =>
         provider =>
         {
-            var source = NpgsqlDataSource.Create(normalizedConnectionString);
+            var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(normalizedConnectionString);
             PostgresWakeNotifier.BindDedicatedListenerDataSource(
                 source, provider.GetRequiredKeyedService<NpgsqlDataSource>(ListenerDataSource));
             return source;
@@ -342,7 +341,7 @@ public static class DurableWorkflowRegistration
             ListenerDataSource,
             (provider, _) =>
             {
-                var builder = new NpgsqlDataSourceBuilder(normalizedConnectionString);
+                var builder = BifrostNpgsqlDataSourceDefaults.CreateBuilder(normalizedConnectionString);
                 configureDataSource(provider, builder);
                 return new ConfiguredWorkflowDataSources(builder);
             });
@@ -491,7 +490,8 @@ public static class DurableWorkflowRegistration
         await using (var scope = services.CreateAsyncScope())
         {
             var provider = scope.ServiceProvider;
-            await using var connection = await DataSource(provider).OpenConnectionAsync(cancellationToken);
+            await using var connectionScope = await WorkflowConnectionScope.OpenAsync(DataSource(provider), cancellationToken);
+            var connection = connectionScope.Connection;
             await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
             var scopedDocuments = provider.GetRequiredService<VisitAndResultStore>();
             await using (var ensureDocSchema = new NpgsqlCommand(
@@ -516,7 +516,7 @@ public static class DurableWorkflowRegistration
                 await SchemaMigrator.ApplyAsync(store, SchemaMigrator.CurrentTarget(store), transaction, cancellationToken);
             }
 
-            await transaction.CommitAsync(cancellationToken);
+            await FencedCommit.CommitOnceAsync(transaction, cancellationToken);
 
             if (stepMemoizer is not null && !sharedMemoizer)
             {
@@ -578,27 +578,8 @@ public static class DurableWorkflowRegistration
         return builder;
     }
 
-    internal static void ApplyDefaultDataSourceSettings(NpgsqlConnectionStringBuilder builder)
-    {
-        var raw = new DbConnectionStringBuilder { ConnectionString = builder.ConnectionString };
-        bool explicitNoResetOnClose = raw.ContainsKey("No Reset On Close") || raw.ContainsKey("NoResetOnClose");
-        if (!explicitNoResetOnClose)
-        {
-            builder.NoResetOnClose = true;
-        }
-
-        bool explicitMaxAutoPrepare = raw.ContainsKey("Max Auto Prepare") || raw.ContainsKey("MaxAutoPrepare");
-        if (!explicitMaxAutoPrepare)
-        {
-            builder.MaxAutoPrepare = DefaultMaxAutoPrepare;
-        }
-
-        bool explicitMinUsages = raw.ContainsKey("Auto Prepare Min Usages") || raw.ContainsKey("AutoPrepareMinUsages");
-        if (!explicitMinUsages && builder.MaxAutoPrepare > 0)
-        {
-            builder.AutoPrepareMinUsages = DefaultAutoPrepareMinUsages;
-        }
-    }
+    internal static void ApplyDefaultDataSourceSettings(NpgsqlConnectionStringBuilder builder) =>
+        BifrostNpgsqlDataSourceDefaults.ApplyDefaults(builder);
 
     private static string BuildUnpooledListenerConnectionString(string connectionString)
     {
@@ -647,11 +628,11 @@ public static class DurableWorkflowRegistration
     {
         public ConfiguredWorkflowDataSources(NpgsqlDataSourceBuilder builder)
         {
-            this.Primary = builder.Build();
+            this.Primary = BifrostNpgsqlDataSourceDefaults.BuildConfigured(builder);
             builder.ConnectionStringBuilder.Pooling = false;
             builder.ConnectionStringBuilder.NoResetOnClose = false;
             builder.ConnectionStringBuilder.MaxAutoPrepare = 0;
-            this.Listener = builder.Build();
+            this.Listener = BifrostNpgsqlDataSourceDefaults.BuildConfigured(builder);
         }
 
         public NpgsqlDataSource Primary { get; }

@@ -57,7 +57,7 @@ public sealed partial class PostgresRecoveryRuntimeGate : IRecoveryRuntimeGate
             throw new RecoveryGateException("The recovery installation belongs to a different workload cluster.");
         }
 
-        await transaction.CommitAsync(cancellationToken);
+        await FencedCommit.CommitOnceAsync(transaction, cancellationToken);
         return new(installation, epoch.Value);
     }
 
@@ -128,7 +128,7 @@ public sealed partial class PostgresRecoveryRuntimeGate : IRecoveryRuntimeGate
             .SmallInt((short)mutation)
             .Bool(workloadReceipt);
         await insert.ExecuteNonQueryAsync(cancellationToken);
-        await transaction.CommitAsync(cancellationToken);
+        await FencedCommit.CommitOnceAsync(transaction, cancellationToken);
         return new MutationPermit(this, epoch, id, scope, mutation, operationId, workloadReceipt);
     }
 
@@ -146,7 +146,7 @@ public sealed partial class PostgresRecoveryRuntimeGate : IRecoveryRuntimeGate
         EpochParameters(update, epoch);
         await update.ExecuteNonQueryAsync(cancellationToken);
         var status = await ReadStatusAsync(connection, transaction, epoch, RecoveryRuntimePhase.Paused, cancellationToken);
-        await transaction.CommitAsync(cancellationToken);
+        await FencedCommit.CommitOnceAsync(transaction, cancellationToken);
         return status;
     }
 
@@ -216,7 +216,7 @@ public sealed partial class PostgresRecoveryRuntimeGate : IRecoveryRuntimeGate
             {
                 await reader.DisposeAsync();
                 await AdvanceFenceAsync(connection, transaction, prior, next, evidence, cancellationToken);
-                await transaction.CommitAsync(cancellationToken);
+                await FencedCommit.CommitOnceAsync(transaction, cancellationToken);
                 return next;
             }
         }

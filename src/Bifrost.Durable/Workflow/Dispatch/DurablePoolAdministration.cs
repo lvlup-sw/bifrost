@@ -1,5 +1,6 @@
 using System.Data;
 
+using Bifrost.Postgres;
 using Microsoft.Extensions.DependencyInjection;
 
 using Npgsql;
@@ -49,7 +50,8 @@ public static class DurablePoolAdministration
             throw new InvalidOperationException("Register the replacement ordering on every route of the pool on the deployment host before changing it.");
         }
 
-        await using var connection = await source.OpenConnectionAsync(cancellationToken);
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(source, cancellationToken);
+        var connection = connectionScope.Connection;
         await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
         var result = await PostgresAllocator.ChangePoolOrderingAsync(transaction, pool, replacement, cancellationToken);
         switch (result)
@@ -62,6 +64,6 @@ public static class DurablePoolAdministration
                 throw new InvalidOperationException("A pool ordering change cannot change PoolWide. Use a new physical pool.");
         }
 
-        await transaction.CommitAsync(cancellationToken);
+        await FencedCommit.CommitOnceAsync(transaction, cancellationToken);
     }
 }

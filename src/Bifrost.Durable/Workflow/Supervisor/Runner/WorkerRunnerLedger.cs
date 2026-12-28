@@ -14,7 +14,7 @@ internal sealed class WorkerRunnerLedger(NpgsqlDataSource database)
         await using var scope = await WorkflowConnectionScope.OpenAsync(database, cancellationToken);
         await using var tx = await scope.Connection.BeginTransactionAsync(cancellationToken);
         await SchemaMigrator.ApplyAsync("runner", SchemaMigrator.CurrentTarget("runner"), tx, cancellationToken);
-        await tx.CommitAsync(cancellationToken);
+        await FencedCommit.CommitOnceAsync(tx, cancellationToken);
     }
 
     internal async ValueTask<T> LockedAsync<T>(Guid id,
@@ -26,7 +26,7 @@ internal sealed class WorkerRunnerLedger(NpgsqlDataSource database)
         await LockLaunchAsync(connection, tx, id, cancellationToken);
         var entry = await ReadLaunchAsync(connection, tx, id, cancellationToken);
         var result = await work(tx, entry, cancellationToken);
-        await tx.CommitAsync(CancellationToken.None);
+        await FencedCommit.CommitOnceAsync(tx, CancellationToken.None);
         return result;
     }
 

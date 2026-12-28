@@ -222,6 +222,10 @@ internal readonly ref struct PgParamBuilder
     public PgParamBuilder Array<T>(string name, NpgsqlDbType elementDbType, PooledUnnestColumn<T> column) =>
         this.AddStruct(name, ArrayType(elementDbType), column.Segment);
 
+    /// <summary>Binds a column when present, preserving SQL null separately from an empty array.</summary>
+    public PgParamBuilder OptionalArray<T>(NpgsqlDbType elementDbType, PooledUnnestColumn<T> column, bool present) =>
+        present ? this.Array(elementDbType, column) : this.NullArray(elementDbType);
+
     /// <summary>Returns the array OID for a prepared statement signature or a column binding.</summary>
     public static NpgsqlDbType ArrayType(NpgsqlDbType elementDbType) => NpgsqlDbType.Array | elementDbType;
 

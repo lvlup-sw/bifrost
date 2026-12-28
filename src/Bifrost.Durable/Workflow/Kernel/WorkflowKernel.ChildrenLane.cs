@@ -362,7 +362,7 @@ internal abstract partial class WorkflowKernel
         return command;
 
         void Add<T>(NpgsqlDbType type, T[] values) =>
-            command.Parameters.Add(new NpgsqlParameter<T[]> { NpgsqlDbType = NpgsqlDbType.Array | type, TypedValue = values });
+            PgParamBuilder.For(command.Parameters).Array(type, PooledUnnestColumn<T>.WrapBorrowed(values));
     }
 
     private void AddTargetBuckets(ChildrenStart start, HashSet<string> targetBuckets)

@@ -1,7 +1,9 @@
 using System.Diagnostics;
 using System.Transactions;
 
+using Bifrost.Postgres;
 using Npgsql;
+using NpgsqlTypes;
 
 namespace Bifrost.Durable.EntityFrameworkCore;
 
@@ -26,13 +28,13 @@ public sealed partial class ProducerStore
             WHERE w.datname=current_database() AND w.pid=ANY($1)
             ORDER BY 1,3,5
             """);
-        command.Parameters.AddWithValue(backendIds.ToArray());
+        PgParamBuilder.For(command.Parameters).Array(NpgsqlDbType.Integer, PooledUnnestColumn<int>.WrapBorrowed(backendIds.ToArray()));
         var rows = new List<ProducerBlocker>();
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
         {
-            rows.Add(new(reader.GetInt32(0), await reader.IsDBNullAsync(1, cancellationToken) ? null : reader.GetString(1),
-                reader.GetInt32(2), await reader.IsDBNullAsync(3, cancellationToken) ? null : reader.GetString(3), reader.GetString(4)));
+            rows.Add(new(reader.GetInt32(0), PgRowReader.Over(reader).StringOrNull(1),
+                reader.GetInt32(2), PgRowReader.Over(reader).StringOrNull(3), reader.GetString(4)));
         }
 
         return rows;
@@ -65,7 +67,8 @@ public sealed partial class ProducerStore
             bool committed = false;
             try
             {
-                await using var connection = await this.source.OpenConnectionAsync(cancellationToken);
+                await using var connectionScope = await WorkflowConnectionScope.OpenAsync(this.source, cancellationToken);
+                var connection = connectionScope.Connection;
                 await using var transaction = await connection.BeginTransactionAsync(isolation, cancellationToken);
                 if (span is { IsAllDataRequested: true })
                 {
@@ -76,7 +79,7 @@ public sealed partial class ProducerStore
 
                 session = new ProducerSession(this.tenant, commandId, this.owner, connection, transaction);
                 inserted = await session.StageAsync(write, cancellationToken);
-                await transaction.CommitAsync(cancellationToken);
+                await FencedCommit.CommitOnceAsync(transaction, cancellationToken);
                 committed = true;
             }
             catch (Exception error) when (!committed && error.GetBaseException() is PostgresException pg &&

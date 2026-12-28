@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Bifrost.Contracts.Generated;
+using Bifrost.Postgres;
 using Microsoft.AspNetCore.WebUtilities;
 using Npgsql;
 
@@ -37,7 +38,7 @@ public sealed partial class OperationsStore
         string direction = descending ? "DESC" : "ASC";
         string op = descending ? "<" : ">";
         await using var command = this.source.CreateCommand();
-        command.Parameters.AddWithValue(tenant);
+        PgParamBuilder.For(command.Parameters).Text(tenant);
         var filters = new List<string> { "tenant=$1" };
         if (cursor is null)
         {
@@ -45,14 +46,14 @@ public sealed partial class OperationsStore
         }
         else
         {
-            command.Parameters.AddWithValue(cursor.Snapshot);
+            PgParamBuilder.For(command.Parameters).Text(cursor.Snapshot);
             filters.Add("pg_visible_in_snapshot(born,$2::pg_snapshot)");
             filters.Add("(retired IS NULL OR NOT pg_visible_in_snapshot(retired,$2::pg_snapshot))");
         }
 
         string Bind(object value)
         {
-            command.Parameters.AddWithValue(value);
+            PgParamBuilder.For(command.Parameters).Dynamic(value);
             return "$" + command.Parameters.Count.ToString(CultureInfo.InvariantCulture);
         }
 
@@ -101,12 +102,12 @@ public sealed partial class OperationsStore
             await rows.ReadAsync(token);
             var now = await rows.GetFieldValueAsync<DateTimeOffset>(9, token);
             if (cursor is null && request.IncludeTotal == true)
-                total = await rows.IsDBNullAsync(8, token) ? 0 : rows.GetInt32(8);
+                total = PgRowReader.Over(rows).IsNull(8) ? 0 : rows.GetInt32(8);
             cursor ??= new(now, rows.GetString(10), null, null, total);
             if (cursor.At.AddMinutes(5) < now) throw new ArgumentException("Expired search cursor.", nameof(request));
             do
             {
-                if (await rows.IsDBNullAsync(0, token)) break;
+                if (PgRowReader.Over(rows).IsNull(0)) break;
                 if (runs.Count == request.Limit)
                 {
                     next = this.SealCursor(cursor, context);
@@ -115,12 +116,12 @@ public sealed partial class OperationsStore
 
                 var runId = rows.GetGuid(0);
                 var started = await rows.GetFieldValueAsync<DateTimeOffset>(3, token);
-                var completed = await rows.IsDBNullAsync(4, token) ? null : (DateTimeOffset?)await rows.GetFieldValueAsync<DateTimeOffset>(4, token);
+                var completed = PgRowReader.Over(rows).IsNull(4) ? null : (DateTimeOffset?)await rows.GetFieldValueAsync<DateTimeOffset>(4, token);
                 runs.Add(new()
                 {
                     RunId = runId.ToString("D"), Definition = rows.GetString(1), Status = rows.GetString(2),
                     StartedAt = FormatTime(started), CompletedAt = completed.HasValue ? FormatTime(completed.Value) : null,
-                    Origin = rows.GetString(5), Source = await rows.IsDBNullAsync(6, token) ? null : rows.GetString(6),
+                    Origin = rows.GetString(5), Source = PgRowReader.Over(rows).StringOrNull(6),
                     Tags = await rows.GetFieldValueAsync<string[]>(7, token),
                 });
                 cursor = cursor with { Id = runId, Stamp = request.Sort == "Completed" ? completed : started };

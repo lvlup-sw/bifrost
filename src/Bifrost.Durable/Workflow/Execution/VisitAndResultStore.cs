@@ -9,6 +9,7 @@ using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
 using Bifrost.Execution.Continuation;
+using Bifrost.Postgres;
 using Npgsql;
 using NpgsqlTypes;
 
@@ -127,8 +128,9 @@ public sealed class VisitAndResultStore
             "SELECT payload::text FROM bifrost_allocation.visit_record WHERE service_schema = $1 AND invocation_id = $2",
             conn,
             tx);
-        cmd.Parameters.AddWithValue(schema);
-        cmd.Parameters.AddWithValue(invocationId);
+        PgParamBuilder.For(cmd.Parameters)
+            .Text(schema)
+            .Uuid(invocationId);
         return await cmd.ExecuteScalarAsync(cancellationToken) is string json
             ? DeserializeRecord<WorkflowVisitDocument>(json)
             : null;
@@ -145,8 +147,9 @@ public sealed class VisitAndResultStore
             "SELECT payload::text FROM bifrost_allocation.work_result WHERE service_schema = $1 AND result_id = $2",
             conn,
             tx);
-        cmd.Parameters.AddWithValue(schema);
-        cmd.Parameters.AddWithValue(resultId);
+        PgParamBuilder.For(cmd.Parameters)
+            .Text(schema)
+            .Text(resultId);
         return await cmd.ExecuteScalarAsync(cancellationToken) is string json
             ? DeserializeRecord<WorkflowResultDocument>(json)
             : null;
@@ -163,12 +166,10 @@ public sealed class VisitAndResultStore
             "SELECT payload::text FROM bifrost_allocation.visit_record WHERE service_schema = $1 AND invocation_id = ANY($2::uuid[])",
             conn,
             tx);
-        cmd.Parameters.AddWithValue(schema);
-        cmd.Parameters.Add(new NpgsqlParameter<Guid[]>
-        {
-            NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid,
-            TypedValue = [.. invocationIds],
-        });
+        using var ids = PooledUnnestColumn<Guid>.CopyFrom(invocationIds);
+        PgParamBuilder.For(cmd.Parameters)
+            .Text(schema)
+            .Array(NpgsqlDbType.Uuid, ids);
         var results = new List<WorkflowVisitDocument>(invocationIds.Count);
         await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
@@ -190,12 +191,10 @@ public sealed class VisitAndResultStore
             "SELECT payload::text FROM bifrost_allocation.work_result WHERE service_schema = $1 AND result_id = ANY($2::text[])",
             conn,
             tx);
-        cmd.Parameters.AddWithValue(schema);
-        cmd.Parameters.Add(new NpgsqlParameter<string[]>
-        {
-            NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text,
-            TypedValue = [.. resultIds],
-        });
+        using var ids = PooledUnnestColumn<string>.CopyFrom(resultIds);
+        PgParamBuilder.For(cmd.Parameters)
+            .Text(schema)
+            .Array(NpgsqlDbType.Text, ids);
         var results = new List<WorkflowResultDocument>(resultIds.Count);
         await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
@@ -218,7 +217,7 @@ public sealed class VisitAndResultStore
                 ? "SELECT payload::text FROM bifrost_allocation.work_result WHERE service_schema = $1 ORDER BY result_id"
                 : throw UnsupportedType(typeof(T));
         await using var cmd = new NpgsqlCommand(sql, conn, tx);
-        cmd.Parameters.AddWithValue(schema);
+        PgParamBuilder.For(cmd.Parameters).Text(schema);
         var list = new List<T>();
         await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
@@ -241,7 +240,7 @@ public sealed class VisitAndResultStore
                 ? "SELECT count(*)::int FROM bifrost_allocation.work_result WHERE service_schema = $1"
                 : throw UnsupportedType(typeof(T));
         await using var cmd = new NpgsqlCommand(sql, conn, tx);
-        cmd.Parameters.AddWithValue(schema);
+        PgParamBuilder.For(cmd.Parameters).Text(schema);
         return Convert.ToInt32(await cmd.ExecuteScalarAsync(cancellationToken), CultureInfo.InvariantCulture);
     }
 
@@ -256,8 +255,9 @@ public sealed class VisitAndResultStore
             "SELECT payload::text FROM bifrost_allocation.visit_record WHERE service_schema = $1 AND work_id = $2 ORDER BY updated_at DESC LIMIT 1",
             conn,
             tx);
-        cmd.Parameters.AddWithValue(schema);
-        cmd.Parameters.AddWithValue(workId);
+        PgParamBuilder.For(cmd.Parameters)
+            .Text(schema)
+            .Uuid(workId);
         return await cmd.ExecuteScalarAsync(cancellationToken) is string json
             ? DeserializeRecord<WorkflowVisitDocument>(json)
             : null;
@@ -282,10 +282,11 @@ public sealed class VisitAndResultStore
             """,
             conn,
             tx);
-        cmd.Parameters.AddWithValue(schema);
-        cmd.Parameters.AddWithValue(tenant);
-        cmd.Parameters.AddWithValue(scope);
-        cmd.Parameters.AddWithValue(operationKey);
+        PgParamBuilder.For(cmd.Parameters)
+            .Text(schema)
+            .Text(tenant)
+            .Text(scope)
+            .Text(operationKey);
         return await cmd.ExecuteScalarAsync(cancellationToken) is string json
             ? DeserializeRecord<WorkflowVisitDocument>(json)
             : null;
@@ -302,8 +303,9 @@ public sealed class VisitAndResultStore
             "SELECT payload::text FROM bifrost_allocation.visit_record WHERE service_schema = $1 AND delivery_id = $2 LIMIT 1",
             conn,
             tx);
-        cmd.Parameters.AddWithValue(schema);
-        cmd.Parameters.AddWithValue(decisionId);
+        PgParamBuilder.For(cmd.Parameters)
+            .Text(schema)
+            .Uuid(decisionId);
         return await cmd.ExecuteScalarAsync(cancellationToken) is string json
             ? DeserializeRecord<WorkflowVisitDocument>(json)
             : null;
@@ -325,8 +327,9 @@ public sealed class VisitAndResultStore
                 "DELETE FROM bifrost_allocation.visit_record WHERE service_schema = $1 AND invocation_id = $2",
                 conn,
                 tx);
-            del.Parameters.AddWithValue(schema);
-            del.Parameters.AddWithValue(guidId);
+            PgParamBuilder.For(del.Parameters)
+                .Text(schema)
+                .Uuid(guidId);
             await del.ExecuteNonQueryAsync(cancellationToken);
             return;
         }
@@ -355,17 +358,19 @@ public sealed class VisitAndResultStore
                   updated_at = clock_timestamp()
               """;
         await using var cmd = new NpgsqlCommand(sql, conn, tx);
-        cmd.Parameters.AddWithValue(schema);
-        cmd.Parameters.AddWithValue(visit!.Id);
-        cmd.Parameters.AddWithValue(visit.Visit.Intent.Run.Tenant);
-        cmd.Parameters.AddWithValue(visit.Visit.Intent.Run.Scope);
-        cmd.Parameters.AddWithValue(visit.Visit.Intent.Run.Generation);
+        PgParamBuilder.For(cmd.Parameters)
+            .Text(schema)
+            .Uuid(visit!.Id)
+            .Text(visit.Visit.Intent.Run.Tenant)
+            .Text(visit.Visit.Intent.Run.Scope)
+            .BigInt(visit.Visit.Intent.Run.Generation);
         cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Uuid, Value = visit.Visit.WorkId is { } wid ? wid : DBNull.Value });
         cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)visit.Visit.Intent.OperationKey ?? DBNull.Value });
         cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Uuid, Value = visit.RerunDecisionId is { } did ? did : DBNull.Value });
-        cmd.Parameters.AddWithValue((int)visit.Visit.Phase);
-        cmd.Parameters.AddWithValue(visit.Route.Pool);
-        cmd.Parameters.AddWithValue(json);
+        PgParamBuilder.For(cmd.Parameters)
+            .Int((int)visit.Visit.Phase)
+            .Text(visit.Route.Pool)
+            .Text(json);
         await cmd.ExecuteNonQueryAsync(cancellationToken);
     }
 
@@ -385,8 +390,9 @@ public sealed class VisitAndResultStore
                 "DELETE FROM bifrost_allocation.work_result WHERE service_schema = $1 AND result_id = $2",
                 conn,
                 tx);
-            del.Parameters.AddWithValue(schema);
-            del.Parameters.AddWithValue(key);
+            PgParamBuilder.For(del.Parameters)
+                .Text(schema)
+                .Text(key);
             await del.ExecuteNonQueryAsync(cancellationToken);
             return;
         }
@@ -410,11 +416,13 @@ public sealed class VisitAndResultStore
                   recorded_at = clock_timestamp()
               """;
         await using var cmd = new NpgsqlCommand(sql, conn, tx);
-        cmd.Parameters.AddWithValue(schema);
-        cmd.Parameters.AddWithValue(result.Id);
+        PgParamBuilder.For(cmd.Parameters)
+            .Text(schema)
+            .Text(result.Id);
         cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Uuid, Value = workId is { } wid ? wid : DBNull.Value });
-        cmd.Parameters.AddWithValue(revision);
-        cmd.Parameters.AddWithValue(json);
+        PgParamBuilder.For(cmd.Parameters)
+            .BigInt(revision)
+            .Text(json);
         await cmd.ExecuteNonQueryAsync(cancellationToken);
     }
 
@@ -736,10 +744,11 @@ public sealed class VisitAndResultSession : IAsyncDisposable, IDisposable
         }
         else
         {
-            await using var conn = await this.DocumentStore.DataSource.OpenConnectionAsync(cancellationToken);
+            await using var connScope = await WorkflowConnectionScope.OpenAsync(this.DocumentStore.DataSource, cancellationToken);
+            var conn = connScope.Connection;
             await using var ownedTx = await conn.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
             await this.FlushToTransactionAsync(conn, ownedTx, cancellationToken);
-            await ownedTx.CommitAsync(cancellationToken);
+            await FencedCommit.CommitOnceAsync(ownedTx, cancellationToken);
         }
 
         this.EjectAllPendingChanges();
@@ -1017,7 +1026,8 @@ public sealed class VisitAndResultSession : IAsyncDisposable, IDisposable
             return await action(tx.Connection!, tx, cancellationToken);
         }
 
-        await using var conn = await this.DocumentStore.DataSource.OpenConnectionAsync(cancellationToken);
+        await using var connScope = await WorkflowConnectionScope.OpenAsync(this.DocumentStore.DataSource, cancellationToken);
+        var conn = connScope.Connection;
         return await action(conn, null, cancellationToken);
     }
 

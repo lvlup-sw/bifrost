@@ -13,6 +13,7 @@ using System.Text;
 using System.Text.Json;
 
 using Bifrost.Contracts.Generated;
+using Bifrost.Postgres;
 using Npgsql;
 using NpgsqlTypes;
 
@@ -301,7 +302,8 @@ public sealed partial class ServerStepStore
         ArgumentException.ThrowIfNullOrWhiteSpace(effectScope);
 
         var entries = new List<HandlerMemoEntryV1>();
-        await using var connection = await this.dataSource.OpenConnectionAsync(cancellationToken);
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(this.dataSource, cancellationToken);
+        var connection = connectionScope.Connection;
         await using var command = new NpgsqlCommand(LoadMemosSql, connection);
         command.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = tenant });
         command.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = effectScope });
@@ -310,7 +312,7 @@ public sealed partial class ServerStepStore
         while (await reader.ReadAsync(cancellationToken))
         {
             string stepKey = reader.GetString(0);
-            string? schemaId = await reader.IsDBNullAsync(1, cancellationToken) ? null : reader.GetString(1);
+            string? schemaId = PgRowReader.Over(reader).StringOrNull(1);
             bool metered = reader.GetBoolean(3);
             string rawJson = metered ? "true" : reader.GetString(2);
             using var doc = JsonDocument.Parse(rawJson);
@@ -359,7 +361,8 @@ public sealed partial class ServerStepStore
             _ => JsonSerializer.Serialize(request.Value, ServerWireJson.Options),
         };
 
-        await using var connection = await this.dataSource.OpenConnectionAsync(cancellationToken);
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(this.dataSource, cancellationToken);
+        var connection = connectionScope.Connection;
         await using var command = new NpgsqlCommand(FencedWriteMemoSql, connection);
         command.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = claims.Tenant });
         command.Parameters.Add(new NpgsqlParameter<Guid> { NpgsqlDbType = NpgsqlDbType.Uuid, TypedValue = claims.InvocationId });
@@ -378,7 +381,7 @@ public sealed partial class ServerStepStore
         }
 
         string storedText = reader.GetString(1);
-        string? storedSchemaId = await reader.IsDBNullAsync(2, cancellationToken) ? null : reader.GetString(2);
+        string? storedSchemaId = PgRowReader.Over(reader).StringOrNull(2);
         if (reader.GetBoolean(3)) return (LeaseFenceStatus.Forbidden, null, null);
         using var parsed = JsonDocument.Parse(storedText);
         return (LeaseFenceStatus.Applied, parsed.RootElement.Clone(), storedSchemaId);
@@ -416,7 +419,8 @@ public sealed partial class ServerStepStore
         activity?.SetTag("bifrost.work.id", claims.WorkId);
         activity?.SetTag("bifrost.effect.case.id", caseId);
 
-        await using var connection = await this.dataSource.OpenConnectionAsync(cancellationToken);
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(this.dataSource, cancellationToken);
+        var connection = connectionScope.Connection;
         await using var tx = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
         if (!await LockActiveLeaseAsync(tx, claims, cancellationToken) &&
             !await MaterializeCarrierAsync(tx, claims, cancellationToken) &&
@@ -435,8 +439,9 @@ public sealed partial class ServerStepStore
             """,
             connection,
             tx);
-        existingCmd.Parameters.AddWithValue(claims.Tenant);
-        existingCmd.Parameters.AddWithValue(caseId);
+        PgParamBuilder.For(existingCmd.Parameters)
+            .Text(claims.Tenant)
+            .Uuid(caseId);
 
         long existingRev = 0;
         long? lastSendRev = null;
@@ -454,14 +459,14 @@ public sealed partial class ServerStepStore
             {
                 found = true;
                 existingRev = reader.GetInt64(0);
-                lastSendRev = await reader.IsDBNullAsync(1, cancellationToken) ? null : reader.GetInt64(1);
-                observation = await reader.IsDBNullAsync(2, cancellationToken) ? null : reader.GetInt16(2);
-                evidence = await reader.IsDBNullAsync(3, cancellationToken) ? null : reader.GetString(3);
-                storedDigest = await reader.IsDBNullAsync(4, cancellationToken) ? null : reader.GetString(4);
+                lastSendRev = PgRowReader.Over(reader).Int64OrNull(1);
+                observation = PgRowReader.Over(reader).Int16OrNull(2);
+                evidence = PgRowReader.Over(reader).StringOrNull(3);
+                storedDigest = PgRowReader.Over(reader).StringOrNull(4);
                 existingInvocationId = reader.GetGuid(5);
                 existingWorkId = reader.GetGuid(6);
-                destination = await reader.IsDBNullAsync(7, cancellationToken) ? null : reader.GetString(7);
-                proofRevision = await reader.IsDBNullAsync(8, cancellationToken) ? null : reader.GetInt64(8);
+                destination = PgRowReader.Over(reader).StringOrNull(7);
+                proofRevision = PgRowReader.Over(reader).Int64OrNull(8);
             }
         }
 
@@ -480,7 +485,7 @@ public sealed partial class ServerStepStore
                 cancellationToken);
 
             await AppendEffectEventAsync(tx, claims.Tenant, caseId, 1, claims.LeaseId, observation: null, proofRevision: null, "{\"event\":\"authorized\"}", cancellationToken);
-            await tx.CommitAsync(cancellationToken);
+            await FencedCommit.CommitOnceAsync(tx, cancellationToken);
             return (LeaseFenceStatus.Applied, new EffectAuthorizeResponseV1
             {
                 Disposition = EffectPermitDispositionV1.Granted,
@@ -516,7 +521,7 @@ public sealed partial class ServerStepStore
                 request.PayloadDigest,
                 conflictEvidence,
                 cancellationToken);
-            await tx.CommitAsync(cancellationToken);
+            await FencedCommit.CommitOnceAsync(tx, cancellationToken);
             return (LeaseFenceStatus.Applied, new EffectAuthorizeResponseV1
             {
                 Disposition = EffectPermitDispositionV1.QuarantinedReviewRequired,
@@ -534,7 +539,7 @@ public sealed partial class ServerStepStore
                 recorded = doc.RootElement.Clone();
             }
 
-            await tx.CommitAsync(cancellationToken);
+            await FencedCommit.CommitOnceAsync(tx, cancellationToken);
             return (LeaseFenceStatus.Applied, new EffectAuthorizeResponseV1
             {
                 Disposition = EffectPermitDispositionV1.AlreadyObserved,
@@ -564,18 +569,19 @@ public sealed partial class ServerStepStore
                 """,
                 connection,
                 tx);
-            reopen.Parameters.AddWithValue(claims.Tenant);
-            reopen.Parameters.AddWithValue(caseId);
-            reopen.Parameters.AddWithValue(nextRev);
-            reopen.Parameters.AddWithValue(claims.WorkId);
-            reopen.Parameters.AddWithValue(claims.LeaseId.ToString("N"));
-            reopen.Parameters.AddWithValue(claims.InvocationId);
-            reopen.Parameters.AddWithValue(claims.Generation);
-            reopen.Parameters.AddWithValue(claims.Scope);
+            PgParamBuilder.For(reopen.Parameters)
+                .Text(claims.Tenant)
+                .Uuid(caseId)
+                .BigInt(nextRev)
+                .Uuid(claims.WorkId)
+                .Text(claims.LeaseId.ToString("N"))
+                .Uuid(claims.InvocationId)
+                .BigInt(claims.Generation)
+                .Text(claims.Scope);
             await reopen.ExecuteNonQueryAsync(cancellationToken);
 
             await AppendEffectEventAsync(tx, claims.Tenant, caseId, nextRev, claims.LeaseId, observation: null, proofRevision: null, "{\"event\":\"reauthorized\"}", cancellationToken);
-            await tx.CommitAsync(cancellationToken);
+            await FencedCommit.CommitOnceAsync(tx, cancellationToken);
             return (LeaseFenceStatus.Applied, new EffectAuthorizeResponseV1
             {
                 Disposition = EffectPermitDispositionV1.Granted,
@@ -608,7 +614,7 @@ public sealed partial class ServerStepStore
                 cancellationToken);
         }
 
-        await tx.CommitAsync(cancellationToken);
+        await FencedCommit.CommitOnceAsync(tx, cancellationToken);
         return (LeaseFenceStatus.Applied, new EffectAuthorizeResponseV1
         {
             Disposition = EffectPermitDispositionV1.QuarantinedReviewRequired,
@@ -668,7 +674,8 @@ public sealed partial class ServerStepStore
                 ? JsonSerializer.Serialize(request.Observation)
                 : JsonSerializer.Serialize(new { outcome = request.Outcome.ToString(), reason = request.Reason });
 
-        await using var connection = await this.dataSource.OpenConnectionAsync(cancellationToken);
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(this.dataSource, cancellationToken);
+        var connection = connectionScope.Connection;
         await using var tx = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
         if (!await LockActiveLeaseAsync(tx, claims, cancellationToken))
         {
@@ -700,18 +707,19 @@ public sealed partial class ServerStepStore
             """,
             connection,
             tx);
-        update.Parameters.AddWithValue(claims.Tenant);
-        update.Parameters.AddWithValue(caseId);
-        update.Parameters.AddWithValue(obsCode);
-        update.Parameters.AddWithValue(evidenceJson);
-        update.Parameters.AddWithValue(request.EffectKey);
-        update.Parameters.AddWithValue(occurrenceId);
-        update.Parameters.AddWithValue(claims.WorkId);
-        update.Parameters.AddWithValue(claims.InvocationId);
-        update.Parameters.AddWithValue(claims.LeaseId.ToString("N"));
-        update.Parameters.AddWithValue(sendRevision);
-        update.Parameters.AddWithValue(claims.Generation);
-        update.Parameters.AddWithValue(claims.Scope);
+        PgParamBuilder.For(update.Parameters)
+            .Text(claims.Tenant)
+            .Uuid(caseId)
+            .SmallInt(obsCode)
+            .Text(evidenceJson)
+            .Text(request.EffectKey)
+            .Uuid(occurrenceId)
+            .Uuid(claims.WorkId)
+            .Uuid(claims.InvocationId)
+            .Text(claims.LeaseId.ToString("N"))
+            .BigInt(sendRevision)
+            .BigInt(claims.Generation)
+            .Text(claims.Scope);
 
         bool inserted;
         long newRevision;
@@ -725,12 +733,12 @@ public sealed partial class ServerStepStore
 
             inserted = reader.GetBoolean(2);
             newRevision = reader.GetInt64(0);
-            proofRevision = await reader.IsDBNullAsync(1, cancellationToken) ? null : reader.GetInt64(1);
+            proofRevision = PgRowReader.Over(reader).Int64OrNull(1);
         }
 
         if (inserted)
             await AppendEffectEventAsync(tx, claims.Tenant, caseId, newRevision, claims.LeaseId, obsCode, proofRevision, evidenceJson, cancellationToken);
-        await tx.CommitAsync(cancellationToken);
+        await FencedCommit.CommitOnceAsync(tx, cancellationToken);
 
         return (LeaseFenceStatus.Applied, new EffectObserveResponseV1
         {
@@ -755,11 +763,13 @@ public sealed partial class ServerStepStore
         Guid workId,
         CancellationToken cancellationToken = default)
     {
-        await using var connection = await this.dataSource.OpenConnectionAsync(cancellationToken);
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(this.dataSource, cancellationToken);
+        var connection = connectionScope.Connection;
         await using var command = new NpgsqlCommand(HasUnconfirmedEffectSql, connection);
-        command.Parameters.AddWithValue(tenant);
-        command.Parameters.AddWithValue(invocationId);
-        command.Parameters.AddWithValue(workId);
+        PgParamBuilder.For(command.Parameters)
+            .Text(tenant)
+            .Uuid(invocationId)
+            .Uuid(workId);
         return await command.ExecuteScalarAsync(cancellationToken) is true;
     }
 
@@ -771,9 +781,10 @@ public sealed partial class ServerStepStore
         CancellationToken cancellationToken)
     {
         await using var command = new NpgsqlCommand(HasUnconfirmedEffectSql, tx.Connection, tx);
-        command.Parameters.AddWithValue(tenant);
-        command.Parameters.AddWithValue(invocationId);
-        command.Parameters.AddWithValue(workId);
+        PgParamBuilder.For(command.Parameters)
+            .Text(tenant)
+            .Uuid(invocationId)
+            .Uuid(workId);
         return await command.ExecuteScalarAsync(cancellationToken) is true;
     }
 
@@ -806,19 +817,20 @@ public sealed partial class ServerStepStore
             """,
             tx.Connection,
             tx);
-        insertCase.Parameters.AddWithValue(claims.Tenant);
-        insertCase.Parameters.AddWithValue(claims.Scope);
-        insertCase.Parameters.AddWithValue(claims.Generation);
-        insertCase.Parameters.AddWithValue(claims.InvocationId);
-        insertCase.Parameters.AddWithValue(caseId);
-        insertCase.Parameters.AddWithValue(claims.WorkId);
-        insertCase.Parameters.AddWithValue(ExternalEffectKind);
-        insertCase.Parameters.AddWithValue(occurrenceId);
-        insertCase.Parameters.AddWithValue(effectKey);
-        insertCase.Parameters.AddWithValue(resource);
-        insertCase.Parameters.AddWithValue(payloadDigest);
-        insertCase.Parameters.AddWithValue(DefaultReplayTicks);
-        insertCase.Parameters.AddWithValue(claims.LeaseId.ToString("N"));
+        PgParamBuilder.For(insertCase.Parameters)
+            .Text(claims.Tenant)
+            .Text(claims.Scope)
+            .BigInt(claims.Generation)
+            .Uuid(claims.InvocationId)
+            .Uuid(caseId)
+            .Uuid(claims.WorkId)
+            .SmallInt(ExternalEffectKind)
+            .Uuid(occurrenceId)
+            .Text(effectKey)
+            .Text(resource)
+            .Text(payloadDigest)
+            .BigInt(DefaultReplayTicks)
+            .Text(claims.LeaseId.ToString("N"));
         insertCase.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Smallint, Value = (object?)observation ?? DBNull.Value });
         insertCase.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)evidence ?? DBNull.Value });
         await insertCase.ExecuteNonQueryAsync(cancellationToken);
@@ -853,20 +865,21 @@ public sealed partial class ServerStepStore
             """,
             tx.Connection,
             tx);
-        upsert.Parameters.AddWithValue(claims.Tenant);
-        upsert.Parameters.AddWithValue(claims.Scope);
-        upsert.Parameters.AddWithValue(claims.Generation);
-        upsert.Parameters.AddWithValue(claims.InvocationId);
-        upsert.Parameters.AddWithValue(caseId);
-        upsert.Parameters.AddWithValue(claims.WorkId);
-        upsert.Parameters.AddWithValue(ExternalEffectKind);
-        upsert.Parameters.AddWithValue(occurrenceId);
-        upsert.Parameters.AddWithValue($"{effectKey}#conflict:{caseId:N}");
-        upsert.Parameters.AddWithValue(resource);
-        upsert.Parameters.AddWithValue(payloadDigest);
-        upsert.Parameters.AddWithValue(DefaultReplayTicks);
-        upsert.Parameters.AddWithValue(claims.LeaseId.ToString("N"));
-        upsert.Parameters.AddWithValue(evidence);
+        PgParamBuilder.For(upsert.Parameters)
+            .Text(claims.Tenant)
+            .Text(claims.Scope)
+            .BigInt(claims.Generation)
+            .Uuid(claims.InvocationId)
+            .Uuid(caseId)
+            .Uuid(claims.WorkId)
+            .SmallInt(ExternalEffectKind)
+            .Uuid(occurrenceId)
+            .Text($"{effectKey}#conflict:{caseId:N}")
+            .Text(resource)
+            .Text(payloadDigest)
+            .BigInt(DefaultReplayTicks)
+            .Text(claims.LeaseId.ToString("N"))
+            .Text(evidence);
         if (await upsert.ExecuteNonQueryAsync(cancellationToken) == 1)
             await AppendEffectEventAsync(tx, claims.Tenant, caseId, 1, claims.LeaseId, ObservationUncertain, null, evidence, cancellationToken);
     }
@@ -877,11 +890,12 @@ public sealed partial class ServerStepStore
         CancellationToken cancellationToken)
     {
         await using var cmd = new NpgsqlCommand(LockActiveLeaseSql, tx.Connection, tx);
-        cmd.Parameters.AddWithValue(claims.Tenant);
-        cmd.Parameters.AddWithValue(claims.InvocationId);
-        cmd.Parameters.AddWithValue(claims.Generation);
-        cmd.Parameters.AddWithValue(claims.WorkId);
-        cmd.Parameters.AddWithValue(claims.LeaseId);
+        PgParamBuilder.For(cmd.Parameters)
+            .Text(claims.Tenant)
+            .Uuid(claims.InvocationId)
+            .BigInt(claims.Generation)
+            .Uuid(claims.WorkId)
+            .Uuid(claims.LeaseId);
         await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
         return await reader.ReadAsync(cancellationToken);
     }
@@ -892,11 +906,12 @@ public sealed partial class ServerStepStore
         CancellationToken cancellationToken)
     {
         await using var cmd = new NpgsqlCommand(MaterializeCarrierSql, tx.Connection, tx);
-        cmd.Parameters.AddWithValue(claims.Tenant);
-        cmd.Parameters.AddWithValue(claims.InvocationId);
-        cmd.Parameters.AddWithValue(claims.Generation);
-        cmd.Parameters.AddWithValue(claims.WorkId);
-        cmd.Parameters.AddWithValue(claims.LeaseId);
+        PgParamBuilder.For(cmd.Parameters)
+            .Text(claims.Tenant)
+            .Uuid(claims.InvocationId)
+            .BigInt(claims.Generation)
+            .Uuid(claims.WorkId)
+            .Uuid(claims.LeaseId);
         return await cmd.ExecuteScalarAsync(cancellationToken) is true;
     }
 
@@ -918,13 +933,14 @@ public sealed partial class ServerStepStore
             """,
             tx.Connection,
             tx);
-        cmd.Parameters.AddWithValue(tenant);
-        cmd.Parameters.AddWithValue(caseId);
-        cmd.Parameters.AddWithValue(revision);
-        cmd.Parameters.AddWithValue(leaseId);
+        PgParamBuilder.For(cmd.Parameters)
+            .Text(tenant)
+            .Uuid(caseId)
+            .BigInt(revision)
+            .Uuid(leaseId);
         cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Smallint, Value = (object?)observation ?? DBNull.Value });
         cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Bigint, Value = (object?)proofRevision ?? DBNull.Value });
-        cmd.Parameters.AddWithValue(evidence);
+        PgParamBuilder.For(cmd.Parameters).Text(evidence);
         await cmd.ExecuteNonQueryAsync(cancellationToken);
     }
 

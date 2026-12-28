@@ -2,6 +2,7 @@ using System.Collections.Immutable;
 using System.Security.Cryptography;
 using System.Text.Json;
 
+using Bifrost.Postgres;
 using Npgsql;
 
 using Bifrost.Durable.Workflow.Scheduling;
@@ -67,11 +68,11 @@ public sealed class PortableScheduleHandoverInstaller(PostgresWorkflowScheduleJo
         var source = transfer.Source;
         string schema = source.RuntimeNamespace;
         await using var gate = new NpgsqlCommand($"""
-            LOCK TABLE "{schema}".schedule_revision, "{schema}".schedule, "{schema}".occurrence,
-                "{schema}".schedule_manual_receipt IN ACCESS EXCLUSIVE MODE;
-            LOCK TABLE "{schema}".runtime_namespace, "{schema}".schedule_namespace,
-                "{schema}".occurrence_receipt_pin, "{schema}".scheduled_admission_rejection, "{schema}".receipt,
-                "{schema}".work IN SHARE ROW EXCLUSIVE MODE
+            LOCK TABLE {PgIdentifier.Quote(schema)}.schedule_revision, {PgIdentifier.Quote(schema)}.schedule, {PgIdentifier.Quote(schema)}.occurrence,
+                {PgIdentifier.Quote(schema)}.schedule_manual_receipt IN ACCESS EXCLUSIVE MODE;
+            LOCK TABLE {PgIdentifier.Quote(schema)}.runtime_namespace, {PgIdentifier.Quote(schema)}.schedule_namespace,
+                {PgIdentifier.Quote(schema)}.occurrence_receipt_pin, {PgIdentifier.Quote(schema)}.scheduled_admission_rejection, {PgIdentifier.Quote(schema)}.receipt,
+                {PgIdentifier.Quote(schema)}.work IN SHARE ROW EXCLUSIVE MODE
             """, tx.Connection, tx);
         await gate.ExecuteNonQueryAsync(cancellationToken);
         if (!await WritersAreRestrictedAsync(transfer, tx, cancellationToken))
@@ -91,11 +92,12 @@ public sealed class PortableScheduleHandoverInstaller(PostgresWorkflowScheduleJo
         }
 
         await using var outstanding = new NpgsqlCommand($"""
-            SELECT EXISTS (SELECT 1 FROM "{schema}".occurrence WHERE tenant COLLATE pg_catalog."C" = $1
+            SELECT EXISTS (SELECT 1 FROM {PgIdentifier.Quote(schema)}.occurrence WHERE tenant COLLATE pg_catalog."C" = $1
                 AND schedule_id COLLATE pg_catalog."C" = $2 AND state IN (0, 4))
             """, tx.Connection, tx);
-        outstanding.Parameters.AddWithValue(source.Tenant);
-        outstanding.Parameters.AddWithValue(source.ScheduleId);
+        PgParamBuilder.For(outstanding.Parameters)
+            .Text(source.Tenant)
+            .Text(source.ScheduleId);
         if (await outstanding.ExecuteScalarAsync(cancellationToken) is true ||
             !await this.ValidateRetainedDeliveriesAsync(source, tx, cancellationToken) ||
             !await authority.CoversAsync(transfer, snapshot, tx, cancellationToken))
@@ -105,27 +107,29 @@ public sealed class PortableScheduleHandoverInstaller(PostgresWorkflowScheduleJo
 
         await using var manual = new NpgsqlCommand($"""
             INSERT INTO bifrost_schedule.portable_manual_receipt (service, tenant, schedule_key, request_id, original_id)
-            SELECT $3, $1, $4, manual_request_id, occurrence_id FROM "{schema}".occurrence
+            SELECT $3, $1, $4, manual_request_id, occurrence_id FROM {PgIdentifier.Quote(schema)}.occurrence
             WHERE tenant COLLATE pg_catalog."C" = $1 AND schedule_id COLLATE pg_catalog."C" = $2 AND manual_request_id IS NOT NULL
             UNION
-            SELECT $3, $1, $4, manual_request_id, occurrence_id FROM "{schema}".schedule_manual_receipt
+            SELECT $3, $1, $4, manual_request_id, occurrence_id FROM {PgIdentifier.Quote(schema)}.schedule_manual_receipt
             WHERE tenant COLLATE pg_catalog."C" = $1 AND schedule_id COLLATE pg_catalog."C" = $2
             """, tx.Connection, tx);
-        manual.Parameters.AddWithValue(source.Tenant);
-        manual.Parameters.AddWithValue(source.ScheduleId);
-        manual.Parameters.AddWithValue(transfer.Target.Scope.Service);
-        manual.Parameters.AddWithValue(transfer.Target.Scope.Key);
+        PgParamBuilder.For(manual.Parameters)
+            .Text(source.Tenant)
+            .Text(source.ScheduleId)
+            .Text(transfer.Target.Scope.Service)
+            .Text(transfer.Target.Scope.Key);
         await manual.ExecuteNonQueryAsync(cancellationToken);
 
         await using var retire = new NpgsqlCommand($"""
-            UPDATE "{schema}".schedule SET lifecycle = 3, nominal_at = NULL, due_at = NULL, ordinal = NULL, late_range = NULL
+            UPDATE {PgIdentifier.Quote(schema)}.schedule SET lifecycle = 3, nominal_at = NULL, due_at = NULL, ordinal = NULL, late_range = NULL
             WHERE tenant COLLATE pg_catalog."C" = $1 AND schedule_id COLLATE pg_catalog."C" = $2 AND generation = $3 AND version = $4 AND wake_revision = $5
             """, tx.Connection, tx);
-        retire.Parameters.AddWithValue(source.Tenant);
-        retire.Parameters.AddWithValue(source.ScheduleId);
-        retire.Parameters.AddWithValue(source.Generation);
-        retire.Parameters.AddWithValue(source.Version);
-        retire.Parameters.AddWithValue(transfer.WakeRevision);
+        PgParamBuilder.For(retire.Parameters)
+            .Text(source.Tenant)
+            .Text(source.ScheduleId)
+            .Uuid(source.Generation)
+            .BigInt(source.Version)
+            .Uuid(transfer.WakeRevision);
         if (await retire.ExecuteNonQueryAsync(cancellationToken) != 1)
         {
             return null;
@@ -135,8 +139,9 @@ public sealed class PortableScheduleHandoverInstaller(PostgresWorkflowScheduleJo
             SELECT format('CHECK (tenant COLLATE pg_catalog."C" <> %L OR schedule_id COLLATE pg_catalog."C" <> %L) NOT VALID', $1::text, $2::text),
                 format('OLD.tenant COLLATE pg_catalog."C" = %L AND OLD.schedule_id COLLATE pg_catalog."C" = %L', $1::text, $2::text)
             """, tx.Connection, tx);
-        format.Parameters.AddWithValue(source.Tenant);
-        format.Parameters.AddWithValue(source.ScheduleId);
+        PgParamBuilder.For(format.Parameters)
+            .Text(source.Tenant)
+            .Text(source.ScheduleId);
         string check, originalScope;
         await using (var predicates = await format.ExecuteReaderAsync(cancellationToken))
         {
@@ -149,10 +154,10 @@ public sealed class PortableScheduleHandoverInstaller(PostgresWorkflowScheduleJo
         foreach (var table in new[] { "schedule", "schedule_revision", "occurrence", "schedule_manual_receipt" })
         {
             await using var fence = new NpgsqlCommand($"""
-                ALTER TABLE "{schema}"."{table}" ADD CONSTRAINT "{name}" {check};
-                CREATE TRIGGER "{name}" BEFORE UPDATE OR DELETE ON "{schema}"."{table}"
+                ALTER TABLE {PgIdentifier.Quote(schema)}."{table}" ADD CONSTRAINT "{name}" {check};
+                CREATE TRIGGER "{name}" BEFORE UPDATE OR DELETE ON {PgIdentifier.Quote(schema)}."{table}"
                     FOR EACH ROW WHEN ({originalScope}) EXECUTE FUNCTION bifrost_schedule.retain_transferred_schedule();
-                ALTER TABLE "{schema}"."{table}" ENABLE ALWAYS TRIGGER "{name}"
+                ALTER TABLE {PgIdentifier.Quote(schema)}."{table}" ENABLE ALWAYS TRIGGER "{name}"
                 """, tx.Connection, tx);
             await fence.ExecuteNonQueryAsync(cancellationToken);
         }
@@ -182,7 +187,7 @@ public sealed class PortableScheduleHandoverInstaller(PostgresWorkflowScheduleJo
         }
 
         string schema = transfer.Source.RuntimeNamespace;
-        await using var gate = new NpgsqlCommand($"""LOCK TABLE "{schema}".occurrence IN ACCESS EXCLUSIVE MODE""", tx.Connection, tx);
+        await using var gate = new NpgsqlCommand($"""LOCK TABLE {PgIdentifier.Quote(schema)}.occurrence IN ACCESS EXCLUSIVE MODE""", tx.Connection, tx);
         await gate.ExecuteNonQueryAsync(cancellationToken);
         if (!await WritersAreRestrictedAsync(transfer, tx, cancellationToken))
         {
@@ -196,10 +201,11 @@ public sealed class PortableScheduleHandoverInstaller(PostgresWorkflowScheduleJo
             FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
             WHERE n.nspname = $1 AND c.relname = 'occurrence'
             """, tx.Connection, tx);
-        shape.Parameters.AddWithValue(schema);
-        shape.Parameters.AddWithValue(transfer.Source.Tenant);
-        shape.Parameters.AddWithValue(transfer.Source.ScheduleId);
-        shape.Parameters.AddWithValue(transfer.PreviousWriterRoles.ToArray());
+        PgParamBuilder.For(shape.Parameters)
+            .Text(schema)
+            .Text(transfer.Source.Tenant)
+            .Text(transfer.Source.ScheduleId)
+            .TextArray(transfer.PreviousWriterRoles.ToArray());
         bool enabled;
         string unrelated, roles;
         await using (var reader = await shape.ExecuteReaderAsync(cancellationToken))
@@ -222,14 +228,14 @@ public sealed class PortableScheduleHandoverInstaller(PostgresWorkflowScheduleJo
         if (!enabled)
         {
             await using var baseline = new NpgsqlCommand($"""
-                CREATE POLICY bifrost_original_visibility ON "{schema}".occurrence USING (true) WITH CHECK (true);
-                ALTER TABLE "{schema}".occurrence ENABLE ROW LEVEL SECURITY
+                CREATE POLICY bifrost_original_visibility ON {PgIdentifier.Quote(schema)}.occurrence USING (true) WITH CHECK (true);
+                ALTER TABLE {PgIdentifier.Quote(schema)}.occurrence ENABLE ROW LEVEL SECURITY
                 """, tx.Connection, tx);
             await baseline.ExecuteNonQueryAsync(cancellationToken);
         }
 
         await using var policy = new NpgsqlCommand($"""
-            CREATE POLICY "cleanup_{sourceKey[..48]}" ON "{schema}".occurrence AS RESTRICTIVE FOR SELECT USING (
+            CREATE POLICY "cleanup_{sourceKey[..48]}" ON {PgIdentifier.Quote(schema)}.occurrence AS RESTRICTIVE FOR SELECT USING (
                 {unrelated} OR NOT EXISTS (
                     SELECT 1 FROM pg_catalog.pg_roles w WHERE w.rolname = ANY({roles})
                     AND (pg_catalog.pg_has_role(w.oid, CURRENT_USER, 'MEMBER') OR pg_catalog.pg_has_role(CURRENT_USER, w.oid, 'MEMBER'))))
@@ -266,8 +272,9 @@ public sealed class PortableScheduleHandoverInstaller(PostgresWorkflowScheduleJo
                                   (r.oid = c.relowner OR has_table_privilege(r.oid, c.oid, 'INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER')
                                       OR has_any_column_privilege(r.oid, c.oid, 'INSERT,UPDATE'))))))
             """, tx.Connection, tx);
-        command.Parameters.AddWithValue(transfer.PreviousWriterRoles.ToArray());
-        command.Parameters.AddWithValue(transfer.Source.RuntimeNamespace);
+        PgParamBuilder.For(command.Parameters)
+            .TextArray(transfer.PreviousWriterRoles.ToArray())
+            .Text(transfer.Source.RuntimeNamespace);
         return await command.ExecuteScalarAsync(cancellationToken) is true;
     }
 
@@ -286,10 +293,11 @@ public sealed class PortableScheduleHandoverInstaller(PostgresWorkflowScheduleJo
                 ORDER BY generation, version LIMIT 100
                 """, tx.Connection, tx))
             {
-                query.Parameters.AddWithValue(source.Tenant);
-                query.Parameters.AddWithValue(source.ScheduleId);
-                query.Parameters.AddWithValue(priorGeneration);
-                query.Parameters.AddWithValue(priorVersion);
+                PgParamBuilder.For(query.Parameters)
+                    .Text(source.Tenant)
+                    .Text(source.ScheduleId)
+                    .Uuid(priorGeneration)
+                    .BigInt(priorVersion);
                 await using var rows = await query.ExecuteReaderAsync(cancellationToken);
                 while (await rows.ReadAsync(cancellationToken))
                 {

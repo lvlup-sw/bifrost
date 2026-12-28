@@ -1,5 +1,6 @@
 using System.Transactions;
 using Bifrost.Durable.Workflow;
+using Bifrost.Postgres;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
 using Npgsql;
@@ -42,8 +43,9 @@ public sealed partial class ProducerStore
                     FROM unnest($2::text[]) AS names(name) ORDER BY k
                 ) ordered
                 """;
-            command.Parameters.AddWithValue(this.tenant);
-            command.Parameters.AddWithValue(names);
+            PgParamBuilder.For(command.Parameters)
+                .Text(this.tenant)
+                .TextArray(names);
             await command.ExecuteNonQueryAsync(cancellationToken);
             await write(session);
         }, cancellationToken);

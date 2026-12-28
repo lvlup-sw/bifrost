@@ -1,3 +1,4 @@
+using Bifrost.Postgres;
 using Npgsql;
 
 namespace Bifrost.Server;
@@ -35,7 +36,8 @@ public sealed partial class OperationsStore
     /// <remarks>The installer holds a write lock on <c>bifrost_server.workflow_run</c> while it adds history, so use a maintenance window on a large database.</remarks>
     public async Task InstallAsync(CancellationToken cancellationToken = default)
     {
-        await using var connection = await this.source.OpenConnectionAsync(cancellationToken);
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(this.source, cancellationToken);
+        var connection = connectionScope.Connection;
         await using var tx = await connection.BeginTransactionAsync(cancellationToken);
         bool hasWorkflowRuns;
         await using (var check = new NpgsqlCommand(
@@ -54,7 +56,7 @@ public sealed partial class OperationsStore
         await using (var enroll = new NpgsqlCommand(
             "INSERT INTO bifrost_allocation.operations_index(service_schema) VALUES ($1) ON CONFLICT DO NOTHING", connection, tx))
         {
-            enroll.Parameters.AddWithValue(this.service);
+            PgParamBuilder.For(enroll.Parameters).Text(this.service);
             await enroll.ExecuteNonQueryAsync(cancellationToken);
         }
 
@@ -70,11 +72,11 @@ public sealed partial class OperationsStore
                       WHERE i.service_schema = d.service_schema AND i.tenant = d.tenant
                         AND i.run_id = d.run_id AND i.retired IS NULL)
                 """, connection, tx);
-            backfill.Parameters.AddWithValue(this.service);
+            PgParamBuilder.For(backfill.Parameters).Text(this.service);
             await backfill.ExecuteNonQueryAsync(cancellationToken);
         }
 
-        await tx.CommitAsync(cancellationToken);
+        await FencedCommit.CommitOnceAsync(tx, cancellationToken);
     }
 
     /// <summary>Attaches trusted origin and non-sensitive application tags in the transaction that inserted this run.</summary>
@@ -94,12 +96,13 @@ public sealed partial class OperationsStore
             WHERE service_schema=$6 AND tenant=$1 AND run_id=$2 AND born=pg_current_xact_id() AND retired IS NULL
               AND origin='Unknown'
             """, transaction.Connection, transaction);
-        update.Parameters.AddWithValue(tenant);
-        update.Parameters.AddWithValue(runId);
-        update.Parameters.AddWithValue(origin);
-        update.Parameters.AddWithValue(sourceName);
-        update.Parameters.AddWithValue(tags.Distinct(StringComparer.Ordinal).ToArray());
-        update.Parameters.AddWithValue(this.service);
+        PgParamBuilder.For(update.Parameters)
+            .Text(tenant)
+            .Uuid(runId)
+            .Text(origin)
+            .Text(sourceName)
+            .TextArray(tags.Distinct(StringComparer.Ordinal).ToArray())
+            .Text(this.service);
         if (await update.ExecuteNonQueryAsync(cancellationToken) != 1)
         {
             throw new InvalidOperationException("No unclassified start in this transaction.");

@@ -3,6 +3,7 @@ using System.Diagnostics.Metrics;
 
 using Bifrost.Durable.Workflow.Supervisor;
 
+using Bifrost.Postgres;
 using Npgsql;
 
 namespace Bifrost.Durable.Workflow;
@@ -85,9 +86,10 @@ public sealed class ExecutionDiagnostics : IDisposable
             INSERT INTO bifrost_diagnostics.receipt(tenant,kind,id,pending) VALUES ($1,'failure',$2,$3::jsonb)
             ON CONFLICT DO NOTHING
             """);
-        insert.Parameters.AddWithValue(tenant);
-        insert.Parameters.AddWithValue(failure.LaunchId);
-        insert.Parameters.AddWithValue(JsonSerializer.Serialize(failure));
+        PgParamBuilder.For(insert.Parameters)
+            .Text(tenant)
+            .Uuid(failure.LaunchId)
+            .Text(JsonSerializer.Serialize(failure));
         await insert.ExecuteNonQueryAsync(token);
     }
 
@@ -103,7 +105,8 @@ public sealed class ExecutionDiagnostics : IDisposable
 
     private async Task<bool> DeliverAsync(string? tenant, Guid id, CancellationToken token)
     {
-        await using var db = await this.source.OpenConnectionAsync(token);
+        await using var dbScope = await WorkflowConnectionScope.OpenAsync(this.source, token);
+        var db = dbScope.Connection;
         await using var tx = await db.BeginTransactionAsync(token);
         await using var take = new NpgsqlCommand("""
             WITH next AS (
@@ -113,8 +116,9 @@ public sealed class ExecutionDiagnostics : IDisposable
             UPDATE bifrost_diagnostics.receipt r SET pending=NULL FROM next n
             WHERE (r.tenant,r.kind,r.id)=(n.tenant,n.kind,n.id) RETURNING n.pending::text
             """, db, tx);
-        take.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Text, (object?)tenant ?? DBNull.Value);
-        take.Parameters.AddWithValue(id);
+        PgParamBuilder.For(take.Parameters)
+            .Text(tenant)
+            .Uuid(id);
         if (await take.ExecuteScalarAsync(token) is not string payload) return false;
         var failure = JsonSerializer.Deserialize<WorkerFailure>(payload)!;
         try
@@ -125,7 +129,7 @@ public sealed class ExecutionDiagnostics : IDisposable
         {
         }
 
-        await tx.CommitAsync(token);
+        await FencedCommit.CommitOnceAsync(tx, token);
         return true;
     }
 
@@ -161,10 +165,11 @@ public sealed class ExecutionDiagnostics : IDisposable
             INSERT INTO bifrost_diagnostics.receipt(tenant, kind, id, elapsed) VALUES ($1,$2,$3,$4)
             ON CONFLICT DO NOTHING
             """);
-        insert.Parameters.AddWithValue(tenant);
-        insert.Parameters.AddWithValue(kind);
-        insert.Parameters.AddWithValue(id);
-        insert.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Interval, (object?)elapsed ?? DBNull.Value);
+        PgParamBuilder.For(insert.Parameters)
+            .Text(tenant)
+            .Text(kind)
+            .Uuid(id)
+            .Interval(elapsed);
         return await insert.ExecuteNonQueryAsync(token) == 1;
     }
 }

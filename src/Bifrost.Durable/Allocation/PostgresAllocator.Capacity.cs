@@ -4,6 +4,7 @@ using Bifrost.Durable.Workflow;
 using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
 
+using Bifrost.Postgres;
 using Npgsql;
 
 namespace Bifrost.Durable.Allocation;
@@ -195,7 +196,7 @@ public sealed partial class PostgresAllocator
 
         if (owned is not null)
         {
-            await owned.CommitAsync(token);
+            await FencedCommit.CommitOnceAsync(owned, token);
         }
 
         return new(applied, grants);

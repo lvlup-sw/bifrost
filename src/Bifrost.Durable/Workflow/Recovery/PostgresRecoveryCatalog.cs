@@ -60,7 +60,7 @@ public sealed partial class PostgresRecoveryCatalog
 
         await using var tx = await connection.BeginTransactionAsync(cancellationToken);
         await SchemaMigrator.ApplyAsync("catalog", SchemaMigrator.CurrentTarget("catalog"), tx, cancellationToken);
-        await tx.CommitAsync(cancellationToken);
+        await FencedCommit.CommitOnceAsync(tx, cancellationToken);
     }
 
     /// <summary>Verifies safe access to the provisioned artifact and joint-point catalog from a recovery-enabled host.</summary>

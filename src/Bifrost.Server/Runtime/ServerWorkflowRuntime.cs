@@ -24,6 +24,7 @@ using Bifrost.Durable.Workflow.Kernel;
 using Bifrost.Durable.Workflow.Registry;
 using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
+using Bifrost.Postgres;
 using Bifrost.Schema;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
@@ -255,7 +256,8 @@ public sealed partial class ServerWorkflowRuntime
         bool requireCurrent = false)
     {
         var allocator = new PostgresAllocator();
-        await using var connection = await dataSource.OpenConnectionAsync(cancellationToken);
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(dataSource, cancellationToken);
+        var connection = connectionScope.Connection;
         if (expectedSystem is not null)
         {
             if (!string.Equals(await ServerWorkflowStore.ReadSystemIdentifierAsync(connection, cancellationToken), expectedSystem, StringComparison.Ordinal))
@@ -272,19 +274,19 @@ public sealed partial class ServerWorkflowRuntime
             await using (var allocatorTx = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken))
             {
                 await allocator.InitializeAsync(allocatorTx, cancellationToken);
-                await allocatorTx.CommitAsync(cancellationToken);
+                await FencedCommit.CommitOnceAsync(allocatorTx, cancellationToken);
             }
 
             await using (var effectsTx = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken))
             {
                 await SchemaMigrator.ApplyAsync("effects", SchemaMigrator.CurrentTarget("effects"), effectsTx, cancellationToken);
-                await effectsTx.CommitAsync(cancellationToken);
+                await FencedCommit.CommitOnceAsync(effectsTx, cancellationToken);
             }
 
             await using (var workflowTx = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken))
             {
                 await SchemaMigrator.ApplyAsync("workflow", SchemaMigrator.CurrentTarget("workflow"), workflowTx, cancellationToken);
-                await workflowTx.CommitAsync(cancellationToken);
+                await FencedCommit.CommitOnceAsync(workflowTx, cancellationToken);
             }
         }
 
@@ -314,7 +316,7 @@ public sealed partial class ServerWorkflowRuntime
         await using (var planTx = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken))
         {
             plan = await SchemaMigrator.PlanAsync(store, planTx, cancellationToken);
-            await planTx.CommitAsync(cancellationToken);
+            await FencedCommit.CommitOnceAsync(planTx, cancellationToken);
         }
 
         if (requireCurrent && plan.State != "current")
@@ -826,7 +828,8 @@ public sealed partial class ServerWorkflowRuntime
         }
 
         this.CrossDomainRelayWake?.Invoke();
-        await using var connection = await this.dataSource.OpenConnectionAsync(cancellationToken);
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(this.dataSource, cancellationToken);
+        var connection = connectionScope.Connection;
         var stored = await TryReadCrossDomainForwardedRunOnConnectionAsync(
             connection,
             tenant,
@@ -1311,7 +1314,8 @@ public sealed partial class ServerWorkflowRuntime
         string? operationKey,
         CancellationToken cancellationToken)
     {
-        await using var connection = await this.dataSource.OpenConnectionAsync(cancellationToken);
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(this.dataSource, cancellationToken);
+        var connection = connectionScope.Connection;
         var row = await ServerWorkflowStore.ReadRunRowAsync(
             connection,
             tenant,
@@ -2710,8 +2714,8 @@ public sealed partial class ServerWorkflowRuntime
 
         bool inserted;
         DateTimeOffset? initialWaitDue = null;
-        await using (var connection = await this.dataSource.OpenConnectionAsync(cancellationToken))
-        await using (var tx = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken))
+        await using (var connectionScope = await WorkflowConnectionScope.OpenAsync(this.dataSource, cancellationToken))
+        await using (var tx = await connectionScope.Connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken))
         {
             string allocatorScope = FormatWorkflowAllocatorScope(workflowName, workflowVersion, scope);
             await ServerWorkflowStore.EnsureGenerationInTransactionAsync(tx, tenant, allocatorScope, cancellationToken);
@@ -2814,7 +2818,7 @@ public sealed partial class ServerWorkflowRuntime
                     cancellationToken);
             }
 
-            await tx.CommitAsync(cancellationToken);
+            await FencedCommit.CommitOnceAsync(tx, cancellationToken);
         }
 
         if (initialWaitDue is { } waitDue)

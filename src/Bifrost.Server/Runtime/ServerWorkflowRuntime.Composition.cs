@@ -12,6 +12,7 @@ using Bifrost.Durable.Workflow;
 using Bifrost.Durable.Workflow.Kernel;
 using Bifrost.Durable.Workflow.Registry;
 using Bifrost.Execution.Continuation;
+using Bifrost.Postgres;
 using Bifrost.Services;
 using Npgsql;
 
@@ -304,7 +305,8 @@ public sealed partial class ServerWorkflowRuntime
             {
                 LoopsJson = transition.LoopsJson,
             });
-        await using var connection = await this.dataSource.OpenConnectionAsync(cancellationToken);
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(this.dataSource, cancellationToken);
+        var connection = connectionScope.Connection;
         await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
         var applied = (await this.kernel.ApplyWaitInputsAsync(
             [proposed],
@@ -321,7 +323,7 @@ public sealed partial class ServerWorkflowRuntime
             var followed = await follow(transaction);
             if (followed == WorkflowKernel.WaitInputCode.Applied)
             {
-                await transaction.CommitAsync(cancellationToken);
+                await FencedCommit.CommitOnceAsync(transaction, cancellationToken);
             }
 
             return (followed, applied.Facts.Now, false);

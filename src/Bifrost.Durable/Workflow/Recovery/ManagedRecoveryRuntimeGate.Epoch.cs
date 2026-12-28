@@ -295,7 +295,7 @@ public sealed partial class ManagedRecoveryRuntimeGate
             }
         }
 
-        await transaction.CommitAsync(cancellationToken);
+        await FencedCommit.CommitOnceAsync(transaction, cancellationToken);
         var epoch = new RecoveryEpoch(installation, next);
         await this.highWater.WriteAsync(epoch, cancellationToken);
         var previous = this.Adopt(epoch, cancellationToken);
@@ -362,7 +362,7 @@ public sealed partial class ManagedRecoveryRuntimeGate
             return false;
         }
 
-        await transaction.CommitAsync(cancellationToken);
+        await FencedCommit.CommitOnceAsync(transaction, cancellationToken);
         var epoch = new RecoveryEpoch(this.options.Installation, row);
         await this.highWater.WriteAsync(epoch, cancellationToken);
         var previous = this.Adopt(epoch, cancellationToken);

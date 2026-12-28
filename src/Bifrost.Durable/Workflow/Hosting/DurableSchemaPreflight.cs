@@ -1,5 +1,6 @@
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Hosting;
+using Bifrost.Postgres;
 using Bifrost.Schema;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
@@ -54,9 +55,9 @@ internal sealed class DurableSchemaPreflight(
         await VerifyDirectSessionAsync(dataSource, ListenerReadyTimeout, cancellationToken);
 
         var storeSet = new HashSet<string>(StringComparer.Ordinal);
-        await using (var connection = await dataSource
-            .OpenConnectionAsync(cancellationToken))
+        await using (var connectionScope = await WorkflowConnectionScope.OpenAsync(dataSource, cancellationToken))
         {
+            var connection = connectionScope.Connection;
             await using var tx = await connection.BeginTransactionAsync(cancellationToken);
             await using var readOnly = new NpgsqlCommand("SET TRANSACTION READ ONLY", connection, tx);
             await readOnly.ExecuteNonQueryAsync(cancellationToken);
@@ -70,7 +71,7 @@ internal sealed class DurableSchemaPreflight(
                 }
             }
 
-            await tx.CommitAsync(cancellationToken);
+            await FencedCommit.CommitOnceAsync(tx, cancellationToken);
         }
 
         var warmTask = DurableStartupWarmer.WarmAsync(services, storeSet, cancellationToken);
@@ -137,7 +138,7 @@ internal sealed class DurableSchemaPreflight(
                     csBuilder.Pooling = false;
                     csBuilder.NoResetOnClose = false;
                     csBuilder.MaxAutoPrepare = 0;
-                    ownedListenerSource = NpgsqlDataSource.Create(csBuilder.ConnectionString);
+                    ownedListenerSource = BifrostNpgsqlDataSourceDefaults.CreateDedicated(csBuilder.ConnectionString);
                     listenerSource = ownedListenerSource;
                 }
                 else
@@ -156,7 +157,8 @@ internal sealed class DurableSchemaPreflight(
 
         try
         {
-            await using var listener = await listenerSource.OpenConnectionAsync(cancellationToken);
+            await using var listenerScope = await WorkflowConnectionScope.OpenAsync(listenerSource, cancellationToken);
+            var listener = listenerScope.Connection;
             bool delivered = false;
             void OnNotification(object? _, NpgsqlNotificationEventArgs args)
             {
@@ -177,14 +179,15 @@ internal sealed class DurableSchemaPreflight(
                 if (singleConnectionPool)
                 {
                     await using var notify = new NpgsqlCommand("SELECT pg_notify($1, 'probe')", listener);
-                    notify.Parameters.AddWithValue(channel);
+                    PgParamBuilder.For(notify.Parameters).Text(channel);
                     await notify.ExecuteNonQueryAsync(cancellationToken);
                 }
                 else
                 {
-                    await using var notifier = await dataSource.OpenConnectionAsync(cancellationToken);
+                    await using var notifierScope = await WorkflowConnectionScope.OpenAsync(dataSource, cancellationToken);
+                    var notifier = notifierScope.Connection;
                     await using var notify = new NpgsqlCommand("SELECT pg_notify($1, 'probe')", notifier);
-                    notify.Parameters.AddWithValue(channel);
+                    PgParamBuilder.For(notify.Parameters).Text(channel);
                     await notify.ExecuteNonQueryAsync(cancellationToken);
                 }
 

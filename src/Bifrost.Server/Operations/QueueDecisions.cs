@@ -2,6 +2,7 @@ using Bifrost.Contracts.Generated;
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow;
 using Bifrost.Execution;
+using Bifrost.Postgres;
 using Npgsql;
 
 namespace Bifrost.Server;
@@ -75,13 +76,13 @@ public sealed partial class OperationsStore
             if (member.Kind == 0 && !row.GetBoolean(5)) return ("Unsafe", null);
             if (member.Kind == 4) return ("Unsafe", null);
             request = new AllocationRequest(queue.Tenant, row.GetString(0), row.GetInt64(1), member.Decision,
-                queue.Pool, "operator-" + member.Decision.ToString("N"), await row.IsDBNullAsync(7, token) ? "" : row.GetString(7),
+                queue.Pool, "operator-" + member.Decision.ToString("N"), PgRowReader.Over(row).IsNull(7) ? "" : row.GetString(7),
                 await row.GetFieldValueAsync<DateTimeOffset>(6, token))
             {
-                FairnessKey = await row.IsDBNullAsync(8, token) ? null : row.GetString(8),
-                FirstGrantAfter = await row.IsDBNullAsync(9, token) ? null : await row.GetFieldValueAsync<DateTimeOffset>(9, token),
+                FairnessKey = PgRowReader.Over(row).StringOrNull(8),
+                FirstGrantAfter = PgRowReader.Over(row).IsNull(9) ? null : await row.GetFieldValueAsync<DateTimeOffset>(9, token),
             };
-            if (query.Action == "Retry" && (await row.IsDBNullAsync(7, token) || queue.ProvenEffectFree?.Invoke(member.Work) != true))
+            if (query.Action == "Retry" && (PgRowReader.Over(row).IsNull(7) || queue.ProvenEffectFree?.Invoke(member.Work) != true))
                 return ("Unsafe", null);
         }
 
@@ -145,7 +146,7 @@ public sealed partial class OperationsStore
                 items.Add(new()
                 {
                     WorkId = rows.GetGuid(0).ToString("D"), Scope = rows.GetString(1), Status = rows.GetString(2),
-                    Successor = await rows.IsDBNullAsync(3, token) ? null : rows.GetGuid(3).ToString("D"),
+                    Successor = PgRowReader.Over(rows).IsNull(3) ? null : rows.GetGuid(3).ToString("D"),
                 });
             }
         }

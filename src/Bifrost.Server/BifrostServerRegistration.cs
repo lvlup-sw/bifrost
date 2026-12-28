@@ -5,7 +5,6 @@
 // =============================================================================
 
 using System.Buffers;
-using System.Data.Common;
 using System.Globalization;
 using System.IO.Pipelines;
 using System.Net;
@@ -22,6 +21,7 @@ using Bifrost.Durable.Hosting;
 using Bifrost.Durable.Workflow;
 using Bifrost.Durable.Workflow.Registry;
 using Bifrost.Execution;
+using Bifrost.Postgres;
 using Bifrost.Server.Sdk;
 using Bifrost.Services.Compilation;
 using Microsoft.AspNetCore.Authorization;
@@ -71,7 +71,7 @@ public static partial class BifrostServerRegistration
         ArgumentNullException.ThrowIfNull(services);
         ArgumentException.ThrowIfNullOrWhiteSpace(connectionString);
 
-        string normalized = NormalizeConnectionString(connectionString);
+        string normalized = BifrostNpgsqlDataSourceDefaults.Normalize(connectionString);
         services.AddSingleton(provider =>
         {
             var serverOptions = provider.GetRequiredService<BifrostServerOptions>();
@@ -82,7 +82,7 @@ public static partial class BifrostServerRegistration
             }
 
             string sized = DurableWorkflowRegistration.SizeConnectionPool(normalized, totalWorkers + 32);
-            return new ServerDataSourceHolder(NpgsqlDataSource.Create(sized), OwnsDataSource: true);
+            return new ServerDataSourceHolder(BifrostNpgsqlDataSourceDefaults.CreatePooled(sized), OwnsDataSource: true);
         });
         services.TryAddSingleton(static provider => provider.GetRequiredService<ServerDataSourceHolder>().DataSource);
         return RegisterCore(
@@ -2188,28 +2188,6 @@ public static partial class BifrostServerRegistration
         }
 
         return Http2RelayClient.CreateClient(handler, disposeHandler: true, timeout: Timeout.InfiniteTimeSpan);
-    }
-
-    private static string NormalizeConnectionString(string connectionString)
-    {
-        var builder = new NpgsqlConnectionStringBuilder(connectionString);
-        var raw = new DbConnectionStringBuilder { ConnectionString = builder.ConnectionString };
-        if (!raw.ContainsKey("No Reset On Close") && !raw.ContainsKey("NoResetOnClose"))
-        {
-            builder.NoResetOnClose = true;
-        }
-
-        if (!raw.ContainsKey("Max Auto Prepare") && !raw.ContainsKey("MaxAutoPrepare"))
-        {
-            builder.MaxAutoPrepare = 64;
-        }
-
-        if (!raw.ContainsKey("Auto Prepare Min Usages") && !raw.ContainsKey("AutoPrepareMinUsages") && builder.MaxAutoPrepare > 0)
-        {
-            builder.AutoPrepareMinUsages = 2;
-        }
-
-        return builder.ConnectionString;
     }
 
     /// <summary>

@@ -13,6 +13,7 @@ using Bifrost.Contracts.Generated;
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow;
 using Bifrost.Durable.Workflow.Kernel;
+using Bifrost.Postgres;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
@@ -240,10 +241,11 @@ internal static class CrossDomainRelayAndEpochRouting
                 return Results.StatusCode(StatusCodes.Status403Forbidden);
             }
 
-            await using var conn = await dataSource.OpenConnectionAsync(ct);
+            await using var connScope = await WorkflowConnectionScope.OpenAsync(dataSource, ct);
+            var conn = connScope.Connection;
             await using var tx = await conn.BeginTransactionAsync(ct);
             CrossDomainAcceptResult result = await WorkflowKernel.AcceptCrossDomainInvocationAsync(tx, envelope, ct);
-            await tx.CommitAsync(ct);
+            await FencedCommit.CommitOnceAsync(tx, ct);
 
             bool completed = result.Completed;
             string? storedReplyJson = result.StoredReplyPayloadJson;
@@ -331,10 +333,11 @@ internal static class CrossDomainRelayAndEpochRouting
                 return Results.Unauthorized();
             }
 
-            await using var conn = await dataSource.OpenConnectionAsync(ct);
+            await using var connScope = await WorkflowConnectionScope.OpenAsync(dataSource, ct);
+            var conn = connScope.Connection;
             await using var tx = await conn.BeginTransactionAsync(ct);
             CrossDomainReplyStatus status = await WorkflowKernel.ApplyCrossDomainReplyAsync(tx, envelope, ct);
-            await tx.CommitAsync(ct);
+            await FencedCommit.CommitOnceAsync(tx, ct);
 
             if (status == CrossDomainReplyStatus.Applied)
             {
@@ -490,10 +493,11 @@ internal static class CrossDomainRelayAndEpochRouting
                 return authFailure;
             }
 
-            await using var conn = await dataSource.OpenConnectionAsync(ct);
+            await using var connScope = await WorkflowConnectionScope.OpenAsync(dataSource, ct);
+            var conn = connScope.Connection;
             await using var tx = await conn.BeginTransactionAsync(ct);
             var state = await WorkflowKernel.ReadEscrowCellStateAsync(tx, pool, ct);
-            await tx.CommitAsync(ct);
+            await FencedCommit.CommitOnceAsync(tx, ct);
             return Results.Ok(new
             {
                 cellId = options.CellId,
@@ -514,10 +518,11 @@ internal static class CrossDomainRelayAndEpochRouting
                 return authFailure;
             }
 
-            await using var conn = await dataSource.OpenConnectionAsync(ct);
+            await using var connScope = await WorkflowConnectionScope.OpenAsync(dataSource, ct);
+            var conn = connScope.Connection;
             await using var tx = await conn.BeginTransactionAsync(ct);
             BucketDirectoryEntry? entry = await WorkflowKernel.ReadBucketDirectoryAsync(tx, bucketId, ct);
-            await tx.CommitAsync(ct);
+            await FencedCommit.CommitOnceAsync(tx, ct);
             if (entry is null)
             {
                 return Results.NotFound();
@@ -549,10 +554,11 @@ internal static class CrossDomainRelayAndEpochRouting
             }
 
             bool moved = await ExecuteBucketMoveAsync(dataSource, dataSource, bucketId, req.SourceCell, req.TargetCell, req.SourceEpoch, ct);
-            await using var conn = await dataSource.OpenConnectionAsync(ct);
+            await using var connScope = await WorkflowConnectionScope.OpenAsync(dataSource, ct);
+            var conn = connScope.Connection;
             await using var tx = await conn.BeginTransactionAsync(ct);
             BucketDirectoryEntry? updated = await WorkflowKernel.ReadBucketDirectoryAsync(tx, bucketId, ct);
-            await tx.CommitAsync(ct);
+            await FencedCommit.CommitOnceAsync(tx, ct);
             if (updated is not null)
             {
                 directoryCache.Upsert(updated);
@@ -581,7 +587,8 @@ internal static class CrossDomainRelayAndEpochRouting
                 return Results.BadRequest();
             }
 
-            await using var conn = await dataSource.OpenConnectionAsync(ct);
+            await using var connScope = await WorkflowConnectionScope.OpenAsync(dataSource, ct);
+            var conn = connScope.Connection;
             await using var tx = await conn.BeginTransactionAsync(ct);
             BucketRecoveryResult result = await WorkflowKernel.RecoverBucketFromProtectedPrefixAsync(
                 tx,
@@ -593,7 +600,7 @@ internal static class CrossDomainRelayAndEpochRouting
             BucketDirectoryEntry? updated = result.Promoted
                 ? await WorkflowKernel.ReadBucketDirectoryAsync(tx, bucketId, ct)
                 : null;
-            await tx.CommitAsync(ct);
+            await FencedCommit.CommitOnceAsync(tx, ct);
             if (updated is not null)
             {
                 directoryCache.Upsert(updated);
@@ -623,10 +630,11 @@ internal static class CrossDomainRelayAndEpochRouting
             }
 
             string cellId = string.IsNullOrWhiteSpace(req.CellId) ? options.CellId : req.CellId;
-            await using var conn = await dataSource.OpenConnectionAsync(ct);
+            await using var connScope = await WorkflowConnectionScope.OpenAsync(dataSource, ct);
+            var conn = connScope.Connection;
             await using var tx = await conn.BeginTransactionAsync(ct);
             int remaining = await WorkflowKernel.ReconcileUncertainBucketWorkAsync(tx, cellId, bucketId, req.ReconciledCount, ct);
-            await tx.CommitAsync(ct);
+            await FencedCommit.CommitOnceAsync(tx, ct);
             return Results.Ok(new { bucketId, cellId, uncertainWorkChargesRemaining = remaining });
         });
     }
@@ -827,10 +835,11 @@ internal static class CrossDomainRelayAndEpochRouting
             BucketDirectoryEntry? loaded = null;
             try
             {
-                await using var conn = await dataSource.OpenConnectionAsync(http.RequestAborted);
+                await using var connScope = await WorkflowConnectionScope.OpenAsync(dataSource, http.RequestAborted);
+                var conn = connScope.Connection;
                 await using var tx = await conn.BeginTransactionAsync(http.RequestAborted);
                 loaded = await WorkflowKernel.ReadBucketDirectoryAsync(tx, bucketId, http.RequestAborted);
-                await tx.CommitAsync(http.RequestAborted);
+                await FencedCommit.CommitOnceAsync(tx, http.RequestAborted);
             }
             catch (PostgresException ex) when (ex.SqlState is PostgresErrorCodes.UndefinedTable or PostgresErrorCodes.InvalidSchemaName)
             {
@@ -954,10 +963,11 @@ internal static class CrossDomainRelayAndEpochRouting
                 return Results.StatusCode(StatusCodes.Status403Forbidden);
             }
 
-            await using var conn = await workflowDataSource.OpenConnectionAsync(ct);
+            await using var connScope = await WorkflowConnectionScope.OpenAsync(workflowDataSource, ct);
+            var conn = connScope.Connection;
             await using var tx = await conn.BeginTransactionAsync(ct);
             CrossDomainAcceptResult result = await WorkflowKernel.AcceptCrossDomainInvocationAsync(tx, envelope, ct);
-            await tx.CommitAsync(ct);
+            await FencedCommit.CommitOnceAsync(tx, ct);
 
             var payload = new CrossDomainInvocationHttpResponse(
                 (short)result.Status,
@@ -994,10 +1004,11 @@ internal static class CrossDomainRelayAndEpochRouting
                 }
             }
 
-            await using var conn = await workflowDataSource.OpenConnectionAsync(ct);
+            await using var connScope = await WorkflowConnectionScope.OpenAsync(workflowDataSource, ct);
+            var conn = connScope.Connection;
             await using var tx = await conn.BeginTransactionAsync(ct);
             CrossDomainReplyStatus status = await WorkflowKernel.ApplyCrossDomainReplyAsync(tx, envelope, ct);
-            await tx.CommitAsync(ct);
+            await FencedCommit.CommitOnceAsync(tx, ct);
 
             var payload = new CrossDomainReplyHttpResponse((short)status);
             return status switch
@@ -1039,10 +1050,11 @@ internal static class CrossDomainRelayAndEpochRouting
                 BucketDirectoryEntry? entry = null;
                 if (effectiveCache is null || !effectiveCache.TryGet(bucketId, out entry))
                 {
-                    await using var conn = await controlDataSource.OpenConnectionAsync(context.RequestAborted);
+                    await using var connScope = await WorkflowConnectionScope.OpenAsync(controlDataSource, context.RequestAborted);
+                    var conn = connScope.Connection;
                     await using var tx = await conn.BeginTransactionAsync(context.RequestAborted);
                     entry = await WorkflowKernel.ReadBucketDirectoryAsync(tx, bucketId, context.RequestAborted);
-                    await tx.CommitAsync(context.RequestAborted);
+                    await FencedCommit.CommitOnceAsync(tx, context.RequestAborted);
                     if (entry is not null)
                     {
                         effectiveCache?.Upsert(entry);
@@ -1243,11 +1255,12 @@ internal static class CrossDomainRelayAndEpochRouting
         string requestPayloadJson,
         CancellationToken ct = default)
     {
-        await using var conn = await sourceWorkflowDb.OpenConnectionAsync(ct);
+        await using var connScope = await WorkflowConnectionScope.OpenAsync(sourceWorkflowDb, ct);
+        var conn = connScope.Connection;
         await using var tx = await conn.BeginTransactionAsync(ct);
         CrossDomainInvocationEnvelope env = await WorkflowKernel.BeginCrossDomainInvocationAsync(
             tx, sourceDomain, targetDomain, sourceRunId, sourceVisitId, sourceEpoch, contractDigest, requestPayloadJson, ct);
-        await tx.CommitAsync(ct);
+        await FencedCommit.CommitOnceAsync(tx, ct);
         return new CrossDomainInvocationHttpRequest(
             env.InvocationId,
             env.SourceDomain,
@@ -1266,10 +1279,11 @@ internal static class CrossDomainRelayAndEpochRouting
         string replyPayloadJson,
         CancellationToken ct = default)
     {
-        await using var conn = await targetWorkflowDb.OpenConnectionAsync(ct);
+        await using var connScope = await WorkflowConnectionScope.OpenAsync(targetWorkflowDb, ct);
+        var conn = connScope.Connection;
         await using var tx = await conn.BeginTransactionAsync(ct);
         CrossDomainReplyEnvelope rep = await WorkflowKernel.CompleteCrossDomainInvocationAsync(tx, invocationId, replyPayloadJson, ct);
-        await tx.CommitAsync(ct);
+        await FencedCommit.CommitOnceAsync(tx, ct);
         return new CrossDomainReplyHttpRequest(
             rep.InvocationId,
             rep.SourceDomain,
@@ -1290,10 +1304,11 @@ internal static class CrossDomainRelayAndEpochRouting
         string ownerCell,
         CancellationToken ct = default)
     {
-        await using var conn = await controlDb.OpenConnectionAsync(ct);
+        await using var connScope = await WorkflowConnectionScope.OpenAsync(controlDb, ct);
+        var conn = connScope.Connection;
         await using var tx = await conn.BeginTransactionAsync(ct);
         await WorkflowKernel.InitializeBucketAsync(tx, bucketId, ownerCell, "{}", 0, ct);
-        await tx.CommitAsync(ct);
+        await FencedCommit.CommitOnceAsync(tx, ct);
     }
 
     internal static async Task<bool> ExecuteBucketMoveAsync(
@@ -1310,8 +1325,10 @@ internal static class CrossDomainRelayAndEpochRouting
             return false;
         }
 
-        await using var connSrc = await directoryAndSourceDb.OpenConnectionAsync(ct);
-        await using var connTgt = await targetDb.OpenConnectionAsync(ct);
+        await using var connSrcScope = await WorkflowConnectionScope.OpenAsync(directoryAndSourceDb, ct);
+        var connSrc = connSrcScope.Connection;
+        await using var connTgtScope = await WorkflowConnectionScope.OpenAsync(targetDb, ct);
+        var connTgt = connTgtScope.Connection;
 
         long targetEpoch = sourceEpoch + 1;
         CommittedMoveReceipt? moveReceipt = null;
@@ -1355,8 +1372,8 @@ internal static class CrossDomainRelayAndEpochRouting
                 }
 
                 moveReceipt = validReceipt;
-                await txTgt.CommitAsync(ct);
-                await txSrc.CommitAsync(ct);
+                await FencedCommit.CommitOnceAsync(txTgt, ct);
+                await FencedCommit.CommitOnceAsync(txSrc, ct);
             }
         }
 
@@ -1368,8 +1385,8 @@ internal static class CrossDomainRelayAndEpochRouting
         await using var txDirVerify = await connSrc.BeginTransactionAsync(ct);
         await using var txEnable = await connTgt.BeginTransactionAsync(ct);
         await WorkflowKernel.EnableBucketTargetAsync(txEnable, txDirVerify, committedReceipt, ct);
-        await txEnable.CommitAsync(ct);
-        await txDirVerify.CommitAsync(ct);
+        await FencedCommit.CommitOnceAsync(txEnable, ct);
+        await FencedCommit.CommitOnceAsync(txDirVerify, ct);
         return true;
     }
 
@@ -1382,10 +1399,11 @@ internal static class CrossDomainRelayAndEpochRouting
         IReadOnlyList<string> localUnits,
         CancellationToken ct = default)
     {
-        await using var conn = await cellDb.OpenConnectionAsync(ct);
+        await using var connScope = await WorkflowConnectionScope.OpenAsync(cellDb, ct);
+        var conn = connScope.Connection;
         await using var tx = await conn.BeginTransactionAsync(ct);
         await WorkflowKernel.EscrowSeedPoolAsync(tx, pool, totalBudget, protectedTenant, protectedFloor, localUnits, ct);
-        await tx.CommitAsync(ct);
+        await FencedCommit.CommitOnceAsync(tx, ct);
     }
 }
 
@@ -1681,12 +1699,12 @@ internal sealed class CrossDomainRelayHostedService(
     {
         IReadOnlyList<CrossDomainInvocationEnvelope> pendingOutbox;
         IReadOnlyList<CrossDomainReplyEnvelope> pendingReplies;
-        await using (var conn = await dataSource.OpenConnectionAsync(ct))
-        await using (var tx = await conn.BeginTransactionAsync(ct))
+        await using (var connScope = await WorkflowConnectionScope.OpenAsync(dataSource, ct))
+        await using (var tx = await connScope.Connection.BeginTransactionAsync(ct))
         {
             pendingOutbox = await WorkflowKernel.ReadPendingCrossDomainOutboxAsync(tx, 64, ct);
             pendingReplies = await WorkflowKernel.ReadUndeliveredCrossDomainRepliesAsync(tx, 64, ct);
-            await tx.CommitAsync(ct);
+            await FencedCommit.CommitOnceAsync(tx, ct);
         }
 
         for (int i = 0; i < pendingOutbox.Count; i++)
@@ -1723,11 +1741,11 @@ internal sealed class CrossDomainRelayHostedService(
                         replyFp,
                         response.StoredReplyPayloadJson);
                     CrossDomainReplyStatus replyStatus;
-                    await using (var conn = await dataSource.OpenConnectionAsync(ct))
-                    await using (var tx = await conn.BeginTransactionAsync(ct))
+                    await using (var connScope = await WorkflowConnectionScope.OpenAsync(dataSource, ct))
+                    await using (var tx = await connScope.Connection.BeginTransactionAsync(ct))
                     {
                         replyStatus = await WorkflowKernel.ApplyCrossDomainReplyAsync(tx, reply, ct);
-                        await tx.CommitAsync(ct);
+                        await FencedCommit.CommitOnceAsync(tx, ct);
                     }
 
                     if (replyStatus == CrossDomainReplyStatus.Applied)
@@ -1776,10 +1794,11 @@ internal sealed class CrossDomainRelayHostedService(
                 var (status, _) = await relayClient.RelayReplyAsync(sourceUri, dto, maxAttempts: 2, ct);
                 if (status is HttpStatusCode.OK or HttpStatusCode.Gone)
                 {
-                    await using var conn = await dataSource.OpenConnectionAsync(ct);
+                    await using var connScope = await WorkflowConnectionScope.OpenAsync(dataSource, ct);
+                    var conn = connScope.Connection;
                     await using var tx = await conn.BeginTransactionAsync(ct);
                     await WorkflowKernel.MarkCrossDomainReplyDeliveredAsync(tx, rep.InvocationId, ct);
-                    await tx.CommitAsync(ct);
+                    await FencedCommit.CommitOnceAsync(tx, ct);
                 }
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -1858,11 +1877,11 @@ internal sealed class CapacityEscrowOutboxHostedService(
         }
 
         IReadOnlyList<EscrowTransferCertificate> pending;
-        await using (var conn = await dataSource.OpenConnectionAsync(ct))
-        await using (var tx = await conn.BeginTransactionAsync(ct))
+        await using (var connScope = await WorkflowConnectionScope.OpenAsync(dataSource, ct))
+        await using (var tx = await connScope.Connection.BeginTransactionAsync(ct))
         {
             pending = await WorkflowKernel.ReadAllPendingEscrowOutboxAsync(tx, 64, ct);
-            await tx.CommitAsync(ct);
+            await FencedCommit.CommitOnceAsync(tx, ct);
         }
 
         for (int i = 0; i < pending.Count; i++)
@@ -1886,10 +1905,11 @@ internal sealed class CapacityEscrowOutboxHostedService(
                 var (status, _) = await relayClient.RelayEscrowCreditAsync(targetUri, dto, maxAttempts: 2, ct);
                 if (status == HttpStatusCode.OK)
                 {
-                    await using var conn = await dataSource.OpenConnectionAsync(ct);
+                    await using var connScope = await WorkflowConnectionScope.OpenAsync(dataSource, ct);
+                    var conn = connScope.Connection;
                     await using var tx = await conn.BeginTransactionAsync(ct);
                     await WorkflowKernel.EscrowAckTransferAsync(tx, cert.TransferId, ct);
-                    await tx.CommitAsync(ct);
+                    await FencedCommit.CommitOnceAsync(tx, ct);
                 }
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -1914,11 +1934,11 @@ internal sealed class CapacityEscrowOutboxHostedService(
         }
 
         IReadOnlyList<string> saturatedPools;
-        await using (var conn = await dataSource.OpenConnectionAsync(ct))
-        await using (var tx = await conn.BeginTransactionAsync(ct))
+        await using (var connScope = await WorkflowConnectionScope.OpenAsync(dataSource, ct))
+        await using (var tx = await connScope.Connection.BeginTransactionAsync(ct))
         {
             saturatedPools = await WorkflowKernel.ReadSaturatedEscrowPoolsAsync(tx, ct);
-            await tx.CommitAsync(ct);
+            await FencedCommit.CommitOnceAsync(tx, ct);
         }
 
         for (int p = 0; p < saturatedPools.Count; p++)

@@ -564,7 +564,7 @@ internal abstract partial class WorkflowKernel
                 throw new InvalidOperationException("A fenced kernel transaction sent no statement with its fence, so it was rolled back.");
             }
 
-            await transaction.CommitAsync(cancellationToken);
+            await FencedCommit.CommitOnceAsync(transaction, cancellationToken);
             await this.CommittedAsync();
         }
 
@@ -787,8 +787,9 @@ internal abstract partial class WorkflowKernel
         {
             var check = new NpgsqlBatchCommand(RequireBucketEpochSql);
             check.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text, TypedValue = claim.CellId });
-            check.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text, TypedValue = claim.BucketIds });
-            check.Parameters.Add(new NpgsqlParameter<long[]> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Bigint, TypedValue = claim.ExpectedEpochs });
+            PgParamBuilder.For(check.Parameters)
+                .Array(NpgsqlTypes.NpgsqlDbType.Text, PooledUnnestColumn<string>.WrapBorrowed(claim.BucketIds))
+                .Array(NpgsqlTypes.NpgsqlDbType.Bigint, PooledUnnestColumn<long>.WrapBorrowed(claim.ExpectedEpochs));
             return check;
         }
 

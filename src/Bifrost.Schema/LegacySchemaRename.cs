@@ -1,3 +1,4 @@
+using Bifrost.Schema.Postgres;
 using Npgsql;
 
 namespace Bifrost.Schema;
@@ -215,15 +216,16 @@ internal static class LegacySchemaRename
             "pg_catalog.set_config('bifrost.target_schema', $2, true), pg_catalog.set_config('check_function_bodies', 'off', true)",
             tx.Connection, tx))
         {
-            settings.Parameters.AddWithValue(legacySchema);
-            settings.Parameters.AddWithValue(targetSchema);
+            PgParamBuilder.For(settings.Parameters)
+                .Text(legacySchema)
+                .Text(targetSchema);
             previous = (string)(await settings.ExecuteScalarAsync(cancellationToken))!;
         }
 
         await using var rename = new NpgsqlCommand(RenameObjects, tx.Connection, tx);
         await rename.ExecuteNonQueryAsync(cancellationToken);
         await using var restore = new NpgsqlCommand("SELECT pg_catalog.set_config('check_function_bodies', $1, true)", tx.Connection, tx);
-        restore.Parameters.AddWithValue(previous);
+        PgParamBuilder.For(restore.Parameters).Text(previous);
         await restore.ExecuteNonQueryAsync(cancellationToken);
     }
 

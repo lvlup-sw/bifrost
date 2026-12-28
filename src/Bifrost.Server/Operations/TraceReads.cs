@@ -1,4 +1,5 @@
 using Bifrost.Contracts.Generated;
+using Bifrost.Postgres;
 using Bifrost.Services.Compilation;
 
 namespace Bifrost.Server;
@@ -111,10 +112,11 @@ public sealed partial class OperationsStore
             LEFT JOIN all_visits v ON v.root_id = s.id
             ORDER BY v.branch_path, v.invocation_id, v.attempt_num LIMIT 201
             """);
-        command.Parameters.AddWithValue(tenant);
-        command.Parameters.AddWithValue(query.RunId ?? "");
-        command.Parameters.AddWithValue(query.Scope ?? "");
-        command.Parameters.AddWithValue(this.service);
+        PgParamBuilder.For(command.Parameters)
+            .Text(tenant)
+            .Text(query.RunId ?? "")
+            .Text(query.Scope ?? "")
+            .Text(this.service);
         await using var rows = await command.ExecuteReaderAsync(token);
         if (!await rows.ReadAsync(token)) return null;
         var current = this.CurrentDeployment?.Invoke(tenant);
@@ -127,14 +129,14 @@ public sealed partial class OperationsStore
         do
         {
             if (visits.Count == 200) return trace with { Truncated = true };
-            if (await rows.IsDBNullAsync(3, token)) break;
+            if (PgRowReader.Over(rows).IsNull(3)) break;
             var role = rows.GetString(5);
-            var digest = await rows.IsDBNullAsync(10, token) ? null : rows.GetString(10);
+            var digest = PgRowReader.Over(rows).StringOrNull(10);
             visits.Add(new()
             {
                 InvocationId = rows.GetGuid(3).ToString("D"), Node = rows.GetString(4), Role = role,
-                Branch = await rows.IsDBNullAsync(6, token) ? null : rows.GetString(6),
-                LaunchId = await rows.IsDBNullAsync(7, token) ? null : rows.GetGuid(7).ToString("D"),
+                Branch = PgRowReader.Over(rows).StringOrNull(6),
+                LaunchId = PgRowReader.Over(rows).IsNull(7) ? null : rows.GetGuid(7).ToString("D"),
                 Attempt = rows.GetInt32(8), Failed = rows.GetBoolean(9),
                 MissingBinding = current is null || digest is null ? null :
                     !current.Workers.Any(w => w.Handler == role && w.HandlerDigest == digest),

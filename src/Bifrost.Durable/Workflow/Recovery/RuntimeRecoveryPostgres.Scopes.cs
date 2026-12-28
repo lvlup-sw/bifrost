@@ -239,7 +239,7 @@ public sealed partial class PostgresRecoveryRuntimeGate
             throw new RecoveryGateException("Scope reconciliation cannot replace a newer or conflicting observation.");
         }
 
-        await transaction.CommitAsync(cancellationToken);
+        await FencedCommit.CommitOnceAsync(transaction, cancellationToken);
         return result;
     }
 

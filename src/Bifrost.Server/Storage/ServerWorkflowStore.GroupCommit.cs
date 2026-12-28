@@ -7,6 +7,7 @@
 using System.Collections.Concurrent;
 using System.Data;
 using Bifrost.Durable.Allocation;
+using Bifrost.Postgres;
 using Npgsql;
 using NpgsqlTypes;
 
@@ -319,7 +320,8 @@ internal sealed partial class ServerWorkflowStore
         {
             try
             {
-                await using var conn = await this.dataSource.OpenConnectionAsync(cancellationToken);
+                await using var connScope = await WorkflowConnectionScope.OpenAsync(this.dataSource, cancellationToken);
+                var conn = connScope.Connection;
                 await using var cmd = new NpgsqlCommand(TryClaimSingleFifoSql, conn);
                 cmd.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = pool });
                 cmd.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = request.Tenant });
@@ -360,7 +362,8 @@ internal sealed partial class ServerWorkflowStore
         {
             try
             {
-                await using var conn = await this.dataSource.OpenConnectionAsync(cancellationToken);
+                await using var connScope = await WorkflowConnectionScope.OpenAsync(this.dataSource, cancellationToken);
+                var conn = connScope.Connection;
                 await using var cmd = new NpgsqlCommand(CompleteSingleFifoSucceededSql, conn);
                 cmd.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = tenant });
                 cmd.Parameters.Add(new NpgsqlParameter<Guid> { NpgsqlDbType = NpgsqlDbType.Uuid, TypedValue = workId });

@@ -1,4 +1,5 @@
 using Bifrost.Contracts;
+using Bifrost.Postgres;
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
 
@@ -85,8 +86,9 @@ public sealed partial class RetainedBifrostJournal : IRetainedBifrostJournal, IR
             ORDER BY e.revision
             """);
         Bind(query, principal, work);
-        query.Parameters.AddWithValue(afterRevision);
-        query.Parameters.AddWithValue(limit);
+        PgParamBuilder.For(query.Parameters)
+            .BigInt(afterRevision)
+            .Int(limit);
         await using var reader = await query.ExecuteReaderAsync(cancellationToken);
         if (!await reader.ReadAsync(cancellationToken))
         {
@@ -102,7 +104,7 @@ public sealed partial class RetainedBifrostJournal : IRetainedBifrostJournal, IR
         var expired = reader.GetBoolean(1);
         do
         {
-            if (!await reader.IsDBNullAsync(2, cancellationToken))
+            if (!PgRowReader.Over(reader).IsNull(2))
             {
                 var externalEvidence = portable ? new ArchivedWorkWaitV1(reader.GetInt32(10), reader.GetInt64(11),
                     reader.GetBoolean(15), Text(reader, 12), Optional<DateTimeOffset>(reader, 13), Optional<DateTimeOffset>(reader, 14),
@@ -134,7 +136,7 @@ public sealed partial class RetainedBifrostJournal : IRetainedBifrostJournal, IR
             WHERE pool COLLATE pg_catalog."C" = $1 AND tenant COLLATE pg_catalog."C" = $2 AND work_id = $3 AND action_id = $4
             """);
         Bind(query, principal, work);
-        query.Parameters.AddWithValue(actionId);
+        PgParamBuilder.For(query.Parameters).Uuid(actionId);
         await using var reader = await query.ExecuteReaderAsync(cancellationToken);
         return await reader.ReadAsync(cancellationToken)
             ? new(1, this.schema, principal.TenantId, work.Pool, work.WorkId.ToString("D"), reader.GetGuid(0).ToString("D"),
@@ -144,16 +146,17 @@ public sealed partial class RetainedBifrostJournal : IRetainedBifrostJournal, IR
     }
 
     private static T? Optional<T>(NpgsqlDataReader reader, int index) where T : struct =>
-        reader.IsDBNull(index) ? null : reader.GetFieldValue<T>(index);
+        PgRowReader.Over(reader).IsNull(index) ? null : reader.GetFieldValue<T>(index);
 
     private static string? Text(NpgsqlDataReader reader, int index) =>
-        reader.IsDBNull(index) ? null : reader.GetString(index);
+        PgRowReader.Over(reader).StringOrNull(index);
 
     private static void Bind(NpgsqlCommand query, RemoteJobPrincipal principal, RetainedBifrostWork work)
     {
-        query.Parameters.AddWithValue(work.Pool);
-        query.Parameters.AddWithValue(principal.TenantId);
-        query.Parameters.AddWithValue(work.WorkId);
+        PgParamBuilder.For(query.Parameters)
+            .Text(work.Pool)
+            .Text(principal.TenantId)
+            .Uuid(work.WorkId);
     }
 
     private ValueTask<bool> AllowsAsync(RemoteJobPrincipal principal, RetainedBifrostWork work, bool audit, CancellationToken cancellationToken)
