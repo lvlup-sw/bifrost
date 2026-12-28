@@ -160,6 +160,23 @@ public sealed partial class PostgresWorkflowScheduleJournal
         return page;
     }
 
+    private async ValueTask<IRecoveryMutationPermit?> EnterCandidateAsync(
+        ScheduleCandidate candidate, RecoveryScope scope, bool expire,
+        HashSet<RecoveryScope> quarantined, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await this.EnterRecoveryAsync(scope, expire ? RecoveryMutation.WorkflowWrite : RecoveryMutation.Claim,
+                OperationId(candidate.Id), cancellationToken)
+                ?? throw new InvalidOperationException("A protected schedule candidate requires a recovery permit.");
+        }
+        catch (RecoveryGateException error) when (error.ScopeQuarantined)
+        {
+            quarantined.Add(scope);
+            return null;
+        }
+    }
+
     private async Task<string?> TryMutateCandidateAsync(ScheduleCandidate candidate, DateTimeOffset now, DateTimeOffset expiresAt,
         Guid token, bool expire, HashSet<RecoveryScope> quarantined, CancellationToken cancellationToken)
     {
@@ -169,19 +186,12 @@ public sealed partial class PostgresWorkflowScheduleJournal
             return null;
         }
 
-        IRecoveryMutationPermit? entered;
-        try
+        await using var permit = await this.EnterCandidateAsync(candidate, scope, expire, quarantined, cancellationToken);
+        if (permit is null)
         {
-            entered = await this.EnterRecoveryAsync(scope, expire ? RecoveryMutation.WorkflowWrite : RecoveryMutation.Claim,
-                OperationId(candidate.Id), cancellationToken);
-        }
-        catch (RecoveryGateException error) when (error.ScopeQuarantined)
-        {
-            quarantined.Add(scope);
             return null;
         }
 
-        await using var permit = entered ?? throw new InvalidOperationException("A protected schedule candidate requires a recovery permit.");
         await using var connectionScope = await WorkflowConnectionScope.OpenAsync(this.dataSource, cancellationToken);
         var connection = connectionScope.Connection;
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);

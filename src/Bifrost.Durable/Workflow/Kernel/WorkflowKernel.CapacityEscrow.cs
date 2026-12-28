@@ -60,7 +60,8 @@ internal sealed record EscrowConservationSnapshot(
 /// </summary>
 internal sealed class CapacityEscrowCoordinator
 {
-    private static readonly KeyedAsyncMutex<string> ResizeGates = new(StringComparer.Ordinal);
+    private static readonly KeyedAsyncMutex<string> ResizeGates =
+        ProcessLifetime.Own(new KeyedAsyncMutex<string>(StringComparer.Ordinal)).Value;
 
     private readonly byte[] authKey;
 

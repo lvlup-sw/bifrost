@@ -426,14 +426,16 @@ public sealed class DurableDispatchRoutes
             (route.Limits.ReceiptRetention is { } retained && window > retained)))
             throw new ArgumentException("A bounded admission window must be positive and covered by receipt retention.", nameof(routes));
 
-        if (route.Limits.ReceiptRetention is { } retention)
+        if (route.Limits.ReceiptRetention is not { } retention)
         {
-            ArgumentOutOfRangeException.ThrowIfLessThan(retention, TimeSpan.FromMicroseconds(1));
-            long storedTicks = retention.Ticks - retention.Ticks % TimeSpan.TicksPerMicrosecond;
-            if (job.ReceiptRetention is { } minimum && storedTicks < minimum.Ticks)
-            {
-                throw new ArgumentException("A route's receipt retention must meet the compiled job minimum.", nameof(routes));
-            }
+            return;
+        }
+
+        ArgumentOutOfRangeException.ThrowIfLessThan(retention, TimeSpan.FromMicroseconds(1));
+        long storedTicks = retention.Ticks - retention.Ticks % TimeSpan.TicksPerMicrosecond;
+        if (job.ReceiptRetention is { } minimum && storedTicks < minimum.Ticks)
+        {
+            throw new ArgumentException("A route's receipt retention must meet the compiled job minimum.", nameof(routes));
         }
     }
 

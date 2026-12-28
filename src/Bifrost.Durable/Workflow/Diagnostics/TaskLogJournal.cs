@@ -76,18 +76,18 @@ public sealed class TaskLogJournal
         await using var connectionScope = await WorkflowConnectionScope.OpenAsync(this.source, cancellationToken);
         var connection = connectionScope.Connection;
         await using var tx = await connection.BeginTransactionAsync(cancellationToken);
-        await using var ensure = Command("""
+        await using var ensure = this.TaskCommand(tx, task.LaunchId, """
             INSERT INTO bifrost_diagnostics.task_log(deployment,tenant,launch_id,run_id,task_id,branch,step,attempt,worker)
             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT DO NOTHING
             """);
-        Bind(ensure);
+        Bind(ensure, task);
         await ensure.ExecuteNonQueryAsync(cancellationToken);
-        await using var load = Command("""
+        await using var load = this.TaskCommand(tx, task.LaunchId, """
             SELECT expected,complete,truncated FROM bifrost_diagnostics.task_log
             WHERE deployment=$1 AND tenant=$2 AND launch_id=$3 AND run_id=$4 AND task_id=$5
                 AND branch=$6 AND step=$7 AND attempt=$8 AND worker=$9 FOR UPDATE
             """);
-        Bind(load);
+        Bind(load, task);
         int expected;
         bool complete;
         bool truncated;
@@ -101,7 +101,7 @@ public sealed class TaskLogJournal
 
         if (sequence < expected)
         {
-            await using var replay = Command("""
+            await using var replay = this.TaskCommand(tx, task.LaunchId, """
                 SELECT digest=$5 FROM bifrost_diagnostics.segment
                 WHERE deployment=$1 AND tenant=$2 AND launch_id=$3 AND sequence=$4
                 """);
@@ -133,7 +133,7 @@ public sealed class TaskLogJournal
 
         if (accepted)
         {
-            await using var append = Command("INSERT INTO bifrost_diagnostics.segment VALUES ($1,$2,$3,$4,$5,$6)");
+            await using var append = this.TaskCommand(tx, task.LaunchId, "INSERT INTO bifrost_diagnostics.segment VALUES ($1,$2,$3,$4,$5,$6)");
             PgParamBuilder.For(append.Parameters)
                 .Int(sequence)
                 .Bytea(bytes)
@@ -141,7 +141,7 @@ public sealed class TaskLogJournal
             await append.ExecuteNonQueryAsync(cancellationToken);
         }
 
-        await using var update = Command("""
+        await using var update = this.TaskCommand(tx, task.LaunchId, """
             UPDATE bifrost_diagnostics.task_log SET expected=$4, complete=$5, truncated=$6
             WHERE deployment=$1 AND tenant=$2 AND launch_id=$3
             """);
@@ -153,18 +153,7 @@ public sealed class TaskLogJournal
         await FencedCommit.CommitOnceAsync(tx, cancellationToken);
         return accepted;
 
-        NpgsqlCommand Command(string sql)
-        {
-            using var setup = ResourceAcquisition.Own(new NpgsqlCommand(sql, connection, tx));
-            var command = setup.Value;
-            PgParamBuilder.For(command.Parameters)
-                .Text(this.deployment)
-                .Text(this.tenant)
-                .Uuid(task.LaunchId);
-            return setup.Transfer();
-        }
-
-        void Bind(NpgsqlCommand command)
+        static void Bind(NpgsqlCommand command, TaskLogIdentity task)
         {
             PgParamBuilder.For(command.Parameters)
                 .Uuid(task.RunId)
@@ -176,5 +165,15 @@ public sealed class TaskLogJournal
         }
 
         static bool Valid(string label) => !string.IsNullOrWhiteSpace(label) && label.Length <= 128;
+    }
+
+    private NpgsqlCommand TaskCommand(NpgsqlTransaction transaction, Guid launchId, string sql)
+    {
+        using var setup = ResourceAcquisition.Own(new NpgsqlCommand(sql, transaction.Connection, transaction));
+        PgParamBuilder.For(setup.Value.Parameters)
+            .Text(this.deployment)
+            .Text(this.tenant)
+            .Uuid(launchId);
+        return setup.Transfer();
     }
 }

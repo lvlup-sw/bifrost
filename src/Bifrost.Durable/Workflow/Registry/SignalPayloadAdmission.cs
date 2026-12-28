@@ -144,7 +144,15 @@ internal abstract class SignalPayloadVerdict
     /// <summary>Calls the function of the case. Each case has one function, and none is optional.</summary>
     /// <typeparam name="T">The type of the answer.</typeparam>
     /// <returns>The answer of the function of the case.</returns>
-    internal abstract T Match<T>(Func<string, ProgramDigest?, T> accepted, Func<PortableInputFault, T> refused, Func<PortableInputFault, T> discard);
+    internal T Match<T>(Func<string, ProgramDigest?, T> accepted, Func<PortableInputFault, T> refused, Func<PortableInputFault, T> discard) =>
+        this.Match((accepted, refused, discard),
+            static (state, payload, adapter) => state.accepted(payload, adapter),
+            static (state, fault) => state.refused(fault),
+            static (state, fault) => state.discard(fault));
+
+    /// <summary>Passes explicit state to the selected case without allocating a closure.</summary>
+    internal abstract T Match<TState, T>(TState state, Func<TState, string, ProgramDigest?, T> accepted,
+        Func<TState, PortableInputFault, T> refused, Func<TState, PortableInputFault, T> discard);
 
     /// <summary>
     /// Gives the wait input of the verdict. An accepted payload is a signal that records the adapter that it used. A
@@ -159,30 +167,34 @@ internal abstract class SignalPayloadVerdict
     /// <param name="actor">The actor, or null.</param>
     /// <returns>The input, or null for a refusal.</returns>
     internal WaitInput? ToInput(RunKey run, SignalDeliveryId delivery, string signalName, SignalFingerprint fingerprint, string payloadSchema, string? actor) =>
-        this.Match<WaitInput?>(
-            (payload, adapter) => WaitInput.Signal(run, delivery, signalName, payload, fingerprint, expectedGeneration: null, payloadSchema, actor, adapter?.Value),
-            static _ => null,
-            _ => WaitInput.DiscardSignal(run, delivery));
+        this.Match((run, delivery, signalName, fingerprint, payloadSchema, actor),
+            static (state, payload, adapter) => WaitInput.Signal(state.run, state.delivery, state.signalName, payload,
+                state.fingerprint, expectedGeneration: null, state.payloadSchema, state.actor, adapter?.Value),
+            static (_, _) => (WaitInput?)null,
+            static (state, _) => WaitInput.DiscardSignal(state.run, state.delivery));
 
     /// <summary>The payload fits the schema of the run, directly or through an adapter.</summary>
     internal sealed class Accepted(string payloadJson, ProgramDigest? adapter) : SignalPayloadVerdict
     {
-        internal override T Match<T>(Func<string, ProgramDigest?, T> accepted, Func<PortableInputFault, T> refused, Func<PortableInputFault, T> discard) =>
-            accepted(payloadJson, adapter);
+        internal override T Match<TState, T>(TState state, Func<TState, string, ProgramDigest?, T> accepted,
+            Func<TState, PortableInputFault, T> refused, Func<TState, PortableInputFault, T> discard) =>
+            accepted(state, payloadJson, adapter);
     }
 
     /// <summary>A signal at delivery that fits neither the schema nor an adapter. It is refused and nothing is stored.</summary>
     internal sealed class Refused(PortableInputFault fault) : SignalPayloadVerdict
     {
-        internal override T Match<T>(Func<string, ProgramDigest?, T> accepted, Func<PortableInputFault, T> refused, Func<PortableInputFault, T> discard) =>
-            refused(fault);
+        internal override T Match<TState, T>(TState state, Func<TState, string, ProgramDigest?, T> accepted,
+            Func<TState, PortableInputFault, T> refused, Func<TState, PortableInputFault, T> discard) =>
+            refused(state, fault);
     }
 
     /// <summary>A buffered signal that fits neither the schema nor an adapter. It is discarded with a receipt.</summary>
     internal sealed class Discard(PortableInputFault fault) : SignalPayloadVerdict
     {
-        internal override T Match<T>(Func<string, ProgramDigest?, T> accepted, Func<PortableInputFault, T> refused, Func<PortableInputFault, T> discard) =>
-            discard(fault);
+        internal override T Match<TState, T>(TState state, Func<TState, string, ProgramDigest?, T> accepted,
+            Func<TState, PortableInputFault, T> refused, Func<TState, PortableInputFault, T> discard) =>
+            discard(state, fault);
     }
 }
 

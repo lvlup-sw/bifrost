@@ -467,27 +467,10 @@ internal sealed record PinnedSelection
         }
     }
 
-    private static List<KeyValuePair<string, string>> ReadPinnedOperations(System.Text.Json.JsonElement element)
-    {
-        var operations = new List<KeyValuePair<string, string>>();
-        if (!element.TryGetProperty("op", out var named))
-        {
-            return operations;
-        }
-
-        foreach (var operation in named.EnumerateObject())
-        {
-            string resource = operation.Value.GetString()
-                ?? throw new FormatException("Pinned operation resource must be a string.");
-            operations.Add(new(operation.Name, resource));
-        }
-
-        operations.Sort(CompareOperationNames);
-        return operations;
-    }
-
-    private static int CompareOperationNames(KeyValuePair<string, string> a, KeyValuePair<string, string> b) =>
-        string.CompareOrdinal(a.Key, b.Key);
+    private static List<KeyValuePair<string, string>> ReadPinnedOperations(System.Text.Json.JsonElement element) =>
+        element.TryGetProperty("op", out var named)
+            ? CanonicalJson.ReadStringProperties(named, "Pinned operation resource must be a string.")
+            : [];
 
     private static StandaloneSubmissionPolicy? ReadPinnedSubmission(System.Text.Json.JsonElement element)
     {

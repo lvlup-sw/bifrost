@@ -12,11 +12,11 @@ public sealed partial class DurableCoordinator
     {
         var decision = Guid.NewGuid();
         const string reason = "Workflow cancellation requested.";
-        bool notifyKernelCancelled = false;
-        EmbeddedWorkflowKernelStore.KernelAppliedTransitionOutcome? rollbackOutcome = null;
-        var result = await transactions.ExecuteScopedAsync<RunPosition>(ExecutionTransaction.Resume, decision, null,
-            new RecoveryScope(run.Tenant, run.Scope), async (context, ct) =>
+        var (result, notifyKernelCancelled, rollbackOutcome) = await transactions.ExecuteScopedAsync(
+            ExecutionTransaction.Resume, decision, null, new RecoveryScope(run.Tenant, run.Scope),
+            (transactions, activations, routes, run, decision, actor, compensate), static async (state, context, ct) =>
             {
+                var (transactions, activations, routes, run, decision, actor, compensate) = state;
                 var active = await PostgresAllocator.LockGenerationAsync(context.Transaction, run.Tenant, run.Scope, ct);
                 if (active is null || active < run.Generation)
                 {
@@ -41,10 +41,9 @@ public sealed partial class DurableCoordinator
                     throw new UnauthorizedAccessException("Workflow unavailable.");
                 }
 
-                notifyKernelCancelled = cancelled;
-                rollbackOutcome = appliedRollback;
                 var kernelDoc = EmbeddedWorkflowKernelStore.ToRunDocumentSnapshot(kernelRow);
-                return new RunPosition(kernelDoc, RunPosition.Classify(kernelDoc, active.Value, false));
+                var position = new RunPosition(kernelDoc, RunPosition.Classify(kernelDoc, active.Value, false));
+                return (position, cancelled, appliedRollback);
             }, cancellationToken);
         if (notifyKernelCancelled)
         {

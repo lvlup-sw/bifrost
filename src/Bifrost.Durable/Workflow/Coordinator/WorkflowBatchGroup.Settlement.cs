@@ -36,8 +36,9 @@ internal sealed partial record WorkflowBatchGroup
     {
         if (payload.ValueKind != JsonValueKind.Array) return false;
         var outcomes = payload.Deserialize(DurableDefaultJsonContext.Default.BatchOutputs);
-        return !outcomes.IsDefault && outcomes.All(item => item is not null &&
-            (item.Disposition != BatchDisposition.Succeeded || readers.Accepts(schema, digest, item.Value)));
+        return !outcomes.IsDefault && outcomes.All((readers, schema, digest), static (state, item) =>
+            item is not null && (item.Disposition != BatchDisposition.Succeeded ||
+                state.readers.Accepts(state.schema, state.digest, item.Value)));
     }
 
     /// <summary>

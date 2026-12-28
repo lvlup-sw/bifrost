@@ -251,11 +251,10 @@ public sealed record WorkflowResultDocument(
         {
             return Payload is { ValueKind: not JsonValueKind.Undefined } payload
                 ? payload.Clone()
-                : JsonDocument.Parse("null").RootElement.Clone();
+                : DetachedJson.ParseElement("null"u8);
         }
 
-        using var document = JsonDocument.Parse(Json);
-        return document.RootElement.Clone();
+        return DetachedJson.ParseElement(Json);
     }
 
     internal bool HasAuthenticDigest()

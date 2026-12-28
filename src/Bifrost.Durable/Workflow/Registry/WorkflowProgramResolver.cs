@@ -9,6 +9,7 @@ using System.Collections.Frozen;
 using System.Collections.Immutable;
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
+using Bifrost.Concurrency;
 using Bifrost.Collections;
 using Bifrost.Execution.Continuation;
 using Bifrost.Execution.Portable;
@@ -150,7 +151,7 @@ internal sealed class WorkflowProgramResolver
     private readonly ConcurrentDictionary<(string Tenant, ProgramService Service), StartView> pointers = new();
     private readonly ConcurrentDictionary<(string Tenant, string Digest), StartView> retirements = new();
     private readonly PortableProgramCache programs = new(PortableProgramCacheLimits.Default);
-    private readonly ConcurrentDictionary<string, PortableFunctions> compiledFunctions = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, PortableProgramCache.Lease> compiledFunctions = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, long> tenantInvalidations = new(StringComparer.Ordinal);
     private long allInvalidations;
     private long catalogReads;
@@ -239,10 +240,21 @@ internal sealed class WorkflowProgramResolver
             return null;
         }
 
-        return this.compiledFunctions.TryGetValue(activation.Manifest.Identity, out var held)
-            ? held
-            : this.compiledFunctions.GetOrAdd(activation.Manifest.Identity, (_, program) => this.programs
-                .Acquire(new PortableProgramKey(CompiledTenant, program.Digest, PortableProgramCache.SemanticsVersion), program).Functions, service);
+        var identity = activation.Manifest.Identity;
+        if (this.compiledFunctions.TryGetValue(identity, out var held))
+        {
+            return held.Functions;
+        }
+
+        var key = new PortableProgramKey(CompiledTenant, service.Digest, PortableProgramCache.SemanticsVersion);
+        using var candidate = ResourceAcquisition.Own(this.programs.Acquire(key, service));
+        if (!this.compiledFunctions.TryAdd(identity, candidate.Value))
+        {
+            return this.compiledFunctions[identity].Functions;
+        }
+
+        candidate.CommitTo(this.compiledFunctions);
+        return this.compiledFunctions[identity].Functions;
     }
 
     /// <summary>Gives the compiled functions of a published program from the cache of compiled programs.</summary>

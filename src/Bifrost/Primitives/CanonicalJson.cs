@@ -17,6 +17,20 @@ namespace Bifrost.Buffers;
 /// </summary>
 internal static class CanonicalJson
 {
+    /// <summary>Reads an ordinal list of string properties, preserving duplicate keys for the caller.</summary>
+    internal static List<KeyValuePair<string, string>> ReadStringProperties(JsonElement element, string nullMessage)
+    {
+        var properties = new List<KeyValuePair<string, string>>();
+        foreach (var property in element.EnumerateObject())
+        {
+            string value = property.Value.GetString() ?? throw new FormatException(nullMessage);
+            properties.Add(new(property.Name, value));
+        }
+
+        properties.Sort(static (a, b) => string.CompareOrdinal(a.Key, b.Key));
+        return properties;
+    }
+
     internal static void WriteTo(Utf8JsonWriter writer, JsonElement element, bool rejectDuplicateNames = false)
     {
         switch (element.ValueKind)
