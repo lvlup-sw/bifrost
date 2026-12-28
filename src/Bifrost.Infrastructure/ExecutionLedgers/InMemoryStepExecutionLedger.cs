@@ -32,8 +32,8 @@ namespace Bifrost.Infrastructure.ExecutionLedgers;
 /// </para>
 /// <para>
 /// When an optional <see cref="HybridCache"/> is supplied, L1 misses check the distributed/hybrid
-/// cache seam and writes propagate asynchronously to <see cref="HybridCache"/> while preserving
-/// zero-allocation synchronous <see cref="ValueTask{TResult}"/> hits from L1.
+/// cache seam and writes propagate asynchronously to <see cref="HybridCache"/> while L1 hits return a
+/// synchronous <see cref="ValueTask{TResult}"/>. Decoding the stored snapshot can allocate a new result.
 /// </para>
 /// </remarks>
 public sealed class InMemoryStepExecutionLedger : IStepExecutionLedger

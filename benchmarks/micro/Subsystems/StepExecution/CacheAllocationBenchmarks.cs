@@ -4,98 +4,86 @@
 // </copyright>
 // =============================================================================
 
-using Microsoft.Extensions.Logging.Abstractions;
+using BenchmarkDotNet.Attributes;
 
-using Bifrost.Abstractions;
+using BitFaster.Caching;
+using BitFaster.Caching.Lfu;
+using BitFaster.Caching.Scheduler;
+
 using Bifrost.Infrastructure.ExecutionLedgers;
 
-using BenchmarkDotNet.Attributes;
+using MemoryPack;
+
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Bifrost.Benchmarks.Subsystems.StepExecution;
 
 /// <summary>
-/// Benchmarks for verifying zero-allocation cache hits in <see cref="IStepExecutionLedger"/>.
+/// Separates the cost of returning a Task, decoding a snapshot and looking up a shared immutable value.
 /// </summary>
-/// <remarks>
-/// <para>
-/// These benchmarks focus on memory allocation patterns:
-/// <list type="bullet">
-///   <item><description>Target: 0 B allocation on cache hit in steady state</description></item>
-///   <item><description>Validates Gen0 = 0 for cache hit operations</description></item>
-/// </list>
-/// </para>
-/// <para>
-/// Zero-allocation cache hits are critical for high-throughput scenarios
-/// where GC pressure can significantly impact latency.
-/// </para>
-/// </remarks>
 [MemoryDiagnoser]
 public class CacheAllocationBenchmarks
 {
+    private const string StepName = "SteadyStateStep";
+    private const string InputHash = "steadystate123";
     private InMemoryStepExecutionLedger _ledger = null!;
-    private string _stepName = null!;
-    private string _inputHash = null!;
+    private byte[] _snapshot = null!;
+    private ICache<(string, string), FrozenResult> _typedCache = null!;
 
-    // Pre-populate the cache
-    //
-    // Warmup - perform several reads to ensure JIT optimization
-
-    /// <summary>
-    /// Sets up the benchmark with a pre-populated cache for steady-state testing.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// The cache is pre-populated with a test result to ensure we measure
-    /// steady-state behavior rather than first-access initialization costs.
-    /// </para>
-    /// </remarks>
+    /// <summary>Seeds both caches and warms the production read path.</summary>
     [GlobalSetup]
     public async Task SetupAsync()
     {
         _ledger = new InMemoryStepExecutionLedger(TimeProvider.System, NullLogger<InMemoryStepExecutionLedger>.Instance);
-        _stepName = "SteadyStateStep";
-        _inputHash = "steadystate123";
-
-        var cachedResult = new AllocationTestResult
+        var result = new AllocationTestResult
         {
             Id = 42,
             Name = "Pre-cached Result",
-            Timestamp = DateTimeOffset.UtcNow,
+            Timestamp = DateTimeOffset.UnixEpoch,
         };
+        _snapshot = MemoryPackSerializer.Serialize(result);
+        await _ledger.CacheResultAsync(StepName, InputHash, result, null, CancellationToken.None);
 
-        await _ledger.CacheResultAsync(_stepName, _inputHash, cachedResult, null, CancellationToken.None);
+        var options = new StepExecutionLedgerOptions();
+        _typedCache = new ConcurrentLfuBuilder<(string, string), FrozenResult>()
+            .WithConcurrencyLevel(Environment.ProcessorCount)
+            .WithCapacity(options.CacheCapacity)
+            .WithScheduler(new ForegroundScheduler())
+            .WithExpireAfterWrite(options.ExpireAfterWrite.GetValueOrDefault())
+            .Build();
+        _typedCache.AddOrUpdate((StepName, InputHash), new FrozenResult(result.Id, result.Name, result.Timestamp));
 
         for (var i = 0; i < 100; i++)
         {
-            _ = await _ledger.TryGetCachedResultAsync<AllocationTestResult>(_stepName, _inputHash, CancellationToken.None);
+            if (await CacheHit_SteadyState_ZeroAlloc() != result)
+            {
+                throw new InvalidOperationException("The warm cache did not return the stored snapshot.");
+            }
         }
     }
 
-    /// <summary>
-    /// Benchmarks cache hit allocation in steady state.
-    /// </summary>
-    /// <returns>The cached result.</returns>
-    /// <remarks>
-    /// <para>
-    /// Target metrics:
-    /// <list type="bullet">
-    ///   <item><description>Gen0 = 0 (no generation 0 collections triggered)</description></item>
-    ///   <item><description>Allocated = 0 B (no heap allocations)</description></item>
-    /// </list>
-    /// </para>
-    /// <para>
-    /// Note: The current implementation uses JSON deserialization which allocates.
-    /// This benchmark documents the baseline for future optimization.
-    /// </para>
-    /// </remarks>
-    [Benchmark(Description = "Cache Hit - Steady State (target: 0B)")]
-    public async Task<AllocationTestResult?> CacheHit_SteadyState_ZeroAlloc()
-    {
-        return await _ledger.TryGetCachedResultAsync<AllocationTestResult>(
-            _stepName,
-            _inputHash,
-            CancellationToken.None);
-    }
+    /// <summary>Measures the ledger directly. Zero bytes is the historical target.</summary>
+    [Benchmark(Description = "Steady hit - ledger ValueTask")]
+    public ValueTask<AllocationTestResult?> CacheHit_SteadyState_ZeroAlloc() =>
+        _ledger.TryGetCachedResultAsync<AllocationTestResult>(StepName, InputHash, CancellationToken.None);
+
+    /// <summary>Includes the original async Task wrapper for comparison.</summary>
+    [Benchmark(Description = "Steady hit - Task wrapper")]
+    public async Task<AllocationTestResult?> WrappedHit() => await CacheHit_SteadyState_ZeroAlloc();
+
+    /// <summary>Decodes the same payload without a cache lookup.</summary>
+    [Benchmark(Description = "MemoryPack decode only")]
+    public AllocationTestResult? DecodeSnapshot() => MemoryPackSerializer.Deserialize<AllocationTestResult>(_snapshot);
+
+    /// <summary>Experimental L1 control. Sharing is safe only for a deeply immutable result.</summary>
+    [Benchmark(Description = "Control - shared immutable LFU hit")]
+    public ValueTask<FrozenResult> ImmutableHit() =>
+        _typedCache.TryGet((StepName, InputHash), out var result)
+            ? ValueTask.FromResult(result)
+            : throw new InvalidOperationException("The typed cache entry is missing.");
+
+    /// <summary>All fields can safely be shared across readers.</summary>
+    public sealed record FrozenResult(int Id, string Name, DateTimeOffset Timestamp);
 }
 
 /// <summary>
@@ -104,7 +92,8 @@ public class CacheAllocationBenchmarks
 /// <remarks>
 /// A slightly more complex record type to measure realistic serialization overhead.
 /// </remarks>
-public sealed record AllocationTestResult
+[MemoryPackable]
+public sealed partial record AllocationTestResult
 {
     /// <summary>
     /// Gets or sets the identifier.
