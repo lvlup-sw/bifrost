@@ -60,48 +60,50 @@ export function lifecycleProblems(table) {
   };
   const read = new Set();
 
+  function guardComparisons(guard, name) {
+    kindFirst(guard, name);
+    if (guard.kind === "property-comparison") return [guard];
+    if (guard.kind !== "all") {
+      problems.push(`${name}: the guard is \`${guard.kind}\`, not a property-comparison or an all`);
+      return [];
+    }
+    onlyMembers(guard, MEMBERS.all, `${name}: the all`);
+    const comparisons = guard.predicates;
+    if (comparisons.length < 2) problems.push(`${name}: a guard with one comparison is the bare comparison, not an all of one`);
+    return comparisons;
+  }
+
+  function checkComparison(comparison, name) {
+    kindFirst(comparison, name);
+    if (comparison.kind !== "property-comparison") {
+      problems.push(`${name}: an operand of the all is \`${comparison.kind}\``);
+      return;
+    }
+    const { property, operator, value } = comparison;
+    const where = `${name}: ${property.name}`;
+    kindFirst(value, where);
+    onlyMembers(comparison, MEMBERS.comparison, `${where}: the comparison`);
+    onlyMembers(property, MEMBERS.property, `${where}: the property`);
+    onlyMembers(value, MEMBERS.literal, `${where}: the literal`);
+    read.add(property.name);
+    if (!declared.has(property.name)) problems.push(`${where} is not a declared fact`);
+    else if (property.scalarKind !== declared.get(property.name)) {
+      problems.push(`${where} is compared as ${property.scalarKind} but declared ${declared.get(property.name)}`);
+    }
+    if (property.isNullable !== false) problems.push(`${where}: isNullable is not false`);
+    if ("enumTypeName" in property) problems.push(`${where}: has an enumTypeName`);
+    if (value.kind !== property.scalarKind) problems.push(`${where}: a ${property.scalarKind} is compared with a ${value.kind} literal`);
+    if (value.kind === "boolean" && !BOOLEAN_OPERATORS.has(operator)) problems.push(`${where}: a boolean is compared with ${operator}`);
+    if (value.kind === "boolean" && typeof value.value !== "boolean") problems.push(`${where}: the boolean literal is ${JSON.stringify(value.value)}`);
+    if (value.kind !== "integer") return;
+    if (!INTEGER_OPERATORS.has(operator)) problems.push(`${where}: unknown operator ${operator}`);
+    if (!CANONICAL_INTEGER.test(value.value)) problems.push(`${where}: ${JSON.stringify(value.value)} is not a canonical integer`);
+  }
+
   for (const transition of table.transitions) {
     const name = `${transition.from ?? "(none)"} -> ${transition.to} on ${transition.trigger.eventType}`;
-    const guard = transition.guard;
-    kindFirst(guard, name);
-    let comparisons;
-    if (guard.kind === "property-comparison") {
-      comparisons = [guard];
-    } else if (guard.kind === "all") {
-      onlyMembers(guard, MEMBERS.all, `${name}: the all`);
-      comparisons = guard.predicates;
-      if (comparisons.length < 2) problems.push(`${name}: a guard with one comparison is the bare comparison, not an all of one`);
-    } else {
-      problems.push(`${name}: the guard is \`${guard.kind}\`, not a property-comparison or an all`);
-      continue;
-    }
-
-    for (const comparison of comparisons) {
-      kindFirst(comparison, name);
-      if (comparison.kind !== "property-comparison") {
-        problems.push(`${name}: an operand of the all is \`${comparison.kind}\``);
-        continue;
-      }
-      const { property, operator, value } = comparison;
-      const where = `${name}: ${property.name}`;
-      kindFirst(value, where);
-      onlyMembers(comparison, MEMBERS.comparison, `${where}: the comparison`);
-      onlyMembers(property, MEMBERS.property, `${where}: the property`);
-      onlyMembers(value, MEMBERS.literal, `${where}: the literal`);
-      read.add(property.name);
-      if (!declared.has(property.name)) problems.push(`${where} is not a declared fact`);
-      else if (property.scalarKind !== declared.get(property.name)) {
-        problems.push(`${where} is compared as ${property.scalarKind} but declared ${declared.get(property.name)}`);
-      }
-      if (property.isNullable !== false) problems.push(`${where}: isNullable is not false`);
-      if ("enumTypeName" in property) problems.push(`${where}: has an enumTypeName`);
-      if (value.kind !== property.scalarKind) problems.push(`${where}: a ${property.scalarKind} is compared with a ${value.kind} literal`);
-      if (value.kind === "boolean" && !BOOLEAN_OPERATORS.has(operator)) problems.push(`${where}: a boolean is compared with ${operator}`);
-      if (value.kind === "boolean" && typeof value.value !== "boolean") problems.push(`${where}: the boolean literal is ${JSON.stringify(value.value)}`);
-      if (value.kind === "integer") {
-        if (!INTEGER_OPERATORS.has(operator)) problems.push(`${where}: unknown operator ${operator}`);
-        if (!CANONICAL_INTEGER.test(value.value)) problems.push(`${where}: ${JSON.stringify(value.value)} is not a canonical integer`);
-      }
+    for (const comparison of guardComparisons(transition.guard, name)) {
+      checkComparison(comparison, name);
     }
   }
   for (const name of declared.keys()) {

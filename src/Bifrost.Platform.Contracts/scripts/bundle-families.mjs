@@ -143,9 +143,8 @@ async function main() {
     };
 
     for (const member of members) {
-      if (member !== family) {
-        await rm(path.join(schemaDir, `${member}.json`));
-      }
+      if (member === family) continue;
+      await rm(path.join(schemaDir, `${member}.json`));
     }
     await writeFile(path.join(schemaDir, `${family}.json`), serialize(bundle), "utf8");
   }

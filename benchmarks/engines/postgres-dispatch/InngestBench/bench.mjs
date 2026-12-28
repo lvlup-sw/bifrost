@@ -54,8 +54,9 @@ const fn = client.createFunction(
     }
 
     if (workflow) {
+      const increment = () => result + 1;
       for (let i = 1; i <= 3; i++) {
-        result = await step.run("increment-" + i, () => result + 1);
+        result = await step.run("increment-" + i, increment);
       }
     }
 
@@ -77,6 +78,20 @@ function runBytes(id) {
   let value = 0n;
   for (const char of id) value = value * 32n + BigInt(alphabet.indexOf(char));
   return Buffer.from(value.toString(16).padStart(32, "0"), "hex");
+}
+
+function completedRunIds(jobs) {
+  if (new Set(runs.values()).size !== jobs) throw new Error("Duplicate run ID");
+  return Array.from({ length: jobs }, (_, i) => runBytes(runs.get(i)));
+}
+
+async function durableSuccesses(runIds) {
+  const { rows } = await db.query(
+    "SELECT status, output::text AS result, count(*)::int AS n FROM function_finishes WHERE run_id = ANY($1) GROUP BY status, output::text",
+    [runIds],
+  );
+  if (rows.some(r => r.status !== "Completed" || r.result !== (workflow ? "3" : "0"))) throw new Error(JSON.stringify(rows));
+  return rows[0]?.n ?? 0;
 }
 
 // The pinned server records terminal history in UTC in function_finishes.created_at.
@@ -107,16 +122,8 @@ async function measure(jobs, timeoutMs, rate = 0, ramp = 0) {
   while (true) {
     if (invalid) throw invalid;
     if (runs.size === jobs) {
-      if (!runIds) {
-        if (new Set(runs.values()).size !== jobs) throw new Error("Duplicate run ID");
-        runIds = Array.from({ length: jobs }, (_, i) => runBytes(runs.get(i)));
-      }
-      const { rows } = await db.query(
-        "SELECT status, output::text AS result, count(*)::int AS n FROM function_finishes WHERE run_id = ANY($1) GROUP BY status, output::text",
-        [runIds],
-      );
-      if (rows.some(r => r.status !== "Completed" || r.result !== (workflow ? "3" : "0"))) throw new Error(JSON.stringify(rows));
-      completed = rows[0]?.n ?? 0;
+      runIds ??= completedRunIds(jobs);
+      completed = await durableSuccesses(runIds);
       if (completed === jobs) break;
     }
     if (performance.now() - start > timeoutMs) {
@@ -153,6 +160,49 @@ async function measure(jobs, timeoutMs, rate = 0, ramp = 0) {
   return { jobs, seconds, completed };
 }
 
+async function probeBarrier() {
+  step1RequestSeq = -1;
+  step2RequestSeq = -1;
+  runs.clear();
+  cell = 1;
+  size = 1;
+  await client.send([{ name: "bench/job", data: { index: 0, batch: 1 } }]);
+  const deadline = performance.now() + 60_000;
+  while (runs.size < 1) {
+    if (invalid) throw invalid;
+    if (performance.now() > deadline) throw new Error("Inngest barrier-probe timed out");
+    await sleep(10);
+  }
+  const verified = step1RequestSeq > 0 && step2RequestSeq > step1RequestSeq;
+  console.log(JSON.stringify({
+    arm: "inngest-workflow",
+    step_barrier_verified: verified,
+    log_mode: "silent",
+    detail: `step1_http_req=${step1RequestSeq}, step2_http_req=${step2RequestSeq}`,
+  }));
+  if (!verified) {
+    process.exitCode = 1;
+  }
+}
+
+async function runMeasurements() {
+  await measure(workflow ? 64 : 200, 120_000);
+  const rows = [];
+  if (paced) {
+    const seconds = Number(process.env.BENCH_LATENCY_SECONDS);
+    for (const value of process.env.BENCH_LATENCY_RATES.split(",")) {
+      const rate = Number(value);
+      const count = Math.round(rate * (3 + seconds));
+      rows.push(await measure(count, Math.max(120_000, count * 200), rate, 3 * rate));
+    }
+  } else {
+    for (const depth of depths.split(",")) {
+      rows.push(await measure(Number(depth), Math.max(1_800_000, Number(depth) * (workflow ? 500 : 200))));
+    }
+  }
+  console.log(JSON.stringify(rows));
+}
+
 const inngestHandler = serve({ client, functions: [fn] });
 const server = createServer((req, res) => {
   httpRequestSeq++;
@@ -165,46 +215,8 @@ try {
   const endpoint = `http://127.0.0.1:${server.address().port}/api/inngest`;
   const sync = await fetch(endpoint, { method: "PUT" });
   if (!sync.ok) throw new Error(`Registration failed: ${await sync.text()}`);
-  if (barrierProbe) {
-    step1RequestSeq = -1;
-    step2RequestSeq = -1;
-    runs.clear();
-    cell = 1;
-    size = 1;
-    await client.send([{ name: "bench/job", data: { index: 0, batch: 1 } }]);
-    const deadline = performance.now() + 60_000;
-    while (runs.size < 1) {
-      if (invalid) throw invalid;
-      if (performance.now() > deadline) throw new Error("Inngest barrier-probe timed out");
-      await sleep(10);
-    }
-    const verified = step1RequestSeq > 0 && step2RequestSeq > step1RequestSeq;
-    console.log(JSON.stringify({
-      arm: "inngest-workflow",
-      step_barrier_verified: verified,
-      log_mode: "silent",
-      detail: `step1_http_req=${step1RequestSeq}, step2_http_req=${step2RequestSeq}`,
-    }));
-    if (!verified) {
-      process.exitCode = 1;
-    }
-  } else {
-    await measure(workflow ? 64 : 200, 120_000);
-    const rows = [];
-    if (paced) {
-      const seconds = Number(process.env.BENCH_LATENCY_SECONDS);
-      for (const value of process.env.BENCH_LATENCY_RATES.split(",")) {
-        const rate = Number(value);
-        const count = Math.round(rate * (3 + seconds));
-        rows.push(await measure(count, Math.max(120_000, count * 200), rate, 3 * rate));
-      }
-    } else {
-      for (const depth of depths.split(",")) {
-        rows.push(await measure(Number(depth), Math.max(1_800_000, Number(depth) * (workflow ? 500 : 200))));
-      }
-    }
-    console.log(JSON.stringify(rows));
-  }
+  if (barrierProbe) await probeBarrier();
+  else await runMeasurements();
 } finally {
   server.close();
   await db.end();

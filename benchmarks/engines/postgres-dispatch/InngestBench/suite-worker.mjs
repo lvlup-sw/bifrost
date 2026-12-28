@@ -46,6 +46,14 @@ async function store({ scope, index, step }, elapsed) {
   await logged;
 }
 
+function waitForGate(name, runId, tenant) {
+  return new Promise(open => {
+    const gate = gates.size;
+    gates.set(gate, open);
+    process.send({ type: "gate", gate, name, runId, tenant });
+  });
+}
+
 /**
  * What a workflow gets for one request. `last` is the last step of a run: the load starts the next run when its body returns,
  * before the server has its result. `code` is code outside the steps that counts as one handler. A doomed run stays at its end
@@ -57,12 +65,7 @@ function context({ event: { data }, step, runId }) {
     const handler = enter(data, name);
     try {
       await store(handler, 0);
-      if (gated) {
-        await new Promise(open => {
-          gates.set(gates.size, open);
-          process.send({ type: "gate", gate: gates.size - 1, name, runId, tenant: data.tenant });
-        });
-      }
+      if (gated) await waitForGate(name, runId, data.tenant);
       const start = now();
       const result = await work();
       handler.took = now() - start;

@@ -143,10 +143,8 @@ function collectPatterns(shape) {
     collectPatterns(shape.items);
   }
 
-  if (shape.properties) {
-    for (const prop of Object.values(shape.properties)) {
-      collectPatterns(prop);
-    }
+  for (const prop of Object.values(shape.properties ?? {})) {
+    collectPatterns(prop);
   }
 }
 
@@ -290,66 +288,74 @@ function emitValidateExpr(valExpr, shape, pathVar, indent) {
   }
 
   if (shape.type === 'string') {
-    let code = '';
-    if (shape.const !== undefined) {
-      code += `${indent}if (${valExpr} != ${codeStringLiteral(shape.const)})\n${indent}{\n${indent}    throw WireJson.Invalid(${pathVar}, "has an unknown wire value");\n${indent}}\n`;
-    }
-
-    if (shape.enum) {
-      const checks = shape.enum.map((v) => `${valExpr} == ${codeStringLiteral(v)}`).join(' || ');
-      code += `${indent}if (!(${checks}))\n${indent}{\n${indent}    throw WireJson.Invalid(${pathVar}, "has an unknown wire value");\n${indent}}\n`;
-    }
-
-    if (shape.pattern) {
-      const method = registerPattern(shape.pattern);
-      code += `${indent}if (!${method}().IsMatch(${valExpr}))\n${indent}{\n${indent}    throw WireJson.Invalid(${pathVar}, "has an invalid representation");\n${indent}}\n`;
-    }
-
-    if (shape.format === 'date-time') {
-      code += `${indent}if (!WireUtcInstantConverter.TryParse(${valExpr}, out _))\n${indent}{\n${indent}    throw WireJson.Invalid(${pathVar}, "must specify a valid calendar instant");\n${indent}}\n`;
-    }
-
-    if (shape.minLength !== undefined || shape.maxLength !== undefined) {
-      code += `${indent}int length_${pathVar} = WireJson.CountRunes(${valExpr});\n`;
-      const lenBounds = [];
-      if (shape.minLength !== undefined) {
-        lenBounds.push(`length_${pathVar} < ${integerLiteral(shape.minLength)}`);
-      }
-
-      if (shape.maxLength !== undefined) {
-        lenBounds.push(`length_${pathVar} > ${integerLiteral(shape.maxLength)}`);
-      }
-
-      code += `${indent}if (${lenBounds.join(' || ')})\n${indent}{\n${indent}    throw WireJson.Invalid(${pathVar}, "has a length outside the declared range");\n${indent}}\n`;
-    }
-
-    return code;
+    return emitStringValidation(valExpr, shape, pathVar, indent);
   }
 
   if (shape.type === 'array') {
-    let code = '';
-    if (shape.maxItems !== undefined) {
-      code += `${indent}if (${valExpr}.Length > ${integerLiteral(shape.maxItems)})\n${indent}{\n${indent}    throw WireJson.Invalid(${pathVar}, "exceeds the declared item limit");\n${indent}}\n`;
-    }
-
-    const itemType = csharpType(shape.items);
-    const isRefOrObj = itemType === 'string' || itemType.endsWith('[]') || (schemas.get(itemType)?.type === 'object');
-    const itemVar = `item_${pathVar}`;
-    const itemPathVar = `itemPath_${pathVar}`;
-    code += `${indent}for (int i = 0; i < ${valExpr}.Length; i++)\n${indent}{\n`;
-    code += `${indent}    var ${itemVar} = ${valExpr}[i];\n`;
-    code += `${indent}    var ${itemPathVar} = new WirePath(${pathVar}, i);\n`;
-    if (isRefOrObj) {
-      const nullReason = itemType === 'string' ? 'must be a string' : itemType.endsWith('[]') ? 'must be an array' : 'must be an object';
-      code += `${indent}    if (${itemVar} is null)\n${indent}    {\n${indent}        throw WireJson.Invalid(${itemPathVar}, "${nullReason}");\n${indent}    }\n`;
-    }
-
-    code += emitValidateExpr(itemVar, shape.items, itemPathVar, `${indent}    `);
-    code += `${indent}}\n`;
-    return code;
+    return emitArrayValidation(valExpr, shape, pathVar, indent);
   }
 
   throw new Error(`Unsupported validation shape ${JSON.stringify(shape)}.`);
+}
+
+function emitStringValidation(valExpr, shape, pathVar, indent) {
+  let code = '';
+  if (shape.const !== undefined) {
+    code += `${indent}if (${valExpr} != ${codeStringLiteral(shape.const)})\n${indent}{\n${indent}    throw WireJson.Invalid(${pathVar}, "has an unknown wire value");\n${indent}}\n`;
+  }
+
+  if (shape.enum) {
+    const checks = shape.enum.map((v) => `${valExpr} == ${codeStringLiteral(v)}`).join(' || ');
+    code += `${indent}if (!(${checks}))\n${indent}{\n${indent}    throw WireJson.Invalid(${pathVar}, "has an unknown wire value");\n${indent}}\n`;
+  }
+
+  if (shape.pattern) {
+    const method = registerPattern(shape.pattern);
+    code += `${indent}if (!${method}().IsMatch(${valExpr}))\n${indent}{\n${indent}    throw WireJson.Invalid(${pathVar}, "has an invalid representation");\n${indent}}\n`;
+  }
+
+  if (shape.format === 'date-time') {
+    code += `${indent}if (!WireUtcInstantConverter.TryParse(${valExpr}, out _))\n${indent}{\n${indent}    throw WireJson.Invalid(${pathVar}, "must specify a valid calendar instant");\n${indent}}\n`;
+  }
+
+  if (shape.minLength !== undefined || shape.maxLength !== undefined) {
+    code += `${indent}int length_${pathVar} = WireJson.CountRunes(${valExpr});\n`;
+    const lenBounds = [];
+    if (shape.minLength !== undefined) {
+      lenBounds.push(`length_${pathVar} < ${integerLiteral(shape.minLength)}`);
+    }
+
+    if (shape.maxLength !== undefined) {
+      lenBounds.push(`length_${pathVar} > ${integerLiteral(shape.maxLength)}`);
+    }
+
+    code += `${indent}if (${lenBounds.join(' || ')})\n${indent}{\n${indent}    throw WireJson.Invalid(${pathVar}, "has a length outside the declared range");\n${indent}}\n`;
+  }
+
+  return code;
+}
+
+function emitArrayValidation(valExpr, shape, pathVar, indent) {
+  let code = '';
+  if (shape.maxItems !== undefined) {
+    code += `${indent}if (${valExpr}.Length > ${integerLiteral(shape.maxItems)})\n${indent}{\n${indent}    throw WireJson.Invalid(${pathVar}, "exceeds the declared item limit");\n${indent}}\n`;
+  }
+
+  const itemType = csharpType(shape.items);
+  const isRefOrObj = itemType === 'string' || itemType.endsWith('[]') || (schemas.get(itemType)?.type === 'object');
+  const itemVar = `item_${pathVar}`;
+  const itemPathVar = `itemPath_${pathVar}`;
+  code += `${indent}for (int i = 0; i < ${valExpr}.Length; i++)\n${indent}{\n`;
+  code += `${indent}    var ${itemVar} = ${valExpr}[i];\n`;
+  code += `${indent}    var ${itemPathVar} = new WirePath(${pathVar}, i);\n`;
+  if (isRefOrObj) {
+    const nullReason = itemType === 'string' ? 'must be a string' : itemType.endsWith('[]') ? 'must be an array' : 'must be an object';
+    code += `${indent}    if (${itemVar} is null)\n${indent}    {\n${indent}        throw WireJson.Invalid(${itemPathVar}, "${nullReason}");\n${indent}    }\n`;
+  }
+
+  code += emitValidateExpr(itemVar, shape.items, itemPathVar, `${indent}    `);
+  code += `${indent}}\n`;
+  return code;
 }
 
 function emitReadExpr(shape, pathVar) {
@@ -449,6 +455,48 @@ function emitScalarValidator([name, shape]) {
   return code;
 }
 
+function emitPropertyValidation(field, prop, isRequired) {
+  let code = '';
+  const csType = csharpType(prop);
+  const propName = pascalCase(field);
+
+  if (csType === 'JsonElement') {
+    if (isRequired) {
+      code += `\n        if (value.${propName}.ValueKind == JsonValueKind.Undefined)\n        {\n            throw WireJson.Invalid(path, ${codeStringLiteral(field)}, "is required");\n        }\n        WireJson.ValidateOpaqueElement(value.${propName});\n`;
+    } else {
+      code += `\n        if (value.${propName}.ValueKind != JsonValueKind.Undefined)\n        {\n            WireJson.ValidateOpaqueElement(value.${propName});\n        }\n`;
+    }
+    return code;
+  }
+
+  if (isRequired) {
+    const isNullableRef = csType === 'string' || csType.endsWith('[]') || Boolean(schemas.get(csType)?.type === 'object');
+    if (isNullableRef) {
+      code += `\n        if (value.${propName} is null)\n        {\n            throw WireJson.Invalid(path, ${codeStringLiteral(field)}, "is required");\n        }\n`;
+    }
+
+    const body = emitValidateExpr(`value.${propName}`, prop, 'childPath', '            ');
+    if (body) {
+      code += `\n        {\n            var childPath = new WirePath(path, ${codeStringLiteral(field)});\n${body}        }\n`;
+    }
+  } else {
+    const body = emitValidateExpr(`v_${field}`, prop, 'childPath', '            ');
+    if (body) {
+      code += `\n        if (value.${propName} is { } v_${field})\n        {\n            var childPath = new WirePath(path, ${codeStringLiteral(field)});\n${body}        }\n`;
+    }
+  }
+  return code;
+}
+
+function emitPropertyDeclaration(field, csType, isRequired) {
+  if (csType === 'JsonElement') return `        JsonElement p_${field} = default;\n`;
+  if (!isRequired) return `        ${csType}? p_${field} = null;\n`;
+  if (csType === 'long') return `        long p_${field} = 0;\n`;
+  if (csType === 'bool') return `        bool p_${field} = false;\n`;
+  const initial = csType === 'DateTimeOffset' || schemas.get(csType)?.enum ? 'default' : 'null!';
+  return `        ${csType} p_${field} = ${initial};\n`;
+}
+
 function emitApiValidator([name, shape]) {
   if (shape.enum) {
     const allowed = shape.enum.map((v) => `${name}.${pascalCase(v)}`).join(' or ');
@@ -474,50 +522,14 @@ function emitApiValidator([name, shape]) {
   vCode += `        if (value is null)\n        {\n            throw WireJson.Invalid(path, "must be an object");\n        }\n`;
 
   for (const [field, prop] of propEntries) {
-    const csType = csharpType(prop);
-    const propName = pascalCase(field);
-    const isRequired = shape.required.includes(field);
-    const isNullableValue = !isRequired && (csType === 'long' || csType === 'bool' || csType === 'DateTimeOffset' || Boolean(schemas.get(csType)?.enum));
-
-    if (csType === 'JsonElement') {
-      if (isRequired) {
-        vCode += `\n        if (value.${propName}.ValueKind == JsonValueKind.Undefined)\n        {\n            throw WireJson.Invalid(path, ${codeStringLiteral(field)}, "is required");\n        }\n        WireJson.ValidateOpaqueElement(value.${propName});\n`;
-      } else {
-        vCode += `\n        if (value.${propName}.ValueKind != JsonValueKind.Undefined)\n        {\n            WireJson.ValidateOpaqueElement(value.${propName});\n        }\n`;
-      }
-      continue;
-    }
-
-    if (isRequired) {
-      const isNullableRef = csType === 'string' || csType.endsWith('[]') || Boolean(schemas.get(csType)?.type === 'object');
-      if (isNullableRef) {
-        vCode += `\n        if (value.${propName} is null)\n        {\n            throw WireJson.Invalid(path, ${codeStringLiteral(field)}, "is required");\n        }\n`;
-      }
-
-      const body = emitValidateExpr(`value.${propName}`, prop, 'childPath', '            ');
-      if (body) {
-        vCode += `\n        {\n            var childPath = new WirePath(path, ${codeStringLiteral(field)});\n${body}        }\n`;
-      }
-    } else if (isNullableValue) {
-      const body = emitValidateExpr(`v_${field}`, prop, 'childPath', '            ');
-      if (body) {
-        vCode += `\n        if (value.${propName} is { } v_${field})\n        {\n            var childPath = new WirePath(path, ${codeStringLiteral(field)});\n${body}        }\n`;
-      }
-    } else {
-      const body = emitValidateExpr(`v_${field}`, prop, 'childPath', '            ');
-      if (body) {
-        vCode += `\n        if (value.${propName} is { } v_${field})\n        {\n            var childPath = new WirePath(path, ${codeStringLiteral(field)});\n${body}        }\n`;
-      }
-    }
+    vCode += emitPropertyValidation(field, prop, shape.required.includes(field));
   }
 
-  if (shape.dependentRequired) {
-    for (const [trigger, deps] of Object.entries(shape.dependentRequired)) {
-      const triggerExpr = propertyPresenceExpr(name, trigger, shape);
-      for (const dep of deps) {
-        const depExpr = propertyPresenceExpr(name, dep, shape);
-        vCode += `\n        if (${triggerExpr} && !(${depExpr}))\n        {\n            throw WireJson.Invalid(path, ${codeStringLiteral(dep)}, ${codeStringLiteral(`is required with ${trigger}`)});\n        }\n`;
-      }
+  for (const [trigger, deps] of Object.entries(shape.dependentRequired ?? {})) {
+    const triggerExpr = propertyPresenceExpr(name, trigger, shape);
+    for (const dep of deps) {
+      const depExpr = propertyPresenceExpr(name, dep, shape);
+      vCode += `\n        if (${triggerExpr} && !(${depExpr}))\n        {\n            throw WireJson.Invalid(path, ${codeStringLiteral(dep)}, ${codeStringLiteral(`is required with ${trigger}`)});\n        }\n`;
     }
   }
 
@@ -531,27 +543,9 @@ function emitApiValidator([name, shape]) {
   let requiredMask = 0;
   propEntries.forEach(([field, prop], index) => {
     propBit.set(field, index);
-    if (shape.required.includes(field)) {
-      requiredMask |= (1 << index);
-    }
-
-    const csType = csharpType(prop);
     const isRequired = shape.required.includes(field);
-    if (csType === 'JsonElement') {
-      rCode += `        JsonElement p_${field} = default;\n`;
-    } else if (isRequired) {
-      if (csType === 'long') {
-        rCode += `        long p_${field} = 0;\n`;
-      } else if (csType === 'bool') {
-        rCode += `        bool p_${field} = false;\n`;
-      } else if (csType === 'DateTimeOffset' || schemas.get(csType)?.enum) {
-        rCode += `        ${csType} p_${field} = default;\n`;
-      } else {
-        rCode += `        ${csType} p_${field} = null!;\n`;
-      }
-    } else {
-      rCode += `        ${csType}? p_${field} = null;\n`;
-    }
+    if (isRequired) requiredMask |= (1 << index);
+    rCode += emitPropertyDeclaration(field, csharpType(prop), isRequired);
   });
 
   rCode += `\n        while (reader.Read())\n        {\n`;
@@ -582,13 +576,11 @@ function emitApiValidator([name, shape]) {
     rCode += `        }\n`;
   }
 
-  if (shape.dependentRequired) {
-    for (const [trigger, deps] of Object.entries(shape.dependentRequired)) {
-      const tIdx = propBit.get(trigger);
-      for (const dep of deps) {
-        const dIdx = propBit.get(dep);
-        rCode += `\n        if ((seenMask & (1u << ${tIdx})) != 0 && (seenMask & (1u << ${dIdx})) == 0)\n        {\n            throw WireJson.Invalid(path, ${codeStringLiteral(dep)}, ${codeStringLiteral(`is required with ${trigger}`)});\n        }\n`;
-      }
+  for (const [trigger, deps] of Object.entries(shape.dependentRequired ?? {})) {
+    const tIdx = propBit.get(trigger);
+    for (const dep of deps) {
+      const dIdx = propBit.get(dep);
+      rCode += `\n        if ((seenMask & (1u << ${tIdx})) != 0 && (seenMask & (1u << ${dIdx})) == 0)\n        {\n            throw WireJson.Invalid(path, ${codeStringLiteral(dep)}, ${codeStringLiteral(`is required with ${trigger}`)});\n        }\n`;
     }
   }
 

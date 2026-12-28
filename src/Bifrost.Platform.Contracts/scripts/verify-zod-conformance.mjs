@@ -168,6 +168,25 @@ async function gateIdArm(schema) {
   }
 }
 
+function checkTransitionEndpoints(transitionFixture, schema) {
+  for (const endpoint of ["fromStepId", "toStepId"]) {
+    const dangling = mutate(transitionFixture.document, (copy) => {
+      copy.transitions[0][endpoint] = "no-such-step";
+      return true;
+    });
+    const result = schema.safeParse(dangling);
+    if (result.success) {
+      report(`a dangling transition ${endpoint} was accepted (fixture ${transitionFixture.id})`);
+    } else if (!JSON.stringify(result.error.issues).includes("no-such-step")) {
+      report(`a dangling transition ${endpoint} was rejected for the wrong reason: ` +
+        JSON.stringify(result.error.issues));
+    } else {
+      console.log(
+        `zod-conformance: rejected a dangling transition ${endpoint} (from ${transitionFixture.id})`);
+    }
+  }
+}
+
 // (1) ACCEPTS — every corpus fixture.
 //
 // (2) AGREES WITH AGWF032 — the same two hand-authored documents the generator
@@ -192,14 +211,14 @@ async function main() {
   let accepted = 0;
   for (const fixture of fixtures) {
     const result = WorkflowDefinitionV1Schema.safeParse(fixture.document);
-    if (result.success) {
-      accepted += 1;
-      const encoded = WorkflowDefinitionV1Schema.safeEncode(result.data);
-      if (!encoded.success || !isDeepStrictEqual(encoded.data, result.data)) {
-        report(`${fixture.id} did not preserve its parsed value during encode`);
-      }
-    } else {
+    if (!result.success) {
       report(`${fixture.id} was rejected: ${JSON.stringify(result.error.issues.slice(0, 3))}`);
+      continue;
+    }
+    accepted += 1;
+    const encoded = WorkflowDefinitionV1Schema.safeEncode(result.data);
+    if (!encoded.success || !isDeepStrictEqual(encoded.data, result.data)) {
+      report(`${fixture.id} did not preserve its parsed value during encode`);
     }
   }
   console.log(`zod-conformance: accepted ${accepted}/${fixtures.length} corpus fixture(s)`);
@@ -211,22 +230,7 @@ async function main() {
   if (transitionFixture === undefined) {
     report("no corpus fixture declares a transition; the rejection arm cannot run");
   } else {
-    for (const endpoint of ["fromStepId", "toStepId"]) {
-      const dangling = mutate(transitionFixture.document, (copy) => {
-        copy.transitions[0][endpoint] = "no-such-step";
-        return true;
-      });
-      const result = WorkflowDefinitionV1Schema.safeParse(dangling);
-      if (result.success) {
-        report(`a dangling transition ${endpoint} was accepted (fixture ${transitionFixture.id})`);
-      } else if (!JSON.stringify(result.error.issues).includes("no-such-step")) {
-        report(`a dangling transition ${endpoint} was rejected for the wrong reason: ` +
-          JSON.stringify(result.error.issues));
-      } else {
-        console.log(
-          `zod-conformance: rejected a dangling transition ${endpoint} (from ${transitionFixture.id})`);
-      }
-    }
+    checkTransitionEndpoints(transitionFixture, WorkflowDefinitionV1Schema);
   }
 
   if (failures.length > 0) {
