@@ -134,6 +134,39 @@ public static class Rfc6901JsonPointer
         return true;
     }
 
+    internal static void ValidateSyntax(string pointer)
+    {
+        ArgumentNullException.ThrowIfNull(pointer);
+        if (pointer.Length == 0)
+        {
+            return;
+        }
+
+        if (pointer[0] != '/')
+        {
+            throw new FormatException($"RFC 6901 JSON Pointer '{pointer}' must be empty or begin with '/'.");
+        }
+
+        for (int i = 1; i < pointer.Length; i++)
+        {
+            if (pointer[i] != '~')
+            {
+                continue;
+            }
+
+            if (i + 1 >= pointer.Length)
+            {
+                throw new FormatException("Trailing '~' in RFC 6901 JSON Pointer segment.");
+            }
+
+            char next = pointer[++i];
+            if (next is not ('0' or '1'))
+            {
+                throw new FormatException($"Invalid escape '~{next}' in RFC 6901 JSON Pointer segment.");
+            }
+        }
+    }
+
     private static ReadOnlySpan<char> UnescapeTokenToSpan(
         ReadOnlySpan<char> raw,
         Span<char> stackBuffer,

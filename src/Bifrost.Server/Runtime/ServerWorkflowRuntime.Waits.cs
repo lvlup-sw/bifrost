@@ -476,7 +476,17 @@ public sealed partial class ServerWorkflowRuntime
                     {
                         usedReservedPlace = true;
                         using var dispatchReservation = new Bifrost.Durable.Workflow.SlotReservation(decided.Lane.Dispatcher, token, decided.Reserved);
-                        _ = decided.Lane.Dispatcher.TryDispatchReservedDirectGrant(dispatchReservation, grant);
+                        if (!decided.Lane.Dispatcher.TryDispatchReservedDirectGrant(dispatchReservation, grant))
+                        {
+                            if (this.Drain is { IsAccepting: false })
+                            {
+                                await decided.Lane.Kernel.ReleaseUnusedKernelLeaseAsync(grant);
+                            }
+                            else
+                            {
+                                this.StartRecoveredGrantTask(decided.LeaseId, grant, decided.LeaseId, this.RuntimeStopToken(), decided.Lane);
+                            }
+                        }
                     }
                     else
                     {
@@ -485,22 +495,37 @@ public sealed partial class ServerWorkflowRuntime
                 }
                 else if (!decided.CanUseKernelQueue)
                 {
-                    await this.EnqueueWorkflowDispatchAsync(
-                        decided.Tenant,
-                        run.WorkflowName,
-                        run.WorkflowVersion,
-                        run.Scope,
-                        run.DeploymentId,
-                        run.GraphDigest,
-                        run.Generation,
-                        decided.ExpectedRevision + 1,
-                        dispatchNode,
-                        decided.EffectScope,
-                        decided.Continuation.NextState,
-                        decided.Continuation.LoopIterations,
-                        decided.Continuation.NextDispatch!,
-                        cancellationToken,
-                        pool: decided.Lane.Name);
+                    var nextDispatch = decided.Continuation.NextDispatch
+                        ?? throw new InvalidOperationException("Wait successor dispatch requires NextDispatch.");
+                    Interlocked.Increment(ref nonFusedStagedCheckpointEpoch);
+                    try
+                    {
+                        await this.EnqueueWorkflowDispatchAsync(
+                            decided.Tenant,
+                            run.WorkflowName,
+                            run.WorkflowVersion,
+                            run.Scope,
+                            run.DeploymentId,
+                            run.GraphDigest,
+                            run.Generation,
+                            decided.ExpectedRevision + 1,
+                            dispatchNode,
+                            decided.EffectScope,
+                            decided.Continuation.NextState,
+                            decided.Continuation.LoopIterations,
+                            nextDispatch,
+                            cancellationToken,
+                            pool: decided.Lane.Name);
+                    }
+                    catch (Exception)
+                    {
+                        PostgresWakeNotifier.SharedFor(this.dataSource).ScheduleNotify(UnadmittedCheckpointWakeKey);
+                        throw;
+                    }
+                    finally
+                    {
+                        Interlocked.Increment(ref nonFusedStagedCheckpointEpoch);
+                    }
                 }
                 else
                 {
@@ -541,7 +566,8 @@ public sealed partial class ServerWorkflowRuntime
         int expectedRevision,
         WorkflowKernel.WaitInput input,
         ServerTransition continuation,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        int maxAttempts = WaitRaceLimit)
     {
         if (continuation.Children is { } children)
         {
@@ -554,7 +580,7 @@ public sealed partial class ServerWorkflowRuntime
         }
 
         var decided = await this.DecideSuccessorAsync(tenant, run, expectedRevision, continuation, cancellationToken);
-        return await this.ApplyDecidedInputAsync(decided, input.WithProposal(decided.Proposal), cancellationToken);
+        return await this.ApplyDecidedInputAsync(decided, input.WithProposal(decided.Proposal), cancellationToken, maxAttempts);
     }
 
     /// <summary>Applies one decided wait input. A busy run gets the same proposal again, up to the limit.</summary>
@@ -562,13 +588,15 @@ public sealed partial class ServerWorkflowRuntime
     private async ValueTask<(WorkflowKernel.WaitInputCode Code, DateTimeOffset Now, bool NextWaitsForSignal)> ApplyDecidedInputAsync(
         DecidedSuccessor decided,
         WorkflowKernel.WaitInput proposed,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        int maxAttempts = WaitRaceLimit)
     {
         WorkflowKernel.WaitInputResult? result = null;
         bool nextWaitsForSignal;
+        int limit = Math.Max(1, maxAttempts);
         try
         {
-            for (int attempt = 0; attempt < WaitRaceLimit; attempt++)
+            for (int attempt = 0; attempt < limit; attempt++)
             {
                 result = (await this.kernel.ApplyWaitInputsAsync([proposed], decided.Lane.WaitInputOptions(), cancellationToken))[0];
                 if (result.Code != WorkflowKernel.WaitInputCode.Busy)
@@ -576,7 +604,10 @@ public sealed partial class ServerWorkflowRuntime
                     break;
                 }
 
-                await Task.Yield();
+                if (attempt + 1 < limit)
+                {
+                    await Task.Yield();
+                }
             }
         }
         finally
@@ -584,7 +615,8 @@ public sealed partial class ServerWorkflowRuntime
             nextWaitsForSignal = await this.CompleteDecisionAsync(decided, result is null ? null : AppliedOrNull(result), cancellationToken);
         }
 
-        return (result!.Code, result.Facts.Now, nextWaitsForSignal);
+        var completed = result ?? throw new InvalidOperationException("ApplyWaitInputsAsync produced no wait input result.");
+        return (completed.Code, completed.Facts.Now, nextWaitsForSignal);
     }
 
     private static WorkflowKernel.WaitApplied? AppliedOrNull(WorkflowKernel.WaitInputResult result) =>

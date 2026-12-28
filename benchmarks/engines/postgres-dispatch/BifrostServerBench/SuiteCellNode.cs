@@ -73,6 +73,9 @@ internal sealed class SuiteCellNode(string name, string domain, SuiteDatabase da
     /// <summary>Drops the handler entries of the warm-up.</summary>
     public Task ResetAsync() => SuiteWorkerProcess.ResetAsync(_workers[^1]);
 
+    /// <summary>Flushes pending PostgreSQL backend statistics on the active server process pool.</summary>
+    public Task FlushServerPoolAsync() => _servers[^1].FlushPoolAsync();
+
     public Task<SuiteWorkerReport> ReportAsync() => SuiteWorkerProcess.ReportAsync(_workers[^1]);
 
     /// <summary>Sends SIGKILL to the server and directly after it to the worker, so that the server cannot store that its worker is gone.</summary>

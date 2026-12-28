@@ -938,7 +938,7 @@ internal static class Program
         }
 
         string walSyncExpr = conn.PostgreSqlVersion.Major >= 18
-            ? "(SELECT coalesce(sum(fsyncs), 0)::bigint FROM pg_stat_io WHERE object = 'wal')"
+            ? "(SELECT coalesce(sum(fsyncs), 0)::bigint FROM pg_stat_io WHERE object = 'wal' AND context = 'normal')"
             : "(SELECT wal_sync::bigint FROM pg_stat_wal)";
         string sql = $"""
             SELECT

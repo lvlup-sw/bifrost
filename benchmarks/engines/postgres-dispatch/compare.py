@@ -1707,8 +1707,13 @@ def main() -> int:
                     print(f"block {block} failed in round {rnd}: {failure_text(error)} (files in {folder})", flush=True)
                 finally:
                     remove_session_containers(args.engine)
-                    save_host_json(out, host)
-                    check_block_clock(out, rnd, block, before, prior)
+                    try:
+                        check_block_clock(out, rnd, block, before, prior)
+                    except BaseException:
+                        record["block_sha256"].pop(block, None)
+                        raise
+                    finally:
+                        save_host_json(out, host)
             check_drivers(out, host)
             record.update(finished_utc=utc_now(), pin_modes=sorted(PIN_MODES))
             save_host_json(out, host)
@@ -1755,7 +1760,7 @@ def wal_sync_count(pg: "Postgres") -> int:
     """Cumulative WAL fsyncs across PostgreSQL 16-17 (pg_stat_wal.wal_sync) and 18+ (pg_stat_io)."""
     ver_num = int(pg.psql("SELECT current_setting('server_version_num')::int").strip())
     if ver_num >= 180000:
-        return int(pg.psql("SELECT coalesce(sum(fsyncs), 0)::bigint FROM pg_stat_io WHERE object = 'wal'").strip())
+        return int(pg.psql("SELECT coalesce(sum(fsyncs), 0)::bigint FROM pg_stat_io WHERE object = 'wal' AND context = 'normal'").strip())
     return int(pg.psql("SELECT wal_sync::bigint FROM pg_stat_wal").strip())
 
 

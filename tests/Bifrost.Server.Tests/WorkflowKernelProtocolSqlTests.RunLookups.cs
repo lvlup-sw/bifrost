@@ -119,6 +119,11 @@ public sealed partial class WorkflowKernelProtocolSqlTests
             """,
             "done"),
         new(
+            "lock_children_parents_v1",
+            StartRunForAnHour,
+            "SELECT bifrost_server.lock_children_parents_v1(ARRAY[0], ARRAY['t'], ARRAY['flow'], ARRAY[1], ARRAY['x'], ARRAY[kt.u(102)]) || ':' || current_setting('bifrost.children_locked', true)",
+            "1:,0,"),
+        new(
             "materialize_carrier_v2",
             StartRunForAnHour,
             "SELECT bifrost_server.materialize_carrier_v2('t', kt.u(101), 1, kt.u(102), kt.u(103))::text",

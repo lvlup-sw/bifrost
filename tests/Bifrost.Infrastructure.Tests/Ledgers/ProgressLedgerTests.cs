@@ -614,6 +614,31 @@ public sealed class ProgressLedgerTests
         await Assert.That(recentEntries.Count).IsEqualTo(0);
     }
 
+    /// <summary>
+    /// Verifies that cloning a <see cref="ProgressLedger"/> via record <c>with</c> syntax does not leak cached untracked metrics.
+    /// </summary>
+    [Test]
+    public async Task RecordWithClone_WithReplacedEntries_RecomputesMetricsIndependently()
+    {
+        var original = (ProgressLedger)ProgressLedger.Create("task-ledger-clone")
+            .WithEntry(CreateTestEntry("task-1", "executor-1", "a1"));
+
+        var originalMetrics = original.GetMetrics();
+        var cloned = original with
+        {
+            Entries =
+            [
+                CreateTestEntry("task-1", "executor-1", "a1"),
+                CreateTestEntry("task-1", "executor-1", "a2"),
+                CreateTestEntry("task-1", "executor-1", "a3"),
+            ],
+        };
+
+        var clonedMetrics = cloned.GetMetrics();
+        await Assert.That(originalMetrics.TotalEntries).IsEqualTo(1);
+        await Assert.That(clonedMetrics.TotalEntries).IsEqualTo(3);
+    }
+
     // =============================================================================
     // Helper Methods
     // =============================================================================

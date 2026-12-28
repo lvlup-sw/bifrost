@@ -314,25 +314,46 @@ internal sealed class LogicFormula : IEquatable<LogicFormula>
             }
         }
 
-        var canonical = flattened
-            .GroupBy(operand => operand.StableKey, StringComparer.Ordinal)
-            .Select(group => group.First())
-            .OrderBy(operand => operand.StableKey, StringComparer.Ordinal)
-            .ToImmutableArray();
-
-        if (canonical.Length == 0)
+        if (flattened.Count == 0)
         {
             return kind == LogicFormulaKind.All ? True : False;
         }
 
-        if (canonical.Length == 1)
+        flattened.Sort(static (left, right) => string.CompareOrdinal(left.StableKey, right.StableKey));
+        var uniqueCount = 1;
+        for (var i = 1; i < flattened.Count; i++)
         {
-            return canonical[0];
+            if (!string.Equals(flattened[i].StableKey, flattened[uniqueCount - 1].StableKey, StringComparison.Ordinal))
+            {
+                flattened[uniqueCount++] = flattened[i];
+            }
         }
 
-        var prefix = kind == LogicFormulaKind.All ? "all" : "any";
-        var stableKey = prefix + "|" + string.Concat(
-            canonical.Select(operand => $"{operand.StableKey.Length}:{operand.StableKey}"));
-        return new LogicFormula(kind, stableKey, operands: canonical);
+        if (uniqueCount == 1)
+        {
+            return flattened[0];
+        }
+
+        var canonicalBuilder = ImmutableArray.CreateBuilder<LogicFormula>(uniqueCount);
+        var keyLength = 4;
+        for (var i = 0; i < uniqueCount; i++)
+        {
+            var operand = flattened[i];
+            canonicalBuilder.Add(operand);
+            keyLength += operand.StableKey.Length + 12;
+        }
+
+        var canonical = canonicalBuilder.MoveToImmutable();
+        var sb = new System.Text.StringBuilder(keyLength);
+        sb.Append(kind == LogicFormulaKind.All ? "all|" : "any|");
+        for (var i = 0; i < canonical.Length; i++)
+        {
+            var key = canonical[i].StableKey;
+            sb.Append(key.Length.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            sb.Append(':');
+            sb.Append(key);
+        }
+
+        return new LogicFormula(kind, sb.ToString(), operands: canonical);
     }
 }

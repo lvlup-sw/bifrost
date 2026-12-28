@@ -109,6 +109,11 @@ public sealed partial class ServerWorkflowRuntime
 
     internal static long NonFusedStagedCheckpointEpoch => Volatile.Read(ref nonFusedStagedCheckpointEpoch);
 
+    internal DurableWorkerDrain? Drain { get; init; }
+
+    internal bool IsTimedSweepQuiescent =>
+        this.timedSweepGate.CurrentCount == 1 && Volatile.Read(ref this.pendingTimedResweep) == 0;
+
     internal Action? CrossDomainRelayWake { get; set; }
 
     /// <summary>Initializes a new instance of the <see cref="ServerWorkflowRuntime"/> class.</summary>

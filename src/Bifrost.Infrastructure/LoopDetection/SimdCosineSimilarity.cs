@@ -128,6 +128,11 @@ public static class SimdCosineSimilarity
                     }
 
                     var similarity = PairwiseSimilarityWithNorms(left, invLeft, right, invNorms[j]);
+                    if (double.IsNaN(similarity))
+                    {
+                        return double.NaN;
+                    }
+
                     if (!anyCompared || similarity > maxSimilarity)
                     {
                         maxSimilarity = similarity;
@@ -195,6 +200,11 @@ public static class SimdCosineSimilarity
                     }
 
                     var similarity = PairwiseSimilarityWithNorms(leftSpan, invLeft, right, invNorms[j]);
+                    if (double.IsNaN(similarity))
+                    {
+                        return double.NaN;
+                    }
+
                     if (!anyCompared || similarity > maxSimilarity)
                     {
                         maxSimilarity = similarity;
@@ -267,7 +277,7 @@ public static class SimdCosineSimilarity
         }
 
         double dot = ComputeDotSimd(left, right);
-        if (!double.IsFinite(dot) || dot == 0.0)
+        if (!double.IsFinite(dot) || dot == 0.0 || invProduct > 1e30)
         {
             dot = ComputeScalarDotDouble(left, right);
             if (!double.IsFinite(dot))

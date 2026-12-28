@@ -164,6 +164,9 @@ internal sealed class SuiteServer : IDisposable
         }
     }
 
+    /// <summary>Asks the server process to flush pending PostgreSQL backend statistics across its connection pool.</summary>
+    public async Task FlushPoolAsync() => _ = await _process.AskAsync(SuiteServerProcess.Flush);
+
     /// <summary>
     /// Sends one dispatch to the worker and one callback to the server, each without a signature, with the signature of another key and with the
     /// right one. Only the last one gets past the check, and then its broken body is refused with 400. Without keys the first one is.
@@ -181,14 +184,14 @@ internal sealed class SuiteServer : IDisposable
             List<(string, int)> answers = [];
             foreach ((string signature, byte[]? key) in ((string, byte[]?)[])[("none", null), ("another key", keys?.Lease), ("the key of the cell", keys?.Transport)])
             {
-                if (keys is not null || key is null && answers.Count == 0)
+                if (keys is not null || (key is null && answers.Count == 0))
                 {
                     answers.Add((signature, await StatusAsync(target, mine, peer, key)));
                 }
             }
 
             SuiteCensus.Same($"answers to a {what} by its signature", want, answers);
-            if (keys?.Tls is not null && await IsServedAsync(target, peer!))
+            if (keys?.Tls is not null && peer is not null && await IsServedAsync(target, peer))
             {
                 throw new InvalidOperationException($"A {what} without a client certificate got an answer.");
             }
@@ -272,20 +275,36 @@ internal static class SuiteServerProcess
 {
     public const string Command = "suite-server";
     public const string Settings = "settings";
+    public const string Flush = "flush";
 
     public static bool Matches(string[] args) => args is [Command];
 
     /// <summary>The server process itself. It does not stop its host at the end: when its input closes, the driver is gone or done with it.</summary>
     public static async Task<int> RunAsync()
     {
-        SuiteServerSettings settings = JsonSerializer.Deserialize<SuiteServerSettings>((await Console.In.ReadLineAsync())!)!;
+        string settingsLine = await Console.In.ReadLineAsync()
+            ?? throw new InvalidOperationException("SuiteServerProcess expected settings JSON line on stdin.");
+        SuiteServerSettings settings = JsonSerializer.Deserialize<SuiteServerSettings>(settingsLine)
+            ?? throw new InvalidOperationException("SuiteServerProcess received null settings.");
         SuiteHost host = await SuiteHost.StartAsync(BenchProfile.FromEnvironment(), settings);
         int connections = settings.FillPool ? await SuitePool.FillAsync(host.Pool) : 0;
         Console.WriteLine(JsonSerializer.Serialize(new SuiteServerReady(
             host.Limits.Pool, host.Options.StepLeaseDuration.TotalSeconds, host.Environment, Environment.ProcessId, SuiteServer.AllowedCpus(), Environment.ProcessorCount,
             SuiteRuntime.GcMode, connections)));
-        while (await Console.In.ReadLineAsync() is Settings)
+        while (await Console.In.ReadLineAsync() is { } command)
         {
+            if (command == Flush)
+            {
+                await SuiteCounters.FlushPoolAsync(host.Pool);
+                Console.WriteLine("null");
+                continue;
+            }
+
+            if (command != Settings)
+            {
+                break;
+            }
+
             var barrier = new SuiteBarrier(settings.Harness);
             try
             {

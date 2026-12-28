@@ -675,7 +675,7 @@ internal abstract partial class WorkflowKernel
             }
         }
 
-        private Task<RecoveryGateException> RefuseAsync(RecoveryEpochClaim observed, CancellationToken cancellationToken) =>
+        internal Task<RecoveryGateException> RefuseAsync(RecoveryEpochClaim observed, CancellationToken cancellationToken) =>
             this.fence!.Match(
                 managed => managed.RefuseAsync(observed, cancellationToken),
                 _ => Task.FromResult(new RecoveryGateException("The recovery epoch moved before the kernel call committed.")));

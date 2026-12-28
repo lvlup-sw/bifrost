@@ -1516,7 +1516,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
         int spilledCount = 0;
         Exception? phase3Error = null;
 
-        void DeliverCommittedTransitions()
+        async ValueTask DeliverCommittedTransitionsAsync()
         {
             if (committedDelivered)
             {
@@ -1713,7 +1713,10 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
             for (int g = 0; g < directGrantCount; g++)
             {
                 var (dispatchToken, grant) = directGrants[g];
-                _ = this.WorkerPool.TryDispatchReservedDirectGrant(dispatchToken, grant);
+                if (!this.WorkerPool.TryDispatchReservedDirectGrant(dispatchToken, grant) && grant.KernelLease)
+                {
+                    await this.ReleaseUnusedKernelLeaseAsync(grant);
+                }
             }
         }
 
@@ -2079,7 +2082,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                 throw;
             }
 
-            DeliverCommittedTransitions();
+            await DeliverCommittedTransitionsAsync();
 
             if (spilledCount > 0 && isSpilled is not null)
             {
@@ -2161,7 +2164,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
         }
         finally
         {
-            DeliverCommittedTransitions();
+            await DeliverCommittedTransitionsAsync();
         }
     }
 

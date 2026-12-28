@@ -53,6 +53,25 @@ public sealed record ProgressLedger : IProgressLedger
     }
 
     [SetsRequiredMembers]
+    private ProgressLedger(ProgressLedger original)
+    {
+        ArgumentNullException.ThrowIfNull(original);
+        LedgerId = original.LedgerId;
+        TaskLedgerId = original.TaskLedgerId;
+        Entries = original.Entries;
+        CreatedAt = original.CreatedAt;
+        UpdatedAt = original.UpdatedAt;
+        _trackedEntries = original._trackedEntries;
+        _totalTokens = original._totalTokens;
+        _totalDurationTicks = original._totalDurationTicks;
+        _successCount = original._successCount;
+        _failureCount = original._failureCount;
+        _uniqueArtifacts = original._uniqueArtifacts;
+        _cachedMetrics = original._cachedMetrics;
+        _cachedUntracked = null;
+    }
+
+    [SetsRequiredMembers]
     private ProgressLedger(
         string ledgerId,
         string taskLedgerId,
@@ -218,15 +237,46 @@ public sealed record ProgressLedger : IProgressLedger
                 out uniqueArtifacts);
         }
 
+        ImmutableHashSet<string>.Builder? artifactBuilder = null;
         for (var i = baseCount; i < newCount; i++)
         {
-            AccumulateImmutableEntry(
-                newEntries[i],
-                ref totalTokens,
-                ref totalDurationTicks,
-                ref successCount,
-                ref failureCount,
-                ref uniqueArtifacts);
+            var entry = newEntries[i];
+            totalTokens = checked(totalTokens + entry.TokensConsumed);
+            var duration = entry.Duration;
+            if (duration.HasValue)
+            {
+                totalDurationTicks += duration.GetValueOrDefault().Ticks;
+            }
+
+            var signal = entry.Signal;
+            if (signal is not null)
+            {
+                var type = signal.Type;
+                if (type == SignalType.Success)
+                {
+                    successCount++;
+                }
+                else if (type == SignalType.Failure)
+                {
+                    failureCount++;
+                }
+            }
+
+            var artifacts = entry.Artifacts;
+            var artifactCount = artifacts.Count;
+            if (artifactCount > 0)
+            {
+                artifactBuilder ??= (uniqueArtifacts ?? s_emptyArtifacts).ToBuilder();
+                for (var a = 0; a < artifactCount; a++)
+                {
+                    artifactBuilder.Add(artifacts[a]);
+                }
+            }
+        }
+
+        if (artifactBuilder is not null)
+        {
+            uniqueArtifacts = artifactBuilder.ToImmutable();
         }
 
         return new ProgressLedger(
@@ -321,7 +371,7 @@ public sealed record ProgressLedger : IProgressLedger
         }
 
         var untracked = Volatile.Read(ref _cachedUntracked);
-        if (untracked is not null && ReferenceEquals(untracked.Entries, entries))
+        if (untracked is not null && ReferenceEquals(untracked.Entries, entries) && untracked.Metrics.TotalEntries == count)
         {
             return untracked.Metrics;
         }

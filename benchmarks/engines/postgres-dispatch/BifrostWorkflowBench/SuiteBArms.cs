@@ -103,10 +103,16 @@ internal sealed class SignalWork(bool early) : SuiteBWork
 
     private static async Task<DurableSignalDeliveryStatus> SendAsync(SuiteHost host, string scope, int run)
     {
-        await using AsyncServiceScope services = host.Services.CreateAsyncScope();
-        var signal = new WorkflowSignal { Name = SuiteBService.Ready.Name, PayloadSchema = SuiteBService.Ready.Contract.Schema, DeliveryKey = $"signal-{run}" };
-        DurableWorkflowClient client = services.ServiceProvider.GetRequiredService<DurableWorkflowClient>();
-        return (await host.Clients.CallAsync(() => client.SendSignalAsync(host.Identity("signal", scope), signal, 100 + run).AsTask())).Status;
+        var lease = host.RentClientScope();
+        try
+        {
+            var signal = new WorkflowSignal { Name = SuiteBService.Ready.Name, PayloadSchema = SuiteBService.Ready.Contract.Schema, DeliveryKey = $"signal-{run}" };
+            return (await host.Clients.CallAsync(() => lease.DurableClient.SendSignalAsync(host.Identity("signal", scope), signal, 100 + run).AsTask())).Status;
+        }
+        finally
+        {
+            host.ReturnClientScope(lease);
+        }
     }
 }
 
@@ -132,13 +138,19 @@ internal sealed class ApprovalWork : SuiteBWork
 
     public override async Task ReleaseAsync(SuiteHost host, string scope, int run)
     {
-        await using AsyncServiceScope services = host.Services.CreateAsyncScope();
-        var decision = new WorkflowApprovalDecision(DecisionId(run), $"reviewer-{run}", Approved: true, new HashSet<string> { SuiteBService.ApprovalGrant });
-        DurableCoordinator coordinator = services.ServiceProvider.GetRequiredService<DurableCoordinator>();
-        DurableApprovalResult result = await host.Clients.CallAsync(() => coordinator.DecideApprovalAsync(host.Identity("approval", scope), _open[scope], decision));
-        if (result.Receipt?.Outcome != DurableApprovalOutcome.Approved)
+        var lease = host.RentClientScope();
+        try
         {
-            throw new InvalidOperationException($"The approval of the parked run {scope} was refused.");
+            var decision = new WorkflowApprovalDecision(DecisionId(run), $"reviewer-{run}", Approved: true, new HashSet<string> { SuiteBService.ApprovalGrant });
+            DurableApprovalResult result = await host.Clients.CallAsync(() => lease.Coordinator.DecideApprovalAsync(host.Identity("approval", scope), _open[scope], decision));
+            if (result.Receipt?.Outcome != DurableApprovalOutcome.Approved)
+            {
+                throw new InvalidOperationException($"The approval of the parked run {scope} was refused.");
+            }
+        }
+        finally
+        {
+            host.ReturnClientScope(lease);
         }
     }
 

@@ -366,10 +366,16 @@ internal sealed partial class ServerWorkflowStore
         await using (var lockRun = new NpgsqlCommand(
             """
             SELECT 1
-            FROM bifrost_server.workflow_run
-            WHERE tenant = $1 AND workflow_name = $2 AND workflow_version = $3 AND scope = $4
-              AND generation = $5 AND revision = $6 AND status = 'Running' AND lease_id IS NULL
-              AND (active_work_id IS NULL OR active_work_id = $7)
+            FROM (
+                SELECT k.*
+                FROM bifrost_server.workflow_run AS k
+                WHERE k.tenant = $1 AND k.workflow_name = $2 AND k.workflow_version = $3
+                  AND k.scope >= $4 AND k.scope <= $4
+                ORDER BY k.tenant COLLATE "C", k.workflow_name COLLATE "C", k.workflow_version, k.scope COLLATE "C"
+                LIMIT 1
+            ) AS wr
+            WHERE wr.generation = $5 AND wr.revision = $6 AND wr.status = 'Running' AND wr.lease_id IS NULL
+              AND (wr.active_work_id IS NULL OR wr.active_work_id = $7)
             FOR NO KEY UPDATE
             """,
             conn,
@@ -439,7 +445,14 @@ internal sealed partial class ServerWorkflowStore
                     attempt = $9,
                     updated_at = e.now
                 FROM ended AS e
-                WHERE wr.tenant = $1 AND wr.workflow_name = $2 AND wr.workflow_version = $3 AND wr.scope = $4
+                WHERE wr.ctid = (
+                    SELECT k.ctid
+                    FROM bifrost_server.workflow_run AS k
+                    WHERE k.tenant = $1 AND k.workflow_name = $2 AND k.workflow_version = $3
+                      AND k.scope >= $4 AND k.scope <= $4
+                    ORDER BY k.tenant COLLATE "C", k.workflow_name COLLATE "C", k.workflow_version, k.scope COLLATE "C"
+                    LIMIT 1
+                )
                 RETURNING e.admitted_at, e.now
             )
             INSERT INTO bifrost_server.workflow_queue
@@ -881,11 +894,17 @@ internal sealed partial class ServerWorkflowStore
                          COALESCE(cp.state_envelope::text, '{}'), COALESCE(cp.loop_iterations::text, '{}'), r.staged_dispatch::text,
                          r.scope, r.workflow_name, r.workflow_version
                   FROM bifrost_server.workflow_slot AS s
-                  JOIN bifrost_server.workflow_run AS r
-                    ON r.tenant = s.tenant
-                   AND r.workflow_name = s.workflow_name
-                   AND r.workflow_version = s.workflow_version
-                   AND r.scope = s.scope
+                  CROSS JOIN LATERAL (
+                      SELECT k.*
+                      FROM bifrost_server.workflow_run AS k
+                      WHERE k.tenant = s.tenant
+                        AND k.workflow_name = s.workflow_name
+                        AND k.workflow_version = s.workflow_version
+                        AND k.scope >= s.scope
+                        AND k.scope <= s.scope
+                      ORDER BY k.tenant COLLATE "C", k.workflow_name COLLATE "C", k.workflow_version, k.scope COLLATE "C"
+                      LIMIT 1
+                  ) AS r
                   LEFT JOIN LATERAL (
                       SELECT wc.state_envelope, wc.loop_iterations
                       FROM bifrost_server.workflow_checkpoint AS wc
@@ -904,10 +923,35 @@ internal sealed partial class ServerWorkflowStore
                              COALESCE(r.staged_dispatch::text, cp.staged_dispatch::text),
                              r.scope, r.workflow_name, r.workflow_version
                       FROM bifrost_allocation.intent AS i
-                      JOIN bifrost_server.workflow_run AS r
-                        ON r.tenant = i.tenant
-                       AND ('wf:' || r.workflow_name || '@' || r.workflow_version::text || ':' || r.scope) = i.scope
-                       AND r.generation = i.generation
+                      CROSS JOIN LATERAL (
+                          SELECT substr(i.scope, 4) AS after_prefix,
+                                 strpos(substr(i.scope, 4), '@') AS at_pos
+                          WHERE starts_with(i.scope, 'wf:')
+                      ) AS p1
+                      CROSS JOIN LATERAL (
+                          SELECT substr(p1.after_prefix, 1, p1.at_pos - 1) AS wf_name,
+                                 substr(p1.after_prefix, p1.at_pos + 1) AS after_at,
+                                 strpos(substr(p1.after_prefix, p1.at_pos + 1), ':') AS colon_pos
+                          WHERE p1.at_pos > 1
+                      ) AS p2
+                      CROSS JOIN LATERAL (
+                          SELECT p2.wf_name,
+                                 substr(p2.after_at, 1, p2.colon_pos - 1)::int AS wf_ver,
+                                 substr(p2.after_at, p2.colon_pos + 1) AS wf_scope
+                          WHERE p2.colon_pos > 1
+                            AND substr(p2.after_at, 1, p2.colon_pos - 1) ~ '^-?[0-9]{1,9}$'
+                      ) AS parsed
+                      CROSS JOIN LATERAL (
+                          SELECT k.*
+                          FROM bifrost_server.workflow_run AS k
+                          WHERE k.tenant = i.tenant
+                            AND k.workflow_name = parsed.wf_name
+                            AND k.workflow_version = parsed.wf_ver
+                            AND k.scope >= parsed.wf_scope
+                            AND k.scope <= parsed.wf_scope
+                          ORDER BY k.tenant COLLATE "C", k.workflow_name COLLATE "C", k.workflow_version, k.scope COLLATE "C"
+                          LIMIT 1
+                      ) AS r
                       LEFT JOIN LATERAL (
                           SELECT wc.state_envelope, wc.loop_iterations, wc.staged_dispatch
                           FROM bifrost_server.workflow_checkpoint AS wc
@@ -917,6 +961,7 @@ internal sealed partial class ServerWorkflowStore
                       ) AS cp ON TRUE
                       WHERE i.tenant = $1
                         AND i.work_id = $2
+                        AND r.generation = i.generation
                         AND r.status = 'Running'
                       """
                     : """
@@ -924,7 +969,17 @@ internal sealed partial class ServerWorkflowStore
                              COALESCE(cp.state_envelope::text, '{}'), COALESCE(cp.loop_iterations::text, '{}'),
                              COALESCE(r.staged_dispatch::text, cp.staged_dispatch::text),
                              r.scope, r.workflow_name, r.workflow_version
-                      FROM bifrost_server.workflow_run AS r
+                      FROM (
+                          SELECT k.*
+                          FROM bifrost_server.workflow_run AS k
+                          WHERE k.tenant = $1
+                            AND k.workflow_name = $2
+                            AND k.workflow_version = $3
+                            AND k.scope >= $4
+                            AND k.scope <= $4
+                          ORDER BY k.tenant COLLATE "C", k.workflow_name COLLATE "C", k.workflow_version, k.scope COLLATE "C"
+                          LIMIT 1
+                      ) AS r
                       LEFT JOIN LATERAL (
                           SELECT wc.state_envelope, wc.loop_iterations, wc.staged_dispatch
                           FROM bifrost_server.workflow_checkpoint AS wc
@@ -932,11 +987,7 @@ internal sealed partial class ServerWorkflowStore
                           ORDER BY wc.revision DESC
                           LIMIT 1
                       ) AS cp ON TRUE
-                      WHERE r.tenant = $1
-                        AND r.workflow_name = $2
-                        AND r.workflow_version = $3
-                        AND r.scope = $4
-                        AND r.status = 'Running'
+                      WHERE r.status = 'Running'
                       """,
             conn);
         cmd.Parameters.AddWithValue(tenant);
@@ -946,9 +997,9 @@ internal sealed partial class ServerWorkflowStore
         }
         else
         {
-            cmd.Parameters.AddWithValue(workflowName!);
+            cmd.Parameters.AddWithValue(workflowName ?? throw new ArgumentNullException(nameof(workflowName)));
             cmd.Parameters.AddWithValue(workflowVersion);
-            cmd.Parameters.AddWithValue(workflowScope!);
+            cmd.Parameters.AddWithValue(workflowScope ?? throw new ArgumentNullException(nameof(workflowScope)));
         }
 
         await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);

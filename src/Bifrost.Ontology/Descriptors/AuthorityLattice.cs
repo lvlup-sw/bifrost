@@ -1,3 +1,4 @@
+using System.Collections.Frozen;
 using System.Collections.Immutable;
 
 namespace Bifrost.Ontology.Descriptors;
@@ -7,8 +8,9 @@ namespace Bifrost.Ontology.Descriptors;
 /// </summary>
 public sealed class AuthorityLattice
 {
-    private readonly ImmutableDictionary<string, ImmutableDictionary<string, int>> _ranks;
-    private readonly ImmutableDictionary<string, AuthorityDescriptor> _authorities;
+    private readonly FrozenDictionary<string, FrozenDictionary<string, int>> _ranks;
+    private readonly FrozenDictionary<string, int>[] _axisRanks;
+    private readonly FrozenDictionary<string, ResolvedAuthority> _authorities;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="AuthorityLattice"/> class.
@@ -28,16 +30,42 @@ public sealed class AuthorityLattice
 
         Axes = axisArray;
         Authorities = authorityArray;
-        _ranks = axisArray.ToImmutableDictionary(
-            axis => axis.Name,
-            axis => axis.Levels
-                .Select((level, rank) => (level, rank))
-                .ToImmutableDictionary(item => item.level, item => item.rank, StringComparer.Ordinal),
-            StringComparer.Ordinal);
-        _authorities = authorityArray.ToImmutableDictionary(
-            authority => authority.Name,
-            StringComparer.Ordinal);
+        var axisRanks = new FrozenDictionary<string, int>[axisArray.Length];
+        var rankMap = new Dictionary<string, FrozenDictionary<string, int>>(axisArray.Length, StringComparer.Ordinal);
+        for (int i = 0; i < axisArray.Length; i++)
+        {
+            var axis = axisArray[i];
+            var levels = new Dictionary<string, int>(axis.Levels.Length, StringComparer.Ordinal);
+            for (int r = 0; r < axis.Levels.Length; r++)
+            {
+                levels[axis.Levels[r]] = r;
+            }
+
+            var frozenLevels = levels.ToFrozenDictionary(StringComparer.Ordinal);
+            axisRanks[i] = frozenLevels;
+            rankMap[axis.Name] = frozenLevels;
+        }
+
+        _axisRanks = axisRanks;
+        _ranks = rankMap.ToFrozenDictionary(StringComparer.Ordinal);
+
+        var resolvedMap = new Dictionary<string, ResolvedAuthority>(authorityArray.Length, StringComparer.Ordinal);
+        for (int a = 0; a < authorityArray.Length; a++)
+        {
+            var authority = authorityArray[a];
+            var coordinates = new int[axisArray.Length];
+            for (int i = 0; i < axisArray.Length; i++)
+            {
+                coordinates[i] = axisRanks[i][authority.Coordinates[axisArray[i].Name]];
+            }
+
+            resolvedMap[authority.Name] = new ResolvedAuthority(authority, coordinates);
+        }
+
+        _authorities = resolvedMap.ToFrozenDictionary(StringComparer.Ordinal);
     }
+
+    private sealed record ResolvedAuthority(AuthorityDescriptor Descriptor, int[] Ranks);
 
     /// <summary>
     /// Gets the independent axes that define this product order.
@@ -56,14 +84,14 @@ public sealed class AuthorityLattice
     public bool Satisfies(string grantedAuthority, string requiredAuthority)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(grantedAuthority);
-        var granted = Resolve(grantedAuthority);
+        var granted = ResolveEntry(grantedAuthority);
         if (string.IsNullOrWhiteSpace(requiredAuthority))
         {
             return true;
         }
 
-        var required = Resolve(requiredAuthority);
-        return SatisfiesResolved(granted, required);
+        var required = ResolveEntry(requiredAuthority);
+        return SatisfiesResolved(granted.Ranks, required.Ranks);
     }
 
     internal bool TrySatisfies(string grantedAuthority, string requiredAuthority)
@@ -80,15 +108,14 @@ public sealed class AuthorityLattice
         }
 
         return _authorities.TryGetValue(requiredAuthority, out var required)
-            && SatisfiesResolved(granted, required);
+            && SatisfiesResolved(granted.Ranks, required.Ranks);
     }
 
-    private bool SatisfiesResolved(AuthorityDescriptor granted, AuthorityDescriptor required)
+    private static bool SatisfiesResolved(int[] grantedRanks, int[] requiredRanks)
     {
-        foreach (var axis in Axes)
+        for (int i = 0; i < grantedRanks.Length; i++)
         {
-            var levels = _ranks[axis.Name];
-            if (levels[granted.Coordinates[axis.Name]] < levels[required.Coordinates[axis.Name]])
+            if (grantedRanks[i] < requiredRanks[i])
             {
                 return false;
             }
@@ -105,24 +132,24 @@ public sealed class AuthorityLattice
         ArgumentException.ThrowIfNullOrWhiteSpace(grantedAuthority);
         ArgumentNullException.ThrowIfNull(requirement);
 
-        var granted = Resolve(grantedAuthority);
-        foreach (var axis in Axes)
+        var granted = ResolveEntry(grantedAuthority);
+        var axes = Axes;
+        for (int i = 0; i < axes.Length; i++)
         {
+            var axis = axes[i];
             if (!requirement.Coordinates.TryGetValue(axis.Name, out var requiredLevel))
             {
                 continue;
             }
 
-            var grantedRank = _ranks[axis.Name][granted.Coordinates[axis.Name]];
-            var requiredRank = _ranks[axis.Name].GetValueOrDefault(requiredLevel, -1);
-            if (requiredRank < 0)
+            if (!_axisRanks[i].TryGetValue(requiredLevel, out var requiredRank))
             {
                 throw new ArgumentException(
                     $"Requirement names unknown level '{requiredLevel}' on authority axis '{axis.Name}'.",
                     nameof(requirement));
             }
 
-            if (grantedRank < requiredRank)
+            if (granted.Ranks[i] < requiredRank)
             {
                 return false;
             }
@@ -196,19 +223,20 @@ public sealed class AuthorityLattice
             .ToImmutableArray();
 
         var joined = ImmutableDictionary.CreateBuilder<string, string>(StringComparer.Ordinal);
-        foreach (var axis in Axes)
+        var axes = Axes;
+        for (int i = 0; i < axes.Length; i++)
         {
+            var axis = axes[i];
             var maximumRank = -1;
             string? maximumLevel = null;
             foreach (var name in names)
             {
-                var authority = Resolve(name);
-                var level = authority.Coordinates[axis.Name];
-                var rank = _ranks[axis.Name][level];
+                var authority = ResolveEntry(name);
+                var rank = authority.Ranks[i];
                 if (rank > maximumRank)
                 {
                     maximumRank = rank;
-                    maximumLevel = level;
+                    maximumLevel = authority.Descriptor.Coordinates[axis.Name];
                 }
             }
 
@@ -228,7 +256,10 @@ public sealed class AuthorityLattice
     /// <summary>
     /// Resolves a named authority literal.
     /// </summary>
-    public AuthorityDescriptor Resolve(string authorityName)
+    public AuthorityDescriptor Resolve(string authorityName) =>
+        ResolveEntry(authorityName).Descriptor;
+
+    private ResolvedAuthority ResolveEntry(string authorityName)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(authorityName);
         return _authorities.TryGetValue(authorityName, out var authority)

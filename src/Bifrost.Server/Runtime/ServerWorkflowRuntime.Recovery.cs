@@ -276,12 +276,25 @@ public sealed partial class ServerWorkflowRuntime
             step.Grant.ResidentPayload = this.TryHydrateClaimedKernelStepPayload(step, hydratePriorMemos: false);
             if (!reservation.IsEmpty)
             {
-                _ = lane.Dispatcher.TryDispatchReservedDirectGrant(reservation, step.Grant);
+                if (!lane.Dispatcher.TryDispatchReservedDirectGrant(reservation, step.Grant))
+                {
+                    if (this.Drain is { IsAccepting: false })
+                    {
+                        await lane.Kernel.ReleaseUnusedKernelLeaseAsync(step.Grant);
+                    }
+                    else if (step.Grant.Lease is { } recoveredLease)
+                    {
+                        this.StartRecoveredGrantTask(recoveredLease.LeaseId, step.Grant, recoveredLease.LeaseId, cancellationToken, lane);
+                    }
+                }
+
                 continue;
             }
 
-            Guid leaseId = step.Grant.Lease!.LeaseId;
-            this.StartRecoveredGrantTask(leaseId, step.Grant, leaseId, cancellationToken, lane);
+            if (step.Grant.Lease is { } directLease)
+            {
+                this.StartRecoveredGrantTask(directLease.LeaseId, step.Grant, directLease.LeaseId, cancellationToken, lane);
+            }
         }
     }
 
@@ -294,7 +307,9 @@ public sealed partial class ServerWorkflowRuntime
     /// <exception cref="DueWaitNotServedException">The sweep is done and served each other wait, but not this one.</exception>
     internal async Task DrainDueTimedWaitsAsync(CancellationToken cancellationToken, bool refreshHorizon = true)
     {
-        if (Volatile.Read(ref this.timersDisposed) || cancellationToken.IsCancellationRequested)
+        if (Volatile.Read(ref this.timersDisposed) ||
+            cancellationToken.IsCancellationRequested ||
+            this.Drain is { IsAccepting: false })
         {
             return;
         }
@@ -316,8 +331,12 @@ public sealed partial class ServerWorkflowRuntime
         {
             try
             {
-                if (Volatile.Read(ref this.timersDisposed) || cancellationToken.IsCancellationRequested)
+                using var sweep = this.Drain is null ? null : await this.Drain.BeginSweepAsync(cancellationToken);
+                if (Volatile.Read(ref this.timersDisposed) ||
+                    cancellationToken.IsCancellationRequested ||
+                    (this.Drain is not null && sweep is null))
                 {
+                    Interlocked.Exchange(ref this.pendingTimedResweep, 0);
                     return;
                 }
 

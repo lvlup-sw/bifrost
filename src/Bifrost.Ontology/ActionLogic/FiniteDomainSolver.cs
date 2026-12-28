@@ -295,9 +295,10 @@ internal static class FiniteDomainSolver
             foreach (var cell in domain.Cells)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                var alternative = SubstituteWithinBudget(
+                var alternative = SubstituteSingleWithinBudget(
                     scope,
-                    new Dictionary<string, LogicCell>(StringComparer.Ordinal) { [resourceKey] = cell },
+                    resourceKey,
+                    cell,
                     budget,
                     cancellationToken);
                 if (alternative is null)
@@ -458,6 +459,77 @@ internal static class FiniteDomainSolver
     /// is never longer than the key it replaces, so the charge bounds what the
     /// copy can allocate. Returns <see langword="null"/> once the budget is spent.
     /// </summary>
+    private static LogicFormula? SubstituteSingleWithinBudget(
+        LogicFormula formula,
+        string resourceKey,
+        LogicCell cell,
+        SolverBudget budget,
+        CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!budget.TryCharge(formula.StableKey.Length))
+        {
+            return null;
+        }
+
+        switch (formula.Kind)
+        {
+            case LogicFormulaKind.Comparison:
+            case LogicFormulaKind.BooleanAtom:
+                return string.Equals(formula.Resource!.Key, resourceKey, StringComparison.Ordinal)
+                    ? Substitute(formula, resourceKey, cell, cancellationToken)
+                    : formula;
+            case LogicFormulaKind.Not:
+                var inner = formula.Operands[0];
+                var operand = SubstituteSingleWithinBudget(inner, resourceKey, cell, budget, cancellationToken);
+                if (operand is null)
+                {
+                    return null;
+                }
+
+                return ReferenceEquals(operand, inner) ? formula : LogicFormula.Not(operand);
+            case LogicFormulaKind.All:
+            case LogicFormulaKind.Any:
+                List<LogicFormula>? operands = null;
+                var children = formula.Operands;
+                for (var i = 0; i < children.Length; i++)
+                {
+                    var child = children[i];
+                    var substituted = SubstituteSingleWithinBudget(child, resourceKey, cell, budget, cancellationToken);
+                    if (substituted is null)
+                    {
+                        return null;
+                    }
+
+                    if (operands is not null)
+                    {
+                        operands.Add(substituted);
+                    }
+                    else if (!ReferenceEquals(substituted, child))
+                    {
+                        operands = new List<LogicFormula>(children.Length);
+                        for (var j = 0; j < i; j++)
+                        {
+                            operands.Add(children[j]);
+                        }
+
+                        operands.Add(substituted);
+                    }
+                }
+
+                if (operands is null)
+                {
+                    return formula;
+                }
+
+                return formula.Kind == LogicFormulaKind.All
+                    ? LogicFormula.All(operands)
+                    : LogicFormula.Any(operands);
+            default:
+                return formula;
+        }
+    }
+
     private static LogicFormula? SubstituteWithinBudget(
         LogicFormula formula,
         IReadOnlyDictionary<string, LogicCell> assignment,
@@ -478,17 +550,25 @@ internal static class FiniteDomainSolver
                     ? Substitute(formula, formula.Resource.Key, cell, cancellationToken)
                     : formula;
             case LogicFormulaKind.Not:
+                var inner = formula.Operands[0];
                 var operand = SubstituteWithinBudget(
-                    formula.Operands[0],
+                    inner,
                     assignment,
                     budget,
                     cancellationToken);
-                return operand is null ? null : LogicFormula.Not(operand);
+                if (operand is null)
+                {
+                    return null;
+                }
+
+                return ReferenceEquals(operand, inner) ? formula : LogicFormula.Not(operand);
             case LogicFormulaKind.All:
             case LogicFormulaKind.Any:
-                var operands = new List<LogicFormula>(formula.Operands.Length);
-                foreach (var child in formula.Operands)
+                List<LogicFormula>? operands = null;
+                var children = formula.Operands;
+                for (var i = 0; i < children.Length; i++)
                 {
+                    var child = children[i];
                     var substituted = SubstituteWithinBudget(
                         child,
                         assignment,
@@ -499,7 +579,25 @@ internal static class FiniteDomainSolver
                         return null;
                     }
 
-                    operands.Add(substituted);
+                    if (operands is not null)
+                    {
+                        operands.Add(substituted);
+                    }
+                    else if (!ReferenceEquals(substituted, child))
+                    {
+                        operands = new List<LogicFormula>(children.Length);
+                        for (var j = 0; j < i; j++)
+                        {
+                            operands.Add(children[j]);
+                        }
+
+                        operands.Add(substituted);
+                    }
+                }
+
+                if (operands is null)
+                {
+                    return formula;
                 }
 
                 return formula.Kind == LogicFormulaKind.All
@@ -886,8 +984,16 @@ internal static class FiniteDomainSolver
         int comparison;
         if (left.Kind == LogicLiteralKind.Integer && right.Kind == LogicLiteralKind.Integer)
         {
-            comparison = BigInteger.Parse(left.CanonicalValue, CultureInfo.InvariantCulture)
-                .CompareTo(BigInteger.Parse(right.CanonicalValue, CultureInfo.InvariantCulture));
+            if (long.TryParse(left.CanonicalValue, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var leftLong)
+                && long.TryParse(right.CanonicalValue, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var rightLong))
+            {
+                comparison = leftLong.CompareTo(rightLong);
+            }
+            else
+            {
+                comparison = BigInteger.Parse(left.CanonicalValue, CultureInfo.InvariantCulture)
+                    .CompareTo(BigInteger.Parse(right.CanonicalValue, CultureInfo.InvariantCulture));
+            }
         }
         else if (left.Kind == LogicLiteralKind.Decimal && right.Kind == LogicLiteralKind.Decimal)
         {
@@ -898,7 +1004,11 @@ internal static class FiniteDomainSolver
             comparison = string.Compare(left.CanonicalValue, right.CanonicalValue, StringComparison.Ordinal);
         }
 
-        return comparisonOperator switch
+        return EvaluateComparisonResult(comparison, comparisonOperator);
+    }
+
+    private static bool EvaluateComparisonResult(int comparison, LogicComparisonOperator comparisonOperator) =>
+        comparisonOperator switch
         {
             LogicComparisonOperator.Equal => comparison == 0,
             LogicComparisonOperator.NotEqual => comparison != 0,
@@ -909,7 +1019,6 @@ internal static class FiniteDomainSolver
             _ => throw new InvalidOperationException(
                 $"Unknown comparison operator '{comparisonOperator}'."),
         };
-    }
 
     private static LogicFormula Substitute(
         LogicFormula formula,
@@ -1553,9 +1662,49 @@ internal static class FiniteDomainSolver
                 domainSlot = slotByKey[cmpResource.Key];
                 var cells = domains[domainSlot].Cells;
                 atomTruth = new bool[cells.Length];
-                for (var c = 0; c < cells.Length; c++)
+                var op = formula.ComparisonOperator;
+                if (cmpLiteral.Kind == LogicLiteralKind.Integer)
                 {
-                    atomTruth[c] = EvaluateComparison(cells[c].Literal, formula.ComparisonOperator, cmpLiteral);
+                    var rhsIsLong = long.TryParse(cmpLiteral.CanonicalValue, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var rhsLong);
+                    var rhsBig = rhsIsLong ? default : BigInteger.Parse(cmpLiteral.CanonicalValue, CultureInfo.InvariantCulture);
+                    for (var c = 0; c < cells.Length; c++)
+                    {
+                        var left = cells[c].Literal;
+                        if (left.Kind == LogicLiteralKind.Null)
+                        {
+                            atomTruth[c] = op == LogicComparisonOperator.NotEqual;
+                        }
+                        else if (rhsIsLong
+                            && long.TryParse(left.CanonicalValue, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var leftLong))
+                        {
+                            atomTruth[c] = EvaluateComparisonResult(leftLong.CompareTo(rhsLong), op);
+                        }
+                        else
+                        {
+                            var rightBig = rhsIsLong ? new BigInteger(rhsLong) : rhsBig;
+                            atomTruth[c] = EvaluateComparisonResult(
+                                BigInteger.Parse(left.CanonicalValue, CultureInfo.InvariantCulture).CompareTo(rightBig),
+                                op);
+                        }
+                    }
+                }
+                else if (cmpLiteral.Kind == LogicLiteralKind.Decimal)
+                {
+                    var rhsDecimal = ExactDecimal.Parse(cmpLiteral.CanonicalValue);
+                    for (var c = 0; c < cells.Length; c++)
+                    {
+                        var left = cells[c].Literal;
+                        atomTruth[c] = left.Kind == LogicLiteralKind.Null
+                            ? op == LogicComparisonOperator.NotEqual
+                            : EvaluateComparisonResult(ExactDecimal.Parse(left.CanonicalValue).CompareTo(rhsDecimal), op);
+                    }
+                }
+                else
+                {
+                    for (var c = 0; c < cells.Length; c++)
+                    {
+                        atomTruth[c] = EvaluateComparison(cells[c].Literal, op, cmpLiteral);
+                    }
                 }
             }
             else
@@ -3133,7 +3282,11 @@ internal static class FiniteDomainSolver
 
         private void ReduceLearnedDatabase()
         {
-            learnedCrefs.Sort((a, b) => clauseArena[a + 1].CompareTo(clauseArena[b + 1]));
+            learnedCrefs.Sort((a, b) =>
+            {
+                var cmp = clauseArena[a + 1].CompareTo(clauseArena[b + 1]);
+                return cmp != 0 ? cmp : b.CompareTo(a);
+            });
             var keepLimit = learnedCrefs.Count / 2;
             var write = 0;
             for (var i = 0; i < learnedCrefs.Count; i++)

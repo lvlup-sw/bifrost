@@ -148,7 +148,7 @@ internal static class SqlGenerator
 
         sb.Append("WITH ann AS (");
         sb.Append(BuildSimilarityQuery(schema, tableName, metric, whereClause));
-        sb.Append(") SELECT id, data, distance FROM ann ORDER BY distance");
+        sb.Append(") SELECT id, data, distance FROM ann ORDER BY +distance");
 
         return sb.ToString();
     }

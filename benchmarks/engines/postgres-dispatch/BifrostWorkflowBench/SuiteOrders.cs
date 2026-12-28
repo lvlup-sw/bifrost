@@ -162,25 +162,32 @@ internal class OrderWork : SuiteWork
             await insert.ExecuteNonQueryAsync();
         }
 
-        await using AsyncServiceScope services = host.Services.CreateAsyncScope();
-        (WorkflowStartResult result, CallerTransactionCommit started) = await services.ServiceProvider.GetRequiredService<DurableWorkflowClient>()
-            .StartWorkflowAsync(OrderService.Workflows.OrderV1, new RunState(run, host.Deadline, 0), scope, transaction);
-        if (result is WorkflowStartResult.Rejected rejected)
+        var lease = host.RentClientScope();
+        try
         {
-            throw new InvalidOperationException($"The start of {scope} was rejected: {rejected.Reason}.");
-        }
+            (WorkflowStartResult result, CallerTransactionCommit started) = await lease.DurableClient
+                .StartWorkflowAsync(OrderService.Workflows.OrderV1, new RunState(run, host.Deadline, 0), scope, transaction);
+            if (result is WorkflowStartResult.Rejected rejected)
+            {
+                throw new InvalidOperationException($"The start of {scope} was rejected: {rejected.Reason}.");
+            }
 
-        if (commit)
-        {
-            await transaction.CommitAsync();
-            await started.AfterCommitAsync();
-        }
-        else
-        {
-            await transaction.RollbackAsync();
-        }
+            if (commit)
+            {
+                await transaction.CommitAsync();
+                await started.AfterCommitAsync();
+            }
+            else
+            {
+                await transaction.RollbackAsync();
+            }
 
-        return commit;
+            return commit;
+        }
+        finally
+        {
+            host.ReturnClientScope(lease);
+        }
     });
 
     /// <summary>An emitter that writes only in the transaction of the relay, so nothing is left to flush.</summary>

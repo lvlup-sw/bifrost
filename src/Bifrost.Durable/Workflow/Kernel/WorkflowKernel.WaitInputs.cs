@@ -610,11 +610,27 @@ internal abstract partial class WorkflowKernel
         NpgsqlConnection? owned = callerTransaction is null ? await this.DataSource.OpenConnectionAsync(cancellationToken) : null;
         try
         {
-            await using var cmd = new NpgsqlCommand(ReadSnapshotsCallSql, owned ?? callerTransaction!.Connection, callerTransaction);
-            AddArray(cmd, NpgsqlDbType.Text, runs.Select(static run => run.Tenant).ToArray());
-            AddArray(cmd, NpgsqlDbType.Text, runs.Select(static run => run.WorkflowName).ToArray());
-            AddArray(cmd, NpgsqlDbType.Integer, runs.Select(static run => run.WorkflowVersion).ToArray());
-            AddArray(cmd, NpgsqlDbType.Text, runs.Select(static run => run.Scope).ToArray());
+            int count = runs.Count;
+            var tenants = new string[count];
+            var wfNames = new string[count];
+            var wfVers = new int[count];
+            var scopes = new string[count];
+            for (int index = 0; index < count; index++)
+            {
+                RunKey run = runs[index];
+                tenants[index] = run.Tenant;
+                wfNames[index] = run.WorkflowName;
+                wfVers[index] = run.WorkflowVersion;
+                scopes[index] = run.Scope;
+            }
+
+            NpgsqlConnection targetConnection = owned ?? callerTransaction?.Connection
+                ?? throw new InvalidOperationException("Caller transaction has no active connection.");
+            await using var cmd = new NpgsqlCommand(ReadSnapshotsCallSql, targetConnection, callerTransaction);
+            AddArray(cmd, NpgsqlDbType.Text, tenants);
+            AddArray(cmd, NpgsqlDbType.Text, wfNames);
+            AddArray(cmd, NpgsqlDbType.Integer, wfVers);
+            AddArray(cmd, NpgsqlDbType.Text, scopes);
             AddArray<string>(cmd, NpgsqlDbType.Text, null);
             AddScalar(cmd, NpgsqlDbType.Integer, WaitInputByteLimit);
             await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);

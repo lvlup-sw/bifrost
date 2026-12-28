@@ -42,11 +42,20 @@ internal static class SuiteArms
     }.ToDictionary(arm => arm, _ => new SuiteArm(ProbeAsync, context => RunAsync(context, null)));
 
     /// <summary>The limits that the servers and programs of all probed arms had. They must agree.</summary>
-    public static SuiteEffective Effective(BenchProfile profile) => Applied.Distinct().Single();
+    public static SuiteEffective Effective(BenchProfile profile) => Applied.IsEmpty
+        ? new SuiteEffective(
+            profile.Int("contract.max_executing_handlers"),
+            profile.Int("contract.retry.max_attempts"),
+            profile.Int("contract.retry.delay_ms"))
+        : Applied.Distinct().Single();
 
     /// <summary>Records the pool limit of a started server and the limits of the first step of its program.</summary>
-    public static void Applies(int pool, SuiteWorkload workload) => Applied.Add(new SuiteEffective(
-        pool, workload.Program.RetryPolicies[0]!.MaxAttempts, (int)workload.Program.RetryPolicies[0]!.Delay.TotalMilliseconds));
+    public static void Applies(int pool, SuiteWorkload workload)
+    {
+        var policy = workload.Program.RetryPolicies[0]
+            ?? throw new InvalidOperationException("Suite workload program requires a primary RetryPolicy.");
+        Applied.Add(new SuiteEffective(pool, policy.MaxAttempts, (int)policy.Delay.TotalMilliseconds));
+    }
 
     /// <summary>Runs the cell with few runs, the durability barrier and the whole census.</summary>
     private static async Task<SuiteVerdict> ProbeAsync(SuiteContext context)
@@ -91,18 +100,28 @@ internal sealed class SuiteRun(SuiteContext context, SuiteProbe? probe) : ISuite
         ? "EXISTS (SELECT FROM bench_outbox WHERE order_id = split_part(scope, '-', 2)::int)" : "true";
     private SuiteLoad _load = context.Load;
     private SuiteLoad _noisyLoad = context.Load;
-    private SuiteDatabase _database = null!;
-    private SuiteWorkload _workload = null!;
-    private SuiteClient _client = null!;
+    private SuiteDatabase? _database;
+    private SuiteWorkload? _workload;
+    private SuiteClients? _clients;
+    private SuiteClient? _client;
     private NpgsqlDataSource? _orders;
+    private NpgsqlDataSource? _workerOrders;
     private Dictionary<int, long> _writtenNs = [];
     private int _resends;
+
+    private SuiteDatabase Database => _database ?? throw new InvalidOperationException("Database is not initialized.");
+
+    private SuiteWorkload Workload => _workload ?? throw new InvalidOperationException("Workload is not initialized.");
+
+    private SuiteClients Clients => _clients ?? throw new InvalidOperationException("Clients gate is not initialized.");
+
+    private SuiteClient Client => _client ?? throw new InvalidOperationException("Client is not initialized.");
 
     public async Task<SuiteRow> RunAsync()
     {
         int capacity = _profile.Int("contract.max_executing_handlers");
         int perTenant = _cell.Has("per_tenant_cap") ? _cell.Int("per_tenant_cap") : capacity;
-        _workload = SuiteWorkload.Create(_profile, _cell, capacity, perTenant);
+        SuiteWorkload workload = _workload = SuiteWorkload.Create(_profile, _cell, capacity, perTenant);
         await using SuiteDatabase database = _database = await SuiteDatabase.CreateAsync(_profile, context.Store.Text("postgres.npgsql"), "server");
         if (_entry == "tx-admit-emit")
         {
@@ -118,26 +137,28 @@ internal sealed class SuiteRun(SuiteContext context, SuiteProbe? probe) : ISuite
             CallbackPort = ports[1],
             PerTenant = perTenant < capacity ? perTenant : null,
         };
-        await using Program.RunningApp worker = await SuiteWorker.StartAsync(_profile, _workload, settings.Callbacks, keys, ports[2], this, AroundAsync);
+        await using Program.RunningApp worker = await SuiteWorker.StartAsync(_profile, workload, settings.Callbacks, keys, ports[2], this, AroundAsync);
         using SuiteServer server = await SuiteServer.StartAsync(context.Store, settings);
-        using SuiteClient client = _client = new SuiteClient(settings.Clients, _profile, new SuiteClients(_profile));
-        SuiteArms.Applies(server.Ready.Pool, _workload);
+        var clients = _clients = new SuiteClients(_profile);
+        using SuiteClient client = _client = new SuiteClient(settings.Clients, _profile, clients);
+        SuiteArms.Applies(server.Ready.Pool, workload);
         string[] tenants = _entry == "noisy-neighbor" ? [Noisy, .. Enumerable.Range(0, _cell.Int("quiet_tenants")).Select(tenant => Quiet(tenant))] : [SuiteClient.Tenant];
         foreach (string tenant in tenants)
         {
-            await client.DeployAsync(tenant, _workload.Program, worker.BaseUri);
+            await client.DeployAsync(tenant, workload.Program, worker.BaseUri);
         }
 
         _load.Finished = async warmUp => warmUp
             ? (await SuiteStore.FinishedIndexesAsync(database.Harness, SuiteStore.WarmUp, also: _alsoFinished)).Select(run => run - SuiteWorkload.WarmBase)
             : await SuiteStore.FinishedIndexesAsync(database.Harness, SuiteStore.Measured, also: _alsoFinished);
         await using NpgsqlDataSource? orders = _orders = _entry == "tx-admit-emit" ? await OpenClientsAsync(database.Client("bifrost-client")) : null;
-        await using var counters = new SuiteCounters(_profile, [database], BenchCpu.ProcessCpuNs, () => Task.FromResult(server.CpuNs()));
+        await using NpgsqlDataSource? workerOrders = _workerOrders = _entry == "tx-admit-emit" ? await OpenWorkerOutboxAsync(database.WorkerOutbox("bifrost-worker-outbox")) : null;
+        await using var counters = new SuiteCounters(_profile, [database], BenchCpu.ProcessCpuNs, () => Task.FromResult(server.CpuNs()), server.FlushPoolAsync);
         await _load.WarmUpAsync(
             run => WarmUpAsync(tenants[run % tenants.Length], SuiteWorkload.WarmBase + run),
             async () => (await SuiteStore.ReadAsync(database.Harness, SuiteStore.Finished(SuiteStore.WarmUp, also: _alsoFinished), row => row.GetInt64(0))).Single());
         await SuiteStore.CheckWarmUpAsync(database, leaseS, _load.ClientPollMs);
-        await counters.BeforeAsync(orders is null ? [] : [orders]);
+        await counters.BeforeAsync(orders is not null && workerOrders is not null ? [orders, workerOrders] : []);
         context.Log.Reset();
         _tenantLogs.Clear();
         _turnsMs.Clear();
@@ -161,11 +182,12 @@ internal sealed class SuiteRun(SuiteContext context, SuiteProbe? probe) : ISuite
         {
             client.Dispose();
             await (orders?.DisposeAsync() ?? ValueTask.CompletedTask);
+            await (workerOrders?.DisposeAsync() ?? ValueTask.CompletedTask);
             server.Process.Kill();
         });
         SuiteFindings found = await SuiteStore.CensusAsync(
             database.Harness,
-            _workload,
+            workload,
             [.. Enumerable.Range(0, _load.Started).Select(run => (TenantOf(run), run)), .. Enumerable.Range(0, noisy).Select(run => (Noisy, run))],
             context.Log.Entries.Select(entry => (entry.Step.Split('/')[0], entry.Run, entry.Step.Split('/')[1], entry.Attempt)));
         SuiteRow row = context.Row("bifrost-server", "postgres").Set(cost).Set("peak_handlers", context.Log.Peak)
@@ -201,7 +223,8 @@ internal sealed class SuiteRun(SuiteContext context, SuiteProbe? probe) : ISuite
 
     public async Task EmitAsync(SuiteStep step, CancellationToken cancellationToken)
     {
-        await using NpgsqlCommand insert = _orders!.CreateCommand(SuiteOutbox.InsertOutbox);
+        var outboxPool = _workerOrders ?? throw new InvalidOperationException("Worker outbox pool is not initialized.");
+        await using NpgsqlCommand insert = outboxPool.CreateCommand(SuiteOutbox.InsertOutbox);
         insert.Parameters.AddWithValue(step.State.Index);
         insert.Parameters.AddWithValue((int)step.State.Value);
         await insert.ExecuteNonQueryAsync(cancellationToken);
@@ -221,6 +244,13 @@ internal sealed class SuiteRun(SuiteContext context, SuiteProbe? probe) : ISuite
         return clients;
     }
 
+    private static async Task<NpgsqlDataSource> OpenWorkerOutboxAsync(string connectionString)
+    {
+        var pool = NpgsqlDataSource.Create(connectionString);
+        await SuitePool.FillAsync(pool);
+        return pool;
+    }
+
     private string TenantOf(int run) => _entry == "noisy-neighbor" ? Quiet(run % _cell.Int("quiet_tenants")) : SuiteClient.Tenant;
 
     private async Task<SuiteState> AroundAsync(SuiteStep step, Func<Task<SuiteState>> body)
@@ -235,7 +265,7 @@ internal sealed class SuiteRun(SuiteContext context, SuiteProbe? probe) : ISuite
         }
 
         SuiteState result = await body();
-        if (_workload.Ends(step.Name, result))
+        if (Workload.Ends(step.Name, result))
         {
             (tenant == Noisy ? _noisyLoad : _load).RunReturned(run);
         }
@@ -259,8 +289,8 @@ internal sealed class SuiteRun(SuiteContext context, SuiteProbe? probe) : ISuite
                 int half = context.Load.Producers / 2;
                 (_load, _noisyLoad) = (new SuiteLoad(_profile, half) { Name = "quiet runs" }, new SuiteLoad(_profile, context.Load.Producers - half) { Name = "noisy runs" });
                 (context.Load.Beside, _load.Beside) = (_load, _noisyLoad);
-                _load.Finished = _ => SuiteStore.FinishedIndexesAsync(_database.Harness, SuiteStore.Measured, Quiet("%"));
-                _noisyLoad.Finished = _ => SuiteStore.FinishedIndexesAsync(_database.Harness, SuiteStore.Measured, Noisy);
+                _load.Finished = _ => SuiteStore.FinishedIndexesAsync(Database.Harness, SuiteStore.Measured, Quiet("%"));
+                _noisyLoad.Finished = _ => SuiteStore.FinishedIndexesAsync(Database.Harness, SuiteStore.Measured, Noisy);
                 double rate = _cell.Number("quiet_tenants") * _cell.Number("quiet_rate_per_s");
                 (double rampS, double windowS) = probe is null ? (_cell.Number("ramp_s"), _cell.Number("window_s")) : (0, probe.Runs / rate);
                 (int backlog, int lowWater) = probe is null ? (depth, _cell.Int("noisy_low_water")) : (Math.Min(depth, 3 * _cell.Int("per_tenant_cap")), 0);
@@ -306,7 +336,7 @@ internal sealed class SuiteRun(SuiteContext context, SuiteProbe? probe) : ISuite
 
         if (probe is not null && _entry == "tx-admit-emit")
         {
-            await AdmitAsync(SuiteStore.Measured + _load.Started, _workload.Start(_load.Started), commits: false);
+            await AdmitAsync(SuiteStore.Measured + _load.Started, Workload.Start(_load.Started), commits: false);
         }
 
         await _load.DrainAsync(finished);
@@ -321,12 +351,13 @@ internal sealed class SuiteRun(SuiteContext context, SuiteProbe? probe) : ISuite
         }
 
         string scope = SuiteStore.WarmUp + run;
+        string waitTable = Workload.WaitTable ?? throw new InvalidOperationException("Parked workload requires a WaitTable.");
         await SuiteStore.UntilAsync(
-            _load, async () => (await SuiteStore.ReadAsync(_database.Harness, SuiteBifrost.Parked(scope, _workload.WaitTable!), SuiteBifrost.Proof)).Single().Parked, 1, $"warm-up runs with the index {run} are parked");
+            _load, async () => (await SuiteStore.ReadAsync(Database.Harness, SuiteBifrost.Parked(scope, waitTable), SuiteBifrost.Proof)).Single().Parked, 1, $"warm-up runs with the index {run} are parked");
 
         if (_entry == "approval")
         {
-            _approvals[scope] = (await SuiteStore.ReadAsync(_database.Harness, $"{SuiteStore.PendingApprovals} AND scope = '{scope}'", row => row.GetGuid(1))).Single();
+            _approvals[scope] = (await SuiteStore.ReadAsync(Database.Harness, $"{SuiteStore.PendingApprovals} AND scope = '{scope}'", row => row.GetGuid(1))).Single();
         }
 
         await ReleaseAsync(SuiteStore.WarmUp, run);
@@ -335,7 +366,7 @@ internal sealed class SuiteRun(SuiteContext context, SuiteProbe? probe) : ISuite
     /// <summary>Starts one run. An early signal is a part of the start, because it goes out as soon as the start call returns.</summary>
     private async Task StartAsync(string tenant, string prefix, int run, long dueNs)
     {
-        SuiteState state = _workload.Start(run);
+        SuiteState state = Workload.Start(run);
         if (_entry == "sleep-timers")
         {
             state = state with { Due = (dueNs + 999_999) / 1_000_000 };
@@ -347,7 +378,7 @@ internal sealed class SuiteRun(SuiteContext context, SuiteProbe? probe) : ISuite
             return;
         }
 
-        await _client.StartRunAsync(tenant, _workload.Program, prefix + run, state);
+        await Client.StartRunAsync(tenant, Workload.Program, prefix + run, state);
         if (_entry == "signal-early")
         {
             await ReleaseAsync(prefix, run);
@@ -355,27 +386,30 @@ internal sealed class SuiteRun(SuiteContext context, SuiteProbe? probe) : ISuite
     }
 
     /// <summary>Inserts the order and starts its run in one transaction of a client, on a connection that is not one of the server.</summary>
-    private async Task AdmitAsync(string scope, SuiteState state, bool commits)
-    {
-        await using NpgsqlConnection connection = await _orders!.OpenConnectionAsync();
-        await using NpgsqlTransaction transaction = await connection.BeginTransactionAsync();
-        await using var insert = new NpgsqlCommand(SuiteOutbox.InsertOrder, connection, transaction);
-        insert.Parameters.AddWithValue(state.Index);
-        insert.Parameters.AddWithValue((int)state.Value);
-        await insert.ExecuteNonQueryAsync();
-        await _admission.AdmitWorkflowStartAsync(transaction, SuiteClient.Tenant, SuiteClient.StartRequest(_workload.Program, scope, state));
-        await (commits ? transaction.CommitAsync() : transaction.RollbackAsync());
-    }
+    private Task AdmitAsync(string scope, SuiteState state, bool commits) =>
+        Clients.CallAsync(async () =>
+        {
+            var ordersPool = _orders ?? throw new InvalidOperationException("Client orders pool is not initialized.");
+            await using NpgsqlConnection connection = await ordersPool.OpenConnectionAsync();
+            await using NpgsqlTransaction transaction = await connection.BeginTransactionAsync();
+            await using var insert = new NpgsqlCommand(SuiteOutbox.InsertOrder, connection, transaction);
+            insert.Parameters.AddWithValue(state.Index);
+            insert.Parameters.AddWithValue((int)state.Value);
+            await insert.ExecuteNonQueryAsync();
+            await _admission.AdmitWorkflowStartAsync(transaction, SuiteClient.Tenant, SuiteClient.StartRequest(Workload.Program, scope, state));
+            await (commits ? transaction.CommitAsync() : transaction.RollbackAsync());
+            return commits;
+        });
 
     private async Task ReleaseAsync(string prefix, int run)
     {
         if (_entry == "approval")
         {
-            await _client.ApproveAsync(_approvals[prefix + run], SuiteStore.DecisionOf(run), Reviewer(run));
+            await Client.ApproveAsync(_approvals[prefix + run], SuiteStore.DecisionOf(run), Reviewer(run));
         }
         else
         {
-            Interlocked.Add(ref _resends, await _client.SignalAsync(_workload.Program, prefix + run, SuiteWorkload.SignalOf(run), _load.ClientPollMs));
+            Interlocked.Add(ref _resends, await Client.SignalAsync(Workload.Program, prefix + run, SuiteWorkload.SignalOf(run), _load.ClientPollMs));
         }
     }
 
@@ -384,10 +418,11 @@ internal sealed class SuiteRun(SuiteContext context, SuiteProbe? probe) : ISuite
     /// <summary>The parked proof. No route of the server lists approvals, so the driver reads their identities from the store, before the first release.</summary>
     private async Task<ParkedProof> ParkedAsync(SuiteCounters counters)
     {
-        ParkedProof proof = (await counters.PollAsync(_database, SuiteBifrost.Parked(SuiteStore.Measured + "%", _workload.WaitTable!), SuiteBifrost.Proof)).Single();
+        string waitTable = Workload.WaitTable ?? throw new InvalidOperationException("Parked workload requires a WaitTable.");
+        ParkedProof proof = (await counters.PollAsync(Database, SuiteBifrost.Parked(SuiteStore.Measured + "%", waitTable), SuiteBifrost.Proof)).Single();
         if (_entry == "approval")
         {
-            (await counters.PollAsync(_database, SuiteStore.PendingApprovals, row => (Scope: row.GetString(0), Id: row.GetGuid(1)))).ForEach(open => _approvals[open.Scope] = open.Id);
+            (await counters.PollAsync(Database, SuiteStore.PendingApprovals, row => (Scope: row.GetString(0), Id: row.GetGuid(1)))).ForEach(open => _approvals[open.Scope] = open.Id);
         }
 
         return proof;
@@ -399,7 +434,7 @@ internal sealed class SuiteRun(SuiteContext context, SuiteProbe? probe) : ISuite
     /// </summary>
     private async Task CheckEntryAsync(SuiteRow row)
     {
-        string store = _database.Harness;
+        string store = Database.Harness;
         int[] runs = [.. Enumerable.Range(0, _load.Started)];
         switch (_entry)
         {
@@ -450,7 +485,7 @@ internal sealed class SuiteRun(SuiteContext context, SuiteProbe? probe) : ISuite
                 await SuiteStore.CheckMemosAsync(store, _profile, _cell, runs.Length);
                 break;
             case "payload-io-matrix":
-                SuiteCensus.Delayed(runs.Length * _workload.Jobs.Length, _cell.Int("handler_delay_ms"), context.Log.Bodies);
+                SuiteCensus.Delayed(runs.Length * Workload.Jobs.Length, _cell.Int("handler_delay_ms"), context.Log.Bodies);
                 break;
             case "noisy-neighbor":
                 SuiteCensus.Delayed(runs.Length + _noisyLoad.Started, _cell.Int("handler_delay_ms"), context.Log.Bodies);
@@ -479,7 +514,7 @@ internal sealed class SuiteRun(SuiteContext context, SuiteProbe? probe) : ISuite
             return row.Set(LoadResult.Fixed(elapsedS, turnMs, _cell.Int("min_samples"))).Set("overhead_ms", SuiteRow.NearestRank(turnMs, 50));
         }
 
-        if (_workload.WakeStep is { } wake && _cell.Load == "parked")
+        if (Workload.WakeStep is { } wake && _cell.Load == "parked")
         {
             row.SetLatency("wake_lag_", context.Log.Entries.Where(entry => entry.Step.EndsWith("/" + wake, StringComparison.Ordinal)).Select(entry => (entry.EnteredNs - _load.DueNs(entry.Run)) / 1e6));
         }

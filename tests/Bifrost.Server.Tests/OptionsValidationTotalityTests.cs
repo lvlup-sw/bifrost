@@ -80,4 +80,28 @@ public sealed class OptionsValidationTotalityTests
         var result = validator.Validate(Microsoft.Extensions.Options.Options.DefaultName, options);
         await Assert.That(result.Failed).IsTrue();
     }
+
+    /// <summary>
+    /// Verifies that <see cref="HttpRemoteContinuationBindings.RegisterJsonPointerHint"/> validates RFC 6901 tilde escapes across all pointer segments.
+    /// </summary>
+    [Test]
+    public async Task RegisterJsonPointerHint_MultiSegmentInvalidEscape_ThrowsFormatException()
+    {
+        using var httpClient = new System.Net.Http.HttpClient();
+        await using var bindings = new HttpRemoteContinuationBindings(httpClient, new FixedEndpointResolver());
+
+        bindings.RegisterJsonPointerHint("tenant-a", "dep-1", "bind-ok", "/customer/a~1b~0c");
+
+        await Assert.That(() => bindings.RegisterJsonPointerHint("tenant-a", "dep-1", "bind-bad-seg2", "/valid/~2bad"))
+            .Throws<FormatException>();
+        await Assert.That(() => bindings.RegisterJsonPointerHint("tenant-a", "dep-1", "bind-trailing-tilde", "/valid/seg~"))
+            .Throws<FormatException>();
+    }
+
+    private sealed class FixedEndpointResolver : IServerHandlerEndpointResolver
+    {
+        private static readonly Uri Endpoint = new("https://127.0.0.1:8443");
+
+        public Uri ResolveEndpoint(string tenant, string? deploymentId, string? jobKey = null) => Endpoint;
+    }
 }

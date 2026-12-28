@@ -343,7 +343,14 @@ public sealed partial class ServerDeploymentRegistryTests
         await using var worker = await StartSdkWorkerAsync("single-pool-worker", builder => builder
             .AddJobContract(PortableContract())
             .AddRawJobHandler("add", 1, static (_, input, _) => ValueTask.FromResult(Bump(input, 1)), PortableSchema, PortableSchema));
-        await using var server = await StartPortableHostAsync(db.ConnectionString, counter, configure: static opts => opts.AddPool("side", 4));
+        await using var server = await StartPortableHostAsync(
+            db.ConnectionString,
+            counter,
+            configure: static opts =>
+            {
+                opts.EnableBackgroundRecovery = false;
+                opts.AddPool("side", 4);
+            });
         var runtime = server.App.Services.GetRequiredService<ServerWorkflowRuntime>();
         var registry = server.App.Services.GetRequiredService<ServerDeploymentRegistry>();
         await registry.RegisterDeploymentAsync(PortableTenant, new ServerRegisterDeploymentRequest { DeploymentId = "dep-single-pool", BaseUri = worker.BaseUri });
