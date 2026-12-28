@@ -99,6 +99,28 @@ internal sealed class TrackedLoopOwner : IAsyncDisposable
         }
     }
 
+    /// <summary>Joins the current snapshot without cancelling the generation or closing admission.</summary>
+    internal Task WhenAllAsync()
+    {
+        lock (this.gate)
+        {
+            return this.loops.Count == 0 ? this.stopping : Task.WhenAll(this.loops);
+        }
+    }
+
+    /// <summary>
+    /// After the producer closes external admission, join its remaining work, including any retries
+    /// registered before their parent completes. Cancellation stays with the owner.
+    /// </summary>
+    internal async Task DrainAsync()
+    {
+        do
+        {
+            await this.WhenAllAsync();
+        }
+        while (this.ActiveLoopCount != 0);
+    }
+
     /// <summary>
     /// Waits for a free slot before a single producer starts another operation. A completed fault
     /// stops admission and remains observable when the owner drains. The producer owns admission order.

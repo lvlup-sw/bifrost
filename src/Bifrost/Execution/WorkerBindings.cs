@@ -242,12 +242,21 @@ public sealed class WorkerBindings
         ArgumentNullException.ThrowIfNull(job);
         ArgumentNullException.ThrowIfNull(handler);
         var contract = contracts[job.Key];
-        return this.BindLocal(LocalBatchWork<T>.Job(job), handlerBinding, async (context, work, ct) =>
+        var batch = new BatchHandler<T, TResult>(handler);
+        return this.BindLocal(LocalBatchWork<T>.Job(job), handlerBinding, batch.InvokeAsync, null,
+            resumable: !contract.OperationDependencies.IsDefaultOrEmpty, batch: true);
+    }
+
+    private sealed class BatchHandler<T, TResult>(
+        Func<JobAttemptContext, BatchRequest<T>, CancellationToken, ValueTask<ImmutableArray<BatchOutcome<TResult>>>> handler)
+    {
+        internal ValueTask<ImmutableArray<BatchOutcome<TResult>>> InvokeAsync(
+            JobAttemptContext context, LocalBatchWork<T> work, CancellationToken token)
         {
             var batch = work.Begin();
-            if (batch.Members.IsEmpty) return [];
-            return await handler(context, batch, ct);
-        }, null, resumable: !contract.OperationDependencies.IsDefaultOrEmpty, batch: true);
+            return batch.Members.IsEmpty ? ValueTask.FromResult(ImmutableArray<BatchOutcome<TResult>>.Empty)
+                : handler(context, batch, token);
+        }
     }
 
     internal WorkerBindings BindLocal<TRequest, TResult>(TypedJob<TRequest, TResult> job, string handlerBinding,
@@ -355,16 +364,26 @@ public sealed class BoundWorker
     {
         ArgumentNullException.ThrowIfNull(input);
         ArgumentNullException.ThrowIfNull(result);
-        var handler = Resolve(job);
-        return async (context, payload, cancellationToken) =>
+        return new JsonInvoker<TRequest, TResult>(this, job, input, result, Resolve(job)).InvokeAsync;
+    }
+
+    private sealed class JsonInvoker<TRequest, TResult>(
+        BoundWorker worker,
+        TypedJob<TRequest, TResult> job,
+        JsonTypeInfo<TRequest> input,
+        JsonTypeInfo<TResult> result,
+        Func<JobAttemptContext, TRequest, CancellationToken, ValueTask<TResult>> handler)
+    {
+        internal async ValueTask<JsonElement> InvokeAsync(
+            JobAttemptContext context, JsonElement payload, CancellationToken cancellationToken)
         {
             ArgumentNullException.ThrowIfNull(context);
             cancellationToken.ThrowIfCancellationRequested();
-            RequireActivation(job, context.ActivationId, context.Executable);
+            worker.RequireActivation(job, context.ActivationId, context.Executable);
             var output = await handler(context, payload.Deserialize(input)!, cancellationToken);
             cancellationToken.ThrowIfCancellationRequested();
             return JsonSerializer.SerializeToElement(output, result);
-        };
+        }
     }
 
     internal void RequireActivation<TRequest, TResult>(TypedJob<TRequest, TResult> job, string? activationId, ActivatedJobExecutable? executable)

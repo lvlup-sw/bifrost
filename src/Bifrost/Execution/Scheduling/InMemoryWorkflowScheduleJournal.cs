@@ -550,11 +550,12 @@ public sealed partial class InMemoryWorkflowScheduleJournal : IWorkflowScheduleJ
         Func<WorkflowOccurrence, ScheduleSettlement> offer, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(offer);
-        return this.OfferLocal(claim, now, retryDelay, occurrence => (offer(occurrence), null, null), cancellationToken) is not null;
+        return this.OfferLocal(claim, now, retryDelay, offer,
+            static (submit, occurrence) => (submit(occurrence), null, null), cancellationToken) is not null;
     }
 
-    internal ScheduleSettlement? OfferLocal(ScheduleDeliveryClaim claim, DateTimeOffset now, TimeSpan retryDelay,
-        Func<WorkflowOccurrence, (ScheduleSettlement Settlement, Guid? WorkId, string? Reason)> offer, CancellationToken cancellationToken)
+    internal ScheduleSettlement? OfferLocal<TState>(ScheduleDeliveryClaim claim, DateTimeOffset now, TimeSpan retryDelay,
+        TState state, Func<TState, WorkflowOccurrence, (ScheduleSettlement Settlement, Guid? WorkId, string? Reason)> offer, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(claim);
         ArgumentNullException.ThrowIfNull(offer);
@@ -565,7 +566,7 @@ public sealed partial class InMemoryWorkflowScheduleJournal : IWorkflowScheduleJ
         ScheduleSettlement? result;
         lock (this.gate)
         {
-            if (!this.TryOfferLocalLocked(claim, now, retryDelay, offer, out result, out status))
+            if (!this.TryOfferLocalLocked(claim, now, retryDelay, state, offer, out result, out status))
             {
                 return null;
             }
@@ -575,11 +576,11 @@ public sealed partial class InMemoryWorkflowScheduleJournal : IWorkflowScheduleJ
         return result;
     }
 
-    private bool TryOfferLocalLocked(
+    private bool TryOfferLocalLocked<TState>(
         ScheduleDeliveryClaim claim,
         DateTimeOffset now,
         TimeSpan retryDelay,
-        Func<WorkflowOccurrence, (ScheduleSettlement Settlement, Guid? WorkId, string? Reason)> offer,
+        TState state, Func<TState, WorkflowOccurrence, (ScheduleSettlement Settlement, Guid? WorkId, string? Reason)> offer,
         out ScheduleSettlement? result,
         out WorkflowOccurrenceStatus status)
     {
@@ -594,7 +595,7 @@ public sealed partial class InMemoryWorkflowScheduleJournal : IWorkflowScheduleJ
         result = null;
         if (delivery.Occurrence.AdmissionDeadline > now)
         {
-            var (settlement, workId, reason) = offer(delivery.Occurrence);
+            var (settlement, workId, reason) = offer(state, delivery.Occurrence);
             result = settlement;
             DateTimeOffset? retry = settlement == ScheduleSettlement.Deferred ? now + retryDelay : null;
             Settle(delivery, settlement, ScheduleDeliveryRules.RetryAt(settlement, now, retry), reason);

@@ -1,6 +1,8 @@
 using System.Collections.Immutable;
 using System.Text.Json;
 
+using Bifrost.Execution.Scheduling;
+using Bifrost.Concurrency;
 using Bifrost.Collections;
 using Bifrost.Services;
 
@@ -10,8 +12,10 @@ namespace Bifrost.Execution;
 public sealed record LocalBatchReceipt<T>(Guid Id, Guid? BatchId, BatchFlushReason? FlushReason, int Attempts,
     bool CancellationRequested, Task<BatchOutcome<T>> Completion);
 
-internal sealed record LocalBatchWork<T>(Func<BatchRequest<T>> Begin)
+internal abstract class LocalBatchWork<T>
 {
+    internal abstract BatchRequest<T> Begin();
+
     internal static TypedJob<LocalBatchWork<T>, ImmutableArray<BatchOutcome<TResult>>> Job<TResult>(TypedJob<T, TResult> job) =>
         new(job.Key, new(job.Input.Id), new(job.Result.Id));
 }
@@ -21,6 +25,39 @@ public sealed partial class LocalDispatcher
     private readonly TimeProvider batchClock;
     private readonly Dictionary<VersionedKey, IAsyncDisposable> batchQueues = [];
     private volatile bool batchesClosed;
+    private KeyedAsyncMutex<LocalScheduleDelivery>? passes;
+    private TrackedLoopOwner? scheduleRuns;
+
+    internal ValueTask<KeyedAsyncMutex<LocalScheduleDelivery>.Lease> EnterDeliveryAsync(
+        LocalScheduleDelivery delivery, CancellationToken cancellationToken)
+    {
+        lock (this.batchQueues)
+        {
+            ObjectDisposedException.ThrowIf(this.batchesClosed, this);
+            this.passes ??= new();
+            return this.passes.AcquireAsync(delivery, cancellationToken);
+        }
+    }
+
+    internal Task StartScheduledWorkflow(
+        LocalWorkflowRunner workflows, VersionedKey workflow, LocalWorkflowScope scope, JsonElement initial)
+    {
+        lock (this.batchQueues)
+        {
+            ObjectDisposedException.ThrowIf(this.batchesClosed, this);
+            this.scheduleRuns ??= new();
+            return this.scheduleRuns.StartLoop((workflows, workflow, scope, initial), static (run, token) =>
+                run.workflows.RunJsonAsync(run.workflow, run.scope, run.initial, PoolWorkClass.Batch, token));
+        }
+    }
+
+    internal Task WhenScheduledRunsCompleteAsync()
+    {
+        lock (this.batchQueues)
+        {
+            return this.scheduleRuns?.WhenAllAsync() ?? Task.CompletedTask;
+        }
+    }
 
     /// <summary>Opens the sole producer queue for a batch job. Retention counts terminal receipts, separately from pending members.</summary>
     public LocalBatchProducer<T, TResult> AddBatchProducer<T, TResult>(TypedJob<T, TResult> job, BatchBinding<T> binding, int retainedReceipts)
@@ -37,9 +74,9 @@ public sealed partial class LocalDispatcher
         {
             ObjectDisposedException.ThrowIf(this.batchesClosed, this);
             if (this.batchQueues.ContainsKey(job.Key)) throw new InvalidOperationException("This job already has a producer queue.");
-            var queue = new LocalBatchProducer<T, TResult>(this, job, policy, binding, this.batchClock, retainedReceipts);
-            this.batchQueues.Add(job.Key, queue);
-            return queue;
+            this.batchQueues.Add(job.Key, new LocalBatchProducer<T, TResult>(
+                this, job, policy, binding, this.batchClock, retainedReceipts));
+            return (LocalBatchProducer<T, TResult>)this.batchQueues[job.Key];
         }
     }
 
@@ -50,7 +87,9 @@ public sealed partial class LocalDispatcher
             this.batchesClosed = true;
             foreach (var job in this.batchQueues.Keys)
                 this.pools[this.jobs[job].Pool].PrepareBatchDrain();
-            return Task.WhenAll(this.batchQueues.Values.Select(queue => queue.DisposeAsync().AsTask()));
+            this.passes?.Dispose();
+            var queues = Task.WhenAll(this.batchQueues.Values.Select(static queue => queue.DisposeAsync().AsTask()));
+            return this.scheduleRuns is null ? queues : Task.WhenAll(queues, this.scheduleRuns.DisposeAsync().AsTask());
         }
     }
 }
@@ -71,10 +110,9 @@ public sealed class LocalBatchProducer<T, TResult> : IAsyncDisposable
     private readonly Dictionary<Partition, Group> open = [];
     private readonly Dictionary<Partition, int> counts = [];
     private readonly Queue<Delivery> completed = new();
-    private readonly TaskCompletionSource drained = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly TrackedLoopOwner executions = new();
     private bool closed;
     private int pending;
-    private int running;
 
     internal LocalBatchProducer(LocalDispatcher dispatcher, TypedJob<T, TResult> job, BatchPolicy policy, BatchBinding<T> binding,
         TimeProvider clock, int retained)
@@ -103,7 +141,7 @@ public sealed class LocalBatchProducer<T, TResult> : IAsyncDisposable
         if (payload.Length > this.policy.MaxBytes) throw new ArgumentException("Item exceeds the batch payload ceiling.", nameof(input));
         lock (this.gate)
         {
-            if (this.items.TryGetValue(delivery, out var prior)) return Replay(prior);
+            if (this.items.TryGetValue(delivery, out var prior)) return Replay(prior, deadline, workClass, payload);
         }
 
         var key = this.binding.Select(JsonSerializer.Deserialize(payload, this.binding.Input)!);
@@ -111,12 +149,12 @@ public sealed class LocalBatchProducer<T, TResult> : IAsyncDisposable
         var partition = new Partition(tenant, scope, key, workClass);
         lock (this.gate)
         {
-            if (this.items.TryGetValue(delivery, out var prior)) return Replay(prior);
+            if (this.items.TryGetValue(delivery, out var prior)) return Replay(prior, deadline, workClass, payload);
             ObjectDisposedException.ThrowIf(this.closed, this);
             return this.AdmitLocked(delivery, partition, payload, deadline);
         }
 
-        LocalBatchReceipt<TResult> Replay(Entry prior) =>
+        static LocalBatchReceipt<TResult> Replay(Entry prior, DateTimeOffset deadline, PoolWorkClass workClass, byte[] payload) =>
             prior.Deadline == deadline && prior.Partition.Class == workClass && prior.Payload.AsSpan().SequenceEqual(payload)
                 ? prior.Receipt : throw new InvalidOperationException("This delivery key already identifies another submission.");
     }
@@ -147,8 +185,9 @@ public sealed class LocalBatchProducer<T, TResult> : IAsyncDisposable
             this.CloseAndDrainLocked();
         }
 
+        await using var accepted = this.executions;
         await this.timer.DisposeAsync();
-        await this.drained.Task.WaitAsync(CancellationToken.None);
+        await accepted.DrainAsync();
     }
 
     private LocalBatchReceipt<TResult>? AdmitLocked(
@@ -223,7 +262,6 @@ public sealed class LocalBatchProducer<T, TResult> : IAsyncDisposable
 
         this.closed = true;
         foreach (var group in this.open.Values.ToArray()) this.Seal(group, BatchFlushReason.Drain);
-        if (this.running == 0) this.drained.TrySetResult();
     }
 
     private void Arm(DateTimeOffset now)
@@ -274,8 +312,7 @@ public sealed class LocalBatchProducer<T, TResult> : IAsyncDisposable
             item.Reason = reason;
         }
 
-        this.running++;
-        _ = Task.Run(() => this.ExecuteAsync(group));
+        _ = this.executions.StartLoop((owner: this, group), static (run, _) => run.owner.ExecuteAsync(run.group));
     }
 
     private async Task ExecuteAsync(Group group)
@@ -285,7 +322,7 @@ public sealed class LocalBatchProducer<T, TResult> : IAsyncDisposable
         try
         {
             var request = new LocalDispatchRequest<LocalBatchWork<T>>(group.Partition.Tenant, group.Id, new("batch"),
-                group.Items.Max(item => item.Deadline), new(() => this.Begin(group)), group.Partition.Class);
+                group.Items.Max(item => item.Deadline), new SealedBatch(this, group), group.Partition.Class);
             var admission = await this.dispatcher.DispatchAcceptedAsync(this.job, request, default);
             if (admission.Ticket is { } ticket)
                 results = await ticket.Completion.WaitAsync(CancellationToken.None);
@@ -315,8 +352,6 @@ public sealed class LocalBatchProducer<T, TResult> : IAsyncDisposable
         }
 
         if (retry.Items.Count != 0) this.Seal(retry, BatchFlushReason.Retry);
-        this.running--;
-        if (this.closed && this.running == 0) this.drained.TrySetResult();
     }
 
     private void ProcessCompletedItemLocked(
@@ -435,6 +470,11 @@ public sealed class LocalBatchProducer<T, TResult> : IAsyncDisposable
     private sealed record Delivery(string Tenant, string Scope, string Key);
 
     private sealed record Partition(string Tenant, string Scope, string Key, PoolWorkClass Class);
+
+    private sealed class SealedBatch(LocalBatchProducer<T, TResult> owner, Group group) : LocalBatchWork<T>
+    {
+        internal override BatchRequest<T> Begin() => owner.Begin(group);
+    }
 
     private sealed class Group(Partition partition, DateTimeOffset due)
     {
