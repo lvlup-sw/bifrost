@@ -485,7 +485,7 @@ public sealed partial class LocalExecutionTests
         await Assert.That(attempt.IsCompleted).IsFalse();
         release.SetException(new InvalidOperationException("first send failed"));
         var failure = await Assert.That(async () => await attempt.WaitAsync(deadline.Token)).Throws<InvalidOperationException>();
-        await Assert.That(failure.Message).IsEqualTo("A quota wait requires local dispatch.");
+        await Assert.That(failure?.Message).IsEqualTo("A quota wait requires local dispatch.");
         await Assert.That(calls[0].Exception?.InnerException?.Message).IsEqualTo("first send failed");
         await Assert.That(calls[1].Exception?.InnerException?.Message).IsEqualTo("Waiting for a supplier quota.");
     }
