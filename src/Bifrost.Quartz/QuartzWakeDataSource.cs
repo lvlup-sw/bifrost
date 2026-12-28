@@ -6,6 +6,7 @@
 
 using System.Data.Common;
 
+using Bifrost.Postgres;
 using Npgsql;
 using Quartz.Impl.AdoJobStore.Common;
 
@@ -34,15 +35,10 @@ internal sealed class QuartzWakeDataSource : IAsyncDisposable
             return new(factory(services) ?? throw new InvalidOperationException("The Quartz data source factory returned null."), owned: false);
         }
 
-        var raw = new DbConnectionStringBuilder { ConnectionString = options.ConnectionString };
-        var builder = new NpgsqlDataSourceBuilder(options.ConnectionString);
-        if (!raw.ContainsKey("No Reset On Close") && !raw.ContainsKey("NoResetOnClose"))
-        {
-            builder.ConnectionStringBuilder.NoResetOnClose = true;
-        }
-
+        var builder = BifrostNpgsqlDataSourceDefaults.CreateBuilder(options.ConnectionString);
+        BifrostNpgsqlDataSourceDefaults.ConfigurePooledWorkload(builder);
         options.ConfigureDataSource!(services, builder);
-        return new(builder.Build(), owned: true);
+        return new(BifrostNpgsqlDataSourceDefaults.BuildConfigured(builder), owned: true);
     }
 }
 
@@ -66,7 +62,7 @@ internal sealed class QuartzDataSourceProvider(NpgsqlDataSource dataSource) : ID
     public DbCommand CreateCommand() => this.description.CreateCommand();
 
     /// <inheritdoc/>
-    public DbConnection CreateConnection() => dataSource.CreateConnection();
+    public DbConnection CreateConnection() => WorkflowConnectionScope.CreateForProvider(dataSource);
 
     /// <inheritdoc/>
     public void Shutdown()

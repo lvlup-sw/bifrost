@@ -1,5 +1,7 @@
 using System.Globalization;
 
+using Bifrost.Concurrency;
+using Bifrost.Postgres;
 using Npgsql;
 
 namespace Bifrost.Quartz;
@@ -37,7 +39,7 @@ public sealed class PortableScheduleDeliveryReader(NpgsqlDataSource source)
             }
 
             var observedAt = await reader.GetFieldValueAsync<DateTimeOffset>(1, cancellationToken);
-            if (await reader.IsDBNullAsync(2, cancellationToken))
+            if (PgRowReader.Over(reader).IsNull(2))
             {
                 return new(identity, true, observedAt, [], null);
             }
@@ -76,40 +78,40 @@ public sealed class PortableScheduleDeliveryReader(NpgsqlDataSource source)
 
     private static PortableScheduleDeliveryEvidence ReadRow(NpgsqlDataReader reader, PortableScheduleSource identity)
     {
-        var pin = reader.IsDBNull(13) ? null : new PortableScheduleDeliveryPin(OptionalId(reader, 14),
-            reader.IsDBNull(15) ? null : reader.GetString(15), reader.GetFieldValue<DateTimeOffset>(13));
-        var inbox = reader.IsDBNull(16) ? null : new PortableScheduleInboxEvidence(reader.GetGuid(16), OptionalTime(reader, 17),
-            reader.IsDBNull(18) ? null : (PortableScheduleInboxWorkState)reader.GetInt32(18));
+        var pin = PgRowReader.Over(reader).IsNull(13) ? null : new PortableScheduleDeliveryPin(OptionalId(reader, 14),
+            PgRowReader.Over(reader).StringOrNull(15), reader.GetFieldValue<DateTimeOffset>(13));
+        var inbox = PgRowReader.Over(reader).IsNull(16) ? null : new PortableScheduleInboxEvidence(reader.GetGuid(16), OptionalTime(reader, 17),
+            PgRowReader.Over(reader).IsNull(18) ? null : (PortableScheduleInboxWorkState)reader.GetInt32(18));
         var row = new PortableScheduleDeliveryEvidence(reader.GetString(2), reader.GetString(3),
-            reader.IsDBNull(4) ? null : reader.GetString(4), reader.GetBoolean(5), OptionalTime(reader, 6), OptionalTime(reader, 7),
+            PgRowReader.Over(reader).StringOrNull(4), reader.GetBoolean(5), OptionalTime(reader, 6), OptionalTime(reader, 7),
             reader.GetFieldValue<DateTimeOffset>(8), reader.GetFieldValue<DateTimeOffset>(9),
             (PortableScheduleDeliveryState)reader.GetInt16(10), OptionalId(reader, 11), OptionalTime(reader, 12),
             pin, inbox, PortableScheduleDeliveryLink.Inconsistent)
         {
-            SettlementReason = reader.IsDBNull(21) ? null : reader.GetString(21),
+            SettlementReason = PgRowReader.Over(reader).StringOrNull(21),
             Rejection = ReadRejection(reader),
         };
-        return row with { Link = reader.GetBoolean(20) ? Classify(row, identity, reader.IsDBNull(19) ? null : reader.GetInt16(19))
+        return row with { Link = reader.GetBoolean(20) ? Classify(row, identity, PgRowReader.Over(reader).Int16OrNull(19))
             : PortableScheduleDeliveryLink.Inconsistent };
     }
 
     private static PortableScheduleRejectionEvidence? ReadRejection(NpgsqlDataReader reader)
     {
-        if (reader.IsDBNull(22))
+        if (PgRowReader.Over(reader).IsNull(22))
         {
             return null;
         }
 
-        bool matches = reader.GetBoolean(23) && !reader.IsDBNull(24) &&
+        bool matches = reader.GetBoolean(23) && !PgRowReader.Over(reader).IsNull(24) &&
             DateTimeOffset.TryParseExact(reader.GetString(24), "O", CultureInfo.InvariantCulture, DateTimeStyles.None, out var deadline) &&
             deadline.Offset == TimeSpan.Zero && deadline == reader.GetFieldValue<DateTimeOffset>(9);
         return new((PortableScheduleRejectionOutcome)reader.GetInt32(22), matches);
     }
 
     private static DateTimeOffset? OptionalTime(NpgsqlDataReader reader, int ordinal) =>
-        reader.IsDBNull(ordinal) ? null : reader.GetFieldValue<DateTimeOffset>(ordinal);
+        PgRowReader.Over(reader).DateTimeOffsetOrNull(ordinal);
 
-    private static Guid? OptionalId(NpgsqlDataReader reader, int ordinal) => reader.IsDBNull(ordinal) ? null : reader.GetGuid(ordinal);
+    private static Guid? OptionalId(NpgsqlDataReader reader, int ordinal) => PgRowReader.Over(reader).GuidOrNull(ordinal);
 
     private static PortableScheduleDeliveryLink Classify(PortableScheduleDeliveryEvidence row, PortableScheduleSource identity, short? pinOutcome)
     {
@@ -179,14 +181,14 @@ public sealed class PortableScheduleDeliveryReader(NpgsqlDataSource source)
         string schema = identity.RuntimeNamespace;
         string sql = $"""
             WITH binding AS (
-                SELECT 1 FROM "{schema}".runtime_namespace rt
-                JOIN "{schema}".schedule_namespace sn ON sn.singleton AND sn.runtime_generation = rt.generation
+                SELECT 1 FROM {PgIdentifier.Quote(schema)}.runtime_namespace rt
+                JOIN {PgIdentifier.Quote(schema)}.schedule_namespace sn ON sn.singleton AND sn.runtime_generation = rt.generation
                 WHERE rt.singleton AND rt.schema_version = 4 AND rt.generation = $2
                     AND rt.namespace_name COLLATE pg_catalog."C" = $1 AND sn.scheduler_name COLLATE pg_catalog."C" = $1
                     AND rt.provider COLLATE pg_catalog."C" = 'postgresql' AND sn.provider COLLATE pg_catalog."C" = 'postgresql'
                 LIMIT 2
             ), revision AS (
-                SELECT pool, definition FROM "{schema}".schedule_revision
+                SELECT pool, definition FROM {PgIdentifier.Quote(schema)}.schedule_revision
                 WHERE (SELECT count(*) FROM binding) = 1 AND tenant COLLATE pg_catalog."C" = $3
                     AND schedule_id COLLATE pg_catalog."C" = $4 AND generation = $5 AND version = $6
                 LIMIT 2
@@ -197,13 +199,13 @@ public sealed class PortableScheduleDeliveryReader(NpgsqlDataSource source)
                     SELECT o.occurrence_id, o.pool, o.manual_request_id, false AS archived, o.nominal_at, o.due_at,
                         o.recorded_at, o.admission_deadline, o.state, o.work_id, o.delivery_lease_until,
                         o.pool COLLATE pg_catalog."C" = rev.pool AS revision_pool_matches, o.reason, o.delivery
-                    FROM "{schema}".occurrence o CROSS JOIN revision rev
+                    FROM {PgIdentifier.Quote(schema)}.occurrence o CROSS JOIN revision rev
                     WHERE (SELECT found FROM known) AND o.tenant COLLATE pg_catalog."C" = $3 AND o.schedule_id COLLATE pg_catalog."C" = $4
                         AND o.generation = $5 AND o.schedule_version = $6 AND o.occurrence_id COLLATE pg_catalog."C" > $7
                     UNION ALL
                     SELECT m.occurrence_id, rev.pool, m.manual_request_id, true, NULL, NULL,
                         m.recorded_at, m.admission_deadline, m.state, m.work_id, NULL, true, m.reason, NULL
-                    FROM "{schema}".schedule_manual_receipt m CROSS JOIN revision rev
+                    FROM {PgIdentifier.Quote(schema)}.schedule_manual_receipt m CROSS JOIN revision rev
                     WHERE (SELECT found FROM known) AND m.tenant COLLATE pg_catalog."C" = $3 AND m.schedule_id COLLATE pg_catalog."C" = $4
                         AND m.generation = $5 AND m.schedule_version = $6 AND m.occurrence_id COLLATE pg_catalog."C" > $7
                 ) AS candidates ORDER BY occurrence_id COLLATE pg_catalog."C" LIMIT $8
@@ -227,28 +229,30 @@ public sealed class PortableScheduleDeliveryReader(NpgsqlDataSource source)
                 reject.portable_input ->> 4
             FROM known LEFT JOIN page q ON known.found
             LEFT JOIN revision rev ON known.found
-            LEFT JOIN "{schema}".occurrence_receipt_pin p
+            LEFT JOIN {PgIdentifier.Quote(schema)}.occurrence_receipt_pin p
                 ON q.revision_pool_matches AND p.occurrence_id COLLATE pg_catalog."C" = q.occurrence_id AND p.pool COLLATE pg_catalog."C" = q.pool
                     AND p.tenant COLLATE pg_catalog."C" = $3
-            LEFT JOIN "{schema}".receipt r ON q.revision_pool_matches AND r.request_id COLLATE pg_catalog."C" = q.occurrence_id AND r.pool COLLATE pg_catalog."C" = q.pool
+            LEFT JOIN {PgIdentifier.Quote(schema)}.receipt r ON q.revision_pool_matches AND r.request_id COLLATE pg_catalog."C" = q.occurrence_id AND r.pool COLLATE pg_catalog."C" = q.pool
                 AND r.tenant COLLATE pg_catalog."C" = $3 AND r.source = 1
-            LEFT JOIN "{schema}".work w ON w.work_id = r.work_id AND w.tenant COLLATE pg_catalog."C" = r.tenant
+            LEFT JOIN {PgIdentifier.Quote(schema)}.work w ON w.work_id = r.work_id AND w.tenant COLLATE pg_catalog."C" = r.tenant
                 AND w.pool COLLATE pg_catalog."C" = r.pool AND w.source = 1 AND w.request_id COLLATE pg_catalog."C" = r.request_id
                 AND w.last_admit_at IS NOT DISTINCT FROM r.last_admit_at
-            LEFT JOIN "{schema}".scheduled_admission_rejection reject
+            LEFT JOIN {PgIdentifier.Quote(schema)}.scheduled_admission_rejection reject
                 ON q.revision_pool_matches AND reject.occurrence_id COLLATE pg_catalog."C" = q.occurrence_id
                     AND reject.pool COLLATE pg_catalog."C" = q.pool AND reject.tenant COLLATE pg_catalog."C" = $3
             ORDER BY q.occurrence_id COLLATE pg_catalog."C" LIMIT $8
             """;
-        var command = transaction is null ? this.source.CreateCommand(sql) : new NpgsqlCommand(sql, transaction.Connection, transaction);
-        command.Parameters.AddWithValue(schema);
-        command.Parameters.AddWithValue(identity.RuntimeGeneration);
-        command.Parameters.AddWithValue(identity.Tenant);
-        command.Parameters.AddWithValue(identity.ScheduleId);
-        command.Parameters.AddWithValue(identity.Generation);
-        command.Parameters.AddWithValue(identity.Version);
-        command.Parameters.AddWithValue(after);
-        command.Parameters.AddWithValue(take);
-        return command;
+        using var setup = ResourceAcquisition.Own(transaction is null ? this.source.CreateCommand(sql) : new NpgsqlCommand(sql, transaction.Connection, transaction));
+        var command = setup.Value;
+        PgParamBuilder.For(command.Parameters)
+            .Text(schema)
+            .Uuid(identity.RuntimeGeneration)
+            .Text(identity.Tenant)
+            .Text(identity.ScheduleId)
+            .Uuid(identity.Generation)
+            .BigInt(identity.Version)
+            .Text(after)
+            .Int(take);
+        return setup.Transfer();
     }
 }

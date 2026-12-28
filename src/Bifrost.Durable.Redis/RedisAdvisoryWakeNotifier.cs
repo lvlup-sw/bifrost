@@ -6,6 +6,8 @@
 
 using System.Collections.Concurrent;
 
+using Bifrost.Concurrency;
+using Bifrost.Conventions;
 using Bifrost.Durable.Allocation;
 
 using Microsoft.Extensions.Logging;
@@ -45,7 +47,8 @@ public sealed partial class RedisAdvisoryWakeNotifier : IPoolWakeNotifier
 
     private IConnectionMultiplexer? multiplexer;
     private bool ownsMultiplexer;
-    private Task? connectionTask;
+    private readonly TrackedLoopOwner connections = new();
+    private readonly TrackedLoopOwner operations = new();
     private TaskCompletionSource<bool> reconnectSignal = CreateSignal();
     private int activeScopeCount;
     private bool standaloneListenerRequested;
@@ -75,7 +78,8 @@ public sealed partial class RedisAdvisoryWakeNotifier : IPoolWakeNotifier
         this.logger = logger ?? NullLogger<RedisAdvisoryWakeNotifier>.Instance;
         this.timeProvider = timeProvider ?? TimeProvider.System;
         this.disposeToken = this.disposeCts.Token;
-        this.AttachMultiplexer(multiplexer, owns: false);
+        this.SubscribeToConnectionEvents(multiplexer);
+        this.multiplexer = multiplexer;
     }
 
     /// <summary>Initializes an advisory wake notifier configured via <see cref="BifrostDurableRedisWakeOptions"/>.</summary>
@@ -185,17 +189,7 @@ public sealed partial class RedisAdvisoryWakeNotifier : IPoolWakeNotifier
                 return;
             }
 
-            if (!state.FlushRunning)
-            {
-                state.FlushRunning = true;
-                state.PublishStarted = false;
-                state.ActiveBatch = CreateSignal();
-                state.FlushTask = Task.Run(() => this.FlushNotifyBatchesAsync(pool, state), CancellationToken.None);
-            }
-            else if (state.PublishStarted)
-            {
-                state.QueuedBatch ??= CreateSignal();
-            }
+            _ = this.EnqueueFlushUnderLock(pool, state);
         }
     }
 
@@ -218,30 +212,34 @@ public sealed partial class RedisAdvisoryWakeNotifier : IPoolWakeNotifier
         lock (state.Sync)
         {
             ObjectDisposedException.ThrowIf(state.Disposed, this);
-            if (!state.FlushRunning)
-            {
-                state.FlushRunning = true;
-                state.PublishStarted = false;
-                var active = CreateSignal();
-                state.ActiveBatch = active;
-                batchTask = active.Task;
-                state.FlushTask = Task.Run(() => this.FlushNotifyBatchesAsync(pool, state), CancellationToken.None);
-            }
-            else if (!state.PublishStarted)
-            {
-                batchTask = state.ActiveBatch!.Task;
-            }
-            else
-            {
-                var queued = state.QueuedBatch ??= CreateSignal();
-                batchTask = queued.Task;
-            }
+            batchTask = this.EnqueueFlushUnderLock(pool, state);
         }
 
         return cancellationToken.CanBeCanceled
             ? new ValueTask(batchTask.WaitAsync(cancellationToken))
             : new ValueTask(batchTask);
     }
+
+    private Task EnqueueFlushUnderLock(string pool, PoolChannelState state)
+    {
+        if (state.FlushRunning)
+        {
+            return state.PublishStarted
+                ? (state.QueuedBatch ??= CreateSignal()).Task
+                : state.ActiveBatch!.Task;
+        }
+
+        state.FlushRunning = true;
+        state.PublishStarted = false;
+        var active = CreateSignal();
+        state.ActiveBatch = active;
+        _ = this.operations.StartLoop((this, pool, state), RunFlushAsync);
+        return active.Task;
+    }
+
+    private static Task RunFlushAsync(
+        (RedisAdvisoryWakeNotifier Owner, string Pool, PoolChannelState State) input, CancellationToken token) =>
+        input.Owner.FlushNotifyBatchesAsync(input.Pool, input.State);
 
     /// <inheritdoc />
     public ValueTask<bool> WaitForWakeAsync(
@@ -295,12 +293,9 @@ public sealed partial class RedisAdvisoryWakeNotifier : IPoolWakeNotifier
     /// <inheritdoc />
     public async ValueTask DisposeAsync()
     {
-        Task? activeConnectionTask;
-        IConnectionMultiplexer? muxToDetach;
-        bool shouldDisposeMux;
-        List<Task>? backgroundTasks = null;
-        List<(PoolChannelState State, bool WasSubscribed)>? channelsToUnsubscribe = null;
-
+        IConnectionMultiplexer? mux;
+        bool owns;
+        List<PoolChannelState> channels;
         lock (this.lifecycleGate)
         {
             if (this.disposed)
@@ -311,101 +306,104 @@ public sealed partial class RedisAdvisoryWakeNotifier : IPoolWakeNotifier
             this.disposed = true;
             this.standaloneListenerRequested = false;
             this.activeScopeCount = 0;
-            activeConnectionTask = this.connectionTask;
-            this.connectionTask = null;
-            muxToDetach = this.multiplexer;
-            shouldDisposeMux = this.ownsMultiplexer;
+            mux = this.multiplexer;
+            owns = this.ownsMultiplexer;
             this.multiplexer = null;
             this.ownsMultiplexer = false;
-
-            foreach (var pair in this.pools)
-            {
-                var poolState = pair.Value;
-                lock (poolState.Sync)
-                {
-                    poolState.Disposed = true;
-                    poolState.SubscriptionRequested = false;
-
-                    if (poolState.Subscribed || poolState.HandlerRegistered)
-                    {
-                        (channelsToUnsubscribe ??= []).Add((poolState, true));
-                        poolState.Subscribed = false;
-                    }
-
-                    if (poolState.FlushTask is { } activeFlush)
-                    {
-                        (backgroundTasks ??= []).Add(activeFlush);
-                    }
-
-                    if (poolState.SubscribeTask is { } activeSub)
-                    {
-                        (backgroundTasks ??= []).Add(activeSub);
-                    }
-                }
-            }
+            channels = this.ReleaseSubscriptionsUnderGate();
         }
 
-        if (muxToDetach is not null)
+        if (mux is not null)
         {
-            muxToDetach.ConnectionFailed -= this.OnConnectionFailed;
-            muxToDetach.ConnectionRestored -= this.OnConnectionRestored;
+            mux.ConnectionFailed -= this.OnConnectionFailed;
+            mux.ConnectionRestored -= this.OnConnectionRestored;
         }
 
-        await this.disposeCts.CancelAsync();
+        using var cancellation = this.disposeCts;
+        await cancellation.CancelAsync();
         this.SignalReconnect();
+        await this.UnsubscribeChannelsAsync(mux, channels);
+        await this.StopBackgroundWorkAsync();
 
-        if (channelsToUnsubscribe is { Count: > 0 })
+        if (owns && mux is not null)
         {
-            var sub = this.directSubscriber ?? TryGetSubscriberSafe(muxToDetach);
-            if (sub is not null)
+            await DisposeQuietlyAsync(mux);
+        }
+    }
+
+    private async Task StopBackgroundWorkAsync()
+    {
+        try
+        {
+            await Task.WhenAll(this.connections.DisposeAsync().AsTask(), this.operations.DisposeAsync().AsTask());
+        }
+        catch (OperationCanceledException) when (this.disposeToken.IsCancellationRequested)
+        {
+        }
+        catch (Exception error)
+        {
+            LogConnectFailure(this.logger, error);
+        }
+    }
+
+    private List<PoolChannelState> ReleaseSubscriptionsUnderGate()
+    {
+        List<PoolChannelState> channels = [];
+        foreach (var pair in this.pools)
+        {
+            var state = pair.Value;
+            lock (state.Sync)
             {
-                foreach (var (poolState, _) in channelsToUnsubscribe)
-                {
-                    await UnsubscribeBestEffortAsync(sub, poolState);
-                }
+                state.Disposed = this.disposed;
+                state.SubscriptionRequested = false;
+                this.ReserveUnsubscribeUnderLock(state, channels);
             }
         }
 
-        if (activeConnectionTask is not null)
+        return channels;
+    }
+
+    private void ReserveUnsubscribeUnderLock(PoolChannelState state, List<PoolChannelState> channels)
+    {
+        if (!state.Subscribed && !state.HandlerRegistered)
         {
-            try
-            {
-                await activeConnectionTask;
-            }
-            catch (OperationCanceledException)
-            {
-            }
-            catch
-            {
-            }
+            return;
         }
 
-        if (backgroundTasks is { Count: > 0 })
+        state.Subscribed = false;
+        if (state.SubscribeRunning && !this.disposed)
         {
-            try
-            {
-                await Task.WhenAll(backgroundTasks);
-            }
-            catch (OperationCanceledException)
-            {
-            }
-            catch
-            {
-            }
+            return;
         }
 
-        if (shouldDisposeMux && muxToDetach is not null)
+        state.SubscribeRunning = true;
+        channels.Add(state);
+    }
+
+    private async Task UnsubscribeChannelsAsync(IConnectionMultiplexer? mux, List<PoolChannelState> channels)
+    {
+        var subscriber = this.directSubscriber ?? TryGetSubscriberSafe(mux);
+        foreach (var state in channels)
         {
-            try
+            if (subscriber is not null)
             {
-                await muxToDetach.DisposeAsync();
+                await UnsubscribeBestEffortAsync(subscriber, state);
             }
-            catch
+
+            this.ReleaseUnsubscribeReservation(state);
+        }
+    }
+
+    private void ReleaseUnsubscribeReservation(PoolChannelState state)
+    {
+        lock (state.Sync)
+        {
+            state.SubscribeRunning = false;
+            if (state.SubscriptionRequested && !state.Disposed)
             {
+                this.StartSubscriptionUnderLock(state.Pool, state);
             }
         }
-
-        this.disposeCts.Dispose();
     }
 
     private static async Task<bool> AwaitSignalOrFallbackAsync(
@@ -461,7 +459,7 @@ public sealed partial class RedisAdvisoryWakeNotifier : IPoolWakeNotifier
 
     private async ValueTask ReleaseScopeAsync()
     {
-        List<PoolChannelState>? toUnsubscribe = null;
+        List<PoolChannelState> channels;
         lock (this.lifecycleGate)
         {
             if (this.disposed || this.activeScopeCount == 0)
@@ -470,42 +468,24 @@ public sealed partial class RedisAdvisoryWakeNotifier : IPoolWakeNotifier
             }
 
             this.activeScopeCount--;
-            if (this.activeScopeCount == 0 && !this.standaloneListenerRequested)
+            if (this.activeScopeCount != 0 || this.standaloneListenerRequested)
             {
-                foreach (var pair in this.pools)
-                {
-                    var state = pair.Value;
-                    lock (state.Sync)
-                    {
-                        state.SubscriptionRequested = false;
-                        if (state.Subscribed || state.HandlerRegistered)
-                        {
-                            state.Subscribed = false;
-                            (toUnsubscribe ??= []).Add(state);
-                        }
-                    }
-                }
+                return;
             }
+
+            channels = this.ReleaseSubscriptionsUnderGate();
         }
 
-        if (toUnsubscribe is { Count: > 0 })
-        {
-            var subscriber = this.directSubscriber ?? TryGetSubscriberSafe(Volatile.Read(ref this.multiplexer));
-            if (subscriber is not null)
-            {
-                foreach (var state in toUnsubscribe)
-                {
-                    await UnsubscribeBestEffortAsync(subscriber, state);
-                }
-            }
-        }
+        await this.UnsubscribeChannelsAsync(Volatile.Read(ref this.multiplexer), channels);
     }
 
-    /// <summary>
-    /// Takes the multiplexer and registers its callbacks atomically with respect to disposal. Returns
-    /// <see langword="false"/> when disposal won, in which case the caller still owns <paramref name="mux"/>.
-    /// </summary>
-    private bool AttachMultiplexer(IConnectionMultiplexer mux, bool owns)
+    private void SubscribeToConnectionEvents(IConnectionMultiplexer mux)
+    {
+        mux.ConnectionFailed += this.OnConnectionFailed;
+        mux.ConnectionRestored += this.OnConnectionRestored;
+    }
+
+    private bool TryAttachOwnedMultiplexer(ResourceAcquisition.Asynchronous<IConnectionMultiplexer> setup)
     {
         lock (this.lifecycleGate)
         {
@@ -514,10 +494,9 @@ public sealed partial class RedisAdvisoryWakeNotifier : IPoolWakeNotifier
                 return false;
             }
 
-            mux.ConnectionFailed += this.OnConnectionFailed;
-            mux.ConnectionRestored += this.OnConnectionRestored;
-            this.multiplexer = mux;
-            this.ownsMultiplexer = owns;
+            this.SubscribeToConnectionEvents(setup.Value);
+            this.multiplexer = setup.Transfer();
+            this.ownsMultiplexer = true;
             return true;
         }
     }
@@ -536,13 +515,11 @@ public sealed partial class RedisAdvisoryWakeNotifier : IPoolWakeNotifier
         }
     }
 
-    private static async Task DisposeLateResultAsync(Task<IConnectionMultiplexer> pending)
+    private static async Task DisposeLateResultAsync(ValueTask<IConnectionMultiplexer> pending)
     {
         try
         {
-#pragma warning disable VSTHRD003
             await DisposeQuietlyAsync(await pending);
-#pragma warning restore VSTHRD003
         }
         catch
         {
@@ -563,52 +540,23 @@ public sealed partial class RedisAdvisoryWakeNotifier : IPoolWakeNotifier
 
         lock (this.lifecycleGate)
         {
-            if (this.disposed || this.multiplexer is not null || this.connectionTask is { IsCompleted: false })
+            if (this.disposed || this.multiplexer is not null || this.connections.ActiveLoopCount != 0)
             {
                 return;
             }
 
-            this.connectionTask = Task.Run(() => this.ConnectLoopAsync(), CancellationToken.None);
+            _ = this.connections.StartLoop(this.ConnectLoopAsync);
         }
     }
 
-    private async Task ConnectLoopAsync()
+    [RetryPolicy]
+    private async Task ConnectLoopAsync(CancellationToken token)
     {
         while (!this.disposeToken.IsCancellationRequested)
         {
             try
             {
-                Task<IConnectionMultiplexer> pending;
-                if (this.multiplexerFactory is not null)
-                {
-                    pending = this.multiplexerFactory();
-                }
-                else
-                {
-                    var config = ConfigurationOptions.Parse(this.connectionString!);
-                    config.AbortOnConnectFail = false;
-                    pending = ConnectWithConfigurationAsync(config);
-                }
-
-                IConnectionMultiplexer mux;
-                try
-                {
-                    mux = await pending.WaitAsync(this.disposeToken);
-                }
-                catch (OperationCanceledException) when (this.disposeToken.IsCancellationRequested)
-                {
-                    _ = DisposeLateResultAsync(pending);
-                    return;
-                }
-
-                if (!this.AttachMultiplexer(mux, owns: true))
-                {
-                    await DisposeQuietlyAsync(mux);
-                    return;
-                }
-
-                this.SignalReconnect();
-                this.ResubscribeRequestedPools();
+                await this.ConnectOnceAsync();
                 return;
             }
             catch (OperationCanceledException) when (this.disposeToken.IsCancellationRequested)
@@ -619,15 +567,57 @@ public sealed partial class RedisAdvisoryWakeNotifier : IPoolWakeNotifier
             {
                 this.MarkRequestedPoolsNeedCatchUp();
                 LogConnectFailure(this.logger, ex);
-                try
-                {
-                    await Task.Delay(this.reconnectDelay, this.timeProvider, this.disposeToken);
-                }
-                catch (OperationCanceledException)
-                {
-                    return;
-                }
+                await this.DelayReconnectAsync();
             }
+        }
+    }
+
+    private async Task DelayReconnectAsync()
+    {
+        try
+        {
+            await Task.Delay(this.reconnectDelay, this.timeProvider, this.disposeToken);
+        }
+        catch (OperationCanceledException) when (this.disposeToken.IsCancellationRequested)
+        {
+        }
+    }
+
+    private Task<IConnectionMultiplexer> StartConnectionAsync()
+    {
+        if (this.multiplexerFactory is not null)
+        {
+            return this.multiplexerFactory();
+        }
+
+        var config = ConfigurationOptions.Parse(this.connectionString!);
+        config.AbortOnConnectFail = false;
+        return ConnectWithConfigurationAsync(config);
+    }
+
+    private async Task ConnectOnceAsync()
+    {
+        await using var setup = ResourceAcquisition.OwnAsync(await this.AwaitConnectionAsync());
+        if (!this.TryAttachOwnedMultiplexer(setup))
+        {
+            return;
+        }
+
+        this.SignalReconnect();
+        this.ResubscribeRequestedPools();
+    }
+
+    private async Task<IConnectionMultiplexer> AwaitConnectionAsync()
+    {
+        var pending = this.StartConnectionAsync();
+        try
+        {
+            return await pending.WaitAsync(this.disposeToken);
+        }
+        catch (OperationCanceledException) when (this.disposeToken.IsCancellationRequested)
+        {
+            _ = DisposeLateResultAsync(new ValueTask<IConnectionMultiplexer>(pending));
+            throw;
         }
     }
 
@@ -678,155 +668,189 @@ public sealed partial class RedisAdvisoryWakeNotifier : IPoolWakeNotifier
                 this.standaloneListenerRequested = true;
             }
 
-            lock (state.Sync)
-            {
-                if (state.Disposed)
-                {
-                    return;
-                }
-
-                state.SubscriptionRequested = true;
-                if (state.Subscribed || state.SubscribeTask is { IsCompleted: false })
-                {
-                    return;
-                }
-
-                state.SubscribeTask = Task.Run(() => this.SubscribePoolLoopAsync(pool, state), CancellationToken.None);
-            }
+            this.RequestSubscription(pool, state);
         }
     }
 
+    private void RequestSubscription(string pool, PoolChannelState state)
+    {
+        lock (state.Sync)
+        {
+            if (state.Disposed)
+            {
+                return;
+            }
+
+            state.SubscriptionRequested = true;
+            this.StartSubscriptionUnderLock(pool, state);
+        }
+    }
+
+    private void StartSubscriptionUnderLock(string pool, PoolChannelState state)
+    {
+        if (state.Subscribed || state.SubscribeRunning)
+        {
+            return;
+        }
+
+        state.SubscribeRunning = true;
+        _ = this.operations.StartLoop((this, pool, state), RunSubscriptionAsync);
+    }
+
+    private static Task RunSubscriptionAsync(
+        (RedisAdvisoryWakeNotifier Owner, string Pool, PoolChannelState State) input, CancellationToken token) =>
+        input.Owner.SubscribePoolLoopAsync(input.Pool, input.State);
+
+    [RetryPolicy]
     private async Task SubscribePoolLoopAsync(string pool, PoolChannelState state)
     {
-        while (!this.disposeToken.IsCancellationRequested)
+        while (this.NeedsSubscription(state))
         {
-            lock (state.Sync)
-            {
-                if (state.Disposed || !state.SubscriptionRequested || state.Subscribed)
-                {
-                    state.SubscribeTask = null;
-                    return;
-                }
-            }
-
-            var (subscriber, connected) = this.TryGetSubscriber();
-            if (subscriber is null || !connected)
-            {
-                Interlocked.Increment(ref this.subscribeFailureCount);
-                lock (state.Sync)
-                {
-                    state.NeedsCatchUpPulse = true;
-                }
-
-                if (this.directSubscriber is null
-                    && Volatile.Read(ref this.multiplexer) is null
-                    && this.multiplexerFactory is null
-                    && string.IsNullOrWhiteSpace(this.connectionString))
-                {
-                    lock (state.Sync)
-                    {
-                        state.SubscribeTask = null;
-                    }
-
-                    return;
-                }
-
-                await this.DelayOrReconnectSignalAsync();
-                continue;
-            }
-
             try
             {
-                bool alreadyRegistered;
-                lock (state.Sync)
+                if (await this.SubscribeOnceAsync(state))
                 {
-                    alreadyRegistered = state.HandlerRegistered;
+                    return;
                 }
-
-                if (alreadyRegistered)
-                {
-                    await subscriber.UnsubscribeAsync(state.Channel, state.Handler);
-                    lock (state.Sync)
-                    {
-                        state.HandlerRegistered = false;
-                    }
-                }
-
-                long generation = Interlocked.Read(ref this.connectionGeneration);
-                lock (state.Sync)
-                {
-                    state.HandlerRegistered = true;
-                }
-
-                await subscriber.SubscribeAsync(state.Channel, state.Handler);
-                bool shouldUnsubscribe = false;
-                bool shouldPulseCatchUp = false;
-                bool interrupted = false;
-                lock (state.Sync)
-                {
-                    if (state.Disposed || !state.SubscriptionRequested || this.disposeToken.IsCancellationRequested)
-                    {
-                        shouldUnsubscribe = true;
-                        state.Subscribed = false;
-                        state.SubscribeTask = null;
-                    }
-                    else if (Interlocked.Read(ref this.connectionGeneration) != generation)
-                    {
-                        interrupted = true;
-                        state.Subscribed = false;
-                        state.NeedsCatchUpPulse = true;
-                    }
-                    else
-                    {
-                        state.Subscribed = true;
-                        state.SubscribeTask = null;
-                        shouldPulseCatchUp = state.NeedsCatchUpPulse;
-                        state.NeedsCatchUpPulse = false;
-                    }
-                }
-
-                if (interrupted)
-                {
-                    await this.DelayOrReconnectSignalAsync();
-                    continue;
-                }
-
-                if (shouldUnsubscribe)
-                {
-                    await UnsubscribeBestEffortAsync(subscriber, state);
-                }
-                else if (shouldPulseCatchUp)
-                {
-                    this.PulsePool(state);
-                }
-
-                return;
             }
             catch (OperationCanceledException) when (this.disposeToken.IsCancellationRequested)
             {
-                lock (state.Sync)
-                {
-                    state.SubscribeTask = null;
-                }
-
+                EndSubscriptionAttempt(state);
                 return;
             }
-            catch (Exception ex)
+            catch (Exception error)
             {
-                Interlocked.Increment(ref this.subscribeFailureCount);
-                lock (state.Sync)
-                {
-                    state.NeedsCatchUpPulse = true;
-                }
+                this.RecordSubscriptionFailure(state);
+                LogSubscribeFailure(this.logger, pool, error);
+            }
 
-                LogSubscribeFailure(this.logger, pool, ex);
-                await this.DelayOrReconnectSignalAsync();
+            await this.DelayOrReconnectSignalAsync();
+        }
+    }
+
+    private bool NeedsSubscription(PoolChannelState state)
+    {
+        lock (state.Sync)
+        {
+            if (!state.Disposed && state.SubscriptionRequested && !state.Subscribed && !this.disposeToken.IsCancellationRequested)
+            {
+                return true;
+            }
+
+            state.SubscribeRunning = false;
+            return false;
+        }
+    }
+
+    private static void EndSubscriptionAttempt(PoolChannelState state)
+    {
+        lock (state.Sync)
+        {
+            state.SubscribeRunning = false;
+        }
+    }
+
+    private void RecordSubscriptionFailure(PoolChannelState state)
+    {
+        Interlocked.Increment(ref this.subscribeFailureCount);
+        lock (state.Sync)
+        {
+            state.NeedsCatchUpPulse = true;
+        }
+    }
+
+    private async Task<bool> SubscribeOnceAsync(PoolChannelState state)
+    {
+        var (subscriber, connected) = this.TryGetSubscriber();
+        if (subscriber is null || !connected)
+        {
+            this.RecordSubscriptionFailure(state);
+            return this.EndAttemptIfUnconfigured(state);
+        }
+
+        await ClearExistingHandlerAsync(subscriber, state);
+        long generation = Interlocked.Read(ref this.connectionGeneration);
+        lock (state.Sync)
+        {
+            state.HandlerRegistered = true;
+        }
+
+        await subscriber.SubscribeAsync(state.Channel, state.Handler);
+        SubscriptionResult result = this.ResolveSubscription(state, generation);
+        if (result == SubscriptionResult.Cancel)
+        {
+            await UnsubscribeBestEffortAsync(subscriber, state);
+            this.ReleaseUnsubscribeReservation(state);
+            return true;
+        }
+
+        if (result == SubscriptionResult.CatchUp)
+        {
+            this.PulsePool(state);
+        }
+
+        return result != SubscriptionResult.Retry;
+    }
+
+    private bool EndAttemptIfUnconfigured(PoolChannelState state)
+    {
+        if (this.directSubscriber is not null || Volatile.Read(ref this.multiplexer) is not null ||
+            this.multiplexerFactory is not null || !string.IsNullOrWhiteSpace(this.connectionString))
+        {
+            return false;
+        }
+
+        EndSubscriptionAttempt(state);
+        return true;
+    }
+
+    private static async Task ClearExistingHandlerAsync(ISubscriber subscriber, PoolChannelState state)
+    {
+        lock (state.Sync)
+        {
+            if (!state.HandlerRegistered)
+            {
+                return;
             }
         }
 
+        await subscriber.UnsubscribeAsync(state.Channel, state.Handler);
         lock (state.Sync)
         {
-            state.SubscribeTask = null;
+            state.HandlerRegistered = false;
+        }
+    }
+
+    private enum SubscriptionResult
+    {
+        Retry,
+        Cancel,
+        CatchUp,
+        Active,
+    }
+
+    private SubscriptionResult ResolveSubscription(PoolChannelState state, long generation)
+    {
+        lock (state.Sync)
+        {
+            if (state.Disposed || !state.SubscriptionRequested || this.disposeToken.IsCancellationRequested)
+            {
+                state.Subscribed = false;
+                return SubscriptionResult.Cancel;
+            }
+
+            if (Interlocked.Read(ref this.connectionGeneration) != generation)
+            {
+                state.Subscribed = false;
+                state.NeedsCatchUpPulse = true;
+                return SubscriptionResult.Retry;
+            }
+
+            state.Subscribed = true;
+            state.SubscribeRunning = false;
+            bool catchUp = state.NeedsCatchUpPulse;
+            state.NeedsCatchUpPulse = false;
+            return catchUp ? SubscriptionResult.CatchUp : SubscriptionResult.Active;
         }
     }
 
@@ -870,15 +894,21 @@ public sealed partial class RedisAdvisoryWakeNotifier : IPoolWakeNotifier
         Interlocked.Increment(ref this.connectionGeneration);
         foreach (var pair in this.pools)
         {
-            var state = pair.Value;
-            lock (state.Sync)
+            MarkSubscriptionInterrupted(pair.Value);
+        }
+    }
+
+    private static void MarkSubscriptionInterrupted(PoolChannelState state)
+    {
+        lock (state.Sync)
+        {
+            if (!state.SubscriptionRequested)
             {
-                if (state.SubscriptionRequested)
-                {
-                    state.Subscribed = false;
-                    state.NeedsCatchUpPulse = true;
-                }
+                return;
             }
+
+            state.Subscribed = false;
+            state.NeedsCatchUpPulse = true;
         }
     }
 
@@ -886,222 +916,161 @@ public sealed partial class RedisAdvisoryWakeNotifier : IPoolWakeNotifier
     {
         foreach (var pair in this.pools)
         {
-            var state = pair.Value;
-            bool needSubscribe = false;
-            bool pulseNow = false;
-            lock (state.Sync)
+            if (this.ResumeSubscription(pair.Key, pair.Value))
             {
-                if (state.Disposed || !state.SubscriptionRequested)
-                {
-                    continue;
-                }
+                this.PulsePool(pair.Value);
+            }
+        }
+    }
 
-                if (state.Subscribed)
-                {
-                    if (state.NeedsCatchUpPulse)
-                    {
-                        state.NeedsCatchUpPulse = false;
-                        pulseNow = true;
-                    }
-                }
-                else
-                {
-                    state.NeedsCatchUpPulse = true;
-                    if (state.SubscribeTask is null or { IsCompleted: true })
-                    {
-                        state.SubscribeTask = Task.Run(() => this.SubscribePoolLoopAsync(pair.Key, state), CancellationToken.None);
-                        needSubscribe = true;
-                    }
-                }
+    private bool ResumeSubscription(string pool, PoolChannelState state)
+    {
+        lock (state.Sync)
+        {
+            if (state.Disposed || !state.SubscriptionRequested)
+            {
+                return false;
             }
 
-            if (pulseNow && !needSubscribe)
+            if (!state.Subscribed)
             {
-                this.PulsePool(state);
+                state.NeedsCatchUpPulse = true;
+                this.StartSubscriptionUnderLock(pool, state);
+                return false;
             }
+
+            bool pulse = state.NeedsCatchUpPulse;
+            state.NeedsCatchUpPulse = false;
+            return pulse;
         }
     }
 
     private async Task FlushNotifyBatchesAsync(string pool, PoolChannelState state)
     {
-        while (true)
+        while (this.BeginBatch(state) is { } current)
         {
-            TaskCompletionSource<bool>? currentBatch;
-            TaskCompletionSource<bool>? queuedOnCancel = null;
-            bool cancelledBeforeExecute = false;
-
-            lock (state.Sync)
+            if (!await this.FlushOneBatchAsync(pool, state))
             {
-                currentBatch = state.ActiveBatch;
-                if (currentBatch is null)
-                {
-                    state.FlushRunning = false;
-                    state.PublishStarted = false;
-                    state.FlushTask = null;
-                    return;
-                }
-
-                if (state.Disposed || this.disposeToken.IsCancellationRequested)
-                {
-                    cancelledBeforeExecute = true;
-                    queuedOnCancel = state.QueuedBatch;
-                    state.ActiveBatch = null;
-                    state.QueuedBatch = null;
-                    state.FlushRunning = false;
-                    state.PublishStarted = false;
-                    state.FlushTask = null;
-                }
-                else
-                {
-                    state.PublishStarted = this.coalesceWindow == TimeSpan.Zero;
-                }
-            }
-
-            if (cancelledBeforeExecute)
-            {
-                CancellationToken tok = this.disposeToken.IsCancellationRequested
-                    ? this.disposeToken
-                    : new CancellationToken(canceled: true);
-                currentBatch.TrySetCanceled(tok);
-                queuedOnCancel?.TrySetCanceled(tok);
+                this.CancelRemainingBatches(state, current);
                 return;
             }
 
-            if (this.coalesceWindow > TimeSpan.Zero)
+            current.TrySetResult(true);
+            if (!this.AdvanceBatch(state))
             {
-                try
-                {
-                    await Task.Delay(this.coalesceWindow, this.timeProvider, this.disposeToken);
-                }
-                catch (OperationCanceledException)
-                {
-                    this.CancelRemainingBatches(state, currentBatch);
-                    return;
-                }
-
-                bool cancelledAfterWindow = false;
-                lock (state.Sync)
-                {
-                    if (state.Disposed || this.disposeToken.IsCancellationRequested)
-                    {
-                        cancelledAfterWindow = true;
-                        queuedOnCancel = state.QueuedBatch;
-                        state.ActiveBatch = null;
-                        state.QueuedBatch = null;
-                        state.FlushRunning = false;
-                        state.PublishStarted = false;
-                        state.FlushTask = null;
-                    }
-                    else
-                    {
-                        state.PublishStarted = true;
-                    }
-                }
-
-                if (cancelledAfterWindow)
-                {
-                    CancellationToken tok = this.disposeToken.IsCancellationRequested
-                        ? this.disposeToken
-                        : new CancellationToken(canceled: true);
-                    currentBatch.TrySetCanceled(tok);
-                    queuedOnCancel?.TrySetCanceled(tok);
-                    return;
-                }
-            }
-
-            try
-            {
-                var (subscriber, connected) = this.TryGetSubscriber();
-                if (subscriber is null || !connected)
-                {
-                    Interlocked.Increment(ref this.publishFailureCount);
-                    LogPublishSkippedDisconnected(this.logger, pool);
-                }
-                else
-                {
-                    await subscriber.PublishAsync(state.Channel, state.Payload);
-                    Interlocked.Increment(ref this.sentNotifyCommandCount);
-                }
-
-                currentBatch.TrySetResult(true);
-            }
-            catch (OperationCanceledException) when (this.disposeToken.IsCancellationRequested || Volatile.Read(ref this.disposed))
-            {
-                this.CancelRemainingBatches(state, currentBatch);
                 return;
             }
-            catch (Exception ex)
-            {
-                if (this.disposeToken.IsCancellationRequested || Volatile.Read(ref this.disposed))
-                {
-                    this.CancelRemainingBatches(state, currentBatch);
-                    return;
-                }
-
-                Interlocked.Increment(ref this.publishFailureCount);
-                LogPublishFailure(this.logger, pool, ex);
-                currentBatch.TrySetResult(true);
-            }
-
-            TaskCompletionSource<bool>? cancelledQueued = null;
-            lock (state.Sync)
-            {
-                if (state.Disposed || this.disposeToken.IsCancellationRequested)
-                {
-                    cancelledQueued = state.QueuedBatch;
-                    state.ActiveBatch = null;
-                    state.QueuedBatch = null;
-                    state.FlushRunning = false;
-                    state.PublishStarted = false;
-                    state.FlushTask = null;
-                }
-                else if (state.QueuedBatch is { } queued)
-                {
-                    state.ActiveBatch = queued;
-                    state.QueuedBatch = null;
-                    state.PublishStarted = false;
-                    continue;
-                }
-                else
-                {
-                    state.ActiveBatch = null;
-                    state.FlushRunning = false;
-                    state.PublishStarted = false;
-                    state.FlushTask = null;
-                    return;
-                }
-            }
-
-            if (cancelledQueued is not null)
-            {
-                CancellationToken tok = this.disposeToken.IsCancellationRequested
-                    ? this.disposeToken
-                    : new CancellationToken(canceled: true);
-                cancelledQueued.TrySetCanceled(tok);
-            }
-
-            return;
         }
     }
 
-    private void CancelRemainingBatches(PoolChannelState state, TaskCompletionSource<bool> currentBatch)
+    private TaskCompletionSource<bool>? BeginBatch(PoolChannelState state)
     {
-        TaskCompletionSource<bool>? next;
         lock (state.Sync)
         {
-            next = state.QueuedBatch;
-            state.ActiveBatch = null;
-            state.QueuedBatch = null;
-            state.FlushRunning = false;
-            state.PublishStarted = false;
-            state.FlushTask = null;
+            if (state.ActiveBatch is null)
+            {
+                state.ResetBatches();
+                return null;
+            }
+
+            state.PublishStarted = this.coalesceWindow == TimeSpan.Zero;
+            return state.ActiveBatch;
+        }
+    }
+
+    private async ValueTask<bool> FlushOneBatchAsync(string pool, PoolChannelState state)
+    {
+        try
+        {
+            if (!await this.StartPublishingAsync(state))
+            {
+                return false;
+            }
+
+            var (subscriber, connected) = this.TryGetSubscriber();
+            if (subscriber is null || !connected)
+            {
+                Interlocked.Increment(ref this.publishFailureCount);
+                LogPublishSkippedDisconnected(this.logger, pool);
+                return true;
+            }
+
+            await subscriber.PublishAsync(state.Channel, state.Payload);
+            Interlocked.Increment(ref this.sentNotifyCommandCount);
+            return true;
+        }
+        catch (OperationCanceledException) when (this.disposeToken.IsCancellationRequested || Volatile.Read(ref this.disposed))
+        {
+            return false;
+        }
+        catch (Exception ex)
+        {
+            if (this.disposeToken.IsCancellationRequested || Volatile.Read(ref this.disposed))
+            {
+                return false;
+            }
+
+            Interlocked.Increment(ref this.publishFailureCount);
+            LogPublishFailure(this.logger, pool, ex);
+            return true;
+        }
+    }
+
+    private async ValueTask<bool> StartPublishingAsync(PoolChannelState state)
+    {
+        if (this.coalesceWindow > TimeSpan.Zero)
+        {
+            await Task.Delay(this.coalesceWindow, this.timeProvider, this.disposeToken);
         }
 
-        CancellationToken tok = this.disposeToken.IsCancellationRequested
-            ? this.disposeToken
-            : new CancellationToken(canceled: true);
-        currentBatch.TrySetCanceled(tok);
-        next?.TrySetCanceled(tok);
+        lock (state.Sync)
+        {
+            if (state.Disposed || this.disposeToken.IsCancellationRequested)
+            {
+                return false;
+            }
+
+            state.PublishStarted = true;
+            return true;
+        }
+    }
+
+    private bool AdvanceBatch(PoolChannelState state)
+    {
+        TaskCompletionSource<bool>? queued;
+        lock (state.Sync)
+        {
+            queued = state.QueuedBatch;
+            if (!state.Disposed && !this.disposeToken.IsCancellationRequested && queued is not null)
+            {
+                state.ActiveBatch = queued;
+                state.QueuedBatch = null;
+                state.PublishStarted = false;
+                return true;
+            }
+
+            state.ResetBatches();
+        }
+
+        queued?.TrySetCanceled(this.BatchCancellation);
+        return false;
+    }
+
+    private CancellationToken BatchCancellation =>
+        this.disposeToken.IsCancellationRequested ? this.disposeToken : new CancellationToken(canceled: true);
+
+    private void CancelRemainingBatches(PoolChannelState state, TaskCompletionSource<bool> current)
+    {
+        TaskCompletionSource<bool>? queued;
+        lock (state.Sync)
+        {
+            queued = state.QueuedBatch;
+            state.ResetBatches();
+        }
+
+        CancellationToken token = this.BatchCancellation;
+        current.TrySetCanceled(token);
+        queued?.TrySetCanceled(token);
     }
 
     private PoolChannelState GetPoolState(string pool)
@@ -1113,16 +1082,7 @@ public sealed partial class RedisAdvisoryWakeNotifier : IPoolWakeNotifier
 
         lock (this.lifecycleGate)
         {
-            return this.pools.GetOrAdd(pool, p =>
-            {
-                var channel = RedisChannel.Literal(this.FormatChannelName(p));
-                var state = new PoolChannelState(channel, (RedisValue)p)
-                {
-                    Disposed = this.disposed,
-                };
-                state.Handler = (_, _) => this.OnRedisMessage(state);
-                return state;
-            });
+            return this.pools.GetOrAdd(pool, static (name, owner) => new PoolChannelState(owner, name), this);
         }
     }
 
@@ -1186,12 +1146,14 @@ public sealed partial class RedisAdvisoryWakeNotifier : IPoolWakeNotifier
         public ValueTask DisposeAsync() => owner is null ? ValueTask.CompletedTask : owner.ReleaseScopeAsync();
     }
 
-    private sealed class PoolChannelState(RedisChannel channel, RedisValue payload)
+    private sealed class PoolChannelState
     {
+        private readonly RedisAdvisoryWakeNotifier owner;
         public readonly Lock Sync = new();
-        public readonly RedisChannel Channel = channel;
-        public readonly RedisValue Payload = payload;
-        public Action<RedisChannel, RedisValue> Handler = static (_, _) => { };
+        public readonly string Pool;
+        public readonly RedisChannel Channel;
+        public readonly RedisValue Payload;
+        public readonly Action<RedisChannel, RedisValue> Handler;
         public long Epoch;
         public TaskCompletionSource<bool> WakeSignal = CreateSignal();
         public bool Disposed;
@@ -1199,11 +1161,30 @@ public sealed partial class RedisAdvisoryWakeNotifier : IPoolWakeNotifier
         public bool Subscribed;
         public bool HandlerRegistered;
         public bool NeedsCatchUpPulse;
-        public Task? SubscribeTask;
+        public bool SubscribeRunning;
         public bool FlushRunning;
         public bool PublishStarted;
-        public Task? FlushTask;
         public TaskCompletionSource<bool>? ActiveBatch;
         public TaskCompletionSource<bool>? QueuedBatch;
+
+        public PoolChannelState(RedisAdvisoryWakeNotifier owner, string pool)
+        {
+            this.owner = owner;
+            this.Pool = pool;
+            this.Channel = RedisChannel.Literal(owner.FormatChannelName(pool));
+            this.Payload = (RedisValue)pool;
+            this.Disposed = owner.disposed;
+            this.Handler = this.OnMessage;
+        }
+
+        public void ResetBatches()
+        {
+            this.ActiveBatch = null;
+            this.QueuedBatch = null;
+            this.FlushRunning = false;
+            this.PublishStarted = false;
+        }
+
+        private void OnMessage(RedisChannel channel, RedisValue value) => this.owner.OnRedisMessage(this);
     }
 }

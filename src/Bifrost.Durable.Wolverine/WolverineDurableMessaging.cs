@@ -6,6 +6,7 @@
 
 using System.Diagnostics;
 using Bifrost.Durable.Workflow;
+using Bifrost.Postgres;
 using Bifrost.Services;
 using JasperFx;
 using Microsoft.Extensions.DependencyInjection;
@@ -241,16 +242,18 @@ public sealed class WolverineDurableInboxTransaction : IDurableInboxTransaction
         }
 
         bool byDestination = this.runtime.Options.Durability.MessageIdentity == MessageIdentity.IdAndDestination;
-        string destinationFilter = byDestination ? " AND received_at = $2" : string.Empty;
+        var inbox = PgIdentifier.Qualify(database.SchemaName, "wolverine_incoming_envelopes");
         await using (var lockCmd = new NpgsqlCommand(
-            $"SELECT status FROM \"{database.SchemaName}\".wolverine_incoming_envelopes WHERE id = $1{destinationFilter} FOR UPDATE",
+            byDestination
+                ? $"SELECT status FROM {inbox} WHERE id = $1 AND received_at = $2 FOR UPDATE"
+                : $"SELECT status FROM {inbox} WHERE id = $1 FOR UPDATE",
             connection,
             transaction))
         {
-            lockCmd.Parameters.AddWithValue(env.Id);
+            PgParamBuilder.For(lockCmd.Parameters).Uuid(env.Id);
             if (byDestination)
             {
-                lockCmd.Parameters.AddWithValue(env.Destination.ToString());
+                PgParamBuilder.For(lockCmd.Parameters).Text(env.Destination.ToString());
             }
 
             if (await lockCmd.ExecuteScalarAsync(cancellationToken) is string currentStatus &&

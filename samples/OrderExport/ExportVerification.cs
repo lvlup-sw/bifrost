@@ -5,6 +5,7 @@ using System.Text.Json;
 
 using Bifrost.Contracts;
 
+using Bifrost.Postgres;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -56,7 +57,7 @@ internal static partial class ExportVerification
         string destinationPath = Path.Combine(scratch, "destination");
         var fault = new PublicationFault();
         var destination = new ExportFileDestination(destinationPath, "order-export-fixture", fault.AfterWriteAsync);
-        await using var source = NpgsqlDataSource.Create(connection);
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(connection);
         var fence = new ExportGenerationFence(source);
         var artifacts = new ExportArtifacts(Path.Combine(scratch, "rendered"));
         using var host = Host.CreateDefaultBuilder().ConfigureLogging(logging => logging.ClearProviders()).ConfigureServices(services =>

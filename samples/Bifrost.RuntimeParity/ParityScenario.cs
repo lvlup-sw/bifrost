@@ -1,12 +1,11 @@
 using System.Diagnostics.CodeAnalysis;
-using System.Security.Cryptography;
-using System.Text;
 using System.Text.Json.Serialization;
 
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 
 using static Bifrost.Samples.RuntimeParity.RuntimeParityCatalog;
+using Bifrost.Buffers;
 using Bifrost.Execution;
 using Bifrost.Execution.Scheduling;
 using Bifrost.Services.Compilation;
@@ -101,7 +100,7 @@ internal sealed partial class ParityScenario(string requestId, bool full)
         Console.WriteLine($"result_ref={result}");
     }
 
-    private static string Hash(string text) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
+    private static string Hash(string text) => Utf8Sha256.HexLower(text);
 
     private static void Require([DoesNotReturnIf(false)] bool condition, string reason)
     {

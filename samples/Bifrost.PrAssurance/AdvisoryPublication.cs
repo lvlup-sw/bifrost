@@ -1,5 +1,6 @@
 using System.Globalization;
 
+using Bifrost.Postgres;
 using Npgsql;
 using NpgsqlTypes;
 
@@ -298,17 +299,18 @@ internal sealed class AdvisorySlots(NpgsqlDataSource database)
                 WHERE advisory_slot.owner IS NULL OR advisory_slot.until_at <= statement_timestamp()
             RETURNING pending, check_id, reviewed_generation
             """);
-        command.Parameters.AddWithValue(slot);
-        command.Parameters.AddWithValue(owner);
+        PgParamBuilder.For(command.Parameters)
+            .Text(slot)
+            .Uuid(owner);
         await using var result = await command.ExecuteReaderAsync(cancellationToken);
         if (!await result.ReadAsync(cancellationToken))
         {
             return null;
         }
 
-        return new(slot, owner, await result.IsDBNullAsync(0, cancellationToken) ? null : result.GetString(0),
-            await result.IsDBNullAsync(1, cancellationToken) ? null : result.GetInt64(1),
-            await result.IsDBNullAsync(2, cancellationToken) ? null : result.GetInt64(2));
+        return new(slot, owner, PgRowReader.Over(result).StringOrNull(0),
+            PgRowReader.Over(result).Int64OrNull(1),
+            PgRowReader.Over(result).Int64OrNull(2));
     }
 
     internal async Task<bool> BeginWriteAsync(
@@ -321,10 +323,11 @@ internal sealed class AdvisorySlots(NpgsqlDataSource database)
             WHERE slot = $1 AND owner = $2 AND until_at > statement_timestamp() AND pending IS NULL
             """);
         Scope(command, lease);
-        command.Parameters.AddWithValue(pending);
-        command.Parameters.AddWithValue(NpgsqlDbType.Bigint, (object?)knownCheck ?? DBNull.Value);
-        command.Parameters.AddWithValue(review.Head);
-        command.Parameters.AddWithValue(review.Generation);
+        PgParamBuilder.For(command.Parameters)
+            .Text(pending)
+            .BigInt(knownCheck)
+            .Text(review.Head)
+            .BigInt(review.Generation);
         return await command.ExecuteNonQueryAsync(cancellationToken) == 1;
     }
 
@@ -337,7 +340,7 @@ internal sealed class AdvisorySlots(NpgsqlDataSource database)
               AND (check_id IS NULL OR check_id = $3)
             """);
         Scope(command, lease);
-        command.Parameters.AddWithValue(checkId);
+        PgParamBuilder.For(command.Parameters).BigInt(checkId);
         return await command.ExecuteNonQueryAsync(cancellationToken) == 1;
     }
 
@@ -350,7 +353,7 @@ internal sealed class AdvisorySlots(NpgsqlDataSource database)
               AND (check_id IS NULL OR check_id = $3)
             """);
         Scope(command, lease);
-        command.Parameters.AddWithValue(knownCheck);
+        PgParamBuilder.For(command.Parameters).BigInt(knownCheck);
         return await command.ExecuteNonQueryAsync(cancellationToken) == 1;
     }
 
@@ -364,8 +367,9 @@ internal sealed class AdvisorySlots(NpgsqlDataSource database)
 
     private static void Scope(NpgsqlCommand command, SlotLease lease)
     {
-        command.Parameters.AddWithValue(lease.Key);
-        command.Parameters.AddWithValue(lease.Owner);
+        PgParamBuilder.For(command.Parameters)
+            .Text(lease.Key)
+            .Uuid(lease.Owner);
     }
 
     internal sealed record SlotLease(string Key, Guid Owner, string? Pending, long? CheckId, long? Generation);

@@ -125,52 +125,9 @@ try
         case "--repair":
         case "--repair-status":
         case "--decide-repair":
-            var review = JsonSerializer.Deserialize<ReviewSnapshot>(await File.ReadAllTextAsync(args[1], stopping.Token), AssuranceJson.Options)
-                ?? throw new JsonException("A review snapshot is required.");
-            var repairs = new AssuranceRepair(host);
-            if (args[0] == "--decide-repair")
-            {
-                var grant = Required("BIFROST_ASSURANCE_OPERATOR_GRANT");
-                var decisionId = Guid.Parse(args[3]);
-                var approve = args[4] == "approve";
-                var decision = await repairs.DecideAsync(review, Authority(grant), grant, Required("BIFROST_ASSURANCE_OPERATOR"),
-                    Guid.Parse(args[2]), decisionId, approve, stopping.Token);
-                var receipt = decision.Receipt;
-                Console.WriteLine(JsonSerializer.Serialize(new { Node = receipt?.Node, DecisionId = receipt?.DecisionId, Actor = receipt?.Actor, Outcome = receipt?.Outcome?.ToString() },
-                    AssuranceJson.Options));
-                return receipt?.DecisionId == decisionId && receipt.Outcome ==
-                    (approve ? DurableApprovalOutcome.Approved : DurableApprovalOutcome.Rejected) ? 0 : 1;
-            }
-
-            var reader = Authority(AssuranceIngress.Grant);
-            if (args[0] == "--repair")
-            {
-                await repairs.StartAsync(review, reader, Required("BIFROST_ASSURANCE_OPERATOR"), stopping.Token);
-            }
-
-            var repair = await repairs.StatusAsync(review, reader, stopping.Token);
-            Console.WriteLine(JsonSerializer.Serialize(new { repair.NextNode, repair.CursorId, AssuranceJson.Read<RepairState>(repair.State).Candidate },
-                AssuranceJson.Options));
-            return 0;
+            return await RunRepairAsync();
         case "--publish":
-            var snapshot = JsonSerializer.Deserialize<ReviewSnapshot>(await File.ReadAllTextAsync(args[1], stopping.Token), AssuranceJson.Options)
-                ?? throw new JsonException("A review snapshot is required.");
-            AssuranceIngress.ValidateSha(snapshot.Head);
-            AssuranceIngress.ValidateSha(snapshot.Base);
-            using (var github = Client(new Uri("https://api.github.com/"), Required("BIFROST_ASSURANCE_GITHUB_INSTALLATION_TOKEN")))
-            {
-                github.DefaultRequestHeaders.Accept.ParseAdd("application/vnd.github+json");
-                var publisher = new AdvisoryPublisher(host.StateReader(), new PrivateEvidence(Required("BIFROST_ASSURANCE_EVIDENCE")),
-                    new AdvisorySlots(host.DataSource), host.Services.GetRequiredService<WorkflowEffectJournal>(),
-                    new GitHubAdvisories(github, long.Parse(Required("BIFROST_ASSURANCE_GITHUB_APP_ID"), CultureInfo.InvariantCulture)), controls);
-                var publication = await publisher.PublishAsync(
-                    publisherAuthority ?? throw new InvalidOperationException("Publisher authority is required for publish mode."),
-                    snapshot,
-                    stopping.Token);
-                Console.WriteLine(publication);
-                return publication == PublicationDisposition.Published ? 0 : 1;
-            }
-
+            return await PublishAsync();
         default:
             await host.WaitAsync(stopping.Token);
             return 0;
@@ -179,6 +136,56 @@ try
 catch (OperationCanceledException) when (stopping.IsCancellationRequested)
 {
     return 0;
+}
+
+async Task<int> RunRepairAsync()
+{
+    var review = JsonSerializer.Deserialize<ReviewSnapshot>(await File.ReadAllTextAsync(args[1], stopping.Token), AssuranceJson.Options)
+        ?? throw new JsonException("A review snapshot is required.");
+    var repairs = new AssuranceRepair(host);
+    if (args[0] == "--decide-repair")
+    {
+        var grant = Required("BIFROST_ASSURANCE_OPERATOR_GRANT");
+        var decisionId = Guid.Parse(args[3]);
+        var approve = args[4] == "approve";
+        var decision = await repairs.DecideAsync(review, Authority(grant), grant, Required("BIFROST_ASSURANCE_OPERATOR"),
+            Guid.Parse(args[2]), decisionId, approve, stopping.Token);
+        var receipt = decision.Receipt;
+        Console.WriteLine(JsonSerializer.Serialize(new { Node = receipt?.Node, DecisionId = receipt?.DecisionId, Actor = receipt?.Actor, Outcome = receipt?.Outcome?.ToString() },
+            AssuranceJson.Options));
+        return receipt?.DecisionId == decisionId && receipt.Outcome ==
+            (approve ? DurableApprovalOutcome.Approved : DurableApprovalOutcome.Rejected) ? 0 : 1;
+    }
+
+    var reader = Authority(AssuranceIngress.Grant);
+    if (args[0] == "--repair")
+    {
+        await repairs.StartAsync(review, reader, Required("BIFROST_ASSURANCE_OPERATOR"), stopping.Token);
+    }
+
+    var repair = await repairs.StatusAsync(review, reader, stopping.Token);
+    Console.WriteLine(JsonSerializer.Serialize(new { repair.NextNode, repair.CursorId, AssuranceJson.Read<RepairState>(repair.State).Candidate },
+        AssuranceJson.Options));
+    return 0;
+}
+
+async Task<int> PublishAsync()
+{
+    var snapshot = JsonSerializer.Deserialize<ReviewSnapshot>(await File.ReadAllTextAsync(args[1], stopping.Token), AssuranceJson.Options)
+        ?? throw new JsonException("A review snapshot is required.");
+    AssuranceIngress.ValidateSha(snapshot.Head);
+    AssuranceIngress.ValidateSha(snapshot.Base);
+    using var github = Client(new Uri("https://api.github.com/"), Required("BIFROST_ASSURANCE_GITHUB_INSTALLATION_TOKEN"));
+    github.DefaultRequestHeaders.Accept.ParseAdd("application/vnd.github+json");
+    var publisher = new AdvisoryPublisher(host.StateReader(), new PrivateEvidence(Required("BIFROST_ASSURANCE_EVIDENCE")),
+        new AdvisorySlots(host.DataSource), host.Services.GetRequiredService<WorkflowEffectJournal>(),
+        new GitHubAdvisories(github, long.Parse(Required("BIFROST_ASSURANCE_GITHUB_APP_ID"), CultureInfo.InvariantCulture)), controls);
+    var publication = await publisher.PublishAsync(
+        publisherAuthority ?? throw new InvalidOperationException("Publisher authority is required for publish mode."),
+        snapshot,
+        stopping.Token);
+    Console.WriteLine(publication);
+    return publication == PublicationDisposition.Published ? 0 : 1;
 }
 
 static string Required(string name) => Environment.GetEnvironmentVariable(name) is { Length: > 0 } value

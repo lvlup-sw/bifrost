@@ -124,11 +124,13 @@ public sealed class ProducerDeliveryHandler
             throw new InvalidOperationException("The durable delivery must match its exact committed business request.");
         }
 
-        if (document.WorkId is null)
+        if (document.WorkId is not null)
         {
-            var receipt = await client.SubmitAsync(request, ct);
-            document.WorkId = receipt.WorkId;
-            await store.SaveChangesAsync(ct);
+            return;
         }
+
+        var receipt = await client.SubmitAsync(request, ct);
+        document.WorkId = receipt.WorkId;
+        await store.SaveChangesAsync(ct);
     }
 }

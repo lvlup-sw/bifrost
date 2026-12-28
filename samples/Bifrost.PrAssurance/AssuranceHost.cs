@@ -1,5 +1,6 @@
 using Bifrost.Contracts;
 
+using Bifrost.Postgres;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Hosting.Server;
 using Microsoft.AspNetCore.Hosting.Server.Features;
@@ -58,7 +59,7 @@ internal sealed class AssuranceHost(IHost host, NpgsqlDataSource dataSource, Com
 
         ArgumentOutOfRangeException.ThrowIfLessThan(poolCapacity, 1);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(poolCapacity, 64);
-        var dataSource = NpgsqlDataSource.Create(database);
+        var dataSource = BifrostNpgsqlDataSourceDefaults.CreatePooled(database);
         var builder = Host.CreateDefaultBuilder().UseEnvironment("Production")
             .ConfigureLogging(logging => logging.SetMinimumLevel(LogLevel.Warning))
             .UseWolverine(options =>
@@ -98,29 +99,33 @@ internal sealed class AssuranceHost(IHost host, NpgsqlDataSource dataSource, Com
                     options.CodeGeneration.AlwaysUseServiceLocationFor<DurableCoordinator>();
                 }
 
-                if (role.HasFlag(AssuranceRole.Dispatcher))
+                if (!role.HasFlag(AssuranceRole.Dispatcher))
                 {
-                    options.AddBifrostDurableRole(Check(RoleArtifacts.Requirements(service.Dispatcher), catalog.Current.Manifest.Identity));
-                    options.Services.AddScoped<DurableDispatcher>();
-                    options.Services.AddScoped(services => new AssuranceAdmissions(
-                        services.GetRequiredService<DurableDispatcher>(), controls));
-                    options.CodeGeneration.AlwaysUseServiceLocationFor<AssuranceAdmissions>();
-                    if (start)
-                    {
-                        options.Services.AddSingleton(runner ?? throw new ArgumentNullException(nameof(runner)));
-                        options.Services.AddSingleton<IWorkerArtifactVerifier>(new AssuranceArtifactVerifier(
-                            evidence ?? throw new ArgumentNullException(nameof(evidence))));
-                        options.Services.AddSingleton<IWorkerEffectReconciler, ReadOnlyReviewEffects>();
-                        options.Services.AddSingleton(limits ?? throw new ArgumentNullException(nameof(limits)));
-                        if (automaticPolling && !controls.AdmissionsPaused)
-                        {
-                            options.UseBifrostWorkflowSupervisor(new SupervisorPollingPolicy { Interval = TimeSpan.FromSeconds(1), MaxOwned = Math.Min(poolCapacity, 16), ScanBatch = 64 });
-                        }
-                        else
-                        {
-                            options.UseBifrostWorkflowSupervisor();
-                        }
-                    }
+                    return;
+                }
+
+                options.AddBifrostDurableRole(Check(RoleArtifacts.Requirements(service.Dispatcher), catalog.Current.Manifest.Identity));
+                options.Services.AddScoped<DurableDispatcher>();
+                options.Services.AddScoped(services => new AssuranceAdmissions(
+                    services.GetRequiredService<DurableDispatcher>(), controls));
+                options.CodeGeneration.AlwaysUseServiceLocationFor<AssuranceAdmissions>();
+                if (!start)
+                {
+                    return;
+                }
+
+                options.Services.AddSingleton(runner ?? throw new ArgumentNullException(nameof(runner)));
+                options.Services.AddSingleton<IWorkerArtifactVerifier>(new AssuranceArtifactVerifier(
+                    evidence ?? throw new ArgumentNullException(nameof(evidence))));
+                options.Services.AddSingleton<IWorkerEffectReconciler, ReadOnlyReviewEffects>();
+                options.Services.AddSingleton(limits ?? throw new ArgumentNullException(nameof(limits)));
+                if (automaticPolling && !controls.AdmissionsPaused)
+                {
+                    options.UseBifrostWorkflowSupervisor(new SupervisorPollingPolicy { Interval = TimeSpan.FromSeconds(1), MaxOwned = Math.Min(poolCapacity, 16), ScanBatch = 64 });
+                }
+                else
+                {
+                    options.UseBifrostWorkflowSupervisor();
                 }
             });
         if (ingressTls is not null)
@@ -234,9 +239,10 @@ internal sealed class AssuranceStateReader(NpgsqlDataSource database, WorkflowHi
     {
         await using var command = database.CreateCommand(
             "SELECT generation = $3 FROM bifrost_allocation.generation WHERE tenant = $1 AND scope = $2");
-        command.Parameters.AddWithValue(review.Tenant);
-        command.Parameters.AddWithValue(review.Scope);
-        command.Parameters.AddWithValue(review.Generation);
+        PgParamBuilder.For(command.Parameters)
+            .Text(review.Tenant)
+            .Text(review.Scope)
+            .BigInt(review.Generation);
         return await command.ExecuteScalarAsync(cancellationToken) is true;
     }
 

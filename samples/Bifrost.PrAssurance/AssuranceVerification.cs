@@ -5,6 +5,7 @@ using System.Net.Http.Json;
 using System.Text.Json;
 
 using Bifrost.Durable.Allocation;
+using Bifrost.Postgres;
 using Bifrost.Services.Compilation;
 using Bifrost.Durable.Workflow.Supervisor;
 using Bifrost.Durable.Workflow;
@@ -30,9 +31,9 @@ internal static partial class AssuranceVerification
             "Changing host bindings or observability must preserve the published PR Assurance graph digest.");
         var name = $"bifrost_assurance_{Guid.NewGuid():N}";
         var scratch = Path.Combine(Path.GetTempPath(), name);
-        await using var admin = new NpgsqlConnection(adminConnection);
-        await admin.OpenAsync();
-        await using (var create = new NpgsqlCommand($"CREATE DATABASE {name}", admin))
+        await using var adminScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(adminConnection);
+        var admin = adminScope.Connection;
+        await using (var create = new NpgsqlCommand($"CREATE DATABASE {PgIdentifier.Quote(name)}", admin))
         {
             await create.ExecuteNonQueryAsync();
         }
@@ -50,7 +51,7 @@ internal static partial class AssuranceVerification
                 Directory.Delete(scratch, recursive: true);
             }
 
-            await using var drop = new NpgsqlCommand($"DROP DATABASE {name} WITH (FORCE)", admin);
+            await using var drop = new NpgsqlCommand($"DROP DATABASE {PgIdentifier.Quote(name)} WITH (FORCE)", admin);
             await drop.ExecuteNonQueryAsync();
         }
     }
@@ -134,7 +135,8 @@ internal static partial class AssuranceVerification
 
         async Task<bool> PendingAsync()
         {
-            await using var connection = await host.DataSource.OpenConnectionAsync(ct);
+            await using var connectionScope = await WorkflowConnectionScope.OpenAsync(host.DataSource, ct);
+            var connection = connectionScope.Connection;
             await using var transaction = await connection.BeginTransactionAsync(ct);
             var visit = await new PostgresAllocator().ObserveVisitAsync(
                 transaction, newest.Snapshot.Tenant, newest.Snapshot.Scope, newestInvocation, ct);
@@ -205,7 +207,7 @@ internal static partial class AssuranceVerification
         await using (var saved = host.DataSource.CreateCommand(
             "SELECT reviewed_head, reviewed_generation, check_id FROM assurance_private.advisory_slot WHERE slot = $1"))
         {
-            saved.Parameters.AddWithValue(endpoint.Checks[0].Slot);
+            PgParamBuilder.For(saved.Parameters).Text(endpoint.Checks[0].Slot);
             await using var read = await saved.ExecuteReaderAsync(ct);
             Require(await read.ReadAsync(ct) && read.GetString(0) == CurrentHead &&
                 read.GetInt64(1) == newest.Snapshot.Generation && read.GetInt64(2) == endpoint.Checks[0].Id,
@@ -338,6 +340,19 @@ internal static partial class AssuranceVerification
             var path = Path.Combine(evidenceDirectory, $"{assignment.LaunchId:N}.assignment.json");
             try
             {
+                return await ResolveWriteAllTextAsync(assignment, ct, path, evidenceDirectory);
+            }
+            finally
+            {
+                File.Delete(path);
+            }
+
+            static async ValueTask<IsolatedWorkerObservation> ResolveWriteAllTextAsync(
+                IsolatedWorkerRequest assignment,
+                CancellationToken ct,
+                string path,
+                string evidenceDirectory)
+            {
                 await File.WriteAllTextAsync(path, JsonSerializer.Serialize(assignment, AssuranceJson.WorkerWire), ct);
                 var start = new ProcessStartInfo("dotnet") { UseShellExecute = false, RedirectStandardOutput = true };
                 start.ArgumentList.Add(typeof(AssuranceWorker).Assembly.Location);
@@ -364,10 +379,6 @@ internal static partial class AssuranceVerification
                         await child.WaitForExitAsync(CancellationToken.None);
                     }
                 }
-            }
-            finally
-            {
-                File.Delete(path);
             }
         }
 

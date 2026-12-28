@@ -44,17 +44,19 @@ internal static class ReplayVerification
                 await VerifyCaseAsync(root.CreateSubdirectory($"{carrier}-{cut}"), carrier, cut, TimeSpan.FromSeconds(timeout));
             }
 
-            if (carrier == "wolverine")
+            if (carrier != "wolverine")
             {
-                var run = root.CreateSubdirectory("wolverine-rollback");
-                var database = Path.Combine(run.FullName, "sample.sqlite3");
-                var log = await ExecuteAsync(run, "submit", 0, "wolverine", "submit", database, "rolled-back", "rollback");
-                Require(log.Contains("transaction rolled back", StringComparison.Ordinal), "Rollback fault did not fire.");
-                Require(Rows(database, "SELECT OperationId FROM Documents").SequenceEqual(["rollback-blocker"])
-                    && Rows(database, "SELECT id FROM wolverine_incoming_envelopes").Count == 0
-                    && Rows(database, "SELECT OperationId FROM Effects").Count == 0, "Rollback committed document or message.");
-                Console.WriteLine("wolverine rollback verified");
+                continue;
             }
+
+            var run = root.CreateSubdirectory("wolverine-rollback");
+            var database = Path.Combine(run.FullName, "sample.sqlite3");
+            var log = await ExecuteAsync(run, "submit", 0, "wolverine", "submit", database, "rolled-back", "rollback");
+            Require(log.Contains("transaction rolled back", StringComparison.Ordinal), "Rollback fault did not fire.");
+            Require(Rows(database, "SELECT OperationId FROM Documents").SequenceEqual(["rollback-blocker"])
+                && Rows(database, "SELECT id FROM wolverine_incoming_envelopes").Count == 0
+                && Rows(database, "SELECT OperationId FROM Effects").Count == 0, "Rollback committed document or message.");
+            Console.WriteLine("wolverine rollback verified");
         }
 
         return 0;

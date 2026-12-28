@@ -1,8 +1,12 @@
 using System.Transactions;
+using Bifrost.Concurrency;
+using Bifrost.Conventions;
 using Bifrost.Durable.Workflow;
+using Bifrost.Postgres;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
 using Npgsql;
+using NpgsqlTypes;
 
 namespace Bifrost.Durable.EntityFrameworkCore;
 
@@ -42,8 +46,10 @@ public sealed partial class ProducerStore
                     FROM unnest($2::text[]) AS names(name) ORDER BY k
                 ) ordered
                 """;
-            command.Parameters.AddWithValue(this.tenant);
-            command.Parameters.AddWithValue(names);
+            using var keyNames = PooledUnnestColumn<string>.WrapBorrowed(names);
+            PgParamBuilder.For(command.Parameters)
+                .Text(this.tenant)
+                .Array(NpgsqlDbType.Text, keyNames);
             await command.ExecuteNonQueryAsync(cancellationToken);
             await write(session);
         }, cancellationToken);
@@ -70,67 +76,91 @@ public sealed partial class ProducerStore
 
         using var vote = new TransactionScope(TransactionScopeOption.Required, TransactionScopeAsyncFlowOption.Enabled);
         bool inserted;
-        int committed = 0;
+        AmbientConfirmation confirmation;
         ProducerSession session;
         using (var suppressed = new TransactionScope(TransactionScopeOption.Suppress, TransactionScopeAsyncFlowOption.Enabled))
         {
-            var connection = await this.source.OpenConnectionAsync(cancellationToken);
-            try
-            {
-                var transaction = await connection.BeginTransactionAsync(System.Data.IsolationLevel.ReadCommitted, cancellationToken);
-                session = new ProducerSession(this.tenant, commandId, this.owner, connection, transaction);
-                if (!ambient.EnlistPromotableSinglePhase(new Participant(connection, transaction)))
-                {
-                    throw new InvalidOperationException("Only one producer transaction may enlist.");
-                }
-            }
-            catch
-            {
-                await connection.DisposeAsync();
-                throw;
-            }
-
-            InsideScopedWrite.Value = true;
-            try
+            session = await this.EnlistParticipantAsync(ambient, commandId, cancellationToken);
+            using (var current = new ScopedWrite())
             {
                 inserted = await session.StageAsync(write, cancellationToken);
             }
-            finally
-            {
-                InsideScopedWrite.Value = false;
-            }
 
-            ambient.TransactionCompleted += (_, args) =>
-            {
-                if (args.Transaction?.TransactionInformation.Status == TransactionStatus.Committed)
-                {
-                    Volatile.Write(ref committed, 1);
-                    using var cleanup = new TransactionScope(TransactionScopeOption.Suppress, TransactionScopeAsyncFlowOption.Enabled);
-                    session.ConfirmEvents();
-                    cleanup.Complete();
-                }
-            };
+            confirmation = new AmbientConfirmation(session);
+            ambient.TransactionCompleted += confirmation.ConfirmIfCommitted;
             suppressed.Complete();
         }
 
         var postCommit = inserted && session.HasCommits
-            ? new CallerTransactionCommit(async () =>
-            {
-                if (Transaction.Current is not null)
-                {
-                    throw new InvalidOperationException("Dispose the outer TransactionScope before calling AfterCommitAsync.");
-                }
-
-                if (Volatile.Read(ref committed) == 0)
-                {
-                    return;
-                }
-
-                await session.ConfirmCommitsAsync();
-            })
+            ? CallerTransactionCommit.Create(confirmation, static current => current.DeliverAsync())
             : CallerTransactionCommit.None;
         vote.Complete();
         return (inserted, postCommit);
+    }
+
+    /// <summary>Shares the ambient transaction decision with the caller's post-commit delivery.</summary>
+    private sealed class AmbientConfirmation(ProducerSession session)
+    {
+        private int committed;
+
+        internal async Task DeliverAsync()
+        {
+            if (Transaction.Current is not null)
+            {
+                throw new InvalidOperationException("Dispose the outer TransactionScope before calling AfterCommitAsync.");
+            }
+
+            if (Volatile.Read(ref this.committed) == 0)
+            {
+                return;
+            }
+
+            await session.ConfirmCommitsAsync();
+        }
+
+        internal void ConfirmIfCommitted(object? sender, TransactionEventArgs args)
+        {
+            if (args.Transaction?.TransactionInformation.Status != TransactionStatus.Committed)
+            {
+                return;
+            }
+
+            Volatile.Write(ref this.committed, 1);
+            using var cleanup = new TransactionScope(TransactionScopeOption.Suppress, TransactionScopeAsyncFlowOption.Enabled);
+            session.ConfirmEvents();
+            cleanup.Complete();
+        }
+    }
+
+    private async Task<ProducerSession> EnlistParticipantAsync(Transaction ambient, Guid commandId, CancellationToken cancellationToken)
+    {
+        await using var connection = ResourceAcquisition.OwnAsync(
+            await WorkflowConnectionScope.OpenRetainedAsync(this.source, cancellationToken));
+        await using var transaction = ResourceAcquisition.OwnAsync(
+            await connection.Value.BeginTransactionAsync(System.Data.IsolationLevel.ReadCommitted, cancellationToken));
+        var session = new ProducerSession(this.tenant, commandId, this.owner, connection.Value, transaction.Value);
+        var participant = new Participant(connection.Value, transaction.Value);
+        if (!ambient.EnlistPromotableSinglePhase(participant))
+        {
+            throw new InvalidOperationException("Only one producer transaction may enlist.");
+        }
+
+        connection.TransferTo(transaction.TransferTo(participant));
+        return session;
+    }
+
+    [ResourcePrimitive]
+    private readonly struct ScopedWrite : IDisposable
+    {
+        private readonly bool previous;
+
+        public ScopedWrite()
+        {
+            this.previous = InsideScopedWrite.Value;
+            InsideScopedWrite.Value = true;
+        }
+
+        public void Dispose() => InsideScopedWrite.Value = this.previous;
     }
 
     private sealed class Participant(NpgsqlConnection connection, NpgsqlTransaction transaction) : IPromotableSinglePhaseNotification
@@ -141,18 +171,17 @@ public sealed partial class ProducerStore
 
         public void SinglePhaseCommit(SinglePhaseEnlistment singlePhaseEnlistment)
         {
-            try
+            using (connection)
             {
-                transaction.Commit();
-            }
-            catch (Exception error)
-            {
-                singlePhaseEnlistment.InDoubt(error);
-                return;
-            }
-            finally
-            {
-                connection.Dispose();
+                try
+                {
+                    FencedCommit.CommitOnce(transaction);
+                }
+                catch (Exception error)
+                {
+                    singlePhaseEnlistment.InDoubt(error);
+                    return;
+                }
             }
 
             singlePhaseEnlistment.Committed();
