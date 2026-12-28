@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Text;
 
 using Bifrost.Contracts;
@@ -20,7 +21,7 @@ internal static class RerunLineageHttpProtocol
         return JobHttpProtocol.WorkPath(job, workId) + FormattableString.Invariant($"/effects/{caseId:N}/revisions/{caseRevision}/reruns/{decisionId:N}");
     }
 
-    internal static bool Valid(JobEffectFreeRerunRequestV1? body) =>
+    internal static bool Valid([NotNullWhen(true)] JobEffectFreeRerunRequestV1? body) =>
         body is { ExpectedRevision: > 0 and < 9007199254740991, Reason: { Length: > 0 } reason } &&
         !string.IsNullOrWhiteSpace(reason) && !reason.Contains('\0') && Encoding.UTF8.GetByteCount(reason) <= 1024;
 

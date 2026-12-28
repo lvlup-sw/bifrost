@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using System.Diagnostics.CodeAnalysis;
 using System.Text;
 using System.Text.Json;
 
@@ -409,10 +410,14 @@ internal static partial class ExportVerification
             await bothStaged.Task.WaitAsync(token);
         };
         var launches = await Task.WhenAll(claims.Select(claim => supervisor.AdvanceAsync(claim, ct)));
-        Require(runner.Starts == 2 && launches.All(result => result is { LaunchId: not null, Disposition: SupervisorDisposition.Waiting }) &&
-            launches[0].LaunchId != launches[1].LaunchId, "Independent staged candidates must both be accepted.");
-        var first = launches[0].LaunchId!.Value;
-        var second = launches[1].LaunchId!.Value;
+        if (runner.Starts != 2 || launches.Length != 2 ||
+            launches[0] is not { LaunchId: { } first, Disposition: SupervisorDisposition.Waiting } ||
+            launches[1] is not { LaunchId: { } second, Disposition: SupervisorDisposition.Waiting } ||
+            first == second)
+        {
+            throw new InvalidOperationException("Independent staged candidates must both be accepted.");
+        }
+
         await Task.WhenAll(runner.StopAsync(first, claims[0], ct).AsTask(), runner.CompleteAsync(first, ct), runner.CompleteAsync(second, ct));
         await runner.CompleteAsync(first, ct);
         Require((await runner.LookupAsync(first, ct)).State == IsolatedWorkerState.Stopped &&
@@ -492,7 +497,7 @@ internal static partial class ExportVerification
         }
     }
 
-    private static void Require(bool condition, string message)
+    private static void Require([DoesNotReturnIf(false)] bool condition, string message)
     {
         if (!condition)
         {

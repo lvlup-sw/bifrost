@@ -37,7 +37,7 @@ public sealed partial class KnowledgeQuery
     internal Task<IReadOnlyList<ScopedAssociationRow>> ReadAssociationAsync(
         KnowledgeScope scope, ScopedAssociationPath path, int limit, int offset, CancellationToken cancellationToken)
     {
-        var read = typeof(KnowledgeQuery).GetMethod(nameof(ReadAssociationCoreAsync), BindingFlags.Instance | BindingFlags.NonPublic)!
+        var read = RequireQueryMethod(nameof(ReadAssociationCoreAsync), BindingFlags.Instance)
             .MakeGenericMethod(RequireClrType(path.Source), RequireClrType(path.Edge), RequireClrType(path.Target))
             .CreateDelegate<AssociationRead>(this);
         return read(scope, path, limit, offset, cancellationToken);

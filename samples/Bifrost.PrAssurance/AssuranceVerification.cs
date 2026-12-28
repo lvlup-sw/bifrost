@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Diagnostics.CodeAnalysis;
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
@@ -83,7 +84,7 @@ internal static partial class AssuranceVerification
         var reads = host.StateReader();
         await using var reviewViewer = await ViewerProof.OpenAsync(database, first.Snapshot, ct, AssuranceDefinition.Flow);
         var admissions = host.Services.GetRequiredService<AssuranceAdmissions>();
-        var olderClaim = await ClaimAsync(first.Receipt!.FirstInvocation!.Value, "first admission");
+        var olderClaim = await ClaimAsync(first.Receipt.FirstInvocation.Value, "first admission");
         var ambiguous = await supervisor.AdvanceAsync(olderClaim, ct);
         Require(ambiguous.Disposition == SupervisorDisposition.Waiting && ambiguous.LaunchId.HasValue,
             "Response loss from the worker launch did not preserve its identity.");
@@ -92,11 +93,12 @@ internal static partial class AssuranceVerification
             "Replaying an uncertain launch did not recover one isolated worker.");
         await WaitForAsync(() => EvidenceAsync(reads, first.Snapshot, ct), "first committed evidence", ct);
 
-        await reviewViewer.VerifyReviewAsync(ambiguous.LaunchId!.Value, ct);
+        await reviewViewer.VerifyReviewAsync(ambiguous.LaunchId.Value, ct);
 
         var other = new AssuranceAuthority("other-team", Installation, [Repository], [AssuranceIngress.Grant]);
         var blocker = await ingress.AcceptAsync(other, firstEvent with { Pull = 43 }, ct);
-        var blockerClaim = await ClaimAsync(blocker.Receipt!.FirstInvocation!.Value, "saturation fixture admission");
+        var blockerInvocation = blocker.Receipt?.FirstInvocation ?? throw new InvalidOperationException("The saturation fixture did not dispatch.");
+        var blockerClaim = await ClaimAsync(blockerInvocation, "saturation fixture admission");
         var newestEvent = firstEvent with
         {
             Generation = 2,
@@ -104,7 +106,8 @@ internal static partial class AssuranceVerification
             Summary = "Describe the reviewed change and relevant tests.\t",
         };
         var newest = await ingress.AcceptAsync(submitter, newestEvent, ct);
-        Require(newest.Receipt?.FirstInvocation is not null && await reads.IsCurrentAsync(newest.Snapshot, ct),
+        var newestInvocation = newest.Receipt?.FirstInvocation ?? throw new InvalidOperationException("The new generation has no invocation.");
+        Require(await reads.IsCurrentAsync(newest.Snapshot, ct),
             "Saturation prevented ingress from recording a newer generation.");
         var redeliveredOlder = await ingress.AcceptAsync(submitter, firstEvent, ct);
         Require(redeliveredOlder.Receipt == first.Receipt && await reads.IsCurrentAsync(newest.Snapshot, ct),
@@ -112,7 +115,7 @@ internal static partial class AssuranceVerification
         var conflict = await ingress.AcceptAsync(submitter, firstEvent with { Summary = "different" }, ct);
         Require(conflict.Receipt is null, "A previously committed delivery was reused for a different normalized event.");
         var deferred = await reads.ReadRunAsync(AssuranceDefinition.Run(newest.Snapshot, compiled.Digest), ct);
-        Require(deferred is not null && deferred.CurrentInvocation == newest.Receipt!.FirstInvocation &&
+        Require(deferred is not null && deferred.CurrentInvocation == newestInvocation &&
             AssuranceJson.Read<ReviewState>(deferred.State).Deadline == firstEvent.Deadline &&
             await admissions.TryClaimReviewAsync(ct) is null && await PendingAsync(),
             "A saturated pool did not retain the original deferred intent.");
@@ -134,7 +137,7 @@ internal static partial class AssuranceVerification
             await using var connection = await host.DataSource.OpenConnectionAsync(ct);
             await using var transaction = await connection.BeginTransactionAsync(ct);
             var visit = await new PostgresAllocator().ObserveVisitAsync(
-                transaction, newest.Snapshot.Tenant, newest.Snapshot.Scope, newest.Receipt!.FirstInvocation!.Value, ct);
+                transaction, newest.Snapshot.Tenant, newest.Snapshot.Scope, newestInvocation, ct);
             return visit is { WorkId: null } && visit.ActiveGeneration == newest.Snapshot.Generation &&
                 visit.VisitGeneration == newest.Snapshot.Generation;
         }
@@ -284,7 +287,7 @@ internal static partial class AssuranceVerification
         throw new InvalidOperationException("A caller without the declared repository grant was authorized.");
     }
 
-    private static void Require(bool valid, string failure)
+    private static void Require([DoesNotReturnIf(false)] bool valid, string failure)
     {
         if (!valid)
         {

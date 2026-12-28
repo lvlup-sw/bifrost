@@ -58,6 +58,7 @@ internal sealed class LocalStartBinding<TRequest, TResult>(TypedJob<TRequest, TR
             return result;
         }, retry);
 
+    // Without a validator, preserve JSON null for handlers that accept a nullable TRequest.
     internal override LocalStartTicket Submit(LocalDispatcher dispatcher, JsonElement input, string tenant, Guid invocation,
         string operation, DateTimeOffset deadline)
     {

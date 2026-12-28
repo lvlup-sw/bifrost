@@ -91,9 +91,9 @@ public static partial class JobHttpEndpoints
         var result = caseId is { } effect
             ? await context.RequestServices.GetRequiredService<IRemoteJobExternalRerun>()
                 .IssueExternalRerunAsync(actor, new EffectReviewTarget { Job = job, WorkId = workId, CaseId = effect, DecisionId = decisionId },
-                    caseRevision, body!, context.RequestAborted)
+                    caseRevision, body, context.RequestAborted)
             : await context.RequestServices.GetRequiredService<IRemoteJobEffectFreeRerun>()
-                .IssueEffectFreeRerunAsync(actor, new EffectFreeRerunTarget { Job = job, WorkId = workId, DecisionId = decisionId }, body!, context.RequestAborted);
+                .IssueEffectFreeRerunAsync(actor, new EffectFreeRerunTarget { Job = job, WorkId = workId, DecisionId = decisionId }, body, context.RequestAborted);
         if (result.Status != RemoteJobEffectFreeRerunStatus.Recorded)
         {
             context.Response.StatusCode = result.Status switch
@@ -108,7 +108,7 @@ public static partial class JobHttpEndpoints
             return;
         }
 
-        if (result.Receipt is not { } receipt || !RerunLineageHttpProtocol.Matches(job, workId, decisionId, body!.ExpectedRevision, receipt))
+        if (result.Receipt is not { } receipt || !RerunLineageHttpProtocol.Matches(job, workId, decisionId, body.ExpectedRevision, receipt))
         {
             throw new InvalidOperationException("The job store returned a rerun receipt outside the requested admission.");
         }

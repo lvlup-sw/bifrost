@@ -33,6 +33,7 @@ internal sealed class CapacityPlan
     private readonly int keyLimit;
     private readonly CapacityMode mode;
 
+    // Only shares with a non-null key reach the frozen dictionary. The null key denotes the tenant itself.
     internal CapacityPlan(TenantCapacityPolicy policy, int capacity, int tenantLimit, int? keyLimit)
     {
         var hard = Math.Min(capacity, tenantLimit);

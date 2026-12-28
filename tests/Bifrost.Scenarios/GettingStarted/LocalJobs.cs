@@ -10,9 +10,9 @@ using Microsoft.Extensions.Hosting;
 
 namespace Bifrost.Scenarios.GettingStarted;
 
+[Bifrost.Conventions.LockWaitTimingControl]
 #region local-declare
 [Service("documents")]
-[Bifrost.Conventions.LockWaitTimingControl]
 public static partial class Documents
 {
     public static Pool Renders { get; } = new("renders");

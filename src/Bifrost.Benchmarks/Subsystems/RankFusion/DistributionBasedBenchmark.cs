@@ -16,7 +16,7 @@ namespace Bifrost.Benchmarks.Subsystems.RankFusion;
 /// Acceptance gate: median &lt; 1 ms on x64.
 /// </summary>
 [MemoryDiagnoser]
-public sealed class DistributionBasedBenchmark
+public class DistributionBasedBenchmark
 {
     private const int CandidatesPerList = 100;
 

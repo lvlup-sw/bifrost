@@ -181,10 +181,12 @@ public sealed class OntologyGraphBuilder
         cancellationToken.ThrowIfCancellationRequested();
         var handDomainCount = _domainOntologies.Count;
         var buildersByDomain = new Dictionary<string, OntologyBuilder>(handDomainCount, StringComparer.Ordinal);
-        HashSet<string>? handDomainNames = handDomainCount > 0
-            ? new HashSet<string>(handDomainCount, StringComparer.Ordinal)
-            : null;
+        if (handDomainCount == 0)
+        {
+            return (buildersByDomain, null);
+        }
 
+        var handDomainNames = new HashSet<string>(handDomainCount, StringComparer.Ordinal);
         for (var i = 0; i < handDomainCount; i++)
         {
             var domainOntology = _domainOntologies[i];
@@ -195,7 +197,7 @@ public sealed class OntologyGraphBuilder
                 throw new ArgumentException($"Duplicate domain ontology registration: '{domainOntology.DomainName}'.");
             }
 
-            handDomainNames!.Add(domainOntology.DomainName);
+            handDomainNames.Add(domainOntology.DomainName);
         }
 
         return (buildersByDomain, handDomainNames);

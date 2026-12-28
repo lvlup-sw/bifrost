@@ -316,7 +316,7 @@ public sealed partial class DurableCoordinator
                     key.Name,
                     key.Version,
                     run.GraphDigest,
-                    run.ActivationId!)
+                    run.ActivationId ?? throw new InvalidOperationException("Accepted kernel run is missing ActivationId."))
                 {
                     FirstInvocation = outcome.FirstIntent?.InvocationId,
                 },
@@ -665,7 +665,7 @@ public sealed partial class DurableCoordinator
                 bool stateMatches = saved.InitialState is { ValueKind: not JsonValueKind.Undefined } savedInitial
                     ? JsonElement.DeepEquals(savedInitial, state)
                     : (kernelPrior is not null && JsonElement.DeepEquals(ParseSingleJsonValue(System.Text.Encoding.UTF8.GetBytes(kernelPrior.InitialStateJson)), state));
-                bool validReplay = saved.AdmissionVersion == 1 &&
+                WorkflowStartReceipt? replayReceipt = saved.AdmissionVersion == 1 &&
                     saved.AdmissionReceipt is { } original &&
                     original == Receipt(saved.Run, saved.Service, original.FirstInvocation) &&
                     saved.Id == deliveryId &&
@@ -677,10 +677,10 @@ public sealed partial class DurableCoordinator
                     saved.Run.Generation == grant.Generation &&
                     saved.Service == job.Service &&
                     (kernelPrior is null || (kernelPrior.Generation >= saved.Run.Generation && string.Equals(kernelPrior.ServiceSchema, serviceSchema, StringComparison.Ordinal))) &&
-                    stateMatches;
+                    stateMatches ? original : null;
                 await transaction.ReleaseAsync(callerKernelSavepoint, CancellationToken.None);
-                return validReplay
-                    ? (new WorkflowStartResult.Accepted(saved.AdmissionReceipt!, true), CallerTransactionCommit.None)
+                return replayReceipt is { } admitted
+                    ? (new WorkflowStartResult.Accepted(admitted, true), CallerTransactionCommit.None)
                     : (new WorkflowStartResult.Rejected(JobStartFailure.Conflict), CallerTransactionCommit.None);
             }
 

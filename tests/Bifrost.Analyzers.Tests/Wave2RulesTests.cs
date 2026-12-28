@@ -547,6 +547,150 @@ public sealed class Wave2RulesTests
     }
 
     [Test]
+    [Arguments("if (other is null) System.Console.WriteLine(s); return s!.Length;", true)]
+    [Arguments("if (s is null) System.Console.WriteLine(s); return s!.Length;", true)]
+    [Arguments("if (s is null) return 0; s = null; return s!.Length;", true)]
+    [Arguments("if (a.Value != null) return b.Value!.Length; return 0;", true)]
+    [Arguments("return s is null ? s!.Length : 0;", true)]
+    [Arguments("return s is not null || s!.Length > 0 ? 1 : 0;", true)]
+    [Arguments("return s switch { null => s!.Length, _ => 0 };", true)]
+    [Arguments("return GetMethod(nameof(Value))!.Length;", true)]
+    [Arguments("return typeof(Sample).GetMethod(nameof(Value))!.Name.Length;", true)]
+    [Arguments("if (a.Value != null) return a.Value!.Length; return 0;", false)]
+    [Arguments("if (s is null) throw new System.Exception(); return s!.Length;", false)]
+    [Arguments("System.ArgumentNullException.ThrowIfNull(s); return s!.Length;", false)]
+    [Arguments("return s is null ? 0 : s!.Length;", false)]
+    [Arguments("return s is not null && s!.Length > 0 ? 1 : 0;", false)]
+    [Arguments("return s switch { null => 0, _ => s!.Length };", false)]
+    public async Task Bfi014RequiresNonNullFlowForTheExactOperand(string body, bool expectDiagnostic)
+    {
+        var scope = AnalyzerHarness.Scope(BfiCatalog.Bfi014, string.Empty);
+        var source = $$"""
+            namespace Fixture;
+            public sealed class Sample
+            {
+                public string? Value { get; set; }
+                private static string? GetMethod(string name) => null;
+                public int Read(string? s, string? other, Sample a, Sample b)
+                {
+                    {{body}}
+                }
+            }
+            """;
+
+        var result = await AnalyzerHarness.RunAsync(source, scope);
+
+        await Assert.That(result.CompilerErrors).IsEmpty();
+        if (expectDiagnostic)
+        {
+            await Assert.That(result.Ids).IsEquivalentTo([BfiCatalog.Bfi014]);
+            await Assert.That(result.Diagnostics[0].Location.SourceSpan.Start).IsEqualTo(source.IndexOf("!.", StringComparison.Ordinal));
+        }
+        else
+        {
+            await Assert.That(result.Ids).IsEmpty();
+        }
+    }
+
+    [Test]
+    public async Task Bfi014DoesNotTrustAnAssertionInsideALocalFunction()
+    {
+        var scope = AnalyzerHarness.Scope(BfiCatalog.Bfi014, string.Empty);
+        const string source = """
+            using System.Threading.Tasks;
+            using TUnit.Assertions;
+            using TUnit.Assertions.Extensions;
+
+            public sealed class Sample
+            {
+                public async Task Check(string? value)
+                {
+                    await Assert.That(value).IsNotNull();
+                    value = null;
+                    int Deferred() => value!.Length;
+                    _ = Deferred();
+                }
+
+                public async Task CheckBefore(string? value)
+                {
+                    await Assert.That(value).IsNotNull();
+                    int Deferred() => value!.Length;
+                    value = null;
+                    _ = Deferred();
+                }
+            }
+            """;
+        var result = await AnalyzerHarness.RunAsync(source, scope, productReferences: true);
+
+        await Assert.That(result.CompilerErrors).IsEmpty();
+        await Assert.That(result.Ids).IsEquivalentTo([BfiCatalog.Bfi014, BfiCatalog.Bfi014]);
+    }
+
+    [Test]
+    public async Task Bfi014OnlyTrustsTUnitAssertionsForTheGuardedValue()
+    {
+        var scope = AnalyzerHarness.Scope(BfiCatalog.Bfi014, string.Empty);
+        const string source = """
+            using System;
+            using System.Threading.Tasks;
+            using TUnit.Assertions;
+            using TUnit.Assertions.Extensions;
+
+            public sealed class Sample
+            {
+                public string? Value { get; set; }
+                private string? Read() => null;
+                private static void Clear(ref string? value) => value = null;
+
+                public async Task Check(Sample a, Sample b, string? s, int? n, string? captured)
+                {
+                    await Assert.That(a.Value).IsNotNull();
+                    var valid = a.Value!.Length;
+                    await Assert.That(a.Value).IsNotNull();
+                    var wrongReceiver = b.Value!.Length;
+                    await Assert.That(s).IsNull();
+                    var wrongTest = s!.Length;
+                    await Assert.That(Read()).IsNotNull();
+                    var freshCall = Read()!.Length;
+                    await Assert.That(n.HasValue).IsTrue();
+                    var number = n!.Value;
+                    await Assert.That(s).IsNotNull();
+                    s = null;
+                    var reset = s!.Length;
+                    await Assert.That(s).IsNotNull();
+                    Clear(ref s);
+                    var changedByRef = s!.Length;
+                    await Assert.That(captured).IsNotNull();
+                    Func<int> deferred = () => captured!.Length;
+                    captured = null;
+                    await Assert.That(b.Value).IsNotNull();
+                    b.Value = null;
+                    var cleared = b.Value!.Length;
+                    var error = await Assert.ThrowsAsync<Exception>(() => Task.FromException(new Exception()));
+                    var message = error!.Message;
+                    error = null;
+                    var stale = error!.Message;
+                }
+            }
+            """;
+        var result = await AnalyzerHarness.RunAsync(source, scope, productReferences: true);
+
+        await Assert.That(result.CompilerErrors).IsEmpty();
+        var lines = source.Split('\n');
+        var failures = result.Diagnostics.Select(d => lines[d.Location.GetLineSpan().StartLinePosition.Line].Trim());
+        await Assert.That(failures).IsEquivalentTo([
+            "var wrongReceiver = b.Value!.Length;",
+            "var wrongTest = s!.Length;",
+            "var freshCall = Read()!.Length;",
+            "var reset = s!.Length;",
+            "var changedByRef = s!.Length;",
+            "Func<int> deferred = () => captured!.Length;",
+            "var cleared = b.Value!.Length;",
+            "var stale = error!.Message;",
+        ]);
+    }
+
+    [Test]
     public async Task Bfi013RejectsReassignedReceiverAndMismatchedMemberChainCompletionGuards()
     {
         var scope = AnalyzerHarness.Scope(BfiCatalog.Bfi013, string.Empty);

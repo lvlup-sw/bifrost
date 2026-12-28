@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using System.Diagnostics.CodeAnalysis;
 
 using Bifrost.Ontology.Descriptors;
 
@@ -83,7 +84,7 @@ internal static class ActionContractProofEngine
                 action,
                 ActionPredicate.True,
                 ActionPredicate.True,
-                shapeFailure!);
+                shapeFailure);
         }
 
         var requirement = ActionPredicate.All(
@@ -344,7 +345,7 @@ internal static class ActionContractProofEngine
     private static bool TryValidateContractShape(
         ActionDescriptor action,
         CancellationToken cancellationToken,
-        out string? failureReason)
+        [NotNullWhen(false)] out string? failureReason)
     {
         if (action.Preconditions.Any(precondition => precondition is null))
         {

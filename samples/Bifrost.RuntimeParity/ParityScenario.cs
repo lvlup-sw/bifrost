@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json.Serialization;
@@ -90,7 +91,7 @@ internal sealed partial class ParityScenario(string requestId, bool full)
     {
         Require(topology is not null, "The selected host must bind the compiled relaxed priority policy.");
         Console.WriteLine("policy=PriorityRelaxed");
-        Console.WriteLine($"stripes={topology!.StripeCount}");
+        Console.WriteLine($"stripes={topology.StripeCount}");
     }
 
     private static void PrintSuccess(string result)
@@ -102,7 +103,7 @@ internal sealed partial class ParityScenario(string requestId, bool full)
 
     private static string Hash(string text) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
 
-    private static void Require(bool condition, string reason)
+    private static void Require([DoesNotReturnIf(false)] bool condition, string reason)
     {
         if (!condition)
         {

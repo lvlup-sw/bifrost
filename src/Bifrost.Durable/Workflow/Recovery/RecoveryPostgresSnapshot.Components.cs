@@ -361,10 +361,9 @@ internal static partial class RecoveryPostgresSnapshot
             throw new RecoveryAssemblyFailure(ActivationInvalid);
         }
 
-        string? inlineManifest = captured.GetString();
-        bool hasInlineManifest = !string.IsNullOrEmpty(inlineManifest);
+        var inlineManifest = captured.GetString() is { Length: > 0 } manifest ? manifest : null;
         var recent = lastVerifiedActivation;
-        if (hasInlineManifest
+        if (inlineManifest is not null
             && recent is not null
             && JsonMarshal.GetRawUtf8Value(identityElement).SequenceEqual(recent.RawIdentityToken)
             && JsonMarshal.GetRawUtf8Value(tenantElement).SequenceEqual(recent.RawTenantToken)
@@ -377,11 +376,11 @@ internal static partial class RecoveryPostgresSnapshot
         string scope = RequireNonEmptyString(tenantElement, ActivationInvalid);
         string graph = RequireNonEmptyString(graphElement, ActivationInvalid);
         string identity = RequireNonEmptyString(identityElement, ActivationInvalid);
-        var components = ReadActivationByIdentity(scope, identity, graph, hasInlineManifest ? inlineManifest : null, activationJsonById);
-        if (hasInlineManifest)
+        var components = ReadActivationByIdentity(scope, identity, graph, inlineManifest, activationJsonById);
+        if (inlineManifest is not null)
         {
             lastVerifiedActivation = new CachedActivation(
-                inlineManifest!,
+                inlineManifest,
                 JsonMarshal.GetRawUtf8Value(tenantElement).ToArray(),
                 JsonMarshal.GetRawUtf8Value(graphElement).ToArray(),
                 JsonMarshal.GetRawUtf8Value(identityElement).ToArray(),
@@ -405,7 +404,7 @@ internal static partial class RecoveryPostgresSnapshot
         }
 
         string json = !string.IsNullOrEmpty(inlineManifest)
-            ? inlineManifest!
+            ? inlineManifest
             : activationJsonById.TryGetValue(identity, out var storedManifest) && storedManifest.Length > 0
                 ? storedManifest
                 : throw new RecoveryAssemblyFailure(ActivationInvalid, scope);

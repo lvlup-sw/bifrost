@@ -123,16 +123,18 @@ public sealed partial class PostgresWorkflowScheduleJournal
         WorkflowScheduleState state;
         if (command.Control is { } control)
         {
-            var result = ScheduleOccurrenceCalculator.ChangeLifecycle(current, command.Expected!.Value, control);
+            var expected = command.Expected ?? throw new InvalidOperationException("Calendar revision conflict.");
+            var result = ScheduleOccurrenceCalculator.ChangeLifecycle(current, expected, control);
             state = result.State ?? throw new InvalidOperationException("Schedule lifecycle change returned null state.");
             if (control == ScheduleControl.Resume && result.Outcome == ScheduleControlOutcome.Updated &&
                 state.NextAt is { } due && due < now)
             {
                 var schedule = state.Schedule;
+                var runtime = schedule.Runtime ?? throw new InvalidOperationException("Resumed schedule has no runtime binding.");
                 var resumed = ScheduleOccurrenceCalculator.Initialize(schedule with
                 {
                     Anchor = now,
-                    Runtime = schedule.Runtime! with { RunNow = false },
+                    Runtime = runtime with { RunNow = false },
                 });
                 state = state with { NextAt = resumed.NextAt, Window = null };
             }

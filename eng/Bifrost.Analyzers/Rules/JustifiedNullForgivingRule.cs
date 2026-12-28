@@ -6,6 +6,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using Bifrost.Analyzers.Configuration;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
@@ -19,8 +20,8 @@ namespace Bifrost.Analyzers.Rules;
 /// directly during <c>dotnet build</c> across Rings 1–3 without conflicting with <c>lvlup-policy</c>'s
 /// <c>comments/no-function-body</c> rule. A postfix <c>!</c> is permitted when justified by an adjacent
 /// rationale comment, a declaration-level doc/rationale comment, a standard <c>null!</c>/<c>default!</c>
-/// sentinel, a discriminated branch (<c>if</c>/<c>switch</c>/ternary), a schema-validated DOM/JSON
-/// accessor, or a dominating non-null guard in the enclosing block.
+/// sentinel, a schema-validated DOM/JSON accessor, a compiler-proven non-null operand,
+/// or an explicit TUnit assertion on the same value.
 /// </summary>
 internal static class JustifiedNullForgivingRule
 {
@@ -53,11 +54,12 @@ internal static class JustifiedNullForgivingRule
             return;
         }
 
-        if (IsBenignOperand(postfix.Operand, postfix, context.SemanticModel, context.CancellationToken)
+        if (IsBenignOperand(postfix.Operand, context.SemanticModel, context.CancellationToken)
             || HasAdjacentRationaleComment(postfix)
             || HasEnclosingDeclarationRationale(postfix)
             || HasSemanticDocumentation(context.ContainingSymbol)
-            || HasStructuralOrGuardJustification(postfix))
+            || IsKnownNonNull(postfix, context.SemanticModel)
+            || HasTUnitAssertion(postfix, context.SemanticModel, context.CancellationToken))
         {
             return;
         }
@@ -73,11 +75,9 @@ internal static class JustifiedNullForgivingRule
 
     private static bool IsBenignOperand(
         ExpressionSyntax operand,
-        PostfixUnaryExpressionSyntax postfix,
         SemanticModel semanticModel,
         System.Threading.CancellationToken cancellationToken)
     {
-        _ = postfix;
         operand = UnwrapParens(operand);
         if (operand.IsKind(SyntaxKind.NullLiteralExpression)
             || operand.IsKind(SyntaxKind.DefaultLiteralExpression)
@@ -115,11 +115,6 @@ internal static class JustifiedNullForgivingRule
                 IdentifierNameSyntax ident => ident.Identifier.ValueText,
                 _ => string.Empty,
             };
-
-            if (name == "GetMethod" && invocation.ArgumentList.ToString().IndexOf("nameof(", StringComparison.Ordinal) >= 0)
-            {
-                return true;
-            }
 
             if (name is "GetString" or "Parse" or "SerializeToNode" or "GetValue")
             {
@@ -210,117 +205,97 @@ internal static class JustifiedNullForgivingRule
         return false;
     }
 
-    private static bool HasStructuralOrGuardJustification(PostfixUnaryExpressionSyntax postfix)
+    /// <summary>
+    /// Bind the exact operand at its use without the suppression. Ordinary GetTypeInfo
+    /// sees the effect of <c>!</c> even on its operand. Speculative binding keeps the
+    /// compiler's flow state for the current branch, receiver and any intervening writes.
+    /// </summary>
+    private static bool IsKnownNonNull(PostfixUnaryExpressionSyntax postfix, SemanticModel model) =>
+        model.GetSpeculativeTypeInfo(postfix.SpanStart, postfix.Operand, SpeculativeBindingOption.BindAsExpression)
+            .Nullability.FlowState == NullableFlowState.NotNull;
+
+    /// <summary>
+    /// An awaited TUnit assertion can establish a fact that nullable flow analysis cannot see.
+    /// Only follow simple access paths within one block. Do not carry a fact across a write,
+    /// a nested function boundary, or a fresh call that can produce a different result.
+    /// </summary>
+    private static bool HasTUnitAssertion(
+        PostfixUnaryExpressionSyntax postfix,
+        SemanticModel model,
+        System.Threading.CancellationToken cancellationToken)
     {
         var operand = UnwrapParens(postfix.Operand);
-        var targetToken = ExtractTargetToken(operand);
-        if (string.IsNullOrEmpty(targetToken))
+        if (operand is not (IdentifierNameSyntax or MemberAccessExpressionSyntax)
+            || postfix.FirstAncestorOrSelf<StatementSyntax>() is not { Parent: BlockSyntax block } use
+            || use is LocalFunctionStatementSyntax
+            || postfix.Ancestors().TakeWhile(node => node != use).Any(node => node is AnonymousFunctionExpressionSyntax)
+            || use.DescendantNodes().TakeWhile(node => node.SpanStart < postfix.SpanStart)
+                .Any(node => node.Span.End <= postfix.SpanStart && CanWrite(node)))
         {
             return false;
         }
 
-        for (SyntaxNode? node = postfix.Parent; node is not null; node = node.Parent)
+        for (int i = block.Statements.IndexOf(use) - 1; i >= 0; i--)
         {
-            if (node is IfStatementSyntax ifStmt
-                && (ifStmt.Statement.Span.Contains(postfix.Span)
-                    || (ifStmt.Else is { } elseClause && elseClause.Span.Contains(postfix.Span)))
-                && ReferencesOperand(ifStmt.Condition.ToString(), targetToken))
+            var statement = block.Statements[i];
+            if (statement is ExpressionStatementSyntax { Expression: AwaitExpressionSyntax { Expression: InvocationExpressionSyntax check } }
+                && check.Expression is MemberAccessExpressionSyntax { Expression: InvocationExpressionSyntax source }
+                && source.ArgumentList.Arguments.Count == 1)
             {
-                return true;
-            }
-
-            if (node is ConditionalExpressionSyntax conditional
-                && (conditional.WhenTrue.Span.Contains(postfix.Span) || conditional.WhenFalse.Span.Contains(postfix.Span))
-                && ReferencesOperand(conditional.Condition.ToString(), targetToken))
-            {
-                return true;
-            }
-
-            if (node is SwitchSectionSyntax switchSection
-                && switchSection.Parent is SwitchStatementSyntax switchStmt
-                && (ReferencesOperand(switchStmt.Expression.ToString(), targetToken)
-                    || ReferencesOperand(switchSection.Labels.ToString(), targetToken)))
-            {
-                return true;
-            }
-
-            if (node is SwitchExpressionArmSyntax switchArm
-                && switchArm.Parent is SwitchExpressionSyntax switchExpr
-                && (ReferencesOperand(switchExpr.GoverningExpression.ToString(), targetToken)
-                    || ReferencesOperand(switchArm.Pattern.ToString(), targetToken)
-                    || (switchArm.WhenClause is { } whenClause && ReferencesOperand(whenClause.ToString(), targetToken))))
-            {
-                return true;
-            }
-
-            if (node is BinaryExpressionSyntax binary
-                && (binary.IsKind(SyntaxKind.LogicalAndExpression) || binary.IsKind(SyntaxKind.LogicalOrExpression))
-                && binary.Right.Span.Contains(postfix.Span)
-                && ReferencesOperand(binary.Left.ToString(), targetToken)
-                && ContainsGuardToken(binary.Left.ToString()))
-            {
-                return true;
-            }
-
-            if (node is BlockSyntax block)
-            {
-                foreach (var statement in block.Statements)
+                var subject = source.ArgumentList.Arguments[0].Expression;
+                if (SameAccessPath(subject, operand)
+                    && TUnitMethod(source) == "That"
+                    && TUnitMethod(check) is "IsNotNull" or "IsTypeOf")
                 {
-                    if (statement.SpanStart >= postfix.SpanStart)
-                    {
-                        break;
-                    }
+                    return true;
+                }
 
-                    if (statement.Span.Contains(postfix.Span))
-                    {
-                        break;
-                    }
-
-                    var stmtText = statement.ToString();
-                    if (ReferencesOperand(stmtText, targetToken) && ContainsGuardToken(stmtText))
-                    {
-                        return true;
-                    }
+                if (subject is MemberAccessExpressionSyntax { Name.Identifier.ValueText: "HasValue" } access
+                    && SameAccessPath(access.Expression, operand)
+                    && TUnitMethod(source) == "That" && TUnitMethod(check) == "IsTrue"
+                    && model.GetTypeInfo(access.Expression, cancellationToken).Type?.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T)
+                {
+                    return true;
                 }
             }
-        }
 
-        return false;
-    }
-
-    private static string ExtractTargetToken(ExpressionSyntax operand) => operand switch
-    {
-        IdentifierNameSyntax ident => ident.Identifier.ValueText,
-        MemberAccessExpressionSyntax member => member.Name.Identifier.ValueText,
-        ElementAccessExpressionSyntax elem => ExtractTargetToken(UnwrapParens(elem.Expression)),
-        _ => operand.ToString().Trim(),
-    };
-
-    private static bool ReferencesOperand(string text, string targetToken)
-    {
-        if (string.IsNullOrEmpty(targetToken))
-        {
-            return false;
-        }
-
-        var index = 0;
-        while ((index = text.IndexOf(targetToken, index, StringComparison.Ordinal)) >= 0)
-        {
-            var leftOk = index == 0 || !IsIdentifierChar(text[index - 1]);
-            var end = index + targetToken.Length;
-            var rightOk = end >= text.Length || !IsIdentifierChar(text[end]);
-            if (leftOk && rightOk)
+            if (operand is IdentifierNameSyntax identifier
+                && statement is LocalDeclarationStatementSyntax { Declaration.Variables: { Count: 1 } variables }
+                && variables[0].Identifier.ValueText == identifier.Identifier.ValueText)
             {
-                return true;
+                return variables[0].Initializer?.Value is AwaitExpressionSyntax { Expression: InvocationExpressionSyntax call }
+                    && TUnitMethod(call) is "Throws" or "ThrowsAsync" or "WithExceptionType";
             }
 
-            index = end;
+            if (statement.DescendantNodes().Any(CanWrite))
+            {
+                break;
+            }
         }
 
         return false;
+
+        string? TUnitMethod(InvocationExpressionSyntax call) =>
+            model.GetSymbolInfo(call, cancellationToken).Symbol is IMethodSymbol { ContainingAssembly.Name: "TUnit.Assertions" } method
+                ? method.Name : null;
     }
 
-    private static bool IsIdentifierChar(char c) => char.IsLetterOrDigit(c) || c == '_';
+    private static bool CanWrite(SyntaxNode node) =>
+        node is AssignmentExpressionSyntax or RefExpressionSyntax or ArgumentSyntax { RefKindKeyword.RawKind: not 0 }
+        || node.IsKind(SyntaxKind.PreIncrementExpression) || node.IsKind(SyntaxKind.PreDecrementExpression)
+        || node.IsKind(SyntaxKind.PostIncrementExpression) || node.IsKind(SyntaxKind.PostDecrementExpression);
+
+    private static bool SameAccessPath(ExpressionSyntax subject, ExpressionSyntax operand) =>
+        (UnwrapParens(subject), UnwrapParens(operand)) switch
+        {
+            (IdentifierNameSyntax left, IdentifierNameSyntax right) => left.Identifier.ValueText == right.Identifier.ValueText,
+            (ThisExpressionSyntax, ThisExpressionSyntax) => true,
+            (MemberAccessExpressionSyntax left, MemberAccessExpressionSyntax right) =>
+                left.Name.Identifier.ValueText == right.Name.Identifier.ValueText && SameAccessPath(left.Expression, right.Expression),
+            (PostfixUnaryExpressionSyntax left, _) when left.IsKind(SyntaxKind.SuppressNullableWarningExpression) =>
+                SameAccessPath(left.Operand, operand),
+            _ => false,
+        };
 
     private static ExpressionSyntax UnwrapParens(ExpressionSyntax expr)
     {
@@ -331,21 +306,6 @@ internal static class JustifiedNullForgivingRule
 
         return expr;
     }
-
-    private static bool ContainsGuardToken(string text) =>
-        text.IndexOf("null", StringComparison.Ordinal) >= 0
-        || text.IndexOf("IsNullOrEmpty", StringComparison.Ordinal) >= 0
-        || text.IndexOf("IsNullOrWhiteSpace", StringComparison.Ordinal) >= 0
-        || text.IndexOf("ReferenceEquals", StringComparison.Ordinal) >= 0
-        || text.IndexOf("IsNotNull", StringComparison.Ordinal) >= 0
-        || text.IndexOf("ThrowIfNull", StringComparison.Ordinal) >= 0
-        || text.IndexOf("HasValue", StringComparison.Ordinal) >= 0
-        || text.IndexOf("TryGet", StringComparison.Ordinal) >= 0
-        || text.IndexOf("TryParse", StringComparison.Ordinal) >= 0
-        || text.IndexOf("Single(", StringComparison.Ordinal) >= 0
-        || text.IndexOf("First(", StringComparison.Ordinal) >= 0
-        || text.IndexOf("Assert.", StringComparison.Ordinal) >= 0
-        || text.IndexOf("Require(", StringComparison.Ordinal) >= 0;
 
     private static bool HasCommentOnLine(string lineText)
     {
