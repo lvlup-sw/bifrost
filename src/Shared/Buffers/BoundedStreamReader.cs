@@ -27,6 +27,19 @@ internal static class BoundedStreamReader
     /// <summary>Maximum size of one JSON message outside the smaller receipt and manifest protocols.</summary>
     public const int DefaultMaxBytes = 16 * 1024 * 1024;
 
+    /// <summary>Validates and buffers a finite response before a content deserializer opens the body.</summary>
+    public static async Task BufferContentAsync(HttpContent content, int maxBytes, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(content);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxBytes);
+        if (content.Headers.ContentLength > maxBytes)
+        {
+            throw new HttpRequestException($"Response content exceeds the {maxBytes}-byte limit.");
+        }
+
+        await content.LoadIntoBufferAsync(maxBytes, cancellationToken);
+    }
+
     /// <summary>Buffers a finite response within the operation's limit, including chunked responses.</summary>
     public static async Task<byte[]> ReadContentAsync(HttpContent content, int maxBytes, CancellationToken cancellationToken)
     {
@@ -75,18 +88,6 @@ internal static class BoundedStreamReader
 
         var stream = await content.ReadAsStreamAsync(cancellationToken);
         return await ReadToPooledWriterAsync(stream, maxBytes, cancellationToken);
-    }
-
-    private static async Task BufferContentAsync(HttpContent content, int maxBytes, CancellationToken cancellationToken)
-    {
-        ArgumentNullException.ThrowIfNull(content);
-        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxBytes);
-        if (content.Headers.ContentLength > maxBytes)
-        {
-            throw new HttpRequestException($"Response content exceeds the {maxBytes}-byte limit.");
-        }
-
-        await content.LoadIntoBufferAsync(maxBytes, cancellationToken);
     }
 
     /// <summary>Strips a leading UTF-8 byte-order mark (<c>0xEF 0xBB 0xBF</c>) when present.</summary>
