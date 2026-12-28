@@ -834,9 +834,12 @@ public sealed class ZeroArrowPrimitivesTests
         var timeout = new TimeoutException("Provider response timed out.");
         var failure = new TaskCanceledException("Request stopped.", timeout, new CancellationToken(canceled: true));
         await Assert.That(deadline.IsDeadlineExpired).IsFalse();
+        await Assert.That(deadline.IsTimeout(failure)).IsTrue();
+        await Assert.That(deadline.IsTimeout(new OperationCanceledException())).IsFalse();
         await Assert.That(deadline.Translate(failure) is TimeoutException).IsTrue();
         await Assert.That(ReferenceEquals(DeadlineScope.ProviderTimeout(failure, caller.Token), timeout)).IsTrue();
         await caller.CancelAsync();
+        await Assert.That(deadline.IsTimeout(failure)).IsFalse();
         await Assert.That(ReferenceEquals(deadline.Translate(failure, "ignored"), failure)).IsTrue();
         await Assert.That(DeadlineScope.ProviderTimeout(failure, caller.Token)).IsNull();
     }

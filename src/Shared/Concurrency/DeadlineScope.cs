@@ -81,7 +81,8 @@ internal readonly struct DeadlineScope : IDisposable
             ? timeout
             : null;
 
-    private bool IsTimeout(OperationCanceledException exception) =>
+    /// <summary>Identifies local and provider timeouts without treating caller cancellation as a timeout.</summary>
+    internal bool IsTimeout(OperationCanceledException exception) =>
         this.IsDeadlineExpired
         || (!this.callerToken.IsCancellationRequested && ProviderTimeout(exception, this.effectiveToken) is not null);
 

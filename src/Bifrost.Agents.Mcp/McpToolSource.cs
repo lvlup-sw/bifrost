@@ -607,7 +607,7 @@ public sealed class McpToolSource : IToolSource, IAsyncDisposable
             {
                 return await InvokeScopedToolAsync(callArguments, deadline.Token);
             }
-            catch (OperationCanceledException ex) when (deadline.IsDeadlineExpired)
+            catch (OperationCanceledException ex) when (deadline.IsTimeout(ex))
             {
                 throw deadline.Translate(ex, $"MCP tool '{name}' timed out after {timeout}.");
             }
