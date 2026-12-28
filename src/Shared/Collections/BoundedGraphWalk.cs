@@ -26,64 +26,46 @@ namespace Bifrost.Collections;
 /// <typeparam name="TNode">The graph node identifier or model type.</typeparam>
 [MustScopeResource]
 [ResourcePrimitive]
-internal sealed class BoundedGraphWalk<TNode> : IDisposable
+internal readonly struct BoundedGraphWalk<TNode> : IDisposable
     where TNode : notnull
 {
-    private readonly HashSet<TNode> visited;
-    private readonly int maxVisited;
-    private readonly int maxDepth;
-    private PooledArrayLease<FrontierEntry> frontier;
-    private int head;
-    private int count;
-    private bool visitLimitExceeded;
-    private bool depthLimitExceeded;
+    private const int MaxCachedNodes = 4096;
 
-    private BoundedGraphWalk(
-        IEqualityComparer<TNode>? comparer,
-        int initialCapacity,
-        int maxVisited,
-        int maxDepth)
+    [ThreadStatic]
+    private static Traversal? idle;
+
+    private readonly Traversal traversal;
+    private readonly PooledLeaseToken lease;
+
+    private BoundedGraphWalk(Traversal traversal)
     {
-#if NETSTANDARD2_0
-        this.visited = new HashSet<TNode>(comparer);
-#else
-        this.visited = new HashSet<TNode>(initialCapacity, comparer);
-#endif
-        this.maxVisited = maxVisited;
-        this.maxDepth = maxDepth;
-        this.frontier = PooledArrayLease<FrontierEntry>.Rent(Math.Max(initialCapacity, 8));
-        this.head = 0;
-        this.count = 0;
-        this.visitLimitExceeded = false;
-        this.depthLimitExceeded = false;
+        this.traversal = traversal;
+        this.lease = PooledLeaseToken.Acquire();
     }
 
-#if NETSTANDARD2_0
-    /// <summary>Gets the unique nodes discovered so far.</summary>
-    public IReadOnlyCollection<TNode> Visited => this.visited;
-#else
-    /// <summary>Gets the set of unique nodes discovered so far.</summary>
-    public IReadOnlySet<TNode> Visited => this.visited;
-#endif
+    private Traversal Active => this.lease.IsActive
+        ? this.traversal
+        : throw new ObjectDisposedException(nameof(BoundedGraphWalk<TNode>));
+
+    /// <summary>Gets a view over the discovered nodes for the lifetime of this walk.</summary>
+    public VisitedNodes Visited => new(this);
 
     /// <summary>Gets the number of unique nodes discovered so far.</summary>
-    public int VisitedCount => this.visited.Count;
+    public int VisitedCount => this.Active.Seen.Count;
 
     /// <summary>Gets the number of nodes currently queued in the frontier.</summary>
-    public int PendingCount => this.count;
+    public int PendingCount => this.Active.Count;
 
-    /// <summary>Gets a value indicating whether an enqueue attempt exceeded <c>maxVisited</c>.</summary>
-    public bool VisitLimitExceeded => this.visitLimitExceeded;
+    /// <summary>Gets a value indicating whether an enqueue attempt exceeded the visit limit.</summary>
+    public bool VisitLimitExceeded => this.Active.VisitLimitExceeded;
 
-    /// <summary>Gets a value indicating whether an enqueue attempt exceeded <c>maxDepth</c>.</summary>
-    public bool DepthLimitExceeded => this.depthLimitExceeded;
+    /// <summary>Gets a value indicating whether an enqueue attempt exceeded the depth limit.</summary>
+    public bool DepthLimitExceeded => this.Active.DepthLimitExceeded;
 
-    /// <summary>Creates a new bounded graph walk frontier.</summary>
-    /// <param name="comparer">Optional node equality comparer.</param>
-    /// <param name="initialCapacity">Initial frontier capacity hint.</param>
-    /// <param name="maxVisited">Hard maximum unique nodes permitted before <see cref="VisitLimitExceeded"/> is set.</param>
-    /// <param name="maxDepth">Hard maximum traversal depth permitted before <see cref="DepthLimitExceeded"/> is set.</param>
-    /// <returns>A scoped <see cref="BoundedGraphWalk{TNode}"/>.</returns>
+    /// <summary>
+    /// Starts a graph walk. Reentrant walks take separate state. The idle slot holds only small,
+    /// empty sets with a process-wide comparer, never a user comparer or its graph.
+    /// </summary>
     public static BoundedGraphWalk<TNode> Create(
         IEqualityComparer<TNode>? comparer = null,
         int initialCapacity = 16,
@@ -110,191 +92,193 @@ internal sealed class BoundedGraphWalk<TNode> : IDisposable
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxVisited);
         ArgumentOutOfRangeException.ThrowIfNegative(maxDepth);
 #endif
-        return new BoundedGraphWalk<TNode>(comparer, initialCapacity, maxVisited, maxDepth);
+        int capacity = Math.Min(maxVisited, Math.Max(initialCapacity, 8));
+        var state = TakeTraversal(comparer ?? EqualityComparer<TNode>.Default, capacity);
+        state.MaxVisited = maxVisited;
+        state.MaxDepth = maxDepth;
+        state.Frontier = PooledArrayLease<FrontierEntry>.Rent(capacity);
+        return new BoundedGraphWalk<TNode>(state);
     }
 
-    /// <summary>Marks <paramref name="seed"/> visited without adding it to the frontier.</summary>
-    /// <param name="seed">The node to mark as already visited.</param>
-    /// <returns><see langword="true"/> if newly marked; <see langword="false"/> if already visited or over limit.</returns>
-    public bool MarkVisited(TNode seed)
+    private static Traversal TakeTraversal(IEqualityComparer<TNode> comparer, int capacity)
     {
-        if (this.visited.Contains(seed))
+        if (idle is not { } cached || !ReferenceEquals(cached.Comparer, comparer))
         {
-            return false;
+            return new Traversal(comparer, capacity);
         }
 
-        if (this.visited.Count >= this.maxVisited)
-        {
-            this.visitLimitExceeded = true;
-            return false;
-        }
-
-        return this.visited.Add(seed);
+        idle = null;
+        return cached;
     }
 
-    /// <summary>Determines whether <paramref name="node"/> has already been discovered.</summary>
-    /// <param name="node">The node to test.</param>
-    /// <returns><see langword="true"/> if already discovered; otherwise <see langword="false"/>.</returns>
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public bool HasVisited(TNode node) => this.visited.Contains(node);
+    /// <summary>Marks a seed visited without adding it to the frontier.</summary>
+    public bool MarkVisited(TNode seed) => this.Active.Discover(seed);
 
-    /// <summary>Enqueues <paramref name="node"/> at <paramref name="depth"/> if not yet discovered and within bounds.</summary>
-    /// <param name="node">The candidate node.</param>
-    /// <param name="depth">The traversal depth of <paramref name="node"/>.</param>
-    /// <returns><see langword="true"/> when newly enqueued; <see langword="false"/> if already visited or out of bounds.</returns>
+    /// <summary>Determines whether a node has already been discovered.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public bool HasVisited(TNode node) => this.Active.Seen.Contains(node);
+
+    /// <summary>Enqueues a previously undiscovered node if it fits both bounds.</summary>
     public bool TryEnqueue(TNode node, int depth = 0)
     {
-        if (depth > this.maxDepth)
+        var state = this.Active;
+        if (depth > state.MaxDepth)
         {
-            this.depthLimitExceeded = true;
+            state.DepthLimitExceeded = true;
             return false;
         }
 
-        if (this.visited.Contains(node))
+        if (!state.Discover(node))
         {
             return false;
         }
 
-        if (this.visited.Count >= this.maxVisited)
+        if (state.Count == state.Frontier.Length)
         {
-            this.visitLimitExceeded = true;
-            return false;
+            state.Grow();
         }
 
-        this.visited.Add(node);
-        this.AppendEntry(new FrontierEntry(node, depth));
+        state.Frontier[state.Position(state.Count)] = new FrontierEntry(node, depth);
+        state.Count++;
         return true;
     }
 
-    /// <summary>Enqueues every undiscovered neighbor in <paramref name="neighbors"/> at <paramref name="depth"/>.</summary>
-    /// <param name="neighbors">The neighbor span.</param>
-    /// <param name="depth">The traversal depth for the neighbors.</param>
-    /// <returns>The number of newly enqueued nodes.</returns>
+    /// <summary>Enqueues the undiscovered neighbors and returns the number accepted.</summary>
     public int EnqueueAll(ReadOnlySpan<TNode> neighbors, int depth = 0)
     {
         int added = 0;
-        for (int i = 0; i < neighbors.Length; i++)
+        foreach (var neighbor in neighbors)
         {
-            if (this.TryEnqueue(neighbors[i], depth))
-            {
-                added++;
-            }
+            added += this.TryEnqueue(neighbor, depth) ? 1 : 0;
         }
 
         return added;
     }
 
-    /// <summary>Dequeues the next node in FIFO (breadth-first) order.</summary>
-    /// <param name="node">Receives the dequeued node.</param>
-    /// <param name="depth">Receives the node's depth.</param>
-    /// <returns><see langword="true"/> when a node was dequeued; <see langword="false"/> when the frontier is empty.</returns>
-    public bool TryDequeueBfs(out TNode node, out int depth)
-    {
-        if (this.count == 0)
-        {
-            node = default!;
-            depth = 0;
-            return false;
-        }
+    /// <summary>Dequeues the oldest entry in breadth-first order.</summary>
+    public bool TryDequeueBfs(out TNode node, out int depth) => this.Active.Take(true, out node, out depth);
 
-        var span = this.frontier.Span;
-        FrontierEntry entry = span[this.head];
-        span[this.head] = default;
-        int nextHead = this.head + 1;
-        this.head = nextHead == span.Length ? 0 : nextHead;
-        this.count--;
-        node = entry.Node;
-        depth = entry.Depth;
-        return true;
-    }
-
-    /// <summary>Dequeues the next node in FIFO (breadth-first) order, discarding depth.</summary>
-    /// <param name="node">Receives the dequeued node.</param>
-    /// <returns><see langword="true"/> when a node was dequeued; <see langword="false"/> when the frontier is empty.</returns>
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    /// <summary>Dequeues the oldest entry without its depth.</summary>
     public bool TryDequeueBfs(out TNode node) => this.TryDequeueBfs(out node, out _);
 
-    /// <summary>Pops the next node in LIFO (depth-first) order.</summary>
-    /// <param name="node">Receives the popped node.</param>
-    /// <param name="depth">Receives the node's depth.</param>
-    /// <returns><see langword="true"/> when a node was popped; <see langword="false"/> when the frontier is empty.</returns>
-    public bool TryPopDfs(out TNode node, out int depth)
+    /// <summary>Pops the newest entry in depth-first order.</summary>
+    public bool TryPopDfs(out TNode node, out int depth) => this.Active.Take(false, out node, out depth);
+
+    /// <summary>Pops the newest entry without its depth.</summary>
+    public bool TryPopDfs(out TNode node) => this.TryPopDfs(out node, out _);
+
+    /// <summary>Returns the frontier and releases every reference to a discovered node.</summary>
+    public void Dispose()
     {
-        if (this.count == 0)
+        if (!this.lease.TryRelease())
         {
-            node = default!;
-            depth = 0;
+            return;
+        }
+
+        var state = this.traversal;
+        state.Frontier.Dispose();
+        state.Frontier = default;
+        if (state.Seen.Count > MaxCachedNodes || !state.Reusable || idle is not null)
+        {
+            return;
+        }
+
+        state.Seen.Clear();
+        state.Head = 0;
+        state.Count = 0;
+        state.VisitLimitExceeded = false;
+        state.DepthLimitExceeded = false;
+        idle = state;
+    }
+
+    /// <summary>Enumerates discovered nodes without boxing the hash set enumerator.</summary>
+    internal readonly struct VisitedNodes(BoundedGraphWalk<TNode> walk)
+    {
+        public HashSet<TNode>.Enumerator GetEnumerator() => walk.Active.Seen.GetEnumerator();
+    }
+
+    private sealed class Traversal
+    {
+        internal readonly IEqualityComparer<TNode> Comparer;
+        internal readonly HashSet<TNode> Seen;
+        internal readonly bool Reusable;
+        internal PooledArrayLease<FrontierEntry> Frontier;
+        internal int MaxVisited;
+        internal int MaxDepth;
+        internal int Head;
+        internal int Count;
+        internal bool VisitLimitExceeded;
+        internal bool DepthLimitExceeded;
+
+        internal Traversal(IEqualityComparer<TNode> comparer, int capacity)
+        {
+            this.Comparer = comparer;
+            this.Reusable = capacity <= MaxCachedNodes && IsReusable(comparer);
+#if NETSTANDARD2_0
+            this.Seen = new HashSet<TNode>(comparer);
+#else
+            this.Seen = new HashSet<TNode>(capacity, comparer);
+#endif
+        }
+
+        private static bool IsReusable(IEqualityComparer<TNode> comparer) =>
+            ReferenceEquals(comparer, EqualityComparer<TNode>.Default) ||
+#if !NETSTANDARD2_0
+            ReferenceEquals(comparer, ReferenceEqualityComparer.Instance) ||
+#endif
+            ReferenceEquals(comparer, StringComparer.Ordinal) ||
+            ReferenceEquals(comparer, StringComparer.OrdinalIgnoreCase);
+
+        internal bool Discover(TNode node)
+        {
+            if (this.Seen.Count < this.MaxVisited)
+            {
+                return this.Seen.Add(node);
+            }
+
+            this.VisitLimitExceeded |= !this.Seen.Contains(node);
             return false;
         }
 
-        var span = this.frontier.Span;
-        int tailIndex = this.head + this.count - 1;
-        if (tailIndex >= span.Length)
+        /// <summary>Computes the circular index without adding two unbounded indexes.</summary>
+        internal int Position(int offset)
         {
-            tailIndex -= span.Length;
+            int remaining = this.Frontier.Length - this.Head;
+            return offset < remaining ? this.Head + offset : offset - remaining;
         }
 
-        FrontierEntry entry = span[tailIndex];
-        span[tailIndex] = default;
-        this.count--;
-        node = entry.Node;
-        depth = entry.Depth;
-        return true;
-    }
-
-    /// <summary>Pops the next node in LIFO (depth-first) order, discarding depth.</summary>
-    /// <param name="node">Receives the popped node.</param>
-    /// <returns><see langword="true"/> when a node was popped; <see langword="false"/> when the frontier is empty.</returns>
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public bool TryPopDfs(out TNode node) => this.TryPopDfs(out node, out _);
-
-    /// <summary>Returns the pooled frontier array to <see cref="System.Buffers.ArrayPool{T}.Shared"/>.</summary>
-    public void Dispose()
-    {
-        this.frontier.Dispose();
-        this.head = 0;
-        this.count = 0;
-    }
-
-    private void AppendEntry(FrontierEntry entry)
-    {
-        if (this.count == this.frontier.Length)
+        /// <summary>A failed read has no node to return. Its caller must check the result.</summary>
+        internal bool Take(bool oldest, out TNode node, out int depth)
         {
-            this.GrowFrontier();
-        }
-
-        var span = this.frontier.Span;
-        int writeIndex = this.head + this.count;
-        if (writeIndex >= span.Length)
-        {
-            writeIndex -= span.Length;
-        }
-
-        span[writeIndex] = entry;
-        this.count++;
-    }
-
-    private void GrowFrontier()
-    {
-        int oldCapacity = this.frontier.Length;
-        int nextCapacity = oldCapacity == 0 ? 16 : oldCapacity * 2;
-        var previous = this.frontier;
-        this.frontier = PooledArrayLease<FrontierEntry>.Rent(nextCapacity);
-        if (this.count > 0)
-        {
-            var src = previous.Span;
-            var dst = this.frontier.Span;
-            int firstRun = Math.Min(this.count, oldCapacity - this.head);
-            src.Slice(this.head, firstRun).CopyTo(dst);
-            int remaining = this.count - firstRun;
-            if (remaining > 0)
+            if (this.Count == 0)
             {
-                src.Slice(0, remaining).CopyTo(dst.Slice(firstRun));
+                node = default!;
+                depth = 0;
+                return false;
             }
+
+            int position = oldest ? this.Head : this.Position(this.Count - 1);
+            var entry = this.Frontier[position];
+            this.Frontier[position] = default;
+            this.Head = oldest ? this.Position(1) : this.Head;
+            this.Count--;
+            node = entry.Node;
+            depth = entry.Depth;
+            return true;
         }
 
-        previous.Dispose();
-        this.head = 0;
+        internal void Grow()
+        {
+            using var previous = this.Frontier;
+            int capacity = (int)Math.Min(this.MaxVisited, previous.Length * 2L);
+            this.Frontier = PooledArrayLease<FrontierEntry>.Rent(capacity);
+            var source = previous.Span;
+            var target = this.Frontier.Span;
+            int end = previous.Length - this.Head;
+            source.Slice(this.Head).CopyTo(target);
+            source.Slice(0, this.Head).CopyTo(target.Slice(end));
+            this.Head = 0;
+        }
     }
 
     private readonly struct FrontierEntry(TNode node, int depth)

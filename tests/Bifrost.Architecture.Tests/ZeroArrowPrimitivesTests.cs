@@ -460,6 +460,67 @@ public sealed class ZeroArrowPrimitivesTests
     }
 
     [Test]
+    public async Task WrappedFrontierGrowthPreservesBothEndsAndTheVisitBudget()
+    {
+        using var walk = BoundedGraphWalk<int>.Create(initialCapacity: 8, maxVisited: 13);
+        walk.EnqueueAll([0, 1, 2, 3, 4, 5, 6, 7]);
+        var result = new List<int>();
+        for (int i = 0; i < 4; i++)
+        {
+            if (walk.TryDequeueBfs(out int node))
+            {
+                result.Add(node);
+            }
+        }
+
+        walk.EnqueueAll([8, 9, 10, 11, 12], depth: 1);
+        await Assert.That(walk.TryPopDfs(out var newest, out int depth)).IsTrue();
+        await Assert.That(newest).IsEqualTo(12);
+        await Assert.That(depth).IsEqualTo(1);
+        while (walk.TryDequeueBfs(out int node))
+        {
+            result.Add(node);
+        }
+
+        StrictSequenceAssert.Equal([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11], result);
+        await Assert.That(walk.TryEnqueue(0)).IsFalse();
+        await Assert.That(walk.VisitLimitExceeded).IsFalse();
+        await Assert.That(walk.TryEnqueue(13)).IsFalse();
+        await Assert.That(walk.VisitLimitExceeded).IsTrue();
+    }
+
+    [Test]
+    public async Task ReentrantWalksAndStaleHandlesCannotShareAFrontier()
+    {
+        BoundedGraphWalk<string> stale;
+        using (var first = BoundedGraphWalk<string>.Create(StringComparer.Ordinal, maxVisited: 1))
+        {
+            first.TryEnqueue("one");
+            first.TryEnqueue("two");
+            stale = first;
+        }
+
+        using var current = BoundedGraphWalk<string>.Create(StringComparer.Ordinal, maxDepth: 0);
+        using var nested = BoundedGraphWalk<string>.Create(StringComparer.OrdinalIgnoreCase);
+        current.TryEnqueue("a");
+        current.TryEnqueue("A");
+        nested.TryEnqueue("a");
+        nested.TryEnqueue("A");
+        stale.Dispose();
+        await Assert.That(current.VisitLimitExceeded).IsFalse();
+        await Assert.That(current.PendingCount).IsEqualTo(2);
+        await Assert.That(nested.PendingCount).IsEqualTo(1);
+        await Assert.That(() => stale.MarkVisited("three")).Throws<ObjectDisposedException>();
+        var visited = new List<string>();
+        foreach (var node in current.Visited)
+        {
+            visited.Add(node);
+        }
+
+        await Assert.That(visited).IsEquivalentTo(["a", "A"]);
+    }
+
+    [Test]
     public async Task BoundedGraphWalk_AndDirectedCycleDetector_DeduplicateAtEnqueueAndExtractCycles()
     {
         using var walk = BoundedGraphWalk<string>.Create(StringComparer.Ordinal, maxVisited: 4, maxDepth: 2);

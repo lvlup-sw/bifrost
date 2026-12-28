@@ -33,7 +33,10 @@ public static partial class HostPreflight
             return;
         }
 
-        var visited = WalkContracts(reader);
+        using var contracts = BoundedGraphWalk<JsonTypeInfo>.Create(
+            ReferenceEqualityComparer.Instance, maxVisited: 4096, maxDepth: 64);
+        WalkContracts(reader, contracts);
+        var visited = contracts.Visited;
         foreach (var validated in visited)
         {
             ValidatedContracts.TryAdd(validated, ValidatedMarker);
@@ -59,7 +62,10 @@ public static partial class HostPreflight
             return;
         }
 
-        var visited = WalkContracts(reader);
+        using var contracts = BoundedGraphWalk<JsonTypeInfo>.Create(
+            ReferenceEqualityComparer.Instance, maxVisited: 4096, maxDepth: 64);
+        WalkContracts(reader, contracts);
+        var visited = contracts.Visited;
         foreach (var contract in visited)
         {
             CheckProfile(contract);
@@ -72,17 +78,13 @@ public static partial class HostPreflight
         }
     }
 
-    private static IReadOnlySet<JsonTypeInfo> WalkContracts(JsonTypeInfo reader)
+    private static void WalkContracts(JsonTypeInfo reader, BoundedGraphWalk<JsonTypeInfo> pending)
     {
-        using var pending = BoundedGraphWalk<JsonTypeInfo>.Create(
-            ReferenceEqualityComparer.Instance, maxVisited: 4096, maxDepth: 64);
         pending.TryEnqueue(reader);
         while (pending.TryDequeueBfs(out var contract, out var depth))
         {
             ExpandContract(contract, depth + 1, pending);
         }
-
-        return pending.Visited;
     }
 
     private static void EnqueueContract(BoundedGraphWalk<JsonTypeInfo> pending, JsonTypeInfo reader, int depth)
