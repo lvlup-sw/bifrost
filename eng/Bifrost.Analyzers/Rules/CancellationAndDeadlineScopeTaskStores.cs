@@ -201,12 +201,6 @@ internal sealed class CancellationAndDeadlineScopeTaskStores
             EntryPoint);
     }
 
-    private bool IsTask(ITypeSymbol? type) =>
-        BfiSymbolCache.IsOriginal(type, this.symbols.Task)
-        || BfiSymbolCache.IsOriginal(type, this.symbols.TaskOfT)
-        || BfiSymbolCache.IsOriginal(type, this.symbols.ValueTask)
-        || BfiSymbolCache.IsOriginal(type, this.symbols.ValueTaskOfT);
-
     private bool IsCompletedFactory(IMethodSymbol method) =>
         method.IsStatic
         && method.Name.StartsWith("From", System.StringComparison.Ordinal)
@@ -220,7 +214,7 @@ internal sealed class CancellationAndDeadlineScopeTaskStores
     private bool IsUnawaited(IOperation? value, CancellationToken cancellationToken) =>
         RoslynUnwrap.AllConversions(value) switch
         {
-            IInvocationOperation call => this.IsTask(call.Type) && !this.IsCompletedFactory(call.TargetMethod),
+            IInvocationOperation call => this.symbols.IsTask(call.Type) && !this.IsCompletedFactory(call.TargetMethod),
             IConditionalOperation choice => this.IsUnawaited(choice.WhenTrue, cancellationToken) || this.IsUnawaited(choice.WhenFalse, cancellationToken),
             ICoalesceOperation either => this.IsUnawaited(either.Value, cancellationToken) || this.IsUnawaited(either.WhenNull, cancellationToken),
             ILocalReferenceOperation alias => this.IsUnawaitedAlias(alias, cancellationToken),
@@ -229,7 +223,7 @@ internal sealed class CancellationAndDeadlineScopeTaskStores
 
     private bool IsUnawaitedAlias(ILocalReferenceOperation alias, CancellationToken cancellationToken)
     {
-        if (!this.IsTask(alias.Type)
+        if (!this.symbols.IsTask(alias.Type)
             || alias.SemanticModel is not { } model
             || !RoslynSymbols.TryGetFirstSyntax<VariableDeclaratorSyntax>(alias.Local, cancellationToken, out var declarator)
             || declarator.Initializer is not { } initializer)
@@ -244,7 +238,7 @@ internal sealed class CancellationAndDeadlineScopeTaskStores
     {
         foreach (var argument in arguments)
         {
-            if (this.IsTask(RoslynUnwrap.AllConversions(argument.Value)?.Type))
+            if (this.symbols.IsTask(RoslynUnwrap.AllConversions(argument.Value)?.Type))
             {
                 return true;
             }

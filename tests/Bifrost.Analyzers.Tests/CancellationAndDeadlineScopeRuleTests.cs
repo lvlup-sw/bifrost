@@ -432,6 +432,89 @@ public sealed partial class CancellationAndDeadlineScopeRuleTests
     }
 
     [Test]
+    public async Task ATranslatingCatchCannotProtectWorkThatRunsAfterItsScopeReturns()
+    {
+        const string source = """
+            using System;
+            using System.Threading;
+            using System.Threading.Tasks;
+            using Bifrost.Concurrency;
+            namespace Fixture;
+            public static class Forwarder
+            {
+                public static Task WithoutAwait(CancellationToken ct, TimeSpan timeout)
+                {
+                    using var deadline = DeadlineScope.Start(ct, timeout);
+                    try
+                    {
+                        return Task.Delay(1, deadline.Token); /*23*/
+                    }
+                    catch (OperationCanceledException ex)
+                    {
+                        throw deadline.Translate(ex);
+                    }
+                }
+
+                public static ValueTask Wrapped(CancellationToken ct, TimeSpan timeout)
+                {
+                    using var deadline = DeadlineScope.Start(ct, timeout);
+                    try
+                    {
+                        return new ValueTask(Task.Delay(1, deadline.Token)); /*23*/
+                    }
+                    catch (OperationCanceledException ex)
+                    {
+                        throw deadline.Translate(ex);
+                    }
+                }
+
+                public static Func<Task> Deferred(CancellationToken ct, TimeSpan timeout)
+                {
+                    using var deadline = DeadlineScope.Start(ct, timeout);
+                    try
+                    {
+                        return () => Task.Delay(1, deadline.Token); /*23*/
+                    }
+                    catch (OperationCanceledException ex)
+                    {
+                        throw deadline.Translate(ex);
+                    }
+                }
+
+                public static CancellationToken Escape(CancellationToken ct, TimeSpan timeout)
+                {
+                    using var deadline = DeadlineScope.Start(ct, timeout);
+                    try
+                    {
+                        return deadline.Token; /*23*/
+                    }
+                    catch (OperationCanceledException ex)
+                    {
+                        throw deadline.Translate(ex);
+                    }
+                }
+
+                public static async Task<int> Observed(CancellationToken ct, TimeSpan timeout)
+                {
+                    using var deadline = DeadlineScope.Start(ct, timeout);
+                    try
+                    {
+                        Func<Task> action = () => { return Task.Delay(1, deadline.Token); };
+                        await action();
+                        return await Task.FromResult(deadline.Token.CanBeCanceled ? 1 : 0);
+                    }
+                    catch (OperationCanceledException ex)
+                    {
+                        throw deadline.Translate(ex);
+                    }
+                }
+            }
+            """;
+
+        await AssertMarkedAsync(source);
+    }
+
+    [Test]
     public async Task AScopeWithoutADeadlineIsFreeAndEveryOtherHolderIsLocked()
     {
         const string source = """

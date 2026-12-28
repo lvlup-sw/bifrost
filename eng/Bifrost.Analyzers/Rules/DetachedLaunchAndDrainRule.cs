@@ -130,11 +130,7 @@ internal static class DetachedLaunchAndDrainRule
             return;
         }
 
-        var valueType = assignment.Value.Type;
-        if (BfiSymbolCache.IsOriginal(valueType, symbols.Task)
-            || BfiSymbolCache.IsOriginal(valueType, symbols.TaskOfT)
-            || BfiSymbolCache.IsOriginal(valueType, symbols.ValueTask)
-            || BfiSymbolCache.IsOriginal(valueType, symbols.ValueTaskOfT))
+        if (symbols.IsTask(assignment.Value.Type))
         {
             reporter.Report(
                 context.ReportDiagnostic,

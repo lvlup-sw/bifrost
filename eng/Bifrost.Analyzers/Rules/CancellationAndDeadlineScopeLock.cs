@@ -30,6 +30,8 @@ namespace Bifrost.Analyzers.Rules;
 /// because it does not catch every cancellation. A <c>Translate</c> call that stands alone as a statement, or whose
 /// result goes to a discard, does not count. A bounded cleanup may handle just the timeout by testing the
 /// translated exception in the filter. Other cancellations still propagate to the caller.
+/// The token, a callback that reads it, or a pending task given the token must not be returned
+/// directly from this block. Such work can outlive the catch and the scope that owns the timer.
 /// </para>
 /// <para>
 /// <b>The holders.</b> The plan names a local declared from <c>DeadlineScope.Start</c>. The rule reads this in the
@@ -56,6 +58,7 @@ internal sealed class CancellationAndDeadlineScopeLock
     private const string LinkName = "Link";
     private const string CanceledSimpleName = "OperationCanceledException";
 
+    private readonly BfiSymbolCache symbols;
     private readonly ImmutableArray<INamedTypeSymbol> scopes;
     private readonly INamedTypeSymbol? canceled;
     private readonly string entryPoint;
@@ -68,6 +71,7 @@ internal sealed class CancellationAndDeadlineScopeLock
     /// <param name="reporter">The reporter.</param>
     public CancellationAndDeadlineScopeLock(BfiSymbolCache symbols, INamedTypeSymbol? canceled, string entryPoint, RuleReporter reporter)
     {
+        this.symbols = symbols;
         this.scopes = symbols.GetTypesByMetadataName(ScopeName);
         this.canceled = canceled;
         this.entryPoint = entryPoint;
@@ -99,8 +103,18 @@ internal sealed class CancellationAndDeadlineScopeLock
         }
 
         if (reference.SemanticModel is not { } model
-            || this.IsInert(holder, model, context.CancellationToken)
-            || this.IsCovered(reference.Syntax, holder, model, context.CancellationToken))
+            || this.IsInert(holder, model, context.CancellationToken))
+        {
+            return;
+        }
+
+        if (this.LeavesAttempt(reference))
+        {
+            this.Report(context, holder.Name + ".Token returned directly or captured by deferred work outside the translating catch");
+            return;
+        }
+
+        if (this.IsCovered(reference.Syntax, holder, model, context.CancellationToken))
         {
             return;
         }
@@ -266,6 +280,29 @@ internal sealed class CancellationAndDeadlineScopeLock
         }
 
         return model.GetSymbolInfo(call, cancellationToken).Symbol is IMethodSymbol method && this.IsScope(method.ContainingType);
+    }
+
+    /// <summary>
+    /// A return inside an inline callback belongs to that callback. Only the enclosing return
+    /// leaves the try. A caller can create a callback and await it under the same catch.
+    /// </summary>
+    private bool LeavesAttempt(IPropertyReferenceOperation read)
+    {
+        IOperation? result = null;
+        for (var current = read.Parent; current is not null and not ITryOperation; current = current.Parent)
+        {
+            result = current switch
+            {
+                IReturnOperation exit => RoslynUnwrap.AllConversions(exit.ReturnedValue),
+                IAnonymousFunctionOperation or ILocalFunctionOperation => null,
+                _ => result,
+            };
+        }
+
+        return result is not null
+            && (SymbolEqualityComparer.Default.Equals(result.Type, read.Type)
+                || result.Type?.TypeKind == TypeKind.Delegate
+                || (read.Parent is IArgumentOperation && this.symbols.IsTask(result.Type)));
     }
 
     private bool IsCovered(SyntaxNode read, ISymbol holder, SemanticModel model, CancellationToken cancellationToken)
