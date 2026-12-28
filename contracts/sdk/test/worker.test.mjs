@@ -258,6 +258,21 @@ test("a stream reset cancels the attempt and writes no terminal frame", async ()
   });
 });
 
+test("only a complete continue command takes precedence over a valid session execution", async () => {
+  const body = [
+    attempt({ kind: "extension" }),
+    attempt({ kind: "continue" }),
+    attempt({ kind: "continue", currentNode: "next", expectedRunRevision: 1 }),
+  ].join("\n");
+  await withWorker({ jobs: caseJobs() }, async (url) => {
+    const answer = await exchange(url, "POST", "/bifrost/v1/steps:session", { body });
+    assert.equal(answer.status, 200);
+    assert.deepEqual(answer.frames.map((frame) => frame.outcome), ["succeeded", "succeeded", "failed"]);
+    assert.equal(answer.frames[2].failureCode, "InvalidSessionCommand");
+    assert.match(answer.frames[2].failureMessage, /speculative continuation/);
+  });
+});
+
 test("a context of an ended attempt sends nothing on its session stream", async () => {
   let kept;
   const outcomes = [];

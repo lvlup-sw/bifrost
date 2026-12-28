@@ -64,6 +64,20 @@ type SessionCommand =
   | { readonly kind: "refused"; readonly code: string; readonly message: string }
   | { readonly kind: "end" };
 
+/**
+ * Check the schema's discriminator first so an ordinary execution does not build a list of
+ * validation errors for a different command. A matching discriminator still needs the full schema.
+ */
+function isContinueCommand(value: unknown): boolean {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    "kind" in value &&
+    value.kind === StepSessionContinueV1Schema.shape.kind.value &&
+    StepSessionContinueV1Schema.safeParse(value).success
+  );
+}
+
 /** One attempt of a session: the request of the command and the job that it names. */
 interface SessionStep {
   readonly request: StepExecuteRequestV1;
@@ -466,7 +480,7 @@ export class BifrostWorker {
         message: "A session command is not JSON.",
       };
     }
-    if (StepSessionContinueV1Schema.safeParse(parsed.value).success) {
+    if (isContinueCommand(parsed.value)) {
       return {
         kind: "refused",
         code: "InvalidSessionCommand",

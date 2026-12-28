@@ -141,6 +141,38 @@ test("readNdjsonLines joins a line that is split across chunks, also inside one 
   assert.deepEqual(bytewise.lines, ['{"a":"é"}', '{"b":"🚀🚀"}', '{"c":3}']);
 });
 
+test("readNdjsonLines keeps an interior BOM and flushes an incomplete code point at each line boundary", async () => {
+  const chunks = [
+    Buffer.from('\uFEFF{"a":"start'),
+    Buffer.from("\uFEFF🌍").subarray(0, 5),
+    Buffer.from('🌍"}\r\n').subarray(2),
+    Buffer.from([0xe2, 0x0a, 0x82, 0x0a]),
+    Buffer.from("last"),
+    Buffer.from([0xe2]),
+  ];
+  const { lines, error } = await drainLines(chunks, 64);
+  assert.equal(error, undefined);
+  assert.deepEqual(lines, ['{"a":"start\uFEFF🌍"}', "\uFFFD", "\uFFFD", "last\uFFFD"]);
+  const oversized = await drainLines([Buffer.from([0xe2])], 1);
+  assert.ok(oversized.error instanceof RequestBodyTooLargeError);
+});
+
+test("readNdjsonLines counts fragmented UTF-8 before emitting or refusing the next frame", async () => {
+  const text = "🚀世💡".repeat(160);
+  const bytes = Buffer.from(text);
+  const fragments = [];
+  for (let offset = 0; offset < bytes.length; offset += 17) {
+    fragments.push(bytes.subarray(offset, offset + 17));
+  }
+  const chunks = [...fragments, "\n", ...fragments];
+  const complete = await drainLines(chunks, bytes.length);
+  assert.equal(complete.error, undefined);
+  assert.deepEqual(complete.lines, [text, text]);
+  const tooLarge = await drainLines([...chunks, "!"], bytes.length);
+  assert.ok(tooLarge.error instanceof RequestBodyTooLargeError);
+  assert.deepEqual(tooLarge.lines, [text]);
+});
+
 test("readNdjsonLines gives each complete line before it refuses an unterminated oversized line", async () => {
   const sameChunk = await drainLines([Buffer.from('{"a":1}\n{"b":2}\n' + "x".repeat(40), "utf8")], 16);
   assert.deepEqual(sameChunk.lines, ['{"a":1}', '{"b":2}']);

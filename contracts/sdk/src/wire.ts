@@ -314,13 +314,20 @@ type NonDestroyingIterable = AsyncIterable<Buffer | string> & {
   iterator?: (options?: { destroyOnReturn?: boolean }) => AsyncIterableIterator<Buffer | string>;
 };
 
+/** Batch short, fragmented UTF-8 input without retaining a chunk or copying a whole frame. */
+const ndjsonFragmentCapacity = 512;
+
 /** The decoder and the unfinished line of one NDJSON stream. */
 interface NdjsonLineState {
   /** A streaming decoder, so a code point split across two chunks stays whole. */
-  readonly decoder: InstanceType<typeof TextDecoder>;
+  decoder: InstanceType<typeof TextDecoder> | undefined;
+  /** Scratch space shared by short fragments of split UTF-8 code points. */
+  scratch?: Buffer;
+  /** Bytes in scratch that have not reached the decoder. */
+  buffered: number;
   /** The text of the line that has no newline yet. */
   pending: string;
-  /** The bytes of `pending`. */
+  /** All bytes of the current line, including buffered and partially decoded code points. */
   pendingBytes: number;
   /** The largest line in bytes. */
   readonly maxLineBytes: number;
@@ -359,24 +366,29 @@ export class BoundedUtf8StreamReader {
    * Reads non-empty trimmed NDJSON lines from `stream`, preserving split multi-byte UTF-8
    * code points across chunk boundaries and enforcing `maxLineBytes` per frame (BFT001, BFT004).
    * A line that passes the limit throws `RequestBodyTooLargeError` only after each complete line
-   * before it was given, so a reader acts on every command that arrived whole. The decoder is the
-   * `TextDecoder` of the platform, so the Fetch binding needs no Node stream module. A synchronous
-   * loop over each chunk avoids the promises that async `yield*` creates even for partial lines.
+   * before it was given, so a reader acts on every command that arrived whole. A synchronous loop
+   * over each chunk avoids the promises that async `yield*` creates even for partial lines.
    */
   static async *readNdjsonLines(
     stream: AsyncIterable<Buffer | string>,
     maxLineBytes: number = defaultMaxInboundBytes,
   ): AsyncGenerator<string> {
     const state: NdjsonLineState = {
-      decoder: new TextDecoder("utf-8"),
+      decoder: undefined,
+      buffered: 0,
       pending: "",
       pendingBytes: 0,
       maxLineBytes,
     };
     const source = BoundedUtf8StreamReader.nonDestroyingSource(stream);
     for await (const chunk of source) {
-      const buf = typeof chunk === "string" ? Buffer.from(chunk, "utf8") : chunk;
-      for (const line of BoundedUtf8StreamReader.extractChunkLines(buf, state)) {
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      const first = buf.indexOf(0x0a);
+      if (first < 0) {
+        BoundedUtf8StreamReader.appendPartial(buf, 0, state);
+        continue;
+      }
+      for (const line of BoundedUtf8StreamReader.extractChunkLines(buf, first, state)) {
         yield line;
       }
     }
@@ -451,45 +463,88 @@ export class BoundedUtf8StreamReader {
   /**
    * Yield each complete line as it arrives. A bad frame must not hide the valid commands before it
    * or require a second buffer for every line sharing its chunk.
+   *
+   * A newline or any other ASCII byte ends a UTF-8 sequence. Decode these ranges directly until
+   * a chunk could split a code point, then use one streaming decoder through the next newline.
+   * The decoder can start mid-line, so preserve an embedded BOM and trim only complete lines.
    */
-  private static *extractChunkLines(buf: Buffer, state: NdjsonLineState): Generator<string> {
+  private static *extractChunkLines(
+    buf: Buffer,
+    first: number,
+    state: NdjsonLineState,
+  ): Generator<string> {
     let offset = 0;
-    let nl = buf.indexOf(0x0a, offset);
+    let nl = first;
     while (nl >= 0) {
       const sliceLen = nl - offset;
       if (state.pendingBytes + sliceLen > state.maxLineBytes) {
         throw new RequestBodyTooLargeError(state.maxLineBytes);
       }
-      const rawLine = state.pending + state.decoder.decode(buf.subarray(offset, nl));
+      BoundedUtf8StreamReader.flushPartial(state);
+      const text =
+        state.decoder === undefined
+          ? buf.toString("utf8", offset, nl)
+          : state.decoder.decode(buf.subarray(offset, nl));
+      const line = (state.pending + text).trim();
+      state.decoder = undefined;
       state.pending = "";
       state.pendingBytes = 0;
       offset = nl + 1;
-      const trimmed = rawLine.replace(/^\uFEFF/, "").trim();
-      if (trimmed.length > 0) {
-        yield trimmed;
+      if (line.length > 0) {
+        yield line;
       }
       nl = buf.indexOf(0x0a, offset);
     }
+    BoundedUtf8StreamReader.appendPartial(buf, offset, state);
+  }
+
+  /**
+   * Charge every byte before copying. Once the decoder has emitted text it has resolved the BOM,
+   * so short fragments can share a single decode call without changing leading byte handling.
+   */
+  private static appendPartial(buf: Buffer, offset: number, state: NdjsonLineState): void {
     if (offset >= buf.length) {
       return;
     }
-    const tailSlice = buf.subarray(offset);
-    state.pendingBytes += tailSlice.byteLength;
+    const first = state.pendingBytes === 0;
+    state.pendingBytes += buf.length - offset;
     if (state.pendingBytes > state.maxLineBytes) {
       throw new RequestBodyTooLargeError(state.maxLineBytes);
     }
-    state.pending += state.decoder.decode(tailSlice, { stream: true });
+    if (state.decoder === undefined && (buf[buf.length - 1] ?? 0) < 0x80) {
+      const text = buf.toString("utf8", offset);
+      state.pending += first ? text.replace(/^\uFEFF/, "") : text;
+      return;
+    }
+    state.decoder ??= new TextDecoder("utf-8", { ignoreBOM: !first });
+    const bytes = offset === 0 ? buf : buf.subarray(offset);
+    if (state.pending.length > 0 && state.buffered + bytes.length <= ndjsonFragmentCapacity) {
+      const scratch = (state.scratch ??= Buffer.alloc(ndjsonFragmentCapacity));
+      scratch.set(bytes, state.buffered);
+      state.buffered += bytes.length;
+      return;
+    }
+    BoundedUtf8StreamReader.flushPartial(state);
+    state.pending += state.decoder.decode(bytes, { stream: true });
+  }
+
+  private static flushPartial(state: NdjsonLineState): void {
+    if (state.buffered === 0 || state.scratch === undefined || state.decoder === undefined) {
+      return;
+    }
+    state.pending += state.decoder.decode(state.scratch.subarray(0, state.buffered), {
+      stream: true,
+    });
+    state.buffered = 0;
   }
 
   private static flushRemainingLine(state: NdjsonLineState): string {
-    const rest = state.decoder.decode();
-    if (rest.length > 0) {
-      state.pending += rest;
-    }
-    if (Buffer.byteLength(state.pending, "utf8") > state.maxLineBytes) {
+    BoundedUtf8StreamReader.flushPartial(state);
+    const line = state.pending + (state.decoder?.decode() ?? "");
+    if (Buffer.byteLength(line, "utf8") > state.maxLineBytes) {
       throw new RequestBodyTooLargeError(state.maxLineBytes);
     }
-    return state.pending.replace(/^\uFEFF/, "").trim();
+    return line.trim();
   }
 
   private static attachClientReplyHandlers(
