@@ -282,14 +282,48 @@ internal sealed class SuiteHost(SuiteContext cell, SuiteWork work, string engine
         return result;
     }
 
+    private readonly ConcurrentDictionary<string, ConcurrentQueue<ClientScopeLease>> _clientScopes = new(StringComparer.Ordinal);
+
+    internal sealed record ClientScopeLease(
+        string Tenant,
+        AsyncServiceScope Scope,
+        IWorkflowRunClient RunClient,
+        DurableWorkflowClient DurableClient,
+        DurableCoordinator Coordinator);
+
+    internal ClientScopeLease RentClientScope(string tenant = Tenant)
+    {
+        if (_clientScopes.TryGetValue(tenant, out var queue) && queue.TryDequeue(out var cached))
+        {
+            return cached;
+        }
+
+        AsyncServiceScope scope = Services.CreateAsyncScope();
+        scope.ServiceProvider.GetRequiredService<Caller>().Tenant = tenant;
+        return new ClientScopeLease(
+            tenant,
+            scope,
+            scope.ServiceProvider.GetRequiredService<IWorkflowRunClient>(),
+            scope.ServiceProvider.GetRequiredService<DurableWorkflowClient>(),
+            scope.ServiceProvider.GetRequiredService<DurableCoordinator>());
+    }
+
+    internal void ReturnClientScope(ClientScopeLease lease) =>
+        _clientScopes.GetOrAdd(lease.Tenant, static _ => new ConcurrentQueue<ClientScopeLease>()).Enqueue(lease);
+
     public async Task StartRunAsync<TState>(WorkflowHandle<TState> workflow, TState state, string scope, string tenant = Tenant)
     {
-        await using AsyncServiceScope services = Services.CreateAsyncScope();
-        services.ServiceProvider.GetRequiredService<Caller>().Tenant = tenant;
-        IWorkflowRunClient client = services.ServiceProvider.GetRequiredService<IWorkflowRunClient>();
-        if (await Clients.CallAsync(() => client.StartAsync(workflow, state, scope).AsTask()) is WorkflowStartResult<TState>.Rejected rejected)
+        var lease = RentClientScope(tenant);
+        try
         {
-            throw new InvalidOperationException($"The start of {scope} was rejected: {rejected.Reason}.");
+            if (await Clients.CallAsync(() => lease.RunClient.StartAsync(workflow, state, scope).AsTask()) is WorkflowStartResult<TState>.Rejected rejected)
+            {
+                throw new InvalidOperationException($"The start of {scope} was rejected: {rejected.Reason}.");
+            }
+        }
+        finally
+        {
+            ReturnClientScope(lease);
         }
     }
 
@@ -354,6 +388,15 @@ internal sealed class SuiteHost(SuiteContext cell, SuiteWork work, string engine
     /// <summary>Stops the engine. The pool stays open, and the host can start again.</summary>
     public async Task StopAsync()
     {
+        foreach (var queue in _clientScopes.Values)
+        {
+            while (queue.TryDequeue(out var lease))
+            {
+                await lease.Scope.DisposeAsync();
+            }
+        }
+
+        _clientScopes.Clear();
         if (Interlocked.Exchange(ref _app, null) is { } app)
         {
             await app.StopAsync();

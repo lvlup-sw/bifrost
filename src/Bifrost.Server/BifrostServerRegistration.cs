@@ -74,8 +74,14 @@ public static partial class BifrostServerRegistration
         string normalized = NormalizeConnectionString(connectionString);
         services.AddSingleton(provider =>
         {
-            int capacity = provider.GetRequiredService<BifrostServerOptions>().DefaultPoolCapacity;
-            string sized = DurableWorkflowRegistration.SizeConnectionPool(normalized, WorkersOf(capacity) + 32);
+            var serverOptions = provider.GetRequiredService<BifrostServerOptions>();
+            int totalWorkers = WorkersOf(serverOptions.DefaultPoolCapacity);
+            foreach (int poolCapacity in serverOptions.AdditionalPools.Values)
+            {
+                totalWorkers += WorkersOf(poolCapacity);
+            }
+
+            string sized = DurableWorkflowRegistration.SizeConnectionPool(normalized, totalWorkers + 32);
             return new ServerDataSourceHolder(NpgsqlDataSource.Create(sized), OwnsDataSource: true);
         });
         services.TryAddSingleton(static provider => provider.GetRequiredService<ServerDataSourceHolder>().DataSource);
@@ -1533,7 +1539,7 @@ public static partial class BifrostServerRegistration
             var runtime = provider.GetRequiredService<ServerWorkflowRuntime>();
             return new WorkflowWakeScope(dataSourceResolver(provider), string.Empty,
                 runtime.WakePools, [],
-                () => startup is not { Ready: false } && !runtime.HasActiveRecovery,
+                () => startup is not { Ready: false } && !runtime.HasActiveRecovery && runtime.IsTimedSweepQuiescent,
                 CheckpointGrace: runtime.CheckpointGrace);
         });
         services.AddSingleton(provider => new ServerWorkflowStore.DirectClaimSession(dataSourceResolver(provider)));
@@ -1552,6 +1558,7 @@ public static partial class BifrostServerRegistration
                 provider.GetService<TimeProvider>(),
                 additionalPools.ToDictionary(static pool => pool, pool => provider.GetRequiredKeyedService<PostgresWorkDispatcher>(pool), StringComparer.Ordinal))
             {
+                Drain = provider.GetService<DurableWorkerDrain>(),
                 Programs = provider.GetRequiredService<ServerProgramPlanner>(),
                 Logger = provider.GetService<ILoggerFactory>()?.CreateLogger<ServerWorkflowRuntime>() ?? (ILogger)NullLogger.Instance,
             };

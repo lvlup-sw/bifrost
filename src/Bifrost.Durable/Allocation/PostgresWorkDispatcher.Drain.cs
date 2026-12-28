@@ -51,7 +51,16 @@ public sealed partial class PostgresWorkDispatcher
         if (grant.KernelLease)
         {
             using var activity = drain.TryBeginActivity();
-            if (activity is null) return unowned;
+            if (activity is null)
+            {
+                if (this.ReleaseUnusedKernelLeaseAsync is { } release)
+                {
+                    await release(grant);
+                }
+
+                return unowned;
+            }
+
             return await handler(grant, drain.Cutoff);
         }
 

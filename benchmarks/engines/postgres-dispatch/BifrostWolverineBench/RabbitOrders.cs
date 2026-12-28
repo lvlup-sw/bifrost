@@ -42,7 +42,7 @@ internal sealed class RabbitOrders(SuiteSettings store) : OrderWork
 
     public override string Store => "rabbitmq+postgres";
 
-    public override Func<Task<long>> OtherStoresCpuNs => () => SuiteContainer.CpuNsAsync(_engine, _container!);
+    public override Func<Task<long>> OtherStoresCpuNs => () => SuiteContainer.CpuNsAsync(_engine, _container ?? throw new InvalidOperationException("RabbitMQ container is not running."));
 
     /// <summary>A publisher marks a message after the broker confirmed it, which can be later than the outbox row.</summary>
     public override IEnumerable<(string Kind, string Count)> MoreOpenWork => [("message without a confirm", "SELECT count(*) FROM bifrost_producer.delivery WHERE state <> 'delivered'")];
@@ -61,21 +61,54 @@ internal sealed class RabbitOrders(SuiteSettings store) : OrderWork
     /// </summary>
     protected override async Task<IHostBuilder> ComposeMessagesAsync(SuiteHost host, IHostBuilder builder)
     {
-        int port = SuiteContainer.FreePort();
+        int port;
+        int epmdPort;
+        int distPort;
+        using (var l1 = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0))
+        using (var l2 = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0))
+        using (var l3 = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0))
+        {
+            l1.Start();
+            l2.Start();
+            l3.Start();
+            port = ((System.Net.IPEndPoint)l1.LocalEndpoint).Port;
+            epmdPort = ((System.Net.IPEndPoint)l2.LocalEndpoint).Port;
+            distPort = ((System.Net.IPEndPoint)l3.LocalEndpoint).Port;
+        }
+
         string[] settings =
         [
             $"RABBITMQ_DEFAULT_USER={User}", $"RABBITMQ_DEFAULT_PASS={User}", "RABBITMQ_NODENAME=rabbit@localhost",
             $"RABBITMQ_NODE_IP_ADDRESS={Loopback}", $"RABBITMQ_NODE_PORT={port}",
-            $"ERL_EPMD_ADDRESS={Loopback}", $"ERL_EPMD_PORT={SuiteContainer.FreePort()}", $"RABBITMQ_DIST_PORT={SuiteContainer.FreePort()}",
+            $"ERL_EPMD_ADDRESS={Loopback}", $"ERL_EPMD_PORT={epmdPort}", $"RABBITMQ_DIST_PORT={distPort}",
             "RABBITMQ_SERVER_ADDITIONAL_ERL_ARGS=-kernel inet_dist_use_interface {127,0,0,1}", "RABBITMQ_ENABLED_PLUGINS_FILE=/dev/null",
         ];
         string directory = Path.Combine(store.Text("data_dir"), $"rabbitmq-{Guid.NewGuid():N}");
         Directory.CreateDirectory(directory);
-        _container = await ContainerAsync(
+        int memoryGb = host.Cell.Profile.Int("contract.store_memory_gb");
+        string storeCpus = store.Text("store_cpus");
+        string[] baseArgs =
         [
-            "run", "-d", $"--memory={host.Cell.Profile.Int("contract.store_memory_gb")}g", "--network=host", "--label", $"bifrost-bench={store.Text("session")}", $"--cpuset-cpus={store.Text("store_cpus")}",
-            "-v", $"{directory}:/var/lib/rabbitmq:Z", .. settings.SelectMany(setting => (string[])["-e", setting]), store.Text("images.rabbitmq"),
-        ]);
+            "run", "-d", $"--memory={memoryGb}g", $"--memory-swap={memoryGb}g", "--network=host", "--label", $"bifrost-bench={store.Text("session")}",
+            "-v", $"{directory}:/var/lib/rabbitmq:Z",
+        ];
+        string[] tailArgs = [.. settings.SelectMany(setting => (string[])["-e", setting]), store.Text("images.rabbitmq")];
+        try
+        {
+            _container = await ContainerAsync([.. baseArgs, $"--cpuset-cpus={storeCpus}", .. tailArgs]);
+        }
+        catch (InvalidOperationException)
+        {
+            int cpuCount = storeCpus.Split(',').Sum(static part =>
+            {
+                string[] bounds = part.Split('-');
+                return bounds.Length == 2
+                    ? int.Parse(bounds[1], System.Globalization.CultureInfo.InvariantCulture) - int.Parse(bounds[0], System.Globalization.CultureInfo.InvariantCulture) + 1
+                    : 1;
+            });
+            _container = await ContainerAsync([.. baseArgs, $"--cpus={cpuCount}", .. tailArgs]);
+        }
+
         var broker = new Uri($"amqp://{User}:{User}@{Loopback}:{port}");
         await DeclareQueueAsync(broker, host.Deadline);
         await new ProducerStore(SuiteHost.Tenant, host.Pool, typeof(DbContext)).InstallAsync();
@@ -113,7 +146,7 @@ internal sealed class RabbitOrders(SuiteSettings store) : OrderWork
                 await channel.QueueDeclareAsync(Queue, durable: true, exclusive: false, autoDelete: false);
                 return;
             }
-            catch (BrokerUnreachableException) when (DateTimeOffset.UtcNow < deadline)
+            catch (Exception error) when (error is BrokerUnreachableException or OperationInterruptedException or IOException && DateTimeOffset.UtcNow < deadline)
             {
                 await Task.Delay(TimeSpan.FromMilliseconds(200));
             }
@@ -122,10 +155,14 @@ internal sealed class RabbitOrders(SuiteSettings store) : OrderWork
 
     private async Task<string> ContainerAsync(params string[] arguments)
     {
-        using Process process = Process.Start(new ProcessStartInfo(_engine, arguments) { RedirectStandardOutput = true })!;
-        string output = await process.StandardOutput.ReadToEndAsync();
+        using Process process = Process.Start(new ProcessStartInfo(_engine, arguments) { RedirectStandardOutput = true, RedirectStandardError = true })
+            ?? throw new InvalidOperationException($"Failed to start {_engine}.");
+        Task<string> stdoutTask = process.StandardOutput.ReadToEndAsync();
+        Task<string> stderrTask = process.StandardError.ReadToEndAsync();
         await process.WaitForExitAsync();
-        return process.ExitCode == 0 ? output.Trim() : throw new InvalidOperationException($"{_engine} {arguments[0]} ended with exit code {process.ExitCode}.");
+        string output = await stdoutTask;
+        string stderr = await stderrTask;
+        return process.ExitCode == 0 ? output.Trim() : throw new InvalidOperationException($"{_engine} {arguments[0]} ended with exit code {process.ExitCode}: {stderr.Trim()}");
     }
 
     /// <summary>Publishes with confirms from the producer outbox and applies each message to the outbox of the application.</summary>
@@ -148,7 +185,8 @@ internal sealed class RabbitOrders(SuiteSettings store) : OrderWork
                     subscription.RunAsync(
                         async (delivery, transaction, cancellationToken) =>
                         {
-                            OrderProcessed message = JsonSerializer.Deserialize(delivery.Payload, OrderJson.Default.OrderProcessed)!;
+                            OrderProcessed message = JsonSerializer.Deserialize(delivery.Payload, OrderJson.Default.OrderProcessed)
+                                ?? throw new InvalidOperationException("RabbitMQ delivery payload deserialized to null.");
                             await WriteOutboxAsync(transaction, message, cancellationToken);
                             load.RunReturned(message.Order);
                         },

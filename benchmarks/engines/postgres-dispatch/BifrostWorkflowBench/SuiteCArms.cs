@@ -183,11 +183,10 @@ internal sealed class SearchWork(SuiteContext cell) : SuiteCWork(cell)
         return $", and the pages of {_tenants} tenants held their newest finished runs in order";
     }
 
-    private async Task<IReadOnlyList<WorkflowInspectedRun>> ReadPageAsync(SuiteHost host, string tenant)
-    {
-        await using AsyncServiceScope services = host.Services.CreateAsyncScope();
-        return await services.ServiceProvider.GetRequiredService<IWorkflowInspectionSource>().ReadWorkflowRunsForTenantAsync(tenant, Steps, _pageSize);
-    }
+    private IWorkflowInspectionSource? _inspection;
+
+    private Task<IReadOnlyList<WorkflowInspectedRun>> ReadPageAsync(SuiteHost host, string tenant) =>
+        (_inspection ??= host.Services.GetRequiredService<IWorkflowInspectionSource>()).ReadWorkflowRunsForTenantAsync(tenant, Steps, _pageSize).AsTask();
 
     /// <summary>
     /// A run of the history must have as many rows as a live run in each table of Bifrost that names a run by its identity, its tenant

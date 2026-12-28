@@ -697,20 +697,26 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                 $9::text[], $10::text[], $11::text[], $12::text[], $13::text[], $14::text[], $15::uuid[], $16::uuid[])
                 AS u(ord, tenant, wf_name, wf_ver, scope, expected_gen, expected_rev, next_rev,
                      status, next_node, state_json, loops_json, effect_scope, staged_json, req_work_id, req_lease_id)
+            ORDER BY tenant COLLATE "C", wf_name COLLATE "C", wf_ver, scope COLLATE "C"
         ),
         locked_runs AS MATERIALIZED (
-            SELECT inp.ord
-            FROM bifrost_server.workflow_run AS wr
-            JOIN input AS inp
-              ON wr.tenant = inp.tenant
-             AND wr.workflow_name = inp.wf_name
-             AND wr.workflow_version = inp.wf_ver
-             AND wr.scope = inp.scope
-            WHERE wr.generation = inp.expected_gen
-              AND wr.revision = inp.expected_rev
-              AND wr.status IN ('Running', 'Waiting')
-            ORDER BY wr.tenant COLLATE "C", wr.workflow_name COLLATE "C", wr.workflow_version, wr.scope COLLATE "C"
-            FOR NO KEY UPDATE OF wr SKIP LOCKED
+            SELECT inp.ord, held.tid
+            FROM input AS inp
+            CROSS JOIN LATERAL (
+                SELECT wr.ctid AS tid
+                FROM bifrost_server.workflow_run AS wr
+                WHERE wr.tenant = inp.tenant
+                  AND wr.workflow_name = inp.wf_name
+                  AND wr.workflow_version = inp.wf_ver
+                  AND wr.scope >= inp.scope
+                  AND wr.scope <= inp.scope
+                  AND wr.generation = inp.expected_gen
+                  AND wr.revision = inp.expected_rev
+                  AND wr.status IN ('Running', 'Waiting')
+                ORDER BY wr.tenant COLLATE "C", wr.workflow_name COLLATE "C", wr.workflow_version, wr.scope COLLATE "C"
+                LIMIT 1
+                FOR NO KEY UPDATE OF wr SKIP LOCKED
+            ) AS held
         ),
         updated AS MATERIALIZED (
             UPDATE bifrost_server.workflow_run AS wr
@@ -726,7 +732,8 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                 updated_at = clock_timestamp()
             FROM input AS inp
             JOIN locked_runs AS lr ON lr.ord = inp.ord
-            WHERE wr.tenant = inp.tenant
+            WHERE wr.ctid = lr.tid
+              AND wr.tenant = inp.tenant
               AND wr.workflow_name = inp.wf_name
               AND wr.workflow_version = inp.wf_ver
               AND wr.scope = inp.scope
@@ -773,14 +780,20 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
         WHERE NOT EXISTS (SELECT 1 FROM locked_runs AS lr WHERE lr.ord = inp.ord)
           AND EXISTS (
               SELECT 1
-              FROM bifrost_server.workflow_run AS wr
-              WHERE wr.tenant = inp.tenant
-                AND wr.workflow_name = inp.wf_name
-                AND wr.workflow_version = inp.wf_ver
-                AND wr.scope = inp.scope
-                AND wr.generation = inp.expected_gen
-                AND wr.revision = inp.expected_rev
-                AND wr.status IN ('Running', 'Waiting'))
+              FROM (
+                  SELECT wr.generation, wr.revision, wr.status
+                  FROM bifrost_server.workflow_run AS wr
+                  WHERE wr.tenant = inp.tenant
+                    AND wr.workflow_name = inp.wf_name
+                    AND wr.workflow_version = inp.wf_ver
+                    AND wr.scope >= inp.scope
+                    AND wr.scope <= inp.scope
+                  ORDER BY wr.tenant COLLATE "C", wr.workflow_name COLLATE "C", wr.workflow_version, wr.scope COLLATE "C"
+                  LIMIT 1
+              ) AS existing
+              WHERE existing.generation = inp.expected_gen
+                AND existing.revision = inp.expected_rev
+                AND existing.status IN ('Running', 'Waiting'))
         """;
 
     /// <summary>

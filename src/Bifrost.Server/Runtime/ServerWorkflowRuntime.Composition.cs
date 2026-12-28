@@ -300,35 +300,30 @@ public sealed partial class ServerWorkflowRuntime
             {
                 LoopsJson = transition.LoopsJson,
             });
-        WorkflowKernel.WaitInputResult? applied = null;
-        for (int attempt = 0; attempt < WaitRaceLimit; attempt++)
+        await using var connection = await this.dataSource.OpenConnectionAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
+        var applied = (await this.kernel.ApplyWaitInputsAsync(
+            [proposed],
+            new WorkflowKernel.WaitInputBatchOptions
+            {
+                Pool = this.options.DefaultPool,
+                CallerTransaction = transaction,
+                InternallyOwnedTransaction = true,
+                WaitForLock = true,
+            },
+            cancellationToken))[0];
+        if (applied.Code == WorkflowKernel.WaitInputCode.Applied)
         {
-            await using var connection = await this.dataSource.OpenConnectionAsync(cancellationToken);
-            await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
-            applied = (await this.kernel.ApplyWaitInputsAsync(
-                [proposed],
-                new WorkflowKernel.WaitInputBatchOptions { Pool = this.options.DefaultPool, CallerTransaction = transaction, InternallyOwnedTransaction = true },
-                cancellationToken))[0];
-            if (applied.Code == WorkflowKernel.WaitInputCode.Applied)
+            var followed = await follow(transaction);
+            if (followed == WorkflowKernel.WaitInputCode.Applied)
             {
-                var followed = await follow(transaction);
-                if (followed == WorkflowKernel.WaitInputCode.Applied)
-                {
-                    await transaction.CommitAsync(cancellationToken);
-                }
-
-                return (followed, applied.Facts.Now, false);
+                await transaction.CommitAsync(cancellationToken);
             }
 
-            if (applied.Code != WorkflowKernel.WaitInputCode.Busy)
-            {
-                break;
-            }
-
-            await Task.Yield();
+            return (followed, applied.Facts.Now, false);
         }
 
-        return (applied!.Code, applied.Facts.Now, false);
+        return (applied.Code, applied.Facts.Now, false);
     }
 
     /// <summary>Makes the resident payload of a claimed child or arm that has no dispatch at its first position.</summary>
@@ -371,20 +366,23 @@ public sealed partial class ServerWorkflowRuntime
         CancellationToken cancellationToken)
     {
         var run = DescribeRun(payload);
-        var context = payload.ContinuationContext!;
+        var context = payload.ContinuationContext
+            ?? throw new InvalidOperationException("Resting run payload requires ContinuationContext.");
+        var currentState = context.CurrentState
+            ?? throw new InvalidOperationException("Resting run payload requires CurrentState.");
         if (await this.ResolveProgramAsync(grant.Tenant, run.DeploymentId, run.GraphDigest, cancellationToken) is not { } program ||
             program.PlanPosition(
                 program.Run(run.Scope, run.Generation, run.WorkflowName, run.WorkflowVersion),
                 context.ExpectedRunRevision,
                 string.IsNullOrEmpty(context.CurrentNode) ? null : context.CurrentNode,
-                UnwrapOrSerializeJsonElement(context.CurrentState!.Payload),
+                UnwrapOrSerializeJsonElement(currentState.Payload),
                 LoopsOf(context.LoopIterations),
                 this.clock.GetUtcNow()) is not { } planned)
         {
             return (new AllocationOutcome(AllocationOutcomeKind.None, Reason: "PortableProgramUnavailable"), null);
         }
 
-        var transition = this.ToServerTransition(program, run.DeploymentId, planned, context.CurrentState, context.ExpectedRunRevision);
+        var transition = this.ToServerTransition(program, run.DeploymentId, planned, currentState, context.ExpectedRunRevision);
         return await this.CommitPortableTransitionAsync(
             lane, grant, grant, lease, run, transition, new AllocationOutcome(AllocationOutcomeKind.Succeeded), fromDispatcherWorker, cancellationToken);
     }
@@ -413,10 +411,14 @@ public sealed partial class ServerWorkflowRuntime
 
         var run = due.Run.PinnedAs(stored);
         var identity = program.Run(run.Scope, run.Generation, run.WorkflowName, run.WorkflowVersion);
-        var (wake, transition, refill, rollback) = this.PlanParentWake(program, run, identity, stored, DeserializeStoredStateEnvelope(stored.StateJson!)!);
+        string storedStateJson = stored.StateJson ?? throw new InvalidOperationException("Waiting parent snapshot requires StateJson.");
+        var storedEnvelope = DeserializeStoredStateEnvelope(storedStateJson)
+            ?? throw new InvalidOperationException("Waiting parent snapshot has invalid StateJson.");
+        var (wake, transition, refill, rollback) = this.PlanParentWake(program, run, identity, stored, storedEnvelope);
         if (transition is not null)
         {
-            await this.PlanRollbackAfterInputAsync(program, identity, transition, stored.Revision, stored.Node!, stored.Visit?.ToString("D"), cancellationToken);
+            string storedNode = stored.Node ?? throw new InvalidOperationException("Waiting parent snapshot requires Node.");
+            await this.PlanRollbackAfterInputAsync(program, identity, transition, stored.Revision, storedNode, stored.Visit?.ToString("D"), cancellationToken);
         }
 
         var pause = TimeSpan.FromMilliseconds(2);
@@ -425,7 +427,8 @@ public sealed partial class ServerWorkflowRuntime
             WorkflowKernel.WaitInputCode code;
             if (transition is not null)
             {
-                (code, _, bool nextWaitsForSignal) = await this.ApplyDecidedInputAsync(due.Tenant, run, stored.Revision, wake!, transition, cancellationToken);
+                var wakeInput = wake ?? throw new InvalidOperationException("Parent wake transition requires a WaitInput.");
+                (code, _, bool nextWaitsForSignal) = await this.ApplyDecidedInputAsync(due.Tenant, run, stored.Revision, wakeInput, transition, cancellationToken, maxAttempts: 1);
                 if (nextWaitsForSignal)
                 {
                     await this.OfferStoredSignalsAsync(due.Tenant, run.WorkflowName, run.WorkflowVersion, run.Scope, cancellationToken);

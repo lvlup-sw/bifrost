@@ -335,7 +335,7 @@ func (c *cell) readCounters(ctx context.Context) (counters, error) {
 	if err := c.monitor.QueryRow(ctx, "SELECT current_setting('server_version_num')::int").Scan(&version); err != nil || version < 180000 {
 		return now, err
 	}
-	err = c.monitor.QueryRow(ctx, "SELECT sum(fsyncs)::bigint FROM pg_stat_io WHERE object = 'wal' AND context = 'normal'").Scan(&now.walSyncs)
+	err = c.monitor.QueryRow(ctx, "SELECT coalesce(sum(fsyncs), 0)::bigint FROM pg_stat_io WHERE object = 'wal' AND context = 'normal'").Scan(&now.walSyncs)
 	return now, err
 }
 

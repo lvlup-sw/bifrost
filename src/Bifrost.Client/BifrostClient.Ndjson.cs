@@ -297,6 +297,18 @@ public sealed partial class BifrostClient
         JsonTypeInfo<TItem> itemTypeInfo,
         [EnumeratorCancellation] CancellationToken cancellationToken)
     {
+        if (cancellationToken.IsCancellationRequested)
+        {
+            buffer.Dispose();
+            cancellationToken.ThrowIfCancellationRequested();
+        }
+
+        if (!requestUri.IsAbsoluteUri && this.httpClient.BaseAddress is null)
+        {
+            buffer.Dispose();
+            throw new InvalidOperationException("An invalid request URI was provided. Either the request URI must be an absolute URI or BaseAddress must be set.");
+        }
+
         using var request = new HttpRequestMessage(HttpMethod.Post, requestUri)
         {
             Content = new ReadOnlyMemoryContent(buffer.WrittenMemory),
@@ -304,7 +316,18 @@ public sealed partial class BifrostClient
         request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
         request.Headers.Accept.Add(NdjsonAcceptHeader);
 
-        using var response = await this.httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+        Task<HttpResponseMessage> sendTask;
+        try
+        {
+            sendTask = this.httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+        }
+        catch
+        {
+            buffer.Dispose();
+            throw;
+        }
+
+        using var response = await sendTask;
         buffer.Dispose();
         await foreach (var item in ReadNdjsonCoreAsync(response, itemTypeInfo, cancellationToken))
         {

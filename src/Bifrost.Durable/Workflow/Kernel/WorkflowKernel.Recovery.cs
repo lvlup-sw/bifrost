@@ -105,16 +105,54 @@ internal abstract partial class WorkflowKernel
         """;
 
     private const string YieldKernelLeaseSql = """
-        UPDATE bifrost_server.workflow_run
+        UPDATE bifrost_server.workflow_run AS wr
         SET lease_id = NULL,
             lease_expires_at = $7
-        WHERE tenant = $1
-          AND workflow_name = $2
-          AND workflow_version = $3
-          AND scope = $4
-          AND active_work_id = $5
-          AND lease_id = $6
-          AND status = 'Running'
+        WHERE wr.ctid = (
+            SELECT k.ctid
+            FROM bifrost_server.workflow_run AS k
+            WHERE k.tenant = $1
+              AND k.workflow_name = $2
+              AND k.workflow_version = $3
+              AND k.scope >= $4
+              AND k.scope <= $4
+            ORDER BY k.tenant COLLATE "C", k.workflow_name COLLATE "C", k.workflow_version, k.scope COLLATE "C"
+            LIMIT 1
+        )
+          AND wr.active_work_id = $5
+          AND wr.lease_id = $6
+          AND wr.status = 'Running'
+        """;
+
+    private const string ReleaseUnusedKernelLeaseSql = """
+        WITH slot AS MATERIALIZED (
+            SELECT s.tenant, s.workflow_name, s.workflow_version, s.scope
+            FROM bifrost_server.workflow_slot AS s
+            WHERE s.tenant = $1
+              AND s.work_id = $2
+        ),
+        target AS MATERIALIZED (
+            SELECT (
+                SELECT wr.ctid
+                FROM bifrost_server.workflow_run AS wr
+                WHERE wr.tenant = slot.tenant
+                  AND wr.workflow_name = slot.workflow_name
+                  AND wr.workflow_version = slot.workflow_version
+                  AND wr.scope >= slot.scope
+                  AND wr.scope <= slot.scope
+                ORDER BY wr.tenant COLLATE "C", wr.workflow_name COLLATE "C", wr.workflow_version, wr.scope COLLATE "C"
+                LIMIT 1
+            ) AS tid
+            FROM slot
+        )
+        UPDATE bifrost_server.workflow_run AS wr
+        SET lease_expires_at = clock_timestamp() - interval '1 millisecond'
+        FROM target AS t
+        WHERE t.tid IS NOT NULL
+          AND wr.ctid = t.tid
+          AND wr.active_work_id = $2
+          AND wr.lease_id = $3
+          AND wr.status = 'Running'
         """;
 
     internal sealed record RecoveredStep(
@@ -408,6 +446,30 @@ internal abstract partial class WorkflowKernel
         cmd.Parameters.AddWithValue(recheckAt);
         await using var call = await this.EnterFenceAsync(cancellationToken, grant.Tenant, run.Scope);
         return await call.ExecuteStatementAsync(cmd, cancellationToken) > 0;
+    }
+
+    /// <summary>Expires a direct kernel lease immediately when the worker drain refuses admission before execution starts.</summary>
+    internal async ValueTask ReleaseUnusedKernelLeaseAsync(AllocatedWorkGrant grant)
+    {
+        if (grant.Lease is not { } lease)
+        {
+            return;
+        }
+
+        try
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+            await using var conn = await this.DataSource.OpenConnectionAsync(timeout.Token);
+            await using var cmd = new NpgsqlCommand(ReleaseUnusedKernelLeaseSql, conn);
+            cmd.Parameters.AddWithValue(grant.Tenant);
+            cmd.Parameters.AddWithValue(grant.WorkId);
+            cmd.Parameters.AddWithValue(lease.LeaseId);
+            await using var call = await this.EnterFenceAsync(timeout.Token);
+            _ = await call.ExecuteStatementAsync(cmd, timeout.Token);
+        }
+        catch (Exception error) when (error is NpgsqlException or TimeoutException or OperationCanceledException or InvalidOperationException)
+        {
+        }
     }
 
     internal sealed record DueSleepCursor(

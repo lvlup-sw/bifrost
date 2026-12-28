@@ -39,23 +39,36 @@ internal static class AgentStream
         });
         DateTimeOffset deadline = DateTimeOffset.UtcNow + context.Load.Left;
         var clients = new SuiteClients(context.Profile);
+        var scopePool = new ConcurrentQueue<(AsyncServiceScope Scope, IWorkflowRunClient Client)>();
         context.Load.Finished = async warmUp => (await ReadAsync(database.Harness, warmUp ? WarmUp : Measured)).Where(run => run.Status is "Succeeded" or "Failed" or "Cancelled").Select(run => run.Run);
         await using (var harness = new NpgsqlConnection(database.Harness))
         {
             await harness.OpenAsync();
             await context.Load.WarmUpAsync(
-                run => StartAsync(host, clients, WarmUp, run, deadline),
-                async () => (long)(await new NpgsqlCommand(Terminal(WarmUp), harness).ExecuteScalarAsync())!);
+                run => StartAsync(host, clients, scopePool, WarmUp, run, deadline),
+                async () =>
+                {
+                    await using var cmd = new NpgsqlCommand(Terminal(WarmUp), harness);
+                    return await cmd.ExecuteScalarAsync() is long terminalCount ? terminalCount : 0L;
+                });
         }
 
         await CheckNothingIsOpenAsync(context, () => OpenWorkAsync(database.Harness));
         await counters.BeforeAsync(pool);
         context.Log.Reset();
         agent.Reset();
-        await context.Load.ClosedAsync(context.Cell.Depth, context.Cell.Number("ramp_s"), context.Cell.Number("window_s"), run => StartAsync(host, clients, Measured, run, deadline));
+        await context.Load.ClosedAsync(context.Cell.Depth, context.Cell.Number("ramp_s"), context.Cell.Number("window_s"), run => StartAsync(host, clients, scopePool, Measured, run, deadline));
         await context.Load.DrainAsync(() => counters.PollAsync(Terminal(Measured)));
         await CheckNothingIsOpenAsync(context, () => counters.PollAsync(database, SuiteBifrost.OpenWork(), SuiteBifrost.Kind));
-        SuiteCost cost = await counters.AfterAsync(context.Load.Started, () => StopAsync(host, pool));
+        SuiteCost cost = await counters.AfterAsync(context.Load.Started, async () =>
+        {
+            while (scopePool.TryDequeue(out var entry))
+            {
+                await entry.Scope.DisposeAsync();
+            }
+
+            await StopAsync(host, pool);
+        });
         await SuiteCounters.CheckCommitsAsync(database);
         RunTimes[] times = await CensusAsync(database.Harness, context, agent);
         return context.Row("bifrost", "postgres").Set(context.Load.Measure(times)).Set(cost)
@@ -118,11 +131,28 @@ internal static class AgentStream
         return open;
     }
 
-    private static async Task StartAsync(IHost host, SuiteClients clients, string scope, int run, DateTimeOffset deadline)
+    private static async Task StartAsync(
+        IHost host,
+        SuiteClients clients,
+        ConcurrentQueue<(AsyncServiceScope Scope, IWorkflowRunClient Client)> scopePool,
+        string scope,
+        int run,
+        DateTimeOffset deadline)
     {
-        await using AsyncServiceScope services = host.Services.CreateAsyncScope();
-        IWorkflowRunClient client = services.ServiceProvider.GetRequiredService<IWorkflowRunClient>();
-        await clients.CallAsync(() => AdmitAsync(client, scope, run, deadline, CancellationToken.None));
+        if (!scopePool.TryDequeue(out var entry))
+        {
+            AsyncServiceScope services = host.Services.CreateAsyncScope();
+            entry = (services, services.ServiceProvider.GetRequiredService<IWorkflowRunClient>());
+        }
+
+        try
+        {
+            await clients.CallAsync(() => AdmitAsync(entry.Client, scope, run, deadline, CancellationToken.None));
+        }
+        finally
+        {
+            scopePool.Enqueue(entry);
+        }
     }
 
     private static async Task<WorkflowRun<AgentRunState>> AdmitAsync(IWorkflowRunClient client, string scope, int run, DateTimeOffset deadline, CancellationToken cancellationToken)

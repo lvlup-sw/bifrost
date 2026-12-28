@@ -129,6 +129,7 @@ public sealed partial class ServerWorkflowRuntime
                 QueueDeniedStarts = SupportsKernelStartQueue(allocationLimits),
                 LocalCellId = runtime.options.CellId,
             };
+            dispatcher.ReleaseUnusedKernelLeaseAsync = this.Kernel.ReleaseUnusedKernelLeaseAsync;
         }
 
         private LaneLimits limits;

@@ -636,7 +636,7 @@ func readCounters(ctx context.Context, monitor *pgx.Conn, dbName string) (counte
 	_ = monitor.QueryRow(ctx, commentPrefix+"SELECT current_setting('server_version_num')::int").Scan(&verNum)
 	walSyncExpr := "(SELECT wal_sync::bigint FROM pg_stat_wal)"
 	if verNum >= 180000 {
-		walSyncExpr = "(SELECT coalesce(sum(fsyncs), 0)::bigint FROM pg_stat_io WHERE object = 'wal')"
+		walSyncExpr = "(SELECT coalesce(sum(fsyncs), 0)::bigint FROM pg_stat_io WHERE object = 'wal' AND context = 'normal')"
 	}
 	var c counters
 	err := monitor.QueryRow(ctx, `

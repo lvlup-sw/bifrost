@@ -264,15 +264,7 @@ public sealed record TaskLedger : ITaskLedger
                 rented[i] = (ready[i], i);
             }
 
-            Array.Sort(
-                rented,
-                0,
-                readyCount,
-                Comparer<(TaskEntry Entry, int Order)>.Create(static (left, right) =>
-                {
-                    var priorityComparison = right.Entry.Priority.CompareTo(left.Entry.Priority);
-                    return priorityComparison != 0 ? priorityComparison : left.Order.CompareTo(right.Order);
-                }));
+            Array.Sort(rented, 0, readyCount, s_readyPriorityOrderComparer);
 
             for (var i = 0; i < readyCount; i++)
             {
@@ -286,6 +278,13 @@ public sealed record TaskLedger : ITaskLedger
 
         return ready;
     }
+
+    private static readonly IComparer<(TaskEntry Entry, int Order)> s_readyPriorityOrderComparer =
+        Comparer<(TaskEntry Entry, int Order)>.Create(static (left, right) =>
+        {
+            var priorityComparison = right.Entry.Priority.CompareTo(left.Entry.Priority);
+            return priorityComparison != 0 ? priorityComparison : left.Order.CompareTo(right.Order);
+        });
 
     /// <inheritdoc />
     public bool IsComplete()
