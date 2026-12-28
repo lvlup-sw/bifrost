@@ -1,4 +1,5 @@
 using Bifrost.Buffers;
+using Bifrost.Collections;
 
 using Microsoft.Extensions.Logging;
 
@@ -544,28 +545,26 @@ internal sealed class OntologyQueryService : IOntologyQuery
         var opts = options ?? DefaultBlastRadiusOptions;
 
         var directlyOrdered = new OntologyNodeRef[touchedNodes.Count];
-        var seen = new HashSet<OntologyNodeRef>(touchedNodes.Count * 2);
-        var frontier = new Queue<(OntologyNodeRef Node, int Depth)>(touchedNodes.Count * 2);
+        using var frontier = BoundedGraphWalk<OntologyNodeRef>.Create(
+            initialCapacity: touchedNodes.Count, maxDepth: Math.Max(0, opts.MaxExpansionDegree));
         for (var i = 0; i < touchedNodes.Count; i++)
         {
             var node = touchedNodes[i];
             directlyOrdered[i] = node;
-            seen.Add(node);
-            frontier.Enqueue((node, 0));
+            frontier.TryEnqueue(node);
         }
 
         List<OntologyNodeRef>? transitivelyAffected = null;
         List<CrossDomainHop>? crossHops = null;
 
-        while (frontier.Count > 0)
+        while (frontier.TryDequeueBfs(out var current, out var depth))
         {
-            var (current, depth) = frontier.Dequeue();
             if (depth >= opts.MaxExpansionDegree)
             {
                 continue;
             }
 
-            ExpandNeighborsInto(current, depth + 1, seen, frontier, ref transitivelyAffected, ref crossHops);
+            ExpandNeighborsInto(current, depth + 1, frontier, ref transitivelyAffected, ref crossHops);
         }
 
         if (directlyOrdered.Length > 1)
@@ -608,33 +607,31 @@ internal sealed class OntologyQueryService : IOntologyQuery
     private void ExpandNeighborsInto(
         OntologyNodeRef current,
         int nextDepth,
-        HashSet<OntologyNodeRef> seen,
-        Queue<(OntologyNodeRef Node, int Depth)> frontier,
+        BoundedGraphWalk<OntologyNodeRef> frontier,
         ref List<OntologyNodeRef>? transitivelyAffected,
         ref List<CrossDomainHop>? crossHops)
     {
         var ot = graph.GetObjectType(current.Domain, current.ObjectTypeName);
         if (ot is not null)
         {
-            ExpandSameDomainLinks(ot, nextDepth, seen, frontier, ref transitivelyAffected);
-            ExpandDerivedPropertyNeighbors(current, ot, nextDepth, seen, frontier, ref transitivelyAffected, ref crossHops);
-            ExpandPostconditionNeighbors(ot, nextDepth, seen, frontier, ref transitivelyAffected);
+            ExpandSameDomainLinks(ot, nextDepth, frontier, ref transitivelyAffected);
+            ExpandDerivedPropertyNeighbors(current, ot, nextDepth, frontier, ref transitivelyAffected, ref crossHops);
+            ExpandPostconditionNeighbors(ot, nextDepth, frontier, ref transitivelyAffected);
         }
 
-        ExpandCrossDomainLinkNeighbors(current, nextDepth, seen, frontier, ref transitivelyAffected, ref crossHops);
+        ExpandCrossDomainLinkNeighbors(current, nextDepth, frontier, ref transitivelyAffected, ref crossHops);
     }
 
     private static void ExpandSameDomainLinks(
         ObjectTypeDescriptor ot,
         int nextDepth,
-        HashSet<OntologyNodeRef> seen,
-        Queue<(OntologyNodeRef Node, int Depth)> frontier,
+        BoundedGraphWalk<OntologyNodeRef> frontier,
         ref List<OntologyNodeRef>? transitivelyAffected)
     {
         for (var i = 0; i < ot.Links.Count; i++)
         {
             var neighbor = new OntologyNodeRef { Domain = ot.DomainName, ObjectTypeName = ot.Links[i].TargetTypeName };
-            TryEnqueueBlastNeighbor(neighbor, nextDepth, seen, frontier, ref transitivelyAffected);
+            TryEnqueueBlastNeighbor(neighbor, nextDepth, frontier, ref transitivelyAffected);
         }
     }
 
@@ -642,8 +639,7 @@ internal sealed class OntologyQueryService : IOntologyQuery
         OntologyNodeRef current,
         ObjectTypeDescriptor ot,
         int nextDepth,
-        HashSet<OntologyNodeRef> seen,
-        Queue<(OntologyNodeRef Node, int Depth)> frontier,
+        BoundedGraphWalk<OntologyNodeRef> frontier,
         ref List<OntologyNodeRef>? transitivelyAffected,
         ref List<CrossDomainHop>? crossHops)
     {
@@ -653,7 +649,7 @@ internal sealed class OntologyQueryService : IOntologyQuery
             var sources = prop.TransitiveDerivedFrom.Count > 0
                 ? prop.TransitiveDerivedFrom
                 : prop.DerivedFrom;
-            ExpandDerivationSources(current, sources, nextDepth, seen, frontier, ref transitivelyAffected, ref crossHops);
+            ExpandDerivationSources(current, sources, nextDepth, frontier, ref transitivelyAffected, ref crossHops);
         }
     }
 
@@ -661,8 +657,7 @@ internal sealed class OntologyQueryService : IOntologyQuery
         OntologyNodeRef current,
         IReadOnlyList<DerivationSource> sources,
         int nextDepth,
-        HashSet<OntologyNodeRef> seen,
-        Queue<(OntologyNodeRef Node, int Depth)> frontier,
+        BoundedGraphWalk<OntologyNodeRef> frontier,
         ref List<OntologyNodeRef>? transitivelyAffected,
         ref List<CrossDomainHop>? crossHops)
     {
@@ -677,7 +672,7 @@ internal sealed class OntologyQueryService : IOntologyQuery
             }
 
             var derivedNeighbor = new OntologyNodeRef { Domain = src.ExternalDomain, ObjectTypeName = src.ExternalObjectType };
-            if (!TryEnqueueBlastNeighbor(derivedNeighbor, nextDepth, seen, frontier, ref transitivelyAffected))
+            if (!TryEnqueueBlastNeighbor(derivedNeighbor, nextDepth, frontier, ref transitivelyAffected))
             {
                 continue;
             }
@@ -696,13 +691,12 @@ internal sealed class OntologyQueryService : IOntologyQuery
     private static void ExpandPostconditionNeighbors(
         ObjectTypeDescriptor ot,
         int nextDepth,
-        HashSet<OntologyNodeRef> seen,
-        Queue<(OntologyNodeRef Node, int Depth)> frontier,
+        BoundedGraphWalk<OntologyNodeRef> frontier,
         ref List<OntologyNodeRef>? transitivelyAffected)
     {
         for (var i = 0; i < ot.Actions.Count; i++)
         {
-            ExpandActionPostconditions(ot.DomainName, ot.Actions[i].Postconditions, nextDepth, seen, frontier, ref transitivelyAffected);
+            ExpandActionPostconditions(ot.DomainName, ot.Actions[i].Postconditions, nextDepth, frontier, ref transitivelyAffected);
         }
     }
 
@@ -710,8 +704,7 @@ internal sealed class OntologyQueryService : IOntologyQuery
         string domainName,
         IReadOnlyList<ActionPostcondition> posts,
         int nextDepth,
-        HashSet<OntologyNodeRef> seen,
-        Queue<(OntologyNodeRef Node, int Depth)> frontier,
+        BoundedGraphWalk<OntologyNodeRef> frontier,
         ref List<OntologyNodeRef>? transitivelyAffected)
     {
         for (var p = 0; p < posts.Count; p++)
@@ -723,15 +716,14 @@ internal sealed class OntologyQueryService : IOntologyQuery
             }
 
             var neighbor = new OntologyNodeRef { Domain = domainName, ObjectTypeName = targetTypeName };
-            TryEnqueueBlastNeighbor(neighbor, nextDepth, seen, frontier, ref transitivelyAffected);
+            TryEnqueueBlastNeighbor(neighbor, nextDepth, frontier, ref transitivelyAffected);
         }
     }
 
     private void ExpandCrossDomainLinkNeighbors(
         OntologyNodeRef current,
         int nextDepth,
-        HashSet<OntologyNodeRef> seen,
-        Queue<(OntologyNodeRef Node, int Depth)> frontier,
+        BoundedGraphWalk<OntologyNodeRef> frontier,
         ref List<OntologyNodeRef>? transitivelyAffected,
         ref List<CrossDomainHop>? crossHops)
     {
@@ -747,7 +739,6 @@ internal sealed class OntologyQueryService : IOntologyQuery
                     new OntologyNodeRef { Domain = link.SourceDomain, ObjectTypeName = link.SourceObjectType.Name },
                     target,
                     nextDepth,
-                    seen,
                     frontier,
                     ref transitivelyAffected,
                     ref crossHops);
@@ -765,7 +756,6 @@ internal sealed class OntologyQueryService : IOntologyQuery
                 new OntologyNodeRef { Domain = link.TargetDomain, ObjectTypeName = link.TargetObjectType.Name },
                 source,
                 nextDepth,
-                seen,
                 frontier,
                 ref transitivelyAffected,
                 ref crossHops);
@@ -775,17 +765,15 @@ internal sealed class OntologyQueryService : IOntologyQuery
     private static bool TryEnqueueBlastNeighbor(
         OntologyNodeRef neighbor,
         int nextDepth,
-        HashSet<OntologyNodeRef> seen,
-        Queue<(OntologyNodeRef Node, int Depth)> frontier,
+        BoundedGraphWalk<OntologyNodeRef> frontier,
         ref List<OntologyNodeRef>? transitivelyAffected)
     {
-        if (!seen.Add(neighbor))
+        if (!frontier.TryEnqueue(neighbor, nextDepth))
         {
             return false;
         }
 
         (transitivelyAffected ??= new List<OntologyNodeRef>()).Add(neighbor);
-        frontier.Enqueue((neighbor, nextDepth));
         return true;
     }
 
@@ -795,12 +783,11 @@ internal sealed class OntologyQueryService : IOntologyQuery
         OntologyNodeRef sourceNode,
         OntologyNodeRef targetNode,
         int nextDepth,
-        HashSet<OntologyNodeRef> seen,
-        Queue<(OntologyNodeRef Node, int Depth)> frontier,
+        BoundedGraphWalk<OntologyNodeRef> frontier,
         ref List<OntologyNodeRef>? transitivelyAffected,
         ref List<CrossDomainHop>? crossHops)
     {
-        if (!TryEnqueueBlastNeighbor(targetNode, nextDepth, seen, frontier, ref transitivelyAffected))
+        if (!TryEnqueueBlastNeighbor(targetNode, nextDepth, frontier, ref transitivelyAffected))
         {
             return;
         }
@@ -1278,11 +1265,13 @@ internal sealed class OntologyQueryService : IOntologyQuery
             for (var i = 0; i < ot.Properties.Count; i++)
             {
                 var prop = ot.Properties[i];
-                if (string.Equals(prop.Name, argumentName, StringComparison.Ordinal) && prop.IsComputed)
+                if (!prop.IsComputed || !string.Equals(prop.Name, argumentName, StringComparison.Ordinal))
                 {
-                    propertyName = prop.Name;
-                    return true;
+                    continue;
                 }
+
+                propertyName = prop.Name;
+                return true;
             }
 
             propertyName = string.Empty;

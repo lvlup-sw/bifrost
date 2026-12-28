@@ -1642,13 +1642,15 @@ public static class ActionCalculus
 
         try
         {
-            if (!authorityLattice.IsAtMost(implementationAuthority, specificationAuthority))
+            if (authorityLattice.IsAtMost(implementationAuthority, specificationAuthority))
             {
-                (failures ??= new List<ActionRefinementFailure>()).Add(new ActionRefinementFailure(
-                    ActionRefinementObligation.Authority,
-                    "The implementation requires more authority than the specification permits."));
-                hasRefutedObligation = true;
+                return;
             }
+
+            (failures ??= new List<ActionRefinementFailure>()).Add(new ActionRefinementFailure(
+                ActionRefinementObligation.Authority,
+                "The implementation requires more authority than the specification permits."));
+            hasRefutedObligation = true;
         }
         catch (ArgumentException exception)
         {
@@ -1685,13 +1687,15 @@ public static class ActionCalculus
 
         try
         {
-            if (!authorityLattice.IsAtMost(implementationAuthority, specificationAuthority))
+            if (authorityLattice.IsAtMost(implementationAuthority, specificationAuthority))
             {
-                failures.Add(new ActionRefinementFailure(
-                    ActionRefinementObligation.Authority,
-                    "The implementation requires more authority than the specification permits."));
-                hasRefutedObligation = true;
+                return;
             }
+
+            failures.Add(new ActionRefinementFailure(
+                ActionRefinementObligation.Authority,
+                "The implementation requires more authority than the specification permits."));
+            hasRefutedObligation = true;
         }
         catch (ArgumentException exception)
         {

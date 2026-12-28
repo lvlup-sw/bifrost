@@ -374,12 +374,14 @@ internal static class ActionContractProofEngine
         foreach (var precondition in action.Preconditions)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (!Enum.IsDefined(typeof(ConstraintStrength), precondition.Strength))
+            if (Enum.IsDefined(typeof(ConstraintStrength), precondition.Strength))
             {
-                failureReason = $"Precondition '{precondition.Expression}' has unknown constraint strength "
-                    + $"'{(int)precondition.Strength}'.";
-                return false;
+                continue;
             }
+
+            failureReason = $"Precondition '{precondition.Expression}' has unknown constraint strength "
+                + $"'{(int)precondition.Strength}'.";
+            return false;
         }
 
         if (action.RequiredAuthority is not null && string.IsNullOrWhiteSpace(action.RequiredAuthority))
@@ -445,11 +447,13 @@ internal static class ActionContractProofEngine
                 return false;
             }
 
-            if (!frame.Contains(mutated))
+            if (frame.Contains(mutated))
             {
-                failureReason = $"Postcondition mutates '{mutated.Kind}:{mutated.Name}' outside the declared frame.";
-                return false;
+                continue;
             }
+
+            failureReason = $"Postcondition mutates '{mutated.Kind}:{mutated.Name}' outside the declared frame.";
+            return false;
         }
 
         failureReason = null;

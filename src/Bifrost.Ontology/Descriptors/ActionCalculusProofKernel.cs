@@ -814,53 +814,63 @@ internal static partial class ActionCalculusProofKernel
             var preconditions = action.Preconditions;
             for (var i = 0; i < preconditions.Count; i++)
             {
-                if (preconditions[i] is null)
+                if (preconditions[i] is not null)
                 {
-                    failureReason = "The precondition collection contains a null entry.";
-                    return false;
+                    continue;
                 }
+
+                failureReason = "The precondition collection contains a null entry.";
+                return false;
             }
 
             var ensures = action.Ensures;
             for (var i = 0; i < ensures.Count; i++)
             {
-                if (ensures[i] is null)
+                if (ensures[i] is not null)
                 {
-                    failureReason = "The guarantee collection contains a null entry.";
-                    return false;
+                    continue;
                 }
+
+                failureReason = "The guarantee collection contains a null entry.";
+                return false;
             }
 
             var postconditions = action.Postconditions;
             for (var i = 0; i < postconditions.Count; i++)
             {
-                if (postconditions[i] is null)
+                if (postconditions[i] is not null)
                 {
-                    failureReason = "The postcondition collection contains a null entry.";
-                    return false;
+                    continue;
                 }
+
+                failureReason = "The postcondition collection contains a null entry.";
+                return false;
             }
 
             var touched = action.TouchedResources;
             for (var i = 0; i < touched.Count; i++)
             {
-                if (touched[i] is null)
+                if (touched[i] is not null)
                 {
-                    failureReason = "The action frame contains a null resource.";
-                    return false;
+                    continue;
                 }
+
+                failureReason = "The action frame contains a null resource.";
+                return false;
             }
 
             for (var i = 0; i < preconditions.Count; i++)
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 var strength = preconditions[i].Strength;
-                if (!Enum.IsDefined(strength))
+                if (Enum.IsDefined(strength))
                 {
-                    failureReason = $"Precondition '{preconditions[i].Expression}' has unknown constraint strength "
-                        + $"'{(int)strength}'.";
-                    return false;
+                    continue;
                 }
+
+                failureReason = $"Precondition '{preconditions[i].Expression}' has unknown constraint strength "
+                    + $"'{(int)strength}'.";
+                return false;
             }
 
             if (action.RequiredAuthority is not null && string.IsNullOrWhiteSpace(action.RequiredAuthority))
@@ -885,11 +895,13 @@ internal static partial class ActionCalculusProofKernel
                     return false;
                 }
 
-                if (string.IsNullOrWhiteSpace(resource.Name))
+                if (!string.IsNullOrWhiteSpace(resource.Name))
                 {
-                    failureReason = $"The declared {resource.Kind} resource name is empty.";
-                    return false;
+                    continue;
                 }
+
+                failureReason = $"The declared {resource.Kind} resource name is empty.";
+                return false;
             }
 
             if (postconditions.Count > 0
@@ -944,11 +956,13 @@ internal static partial class ActionCalculusProofKernel
                 var inFrame = largeFrame is not null
                     ? largeFrame.Contains(mutated)
                     : ContainsResourceLinear(touched, mutated);
-                if (!inFrame)
+                if (inFrame)
                 {
-                    failureReason = $"Postcondition mutates '{mutated.Kind}:{mutated.Name}' outside the declared frame.";
-                    return false;
+                    continue;
                 }
+
+                failureReason = $"Postcondition mutates '{mutated.Kind}:{mutated.Name}' outside the declared frame.";
+                return false;
             }
 
             failureReason = null;
@@ -2210,14 +2224,16 @@ internal static partial class ActionCalculusProofKernel
                 return false;
             }
 
-            if (node.OverflowResources is not null && writtenOverflow is not null)
+            if (node.OverflowResources is null || writtenOverflow is null)
             {
-                for (var i = 0; i < node.OverflowResources.Length; i++)
+                return true;
+            }
+
+            for (var i = 0; i < node.OverflowResources.Length; i++)
+            {
+                if (writtenOverflow.Contains(node.OverflowResources[i]))
                 {
-                    if (writtenOverflow.Contains(node.OverflowResources[i]))
-                    {
-                        return false;
-                    }
+                    return false;
                 }
             }
 
