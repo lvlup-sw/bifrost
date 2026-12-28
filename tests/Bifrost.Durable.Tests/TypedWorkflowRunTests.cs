@@ -228,27 +228,17 @@ public sealed partial class WorkflowCoordinatorTests
                 await Assert.That(sameScopeConflict.Reason).IsEqualTo(JobStartFailure.Conflict);
                 overrideScope = null;
 
-                await ProcessWorkflowConnectionScopeAsync(ct, tenant, connectionString);
+                await AssertNoOrphanedRunAsync(ct, tenant, connectionString);
 
-                WorkflowCursor step2Cursor;
-                await using (var liveWatch = first.Run.WatchAsync(pageSize: 1, cancellationToken: ct).GetAsyncEnumerator(ct))
-                {
-                    await Assert.That(await liveWatch.MoveNextAsync()).IsTrue();
-                    await Assert.That((liveWatch.Current.Cursor.Sequence, liveWatch.Current.Kind, liveWatch.Current.Node)).IsEqualTo((1L, "WorkflowStarted", "flow"));
-                    await Assert.That(await liveWatch.MoveNextAsync()).IsTrue();
-                    await Assert.That((liveWatch.Current.Cursor.Sequence, liveWatch.Current.Kind, liveWatch.Current.Node)).IsEqualTo((2L, "StepDispatched", "first"));
-                    await Assert.That(await liveWatch.MoveNextAsync()).IsTrue();
-                    await Assert.That((liveWatch.Current.Cursor.Sequence, liveWatch.Current.Kind, liveWatch.Current.Node)).IsEqualTo((3L, "StepDispatched", "second"));
-                    step2Cursor = liveWatch.Current.Cursor;
-                }
+                var step2Cursor = await ReadSecondStepCursorAsync(first.Run, ct);
 
                 step2Release.TrySetResult();
                 var tailUpdates = await first.Run.WatchAsync(step2Cursor, pageSize: 2, cancellationToken: ct).ToListAsync(ct);
-                await ProcessSelectAsync(tailUpdates);
+                await AssertCompletionEventsAsync(tailUpdates);
 
                 await Assert.That(await first.Run.WaitForCompletionAsync(ct)).IsEqualTo(new WorkflowCompletion<int>.Succeeded(35));
                 await Assert.That(await first.Run.ReadHistoryAsync(new WorkflowCursor(firstId, 5), cancellationToken: ct).ToListAsync(ct)).IsEmpty();
-                await VerifyTypedKernelRunSupportsStartReplayCrAsync(ct, firstId, first);
+                await AssertFutureCursorRejectedAsync(ct, firstId, first);
 
                 var activeToCancel = (WorkflowStartResult<int>.Accepted)await client.StartAsync(handle, 105, "cancel-active", ct);
                 cancelledId = activeToCancel.Run.Id;
@@ -268,7 +258,7 @@ public sealed partial class WorkflowCoordinatorTests
                 await cancelRunTokenObserved.Task.WaitAsync(ct);
 
                 var cancelledUpdates = await activeToCancel.Run.WatchAsync(cancellationToken: ct).ToListAsync(ct);
-                await HandleProcessSelectAsync(cancelledUpdates);
+                await AssertCancelledEventsAsync(cancelledUpdates);
 
                 await Assert.That(await queuedBehindActive.Run.WaitForCompletionAsync(ct)).IsEqualTo(new WorkflowCompletion<int>.Succeeded(235));
 
@@ -307,7 +297,19 @@ public sealed partial class WorkflowCoordinatorTests
             await DropCarrierSchemasAsync(prefix);
         }
 
-        static async ValueTask ProcessSelectAsync(List<WorkflowUpdate> tailUpdates)
+        static async Task<WorkflowCursor> ReadSecondStepCursorAsync(WorkflowRun<int> run, CancellationToken ct)
+        {
+            await using var liveWatch = run.WatchAsync(pageSize: 1, cancellationToken: ct).GetAsyncEnumerator(ct);
+            await Assert.That(await liveWatch.MoveNextAsync()).IsTrue();
+            await Assert.That((liveWatch.Current.Cursor.Sequence, liveWatch.Current.Kind, liveWatch.Current.Node)).IsEqualTo((1L, "WorkflowStarted", "flow"));
+            await Assert.That(await liveWatch.MoveNextAsync()).IsTrue();
+            await Assert.That((liveWatch.Current.Cursor.Sequence, liveWatch.Current.Kind, liveWatch.Current.Node)).IsEqualTo((2L, "StepDispatched", "first"));
+            await Assert.That(await liveWatch.MoveNextAsync()).IsTrue();
+            await Assert.That((liveWatch.Current.Cursor.Sequence, liveWatch.Current.Kind, liveWatch.Current.Node)).IsEqualTo((3L, "StepDispatched", "second"));
+            return liveWatch.Current.Cursor;
+        }
+
+        static async ValueTask AssertCompletionEventsAsync(List<WorkflowUpdate> tailUpdates)
         {
             await Assert.That(tailUpdates.Select(u => (u.Cursor.Sequence, u.Kind, u.Node)).SequenceEqual([
                 (4L, "StepDispatched", "third"),
@@ -315,7 +317,7 @@ public sealed partial class WorkflowCoordinatorTests
             ])).IsTrue();
         }
 
-        static async ValueTask HandleProcessSelectAsync(List<WorkflowUpdate> cancelledUpdates)
+        static async ValueTask AssertCancelledEventsAsync(List<WorkflowUpdate> cancelledUpdates)
         {
             await Assert.That(cancelledUpdates.Select(u => (u.Cursor.Sequence, u.Kind, u.Node)).SequenceEqual([
                 (1L, "WorkflowStarted", "flow"),
@@ -326,7 +328,7 @@ public sealed partial class WorkflowCoordinatorTests
             ])).IsTrue();
         }
 
-        static async ValueTask VerifyTypedKernelRunSupportsStartReplayCrAsync(
+        static async ValueTask AssertFutureCursorRejectedAsync(
             CancellationToken ct,
             WorkflowRunId firstId,
             WorkflowStartResult<int>.Accepted first)
@@ -334,7 +336,7 @@ public sealed partial class WorkflowCoordinatorTests
             await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => first.Run.ReadHistoryAsync(new WorkflowCursor(firstId, 6), cancellationToken: ct).ToListAsync(ct).AsTask());
         }
 
-        static async ValueTask ProcessWorkflowConnectionScopeAsync(CancellationToken ct, string tenant, string connectionString)
+        static async ValueTask AssertNoOrphanedRunAsync(CancellationToken ct, string tenant, string connectionString)
         {
             await using (var checkConnScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(connectionString, ct))
             {
@@ -373,12 +375,11 @@ public sealed partial class WorkflowCoordinatorTests
             using var host = Host.CreateDefaultBuilder().ConfigureLogging(logging => logging.ClearProviders()).UseWolverine(options =>
             {
                 options.Services.AddSingleton<IDurableWorkflowStartPolicy>(new ScopePerDeliveryPolicy());
-                HandleProcessServices(currentTenant, currentActor, options);
+                ConfigureCurrentAccess(options);
                 options.Services.AddSingleton<IDurableResultReader>((FixtureBindings)deployment.Bindings);
                 options.Services.AddSingleton<IWorkerEffectReconciler>(new SupervisorRunner());
                 options.Services.AddWorkflowHistory();
-                ProcessAddAllRoles(connectionString, service, deployment, routes, schemas, stepHold, options);
-                ProcessServices(policyAllows, options);
+                RegisterWorkflowRoles(connectionString, service, deployment, routes, schemas, stepHold, options);
             }).Build();
 
             await host.Services.MigrateBifrostWorkflowStorageAsync(ct);
@@ -400,16 +401,16 @@ public sealed partial class WorkflowCoordinatorTests
                 await Assert.That(accepted.Replayed).IsFalse();
                 authorRun = accepted.Run;
 
-                await ProcessWrongAsync(ct, handle, authorRun, authorClient);
+                await AssertMismatchedHandlesDeniedAsync(ct, handle, authorRun, authorClient);
 
                 await Assert.That(await authorClient.GetRunAsync(handle, new WorkflowRunId(authorRun.Id.Value[..^1] + (authorRun.Id.Value[^1] == 'a' ? "b" : "a")), ct)).IsNull();
 
                 currentTenant = "foreign-tenant";
-                await CreateAsyncScopeAsync(ct, handle, host, authorRun);
+                await AssertForeignTenantDeniedAsync(ct, handle, host, authorRun);
 
                 currentTenant = tenant;
                 currentActor = "intruder";
-                await HandleCreateAsyncScopeAsync(ct, handle, host, authorRun);
+                await AssertIntruderAccessDeniedAsync(ct, handle, host, authorRun);
 
                 currentActor = "author";
                 policyAllows = false;
@@ -417,14 +418,7 @@ public sealed partial class WorkflowCoordinatorTests
                 var revokedReplay = (WorkflowStartResult<int>.Rejected)await authorClient.StartAsync(handle, 999, "auth-key", ct);
                 await Assert.That(revokedReplay.Reason).IsEqualTo(JobStartFailure.NotFound);
 
-                var snapEx = await Assert.ThrowsAsync<UnauthorizedAccessException>(async () => await authorRun.GetSnapshotAsync(ct));
-                var histEx = await Assert.ThrowsAsync<UnauthorizedAccessException>(async () => await authorRun.ReadHistoryAsync(cancellationToken: ct).ToListAsync(ct));
-                var watchEx = await Assert.ThrowsAsync<UnauthorizedAccessException>(async () => await authorRun.WatchAsync(cancellationToken: ct).ToListAsync(ct));
-                var cancelEx = await Assert.ThrowsAsync<UnauthorizedAccessException>(async () => await authorRun.RequestCancellationAsync(ct));
-                await Assert.That(snapEx!.Message).IsEqualTo("Workflow unavailable.");
-                await Assert.That(histEx!.Message).IsEqualTo("Workflow unavailable.");
-                await Assert.That(watchEx!.Message).IsEqualTo("Workflow unavailable.");
-                await Assert.That(cancelEx!.Message).IsEqualTo("Workflow unavailable.");
+                await AssertRevokedOperationsAsync(authorRun, ct);
             }
 
             stepHold.TrySetResult();
@@ -436,17 +430,26 @@ public sealed partial class WorkflowCoordinatorTests
             await DropCarrierSchemasAsync(prefix);
         }
 
-        static void ProcessServices(bool policyAllows, WolverineOptions options)
+        static async Task AssertRevokedOperationsAsync(WorkflowRun<int> authorRun, CancellationToken ct)
         {
+            var snapEx = await Assert.ThrowsAsync<UnauthorizedAccessException>(async () => await authorRun.GetSnapshotAsync(ct));
+            var histEx = await Assert.ThrowsAsync<UnauthorizedAccessException>(async () => await authorRun.ReadHistoryAsync(cancellationToken: ct).ToListAsync(ct));
+            var watchEx = await Assert.ThrowsAsync<UnauthorizedAccessException>(async () => await authorRun.WatchAsync(cancellationToken: ct).ToListAsync(ct));
+            var cancelEx = await Assert.ThrowsAsync<UnauthorizedAccessException>(async () => await authorRun.RequestCancellationAsync(ct));
+            await Assert.That(snapEx!.Message).IsEqualTo("Workflow unavailable.");
+            await Assert.That(histEx!.Message).IsEqualTo("Workflow unavailable.");
+            await Assert.That(watchEx!.Message).IsEqualTo("Workflow unavailable.");
+            await Assert.That(cancelEx!.Message).IsEqualTo("Workflow unavailable.");
+        }
+
+        // Each new scope must see the current identity, and revocation must also affect existing handles.
+        void ConfigureCurrentAccess(WolverineOptions options)
+        {
+            options.Services.AddScoped(_ => new RemoteJobPrincipal { TenantId = currentTenant, ActorId = currentActor });
             options.Services.AddSingleton(new DynamicGrantToggle(() => policyAllows));
         }
 
-        static void HandleProcessServices(string currentTenant, string currentActor, WolverineOptions options)
-        {
-            options.Services.AddScoped(_ => new RemoteJobPrincipal { TenantId = currentTenant, ActorId = currentActor });
-        }
-
-        static void ProcessAddAllRoles(
+        static void RegisterWorkflowRoles(
             string connectionString,
             CompiledService service,
             WorkflowDeployment deployment,
@@ -469,7 +472,7 @@ public sealed partial class WorkflowCoordinatorTests
                 });
         }
 
-        static async ValueTask CreateAsyncScopeAsync(
+        static async ValueTask AssertForeignTenantDeniedAsync(
             CancellationToken ct,
             WorkflowHandle<int> handle,
             IHost host,
@@ -482,7 +485,7 @@ public sealed partial class WorkflowCoordinatorTests
             }
         }
 
-        static async ValueTask ProcessWrongAsync(
+        static async ValueTask AssertMismatchedHandlesDeniedAsync(
             CancellationToken ct,
             WorkflowHandle<int> handle,
             WorkflowRun<int> authorRun,
@@ -500,7 +503,7 @@ public sealed partial class WorkflowCoordinatorTests
             }
         }
 
-        static async ValueTask HandleCreateAsyncScopeAsync(
+        static async ValueTask AssertIntruderAccessDeniedAsync(
             CancellationToken ct,
             WorkflowHandle<int> handle,
             IHost host,
@@ -547,13 +550,13 @@ public sealed partial class WorkflowCoordinatorTests
             using var host = Host.CreateDefaultBuilder().ConfigureLogging(logging => logging.ClearProviders()).UseWolverine(options =>
             {
                 options.Services.AddSingleton<IDurableWorkflowStartPolicy>(
-                    new ScopePerDeliveryPolicy(_ => $"custom-scope-{Interlocked.Increment(ref scopeCounter)}"));
-                HandleProcessServices(tenant, options);
+                    new ScopePerDeliveryPolicy(SelectNextScope));
+                RegisterAuthor(tenant, options);
                 options.Services.AddSingleton<IDurableResultReader>((FixtureBindings)deployment.Bindings);
                 options.Services.AddSingleton<IWorkerEffectReconciler>(new SupervisorRunner());
                 options.Services.AddWorkflowHistory();
-                ProcessAddAllRoles(connectionString, service, deployment, routes, schemas, options);
-                ProcessServices(options);
+                RegisterWorkflowRoles(connectionString, service, deployment, routes, schemas, options);
+                AllowAllRuns(options);
             }).Build();
 
             await host.Services.MigrateBifrostWorkflowStorageAsync(ct);
@@ -581,17 +584,19 @@ public sealed partial class WorkflowCoordinatorTests
             await DropCarrierSchemasAsync(prefix);
         }
 
-        static void ProcessServices(WolverineOptions options)
+        string SelectNextScope(string _) => $"custom-scope-{Interlocked.Increment(ref scopeCounter)}";
+
+        static void AllowAllRuns(WolverineOptions options)
         {
             options.Services.AddSingleton(new DynamicGrantToggle(static () => true));
         }
 
-        static void HandleProcessServices(string tenant, WolverineOptions options)
+        static void RegisterAuthor(string tenant, WolverineOptions options)
         {
             options.Services.AddScoped(_ => new RemoteJobPrincipal { TenantId = tenant, ActorId = "author" });
         }
 
-        static void ProcessAddAllRoles(
+        static void RegisterWorkflowRoles(
             string connectionString,
             CompiledService service,
             WorkflowDeployment deployment,

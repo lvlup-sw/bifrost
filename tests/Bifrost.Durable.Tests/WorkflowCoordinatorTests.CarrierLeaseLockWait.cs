@@ -333,13 +333,10 @@ public sealed partial class WorkflowCoordinatorTests
         /// </summary>
         public static IEnumerable<Func<(bool Carried, bool Park, bool Direct)>> RouteCases()
         {
-            foreach (bool carried in new[] { true, false })
+            foreach (var (carried, park) in new[] { (true, false), (true, true), (false, false), (false, true) })
             {
-                foreach (bool park in new[] { false, true })
-                {
-                    yield return () => (carried, park, false);
-                    yield return () => (carried, park, true);
-                }
+                yield return () => (carried, park, false);
+                yield return () => (carried, park, true);
             }
         }
 
@@ -1567,13 +1564,14 @@ public sealed partial class WorkflowCoordinatorTests
                     ct,
                     pool,
                     run.Scope);
-                if (row.StartsWith("t/t", StringComparison.Ordinal))
+                if (!row.StartsWith("t/t", StringComparison.Ordinal))
                 {
-                    parkedSeen = true;
-                    parkedRow = row;
+                    return row.EndsWith("/Succeeded", StringComparison.Ordinal) ? Guid.Empty : null;
                 }
 
-                return parkedSeen || row.EndsWith("/Succeeded", StringComparison.Ordinal) ? Guid.Empty : null;
+                parkedSeen = true;
+                parkedRow = row;
+                return Guid.Empty;
             });
 
             var settled = await WaitForSettledRunAsync(host2, run, useWorkflowKernel: true, ct);
@@ -1920,6 +1918,19 @@ public sealed partial class WorkflowCoordinatorTests
         var held = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         int carriedSteps = 0;
+
+        async ValueTask<int> HoldCarriedStepAsync(int input, JobAttemptContext _, CancellationToken token)
+        {
+            if (input == 15)
+            {
+                Interlocked.Increment(ref carriedSteps);
+                held.TrySetResult(true);
+                await release.Task.WaitAsync(token);
+            }
+
+            return input + 10;
+        }
+
         try
         {
             await using var host = await Fixture.StartAsync(
@@ -1929,17 +1940,7 @@ public sealed partial class WorkflowCoordinatorTests
                 polling: new SupervisorPollingPolicy { Interval = TimeSpan.FromMilliseconds(15), MaxOwned = 8, ScanBatch = 16 },
                 effects: true,
                 effectPlan: new FixtureRerunEffectPlan(),
-                inProcessWorker: async (input, _, token) =>
-                {
-                    if (input == 15)
-                    {
-                        Interlocked.Increment(ref carriedSteps);
-                        held.TrySetResult(true);
-                        await release.Task.WaitAsync(token);
-                    }
-
-                    return input + 10;
-                },
+                inProcessWorker: HoldCarriedStepAsync,
                 productionFastPath: true,
                 configureRoute: route => route.Job.Name == "carry" ? route with { Pool = route.Pool + "c", Limits = carrierLimits } : route,
                 useWorkflowKernel: true,
@@ -2186,27 +2187,13 @@ public sealed partial class WorkflowCoordinatorTests
                 effects: true,
                 effectPlan: new FixtureRerunEffectPlan(),
                 inProcessWorker: batch ? null : (input, _, _) => Work(input),
-                remoteOperations: batch
-                    ? (workers, _, _) => workers.WithCapabilities(new HashSet<string> { BatchPolicy.Capability })
-                        .Bind(execute, (_, input, _, _) => Work(input))
-                        .Bind(carry, (_, input, _, _) => Work(input))
-                        .AddBatchHandler(bulk, (_, request, _, _) =>
-                        {
-                            foreach (var member in request.Members)
-                            {
-                                sent.Enqueue(member.Input);
-                            }
-
-                            return ValueTask.FromResult<ImmutableArray<BatchOutcome<int>>>(
-                                [.. request.Members.Select(member => new BatchOutcome<int>(member.Id, BatchDisposition.Succeeded, member.Input * 10))]);
-                        })
-                    : null,
+                remoteOperations: batch ? BindBatchWorkers : null,
                 productionFastPath: true,
                 configureProducer: batch
                     ? services =>
                     {
                         services.AddSingleton<IJobStartPolicy>(new ProducerPolicy());
-                        ProcessKey(execute, carry, bulk, services);
+                        RegisterJobInputs(execute, carry, bulk, services);
 
                         services.AddDurableJobStarts(compiled.JobsFor(ServiceRole.Worker));
                     }
@@ -2260,7 +2247,7 @@ public sealed partial class WorkflowCoordinatorTests
             var values = new List<int>();
             foreach (var member in members)
             {
-                await ProcessMemberAsync(ct, bulk, producer, store, values, member);
+                await ReadBatchResultAsync(ct, bulk, producer, store, values, member);
             }
 
             await Assert.That(values.SequenceEqual([30, 40])).IsTrue().Because("each member has the value that the handler gave it");
@@ -2276,7 +2263,24 @@ public sealed partial class WorkflowCoordinatorTests
             await DropCarrierSchemasAsync(schema);
         }
 
-        static void ProcessKey(
+        void BindBatchWorkers(DurableWorkerHandlerBuilder workers, JobHandle<int, int> executeJob, string pool)
+        {
+            workers.WithCapabilities(new HashSet<string> { BatchPolicy.Capability })
+                .Bind(execute, (_, input, _, _) => Work(input))
+                .Bind(carry, (_, input, _, _) => Work(input))
+                .AddBatchHandler(bulk, (_, request, _, _) =>
+                {
+                    foreach (var member in request.Members)
+                    {
+                        sent.Enqueue(member.Input);
+                    }
+
+                    return ValueTask.FromResult<ImmutableArray<BatchOutcome<int>>>(
+                        [.. request.Members.Select(member => new BatchOutcome<int>(member.Id, BatchDisposition.Succeeded, member.Input * 10))]);
+                });
+        }
+
+        static void RegisterJobInputs(
             JobHandle<int, int> execute,
             JobHandle<int, int> carry,
             JobHandle<int, int> bulk,
@@ -2288,7 +2292,7 @@ public sealed partial class WorkflowCoordinatorTests
             }
         }
 
-        static async ValueTask ProcessMemberAsync(
+        static async ValueTask ReadBatchResultAsync(
             CancellationToken ct,
             JobHandle<int, int> bulk,
             RemoteJobPrincipal producer,

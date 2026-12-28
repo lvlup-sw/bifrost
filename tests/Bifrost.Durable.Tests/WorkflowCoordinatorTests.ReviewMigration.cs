@@ -48,6 +48,9 @@ public sealed partial class WorkflowCoordinatorTests
         await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(Environment.GetEnvironmentVariable(ConnectionVariable)!);
         WorkflowRunIdentity run;
 
+        static string DescribeResult(DurableReviewResolution result) =>
+            result.Match(static _ => "resolved", static refusal => refusal.Kind.ToString());
+
         try
         {
             await using (var first = await PinnedProgramHostAsync(v1, schema, retained: null))
@@ -68,7 +71,7 @@ public sealed partial class WorkflowCoordinatorTests
                 await fresh.Coordinator.MigrateReviewedRunAsync(run, new DurableRunMigrationRequest("ops", grants, new string('a', 64))),
                 await fresh.Coordinator.MigrateReviewedRunAsync(run with { Generation = run.Generation + 1 }, new DurableRunMigrationRequest("ops", grants, v2.Digest)),
             };
-            await Assert.That(string.Join(',', refusals.Select(static result => result.Match(static _ => "resolved", static refusal => refusal.Kind.ToString()))))
+            await Assert.That(string.Join(',', refusals.Select(DescribeResult)))
                 .IsEqualTo("Forbidden,NotFound,Superseded");
             await Assert.That(await ReviewFactsAsync(source, tenant, run.Scope)).IsEqualTo(before);
 

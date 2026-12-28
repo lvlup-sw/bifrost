@@ -71,7 +71,7 @@ public sealed partial class WorkflowCoordinatorTests
             using var host = Host.CreateDefaultBuilder().ConfigureLogging(logging => logging.ClearProviders()).UseWolverine(options =>
             {
                 options.Services.AddSingleton<IDurableWorkflowStartPolicy>(new KernelTestAllowAllStartPolicy());
-                ProcessServices(tenant, actor, options);
+                RegisterCurrentActor(options);
                 options.Services.AddSingleton<IDurableResultReader>((FixtureBindings)deployment.Bindings);
                 options.Services.AddSingleton<IWorkerEffectReconciler>(new SupervisorRunner());
                 ProcessAddAllRoles(service, deployment, schemas, routes, started, release, options);
@@ -122,7 +122,7 @@ public sealed partial class WorkflowCoordinatorTests
             await DropCarrierSchemasAsync(prefix);
         }
 
-        static void ProcessServices(string tenant, string actor, WolverineOptions options)
+        void RegisterCurrentActor(WolverineOptions options)
         {
             options.Services.AddScoped(_ => new RemoteJobPrincipal { TenantId = tenant, ActorId = actor });
         }

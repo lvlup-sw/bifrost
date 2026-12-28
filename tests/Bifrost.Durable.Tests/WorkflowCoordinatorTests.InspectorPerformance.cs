@@ -67,29 +67,8 @@ public sealed partial class WorkflowCoordinatorTests
             try
             {
                 var urls = new Dictionary<string, string>();
-                await ProcessLabelAsync(token, root, before, after, urls);
-                for (int pair = 0; pair < 6; pair++)
-                {
-                    var order = pair % 2 == 0 ? "AB" : "BA";
-                    foreach (var key in order)
-                    {
-                        var prefix = root + "-" + key + "-" + pair;
-                        await File.WriteAllTextAsync(prefix + ".start", "start", token);
-                        var report = await InBrowserAsync(urls[key.ToString()] + "/bifrost", BrowserMeasurement);
-                        await File.WriteAllTextAsync(prefix + ".stop", "stop", token);
-                        var dispatch = await WaitFileAsync(prefix + ".dispatch", key == 'A' ? before : after);
-                        var stats = JsonSerializer.Deserialize<JsonElement>(dispatch);
-                        await Assert.That(stats.GetProperty("captured").GetBoolean()).IsEqualTo(capture && key == 'B');
-                        var measurements = JsonSerializer.Deserialize<double[][]>(report.Split("### Result")[1].Trim()) ?? throw new InvalidOperationException("Expected non-null value.");
-                        var sample = new BrowserSample(scale, pair, order, key.ToString(), measurements[0], measurements[1],
-                            measurements[2], stats.GetProperty("completed").GetInt32(), stats.GetProperty("seconds").GetDouble());
-                        results.Add(sample);
-                        await File.WriteAllTextAsync(Path.Combine(evidence, "313.json"), JsonSerializer.Serialize(new
-                        {
-                            id = "313", revision, baseline, hash, capture, results,
-                        }), token);
-                    }
-                }
+                await ReadArmUrlsAsync(token, root, before, after, urls);
+                await MeasurePairsAsync(scale, root, before, after, urls);
 
                 await Task.WhenAll(before.WaitForExitAsync(token), after.WaitForExitAsync(token));
                 await Assert.That((before.ExitCode, after.ExitCode)).IsEqualTo((0, 0));
@@ -105,7 +84,33 @@ public sealed partial class WorkflowCoordinatorTests
         {
             foreach (var order in new[] { "AB", "BA", "both" })
             {
-                await ProcessOrderAsync(scale, order);
+                await AssertPerformanceByOrderAsync(scale, order);
+            }
+        }
+
+        async Task MeasurePairsAsync(int scale, string root, Process before, Process after, Dictionary<string, string> urls)
+        {
+            for (int pair = 0; pair < 6; pair++)
+            {
+                var order = pair % 2 == 0 ? "AB" : "BA";
+                foreach (var key in order)
+                {
+                    var prefix = root + "-" + key + "-" + pair;
+                    await File.WriteAllTextAsync(prefix + ".start", "start", token);
+                    var report = await InBrowserAsync(urls[key.ToString()] + "/bifrost", BrowserMeasurement);
+                    await File.WriteAllTextAsync(prefix + ".stop", "stop", token);
+                    var dispatch = await WaitFileAsync(prefix + ".dispatch", key == 'A' ? before : after);
+                    var stats = JsonSerializer.Deserialize<JsonElement>(dispatch);
+                    await Assert.That(stats.GetProperty("captured").GetBoolean()).IsEqualTo(capture && key == 'B');
+                    var measurements = JsonSerializer.Deserialize<double[][]>(report.Split("### Result")[1].Trim()) ?? throw new InvalidOperationException("Expected non-null value.");
+                    var sample = new BrowserSample(scale, pair, order, key.ToString(), measurements[0], measurements[1],
+                        measurements[2], stats.GetProperty("completed").GetInt32(), stats.GetProperty("seconds").GetDouble());
+                    results.Add(sample);
+                    await File.WriteAllTextAsync(Path.Combine(evidence, "313.json"), JsonSerializer.Serialize(new
+                    {
+                        id = "313", revision, baseline, hash, capture, results,
+                    }), token);
+                }
             }
         }
 
@@ -152,7 +157,7 @@ public sealed partial class WorkflowCoordinatorTests
             return TestValue.Required(contents);
         }
 
-        static async ValueTask ProcessOrderAsync(IGrouping<int, BrowserSample> scale, string? order)
+        static async ValueTask AssertPerformanceByOrderAsync(IGrouping<int, BrowserSample> scale, string? order)
         {
             var pairs = scale.Where(x => order == "both" || x.Order == order).GroupBy(x => x.Pair)
                 .Select(p => (A: p.Single(x => x.Arm == "A"), B: p.Single(x => x.Arm == "B"))).ToList();
@@ -168,7 +173,7 @@ public sealed partial class WorkflowCoordinatorTests
             if (!after.HasExited) after.Kill(entireProcessTree: true);
         }
 
-        async ValueTask ProcessLabelAsync(
+        async ValueTask ReadArmUrlsAsync(
             CancellationToken token,
             string root,
             Process before,

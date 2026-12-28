@@ -58,54 +58,60 @@ public sealed partial class WorkflowCoordinatorTests
         {
             try
             {
-                await using var scope = fixture.OpenEffectScope();
-                var client = scope.ServiceProvider.GetRequiredService<DurableWorkflowClient>();
-                WorkflowStartReceipt? receipt = null;
-                await store.ExecuteAsync(tenant, Guid.NewGuid(), async session =>
-                {
-                    if (Interlocked.Increment(ref entering) == 2)
-                    {
-                        ready.TrySetResult();
-                    }
-
-                    await ready.Task.WaitAsync(TimeSpan.FromSeconds(15));
-                    if (!await session.TryAppendAsync(stream, 1, ReadVersionAsync, AppendAsync))
-                    {
-                        throw new VersionConflict();
-                    }
-
-                    async Task<long> ReadVersionAsync(NpgsqlTransaction transaction, CancellationToken token)
-                    {
-                        await using var read = new NpgsqlCommand(
-                            "SELECT coalesce(max(version), 0) FROM application_stream WHERE stream = $1", transaction.Connection, transaction);
-                        PgParamBuilder.For(read.Parameters).Uuid(stream);
-                        return (long)((await read.ExecuteScalarAsync(token)) ?? throw new InvalidOperationException("Expected non-null value."));
-                    }
-
-                    async Task AppendAsync(NpgsqlTransaction transaction, CancellationToken token)
-                    {
-                        await using var write = new NpgsqlCommand(
-                            "INSERT INTO application_stream VALUES ($1, 2, $2)", transaction.Connection, transaction);
-                        PgParamBuilder.For(write.Parameters)
-                            .Uuid(stream)
-                            .Int(index);
-                        await write.ExecuteNonQueryAsync(token);
-                    }
-
-                    await session.StageWorkflowAsync(async transaction =>
-                    {
-                        var submitted = await client.StartWorkflowAsync(handle, index + 31, $"command-{index}", transaction);
-                        receipt = ((WorkflowStartResult.Accepted)submitted.Result).Receipt;
-                        return submitted.Commit;
-                    });
-                });
-                return Results.Json(receipt);
+                return Results.Json(await SubmitAsync(index));
             }
             catch (Exception error) when (error is VersionConflict or PostgresException { SqlState: PostgresErrorCodes.UniqueViolation })
             {
                 return Results.Conflict();
             }
         });
+
+        async Task<WorkflowStartReceipt?> SubmitAsync(int index)
+        {
+            await using var scope = fixture.OpenEffectScope();
+            var client = scope.ServiceProvider.GetRequiredService<DurableWorkflowClient>();
+            WorkflowStartReceipt? receipt = null;
+            await store.ExecuteAsync(tenant, Guid.NewGuid(), async session =>
+            {
+                if (Interlocked.Increment(ref entering) == 2)
+                {
+                    ready.TrySetResult();
+                }
+
+                await ready.Task.WaitAsync(TimeSpan.FromSeconds(15));
+                if (!await session.TryAppendAsync(stream, 1, ReadVersionAsync, AppendAsync))
+                {
+                    throw new VersionConflict();
+                }
+
+                async Task<long> ReadVersionAsync(NpgsqlTransaction transaction, CancellationToken token)
+                {
+                    await using var read = new NpgsqlCommand(
+                        "SELECT coalesce(max(version), 0) FROM application_stream WHERE stream = $1", transaction.Connection, transaction);
+                    PgParamBuilder.For(read.Parameters).Uuid(stream);
+                    return (long)((await read.ExecuteScalarAsync(token)) ?? throw new InvalidOperationException("Expected non-null value."));
+                }
+
+                async Task AppendAsync(NpgsqlTransaction transaction, CancellationToken token)
+                {
+                    await using var write = new NpgsqlCommand(
+                        "INSERT INTO application_stream VALUES ($1, 2, $2)", transaction.Connection, transaction);
+                    PgParamBuilder.For(write.Parameters)
+                        .Uuid(stream)
+                        .Int(index);
+                    await write.ExecuteNonQueryAsync(token);
+                }
+
+                await session.StageWorkflowAsync(async transaction =>
+                {
+                    var submitted = await client.StartWorkflowAsync(handle, index + 31, $"command-{index}", transaction);
+                    receipt = ((WorkflowStartResult.Accepted)submitted.Result).Receipt;
+                    return submitted.Commit;
+                });
+            });
+            return receipt;
+        }
+
         await Bifrost.Tests.Shared.AsyncResourceStack.StartWebApplicationAsync(host);
         using var http = new HttpClient { BaseAddress = new Uri(host.Urls.Single()) };
         var responses = await Task.WhenAll(Enumerable.Range(0, 2).Select(i =>

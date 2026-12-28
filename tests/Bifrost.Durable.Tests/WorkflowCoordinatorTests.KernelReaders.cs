@@ -45,32 +45,31 @@ public sealed partial class WorkflowCoordinatorTests
         var step2Exited = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         int step3Count = 0;
 
+        async ValueTask<int> HoldSecondStepAsync(int input, JobAttemptContext _, CancellationToken token)
+        {
+            if (input == 15)
+            {
+                enteredStep2.TrySetResult(true);
+                try
+                {
+                    await releaseStep2.Task.WaitAsync(token);
+                }
+                finally
+                {
+                    step2Exited.TrySetResult(true);
+                }
+            }
+            else if (input == 25)
+            {
+                Interlocked.Increment(ref step3Count);
+            }
+
+            return input + 10;
+        }
+
         try
         {
-            await using var host = await StartKernelReadersHostAsync(
-                compiled,
-                schema,
-                async (input, _, token) =>
-                {
-                    if (input == 15)
-                    {
-                        enteredStep2.TrySetResult(true);
-                        try
-                        {
-                            await releaseStep2.Task.WaitAsync(token);
-                        }
-                        finally
-                        {
-                            step2Exited.TrySetResult(true);
-                        }
-                    }
-                    else if (input == 25)
-                    {
-                        Interlocked.Increment(ref step3Count);
-                    }
-
-                    return input + 10;
-                });
+            await using var host = await StartKernelReadersHostAsync(compiled, schema, HoldSecondStepAsync);
 
             var fromUtc = DateTimeOffset.UtcNow.AddMinutes(-5);
             var run = host.NewRun();

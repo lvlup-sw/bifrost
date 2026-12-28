@@ -47,6 +47,11 @@ public sealed partial class ProducerTests
         var accepted = new HashSet<Guid>();
         foreach (var size in levels)
         {
+            await ExerciseLoadAsync(size);
+        }
+
+        async Task ExerciseLoadAsync(int size)
+        {
             var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var full = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var active = new ConcurrentDictionary<int, Guid>();
@@ -71,7 +76,7 @@ public sealed partial class ProducerTests
                 """, observer);
             await using (var reader = await census.ExecuteReaderAsync(token))
             {
-                await ProcessSizeAsync(token, accepted, reader);
+                await VerifyReceiptsAsync(token, accepted, reader);
             }
 
             await Assert.That(await store.ExecuteBoundedAsync(admission, "red", accepted.First(),
@@ -101,7 +106,7 @@ public sealed partial class ProducerTests
             }
         }
 
-        static async ValueTask ProcessSizeAsync(CancellationToken token, HashSet<Guid> accepted, NpgsqlDataReader reader)
+        static async ValueTask VerifyReceiptsAsync(CancellationToken token, HashSet<Guid> accepted, NpgsqlDataReader reader)
         {
             var seen = new HashSet<Guid>();
             while (await reader.ReadAsync(token))

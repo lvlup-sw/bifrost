@@ -77,7 +77,7 @@ public sealed partial class PostgresAllocatorTests
             await PostgresAllocator.LockGenerationAsync(held, first.Tenant, first.Scope, default);
             using var timeout = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(3)));
             var busy = await InTransactionAsync(connection, tx => this.allocator.GrantNextWorkflowAsync(tx, pool, limits,
-                (_, _) => throw new InvalidOperationException("A busy winning fence must defer the whole turn."), timeout.Token));
+                RejectUnexpectedAuthorization, timeout.Token));
             await Assert.That(busy.Result.Status).IsEqualTo(AdmissionStatus.Full);
             await held.RollbackAsync();
         }
@@ -105,6 +105,11 @@ public sealed partial class PostgresAllocatorTests
         {
             await this.CaptureTurnsAsync(connection);
         }
+
+        static ValueTask<DateTimeOffset?> RejectUnexpectedAuthorization(
+            Bifrost.Execution.Continuation.DispatchAddress address,
+            CancellationToken cancellationToken) =>
+            throw new InvalidOperationException("A busy winning fence must defer the whole turn.");
 
         async Task<AdmissionResult> Next(NpgsqlTransaction tx) =>
             (await this.allocator.GrantNextWorkflowAsync(tx, pool, limits, AuthorizeNative, default)).Result;
