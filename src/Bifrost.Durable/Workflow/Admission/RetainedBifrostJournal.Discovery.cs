@@ -1,4 +1,5 @@
 using Bifrost.Contracts;
+using Bifrost.Postgres;
 using Npgsql;
 using NpgsqlTypes;
 using Bifrost.Execution;
@@ -37,18 +38,20 @@ public sealed partial class RetainedBifrostJournal
                 AND ($8 IS NULL OR (accepted_at, work_id) < ($8, $9))
             ORDER BY accepted_at DESC, work_id DESC LIMIT $10
             """);
-        query.Parameters.AddWithValue(filter.Pool);
-        query.Parameters.AddWithValue(principal.TenantId);
-        query.Parameters.AddWithValue(filter.AcceptedFrom);
-        query.Parameters.AddWithValue(filter.AcceptedBefore);
+        PgParamBuilder.For(query.Parameters)
+            .Text(filter.Pool)
+            .Text(principal.TenantId)
+            .TimestampTz(filter.AcceptedFrom)
+            .TimestampTz(filter.AcceptedBefore);
         query.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Bigint, Value = (object?)filter.State ?? DBNull.Value });
         query.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Bigint, Value = (object?)filter.WorkClass ?? DBNull.Value });
         query.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)filter.JobType ?? DBNull.Value });
         query.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.TimestampTz, Value = (object?)after?.AcceptedAt ?? DBNull.Value });
         query.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Uuid, Value = (object?)after?.WorkId ?? DBNull.Value });
-        query.Parameters.AddWithValue(filter.Limit + 1);
-        query.Parameters.AddWithValue(filter.AcceptedFrom.UtcTicks % TimeSpan.TicksPerMicrosecond == 0);
-        query.Parameters.AddWithValue(filter.AcceptedBefore.UtcTicks % TimeSpan.TicksPerMicrosecond != 0);
+        PgParamBuilder.For(query.Parameters)
+            .BigInt(filter.Limit + 1)
+            .Bool(filter.AcceptedFrom.UtcTicks % TimeSpan.TicksPerMicrosecond == 0)
+            .Bool(filter.AcceptedBefore.UtcTicks % TimeSpan.TicksPerMicrosecond != 0);
 #if NET11_0_OR_GREATER
         List<ArchivedWorkSummaryV1> items = [with(capacity: (int)Math.Min(filter.Limit, 256))];
 #else

@@ -1,18 +1,33 @@
 import assert from "node:assert/strict";
 import { Buffer } from "node:buffer";
+import { EventEmitter, getEventListeners } from "node:events";
 import { Readable } from "node:stream";
 import { test } from "node:test";
 
 import { ExpiryIndexKey } from "../dist/controller.js";
+import { bindSessionListener } from "../dist/transport.js";
 import {
   BoundedUtf8StreamReader,
   NdjsonFrameEncoder,
   RequestBodyTooLargeError,
   bindAbort,
   linkAbortController,
+  releaseWhenSettled,
   signedHeaders,
   verifyFetchTransport,
 } from "../dist/wire.js";
+
+/** Reads NDJSON lines until the stream ends or the reader throws, and gives both. */
+const drainLines = async (chunks, maxLineBytes) => {
+  const lines = [];
+  const reading = (async () => {
+    for await (const line of BoundedUtf8StreamReader.readNdjsonLines(Readable.from(chunks), maxLineBytes)) {
+      lines.push(line);
+    }
+  })();
+  const error = await reading.then(() => undefined, (thrown) => thrown);
+  return { lines, error };
+};
 
 test("bindAbort invokes callback synchronously when signal is already aborted", () => {
   const controller = new AbortController();
@@ -111,4 +126,132 @@ test("ExpiryIndexKey formats, parses, and validates 16-digit lexicographical tim
 
   assert.throws(() => ExpiryIndexKey.parseTimestamp("expires/123/short"), RangeError);
   assert.throws(() => ExpiryIndexKey.format(-1, "x"), RangeError);
+});
+
+test("readNdjsonLines joins a line that is split across chunks, also inside one code point", async () => {
+  const payload = Buffer.from('{"a":"é"}\n{"b":"🚀🚀"}\n{"c":3}', "utf8");
+  for (let cut = 1; cut < payload.length; cut += 1) {
+    const { lines, error } = await drainLines([payload.subarray(0, cut), payload.subarray(cut)], 64);
+    assert.equal(error, undefined, `cut ${cut}`);
+    assert.deepEqual(lines, ['{"a":"é"}', '{"b":"🚀🚀"}', '{"c":3}'], `cut ${cut}`);
+  }
+  const bytewise = await drainLines(Array.from(payload, (byte) => Buffer.from([byte])), 64);
+  assert.deepEqual(bytewise.lines, ['{"a":"é"}', '{"b":"🚀🚀"}', '{"c":3}']);
+});
+
+test("readNdjsonLines gives each complete line before it refuses an unterminated oversized line", async () => {
+  const sameChunk = await drainLines([Buffer.from('{"a":1}\n{"b":2}\n' + "x".repeat(40), "utf8")], 16);
+  assert.deepEqual(sameChunk.lines, ['{"a":1}', '{"b":2}']);
+  assert.ok(sameChunk.error instanceof RequestBodyTooLargeError);
+  assert.equal(sameChunk.error.maxBytes, 16);
+
+  const grown = await drainLines(['{"a":1}\n' + "x".repeat(10), "x".repeat(10), "x".repeat(10) + "\n"].map((part) => Buffer.from(part, "utf8")), 16);
+  assert.deepEqual(grown.lines, ['{"a":1}']);
+  assert.ok(grown.error instanceof RequestBodyTooLargeError);
+
+  const terminated = await drainLines([Buffer.from('{"a":1}\n' + "x".repeat(40) + '\n{"late":1}\n', "utf8")], 16);
+  assert.deepEqual(terminated.lines, ['{"a":1}']);
+  assert.ok(terminated.error instanceof RequestBodyTooLargeError);
+
+  const exact = await drainLines([Buffer.from("x".repeat(16) + "\n" + "y".repeat(16), "utf8")], 16);
+  assert.equal(exact.error, undefined);
+  assert.deepEqual(exact.lines, ["x".repeat(16), "y".repeat(16)]);
+});
+
+test("useNdjsonLines closes the line iterator on every path and leaves the stream open", async () => {
+  const early = Readable.from([Buffer.from('{"n":1}\n{"n":2}\n', "utf8")]);
+  let held;
+  const first = await BoundedUtf8StreamReader.useNdjsonLines(early, 64, async (lines) => {
+    held = lines;
+    return (await lines.next()).value;
+  });
+  assert.equal(first, '{"n":1}');
+  assert.deepEqual(await held.next(), { value: undefined, done: true });
+  assert.equal(early.destroyed, false);
+
+  const failing = Readable.from([Buffer.from('{"n":1}\n', "utf8")]);
+  await assert.rejects(
+    BoundedUtf8StreamReader.useNdjsonLines(failing, 64, async (lines) => {
+      held = lines;
+      await lines.next();
+      throw new Error("body failed");
+    }),
+    /body failed/,
+  );
+  assert.deepEqual(await held.next(), { value: undefined, done: true });
+  assert.equal(failing.destroyed, false);
+});
+
+test("releaseWhenSettled releases once on each outcome and keeps the outcome", async () => {
+  let releases = 0;
+  const release = () => {
+    releases += 1;
+  };
+  assert.equal(await releaseWhenSettled(Promise.resolve("value"), release), "value");
+  assert.equal(releases, 1);
+  const failure = new Error("failed");
+  await assert.rejects(releaseWhenSettled(Promise.reject(failure), release), (thrown) => thrown === failure);
+  assert.equal(releases, 2);
+});
+
+test("bindAbort and linkAbortController leave no listener on the signal after dispose", () => {
+  const parent = new AbortController();
+  const binding = bindAbort(parent.signal, () => assert.fail("disposed"));
+  const linked = linkAbortController(parent.signal);
+  assert.equal(getEventListeners(parent.signal, "abort").length, 2);
+  binding.dispose();
+  linked.dispose();
+  linked.dispose();
+  assert.equal(getEventListeners(parent.signal, "abort").length, 0);
+  parent.abort(new Error("late"));
+  assert.equal(linked.signal.aborted, false);
+
+  const aborted = AbortSignal.abort(new Error("early"));
+  const late = linkAbortController(aborted, () => "mapped");
+  assert.equal(late.signal.reason, "mapped");
+  assert.equal(getEventListeners(aborted, "abort").length, 0);
+});
+
+test("bindSessionListener releases its abort subscription when the listener is detached", () => {
+  const session = new EventEmitter();
+  const lifetime = new AbortController();
+  let calls = 0;
+  const detach = bindSessionListener(session, "close", () => (calls += 1), lifetime.signal);
+  assert.equal(session.listenerCount("close"), 1);
+  assert.equal(getEventListeners(lifetime.signal, "abort").length, 1);
+  detach();
+  assert.equal(session.listenerCount("close"), 0);
+  assert.equal(getEventListeners(lifetime.signal, "abort").length, 0);
+
+  bindSessionListener(session, "close", () => (calls += 1), lifetime.signal);
+  lifetime.abort();
+  assert.equal(session.listenerCount("close"), 0);
+  assert.equal(getEventListeners(lifetime.signal, "abort").length, 0);
+  bindSessionListener(session, "close", () => (calls += 1), lifetime.signal);
+  assert.equal(session.listenerCount("close"), 0);
+  session.emit("close");
+  assert.equal(calls, 0);
+});
+
+test("ExpiryIndexKey round-trips each timestamp and id under the default and a named prefix", () => {
+  const stamps = [0, 1, 999, 1_735_000_123_456, Number.MAX_SAFE_INTEGER];
+  const ids = ["a", "receipt/with/slashes", "c".repeat(64)];
+  const pairs = stamps.flatMap((stamp) => ids.map((id) => [stamp, id]));
+  for (const prefix of [undefined, "expire/"]) {
+    for (const [stamp, id] of pairs) {
+      const key = ExpiryIndexKey.format(stamp, id, prefix);
+      assert.ok(key.startsWith(prefix ?? ExpiryIndexKey.prefix), key);
+      assert.equal(ExpiryIndexKey.parseTimestamp(key, prefix), stamp);
+      assert.equal(ExpiryIndexKey.extractId(key, prefix), id);
+    }
+    const ordered = stamps.map((stamp) => ExpiryIndexKey.format(stamp, "id", prefix));
+    assert.deepEqual([...ordered].sort(), ordered);
+  }
+  assert.equal(ExpiryIndexKey.format(5, "k", "expire/"), "expire/0000000000000005/k");
+  assert.throws(() => ExpiryIndexKey.parseTimestamp("expire/0000000000000005/k"), RangeError);
+  assert.throws(() => ExpiryIndexKey.parseTimestamp("expires/0000000000000005/k", "expire/"), RangeError);
+  assert.throws(() => ExpiryIndexKey.parseTimestamp("expires/000000000000000x/k"), RangeError);
+  assert.throws(() => ExpiryIndexKey.parseTimestamp("expires/0000000000000005/"), RangeError);
+  assert.throws(() => ExpiryIndexKey.format(1.5, "k"), RangeError);
+  assert.throws(() => ExpiryIndexKey.format(1, ""), RangeError);
 });

@@ -4,6 +4,7 @@ using System.Text;
 
 using Bifrost.Contracts;
 
+using Bifrost.Postgres;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 
@@ -406,7 +407,7 @@ internal sealed partial class DurableRemoteJobAdmission(VisitAndResultStore docu
         if (receipt is null && visit.WakeAt is { } due)
         {
             await using var clock = new NpgsqlCommand("SELECT clock_timestamp() >= $1", connection, transaction);
-            clock.Parameters.AddWithValue(due.ToUniversalTime());
+            PgParamBuilder.For(clock.Parameters).TimestampTz(due.ToUniversalTime());
             eligible = await clock.ExecuteScalarAsync(cancellationToken) is true;
         }
 

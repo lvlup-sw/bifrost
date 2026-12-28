@@ -1,5 +1,6 @@
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Hosting;
+using Bifrost.Postgres;
 using Bifrost.Schema;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
@@ -177,14 +178,14 @@ internal sealed class DurableSchemaPreflight(
                 if (singleConnectionPool)
                 {
                     await using var notify = new NpgsqlCommand("SELECT pg_notify($1, 'probe')", listener);
-                    notify.Parameters.AddWithValue(channel);
+                    PgParamBuilder.For(notify.Parameters).Text(channel);
                     await notify.ExecuteNonQueryAsync(cancellationToken);
                 }
                 else
                 {
                     await using var notifier = await dataSource.OpenConnectionAsync(cancellationToken);
                     await using var notify = new NpgsqlCommand("SELECT pg_notify($1, 'probe')", notifier);
-                    notify.Parameters.AddWithValue(channel);
+                    PgParamBuilder.For(notify.Parameters).Text(channel);
                     await notify.ExecuteNonQueryAsync(cancellationToken);
                 }
 

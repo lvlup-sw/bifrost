@@ -1,4 +1,5 @@
 using System.Data;
+using Bifrost.Postgres;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Npgsql;
@@ -72,8 +73,9 @@ public sealed partial class WorkflowHistoryReader(VisitAndResultStore documents)
             "SELECT generation FROM bifrost_allocation.generation WHERE tenant = $1 AND scope = $2",
             connection,
             transaction);
-        generationCmd.Parameters.AddWithValue(run.Tenant);
-        generationCmd.Parameters.AddWithValue(run.Scope);
+        PgParamBuilder.For(generationCmd.Parameters)
+            .Text(run.Tenant)
+            .Text(run.Scope);
         if (await generationCmd.ExecuteScalarAsync(cancellationToken) is not long activeGeneration || activeGeneration < run.Generation)
         {
             throw new UnauthorizedAccessException("Workflow unavailable.");

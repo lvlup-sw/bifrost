@@ -252,6 +252,33 @@ internal readonly ref struct PgParamBuilder
     }
 
     /// <summary>
+    /// Appends a positional dynamic value by mapping known CLR scalars to their pinned
+    /// <see cref="NpgsqlDbType"/> and falling back to <see cref="NpgsqlParameter"/> for extension types.
+    /// </summary>
+    public PgParamBuilder Dynamic(object? value)
+    {
+        return value switch
+        {
+            null or DBNull => this.AddPositionalDbNull(),
+            string s => this.Text(s),
+            int i => this.Int(i),
+            long l => this.BigInt(l),
+            short sh => this.SmallInt(sh),
+            bool b => this.Bool(b),
+            Guid g => this.Uuid(g),
+            DateTimeOffset dto => this.TimestampTz(dto),
+            DateTime dt => this.TimestampTz(dt),
+            TimeSpan ts => this.Interval(ts),
+            double d => this.Double(d),
+            float f => this.Real(f),
+            decimal m => this.Numeric(m),
+            byte[] bytes => this.Bytea(bytes),
+            string[] arr => this.TextArray(arr),
+            _ => this.AddPositionalUntypedObject(value),
+        };
+    }
+
+    /// <summary>
     /// Appends a named dynamic filter predicate value by mapping known CLR scalars to their pinned
     /// <see cref="NpgsqlDbType"/> and falling back to <see cref="NpgsqlParameter"/> for extension types.
     /// </summary>
@@ -353,6 +380,18 @@ internal readonly ref struct PgParamBuilder
             ParameterName = NormalizeName(name),
             Value = DBNull.Value,
         });
+        return this;
+    }
+
+    private PgParamBuilder AddPositionalDbNull()
+    {
+        this.parameters.Add(new NpgsqlParameter { Value = DBNull.Value });
+        return this;
+    }
+
+    private PgParamBuilder AddPositionalUntypedObject(object value)
+    {
+        this.parameters.Add(new NpgsqlParameter { Value = value });
         return this;
     }
 

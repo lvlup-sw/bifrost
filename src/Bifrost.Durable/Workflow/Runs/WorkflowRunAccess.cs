@@ -4,6 +4,7 @@ using System.Text.Json;
 using Bifrost.Contracts;
 using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
+using Bifrost.Postgres;
 using Bifrost.Services;
 
 using Npgsql;
@@ -162,8 +163,9 @@ internal sealed class WorkflowRunAccess(VisitAndResultStore documents, WorkflowT
         await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.RepeatableRead, cancellationToken);
         await using var generation = new NpgsqlCommand(
             "SELECT generation FROM bifrost_allocation.generation WHERE tenant = $1 AND scope = $2", connection, transaction);
-        generation.Parameters.AddWithValue(run.Tenant);
-        generation.Parameters.AddWithValue(run.Scope);
+        PgParamBuilder.For(generation.Parameters)
+            .Text(run.Tenant)
+            .Text(run.Scope);
         if (await generation.ExecuteScalarAsync(cancellationToken) is not long active || active < run.Generation)
         {
             throw new UnauthorizedAccessException("Workflow unavailable.");

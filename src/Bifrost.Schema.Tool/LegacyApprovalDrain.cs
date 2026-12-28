@@ -1,3 +1,4 @@
+using Bifrost.Schema.Postgres;
 using Npgsql;
 
 namespace Bifrost.Schema.Tool;
@@ -53,9 +54,10 @@ internal static class LegacyApprovalDrain
               AND NOT EXISTS (SELECT FROM {{documents}}.mt_doc_workflowvisitdocument other
                                WHERE other.data#>'{Visit,Intent,Run}'=r.data->'Run' AND other.id<>v.id)
             """, connection, transaction);
-        query.Parameters.AddWithValue(run);
-        query.Parameters.AddWithValue(cursor);
-        query.Parameters.AddWithValue(graphDigest);
+        PgParamBuilder.For(query.Parameters)
+            .Uuid(run)
+            .Uuid(cursor)
+            .Text(graphDigest);
         await using var reader = await query.ExecuteReaderAsync(cancellationToken);
         if (!await reader.ReadAsync(cancellationToken))
         {

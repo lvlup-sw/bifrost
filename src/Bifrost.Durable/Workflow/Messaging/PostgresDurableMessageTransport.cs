@@ -8,6 +8,7 @@ using System.Data;
 using System.Text;
 using System.Text.Json;
 using Bifrost.Durable.Allocation;
+using Bifrost.Postgres;
 using Bifrost.Services;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -136,8 +137,9 @@ public sealed partial class PostgresDurableMessageTransport : IDurableTransactio
             """,
             connection,
             transaction);
-        cmd.Parameters.AddWithValue(this.serviceSchema);
-        cmd.Parameters.AddWithValue(incoming.Id);
+        PgParamBuilder.For(cmd.Parameters)
+            .Text(this.serviceSchema)
+            .Uuid(incoming.Id);
         cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.TimestampTz, Value = keepUntil.ToUniversalTime() });
         object? inserted = await cmd.ExecuteScalarAsync(cancellationToken);
         if (inserted is null)
@@ -238,9 +240,9 @@ public sealed partial class PostgresDurableMessageTransport : IDurableTransactio
                 WHERE NOT EXISTS (SELECT 1 FROM claimed)
                 """,
                 conn);
-            cmd.Parameters.AddWithValue(this.serviceSchema);
+            PgParamBuilder.For(cmd.Parameters).Text(this.serviceSchema);
             cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = this.subscribedQueues });
-            cmd.Parameters.AddWithValue(batchSize);
+            PgParamBuilder.For(cmd.Parameters).Int(batchSize);
 
             await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
             while (await reader.ReadAsync(cancellationToken))
@@ -453,9 +455,10 @@ public sealed partial class PostgresDurableMessageTransport : IDurableTransactio
             RETURNING 1
             """,
             conn);
-        cmd.Parameters.AddWithValue(this.serviceSchema);
-        cmd.Parameters.AddWithValue(messageId);
-        cmd.Parameters.AddWithValue(attempts);
+        PgParamBuilder.For(cmd.Parameters)
+            .Text(this.serviceSchema)
+            .Uuid(messageId)
+            .Int(attempts);
         return await cmd.ExecuteScalarAsync(cancellationToken) is not null;
     }
 
@@ -495,7 +498,7 @@ public sealed partial class PostgresDurableMessageTransport : IDurableTransactio
                               WHERE m.service_schema = h.service_schema AND m.message_id = h.message_id)
             """,
             conn);
-        delCmd.Parameters.AddWithValue(this.serviceSchema);
+        PgParamBuilder.For(delCmd.Parameters).Text(this.serviceSchema);
         await delCmd.ExecuteNonQueryAsync(cancellationToken);
     }
 
@@ -520,9 +523,10 @@ public sealed partial class PostgresDurableMessageTransport : IDurableTransactio
         await using var cmd = new NpgsqlCommand(
             "DELETE FROM bifrost_allocation.internal_message WHERE service_schema = $1 AND message_id = $2 AND attempts = $3",
             conn);
-        cmd.Parameters.AddWithValue(this.serviceSchema);
-        cmd.Parameters.AddWithValue(messageId);
-        cmd.Parameters.AddWithValue(attempts);
+        PgParamBuilder.For(cmd.Parameters)
+            .Text(this.serviceSchema)
+            .Uuid(messageId)
+            .Int(attempts);
         await cmd.ExecuteNonQueryAsync(cancellationToken);
     }
 
@@ -540,10 +544,11 @@ public sealed partial class PostgresDurableMessageTransport : IDurableTransactio
               AND attempts = $4
             """,
             conn);
-        cmd.Parameters.AddWithValue(this.serviceSchema);
-        cmd.Parameters.AddWithValue(messageId);
-        cmd.Parameters.AddWithValue(backoffMs);
-        cmd.Parameters.AddWithValue(attempts);
+        PgParamBuilder.For(cmd.Parameters)
+            .Text(this.serviceSchema)
+            .Uuid(messageId)
+            .Int(backoffMs)
+            .Int(attempts);
         await cmd.ExecuteNonQueryAsync(cancellationToken);
     }
 
@@ -609,11 +614,12 @@ public sealed partial class PostgresDurableMessageTransport : IDurableTransactio
                 """,
                 transaction.Connection!,
                 transaction);
-            cmd.Parameters.AddWithValue(owner.serviceSchema);
-            cmd.Parameters.AddWithValue(messageId);
-            cmd.Parameters.AddWithValue(queue);
-            cmd.Parameters.AddWithValue(kind);
-            cmd.Parameters.AddWithValue(json);
+            PgParamBuilder.For(cmd.Parameters)
+                .Text(owner.serviceSchema)
+                .Uuid(messageId)
+                .Text(queue)
+                .Text(kind)
+                .Text(json);
             cmd.Parameters.Add(new NpgsqlParameter
             {
                 NpgsqlDbType = NpgsqlDbType.TimestampTz,

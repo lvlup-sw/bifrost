@@ -15,6 +15,7 @@ using Bifrost.Durable.Workflow.Recovery;
 using Bifrost.Durable.Workflow.Supervisor;
 using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
+using Bifrost.Postgres;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
 using Microsoft.Extensions.DependencyInjection;
@@ -1227,8 +1228,9 @@ internal sealed partial class DirectStepExecutionService(
             "SELECT COALESCE(MAX(attempt), 1)::integer FROM bifrost_allocation.read_attempt_journal($1, $2)",
             tx.Connection,
             tx);
-        journalCmd.Parameters.AddWithValue(tenant);
-        journalCmd.Parameters.AddWithValue(allocatorWorkId);
+        PgParamBuilder.For(journalCmd.Parameters)
+            .Text(tenant)
+            .Uuid(allocatorWorkId);
         return await journalCmd.ExecuteScalarAsync(cancellationToken) is int journalAttempt
             ? Math.Max(1, journalAttempt)
             : 1;
@@ -1247,12 +1249,13 @@ internal sealed partial class DirectStepExecutionService(
             RotateDirectIntentLeaseWithAttemptSql,
             connection,
             tx);
-        rotateCmd.Parameters.AddWithValue(allocatorClaim.Address.Tenant);
-        rotateCmd.Parameters.AddWithValue(allocatorClaim.WorkId);
-        rotateCmd.Parameters.AddWithValue(nextLeaseId);
-        rotateCmd.Parameters.AddWithValue(leaseDuration);
-        rotateCmd.Parameters.AddWithValue(allocatorClaim.Address.Generation);
-        rotateCmd.Parameters.AddWithValue(allocatorClaim.LeaseId);
+        PgParamBuilder.For(rotateCmd.Parameters)
+            .Text(allocatorClaim.Address.Tenant)
+            .Uuid(allocatorClaim.WorkId)
+            .Uuid(nextLeaseId)
+            .Interval(leaseDuration)
+            .BigInt(allocatorClaim.Address.Generation)
+            .Uuid(allocatorClaim.LeaseId);
 
         DateTimeOffset? expiresAt = await rotateCmd.ExecuteScalarAsync(cancellationToken) switch
         {
@@ -1336,11 +1339,12 @@ internal sealed partial class DirectStepExecutionService(
     {
         await using var connection = await dataSource.OpenConnectionAsync(cancellationToken);
         await using var cmd = new NpgsqlCommand(ParkDirectIntentForTimedRetrySql, connection);
-        cmd.Parameters.AddWithValue(allocatorClaim.Address.Tenant);
-        cmd.Parameters.AddWithValue(allocatorClaim.WorkId);
-        cmd.Parameters.AddWithValue(retryDelay);
-        cmd.Parameters.AddWithValue(allocatorClaim.Address.Generation);
-        cmd.Parameters.AddWithValue(allocatorClaim.LeaseId);
+        PgParamBuilder.For(cmd.Parameters)
+            .Text(allocatorClaim.Address.Tenant)
+            .Uuid(allocatorClaim.WorkId)
+            .Interval(retryDelay)
+            .BigInt(allocatorClaim.Address.Generation)
+            .Uuid(allocatorClaim.LeaseId);
         return await cmd.ExecuteScalarAsync(cancellationToken) is true;
     }
 
@@ -1354,8 +1358,9 @@ internal sealed partial class DirectStepExecutionService(
             "SELECT supervisor_retry_at IS NOT NULL FROM bifrost_allocation.intent WHERE tenant = $1 AND work_id = $2",
             tx.Connection,
             tx);
-        cmd.Parameters.AddWithValue(tenant);
-        cmd.Parameters.AddWithValue(workId);
+        PgParamBuilder.For(cmd.Parameters)
+            .Text(tenant)
+            .Uuid(workId);
         return await cmd.ExecuteScalarAsync(cancellationToken) is true;
     }
 
@@ -1369,8 +1374,9 @@ internal sealed partial class DirectStepExecutionService(
             "UPDATE bifrost_allocation.intent SET supervisor_retry_at = NULL, external_recheck_at = NULL WHERE tenant = $1 AND work_id = $2",
             tx.Connection,
             tx);
-        cmd.Parameters.AddWithValue(tenant);
-        cmd.Parameters.AddWithValue(workId);
+        PgParamBuilder.For(cmd.Parameters)
+            .Text(tenant)
+            .Uuid(workId);
         await cmd.ExecuteNonQueryAsync(cancellationToken);
     }
 

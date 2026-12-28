@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
+import { getEventListeners } from "node:events";
 import { test } from "node:test";
 import { createFetchHandler, defineJob } from "@lvlup-sw/bifrost/fetch";
+import { Handler } from "../dist/handler.js";
 import { verifyTransport } from "../dist/wire.js";
 import { active, execute, exercise, keys, sign, testHandler } from "./fixtures/fetch.mjs";
 import { contractOf } from "./fixtures/host.mjs";
@@ -154,4 +156,102 @@ test("a callback redirect cannot authorize an external write", async () => {
   assert.equal(JSON.parse(await response.text()).outcome,"failed");
   assert.equal(callbacks,1);
   assert.equal(mutations,0);
+});
+
+test("an abort that lands before the attempt subscribes still cancels the attempt", async () => {
+  let runs = 0;
+  let reserved = false;
+  let readsAfterReserve = 0;
+  const subscribed = [];
+  const worker = testHandler({
+    jobs: [{contract:contractOf("echo"), run() { runs++; return true; }}],
+    async reserveAttempt() { reserved = true; return true; },
+  });
+  const landed = {
+    reason: new Error("client went away"),
+    get aborted() { return reserved && readsAfterReserve++ > 0; },
+    addEventListener(type) { subscribed.push(type); },
+    removeEventListener() {},
+  };
+  const signed = sign(worker.binding);
+  const request = new Proxy(signed, {
+    get(target, member) {
+      if (member === "signal") return landed;
+      const value = Reflect.get(target, member, target);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+  const response = await worker.fetch(request);
+  assert.equal(response.status, 200);
+  await assert.rejects(response.text(), /cancel/i);
+  assert.equal(runs, 0);
+  assert.deepEqual(subscribed, []);
+});
+
+test("a finished attempt leaves no abort listener on the request, and a running one holds two", async () => {
+  const started = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const worker = testHandler({jobs:[{contract:contractOf("echo"), async run() {
+    started.resolve();
+    await release.promise;
+    return true;
+  }}]});
+  const request = sign(worker.binding);
+  const before = getEventListeners(request.signal, "abort").length;
+  const response = await worker.fetch(request);
+  await started.promise;
+  assert.equal(getEventListeners(request.signal, "abort").length, before + 2);
+  release.resolve();
+  assert.equal(JSON.parse(await response.text()).result, true);
+  assert.equal(getEventListeners(request.signal, "abort").length, before);
+});
+
+test("an attempt detaches from its cancellation signal on every outcome, and an aborted one never runs", async () => {
+  const jobs = [
+    {contract:contractOf("echo"), run: input => input},
+    {contract:contractOf("fail"), run() { throw new Error("case"); }},
+  ];
+  const handler = new Handler({deploymentName:"listeners", jobs, heartbeatIntervalMs:0}, []);
+  const stream = new AbortController();
+  const frames = [];
+  const sink = {write(frame) { frames.push(frame); }};
+  for (const [jobName, outcome] of [["echo","succeeded"],["fail","failed"]]) {
+    const terminal = await handler.attempt({...active, jobName}, handler.jobs.get(jobName+"@1"), sink, stream.signal);
+    assert.equal(terminal.outcome, outcome);
+    assert.equal(getEventListeners(stream.signal, "abort").length, 0);
+  }
+  let runs = 0;
+  let listenersWhileRunning = 0;
+  let own;
+  const counting = {contract:contractOf("echo"), run(_, context) {
+    runs++;
+    own = context.signal;
+    listenersWhileRunning = getEventListeners(stream.signal, "abort").length + getEventListeners(own, "abort").length;
+    return true;
+  }};
+  await handler.attempt(active, counting, sink, stream.signal);
+  assert.equal(listenersWhileRunning, 2);
+  assert.equal(getEventListeners(own, "abort").length, 0);
+  stream.abort(new Error("reset"));
+  assert.equal(await handler.attempt(active, counting, sink, stream.signal), undefined);
+  assert.equal(runs, 1);
+  assert.equal(handler.tally.cancelledAttempts, 1);
+  assert.equal(frames.length, 3);
+  assert.equal(getEventListeners(stream.signal, "abort").length, 0);
+});
+
+test("one resolver answers each binding: a served job, an unknown job and a metered operation", () => {
+  const handler = new Handler({deploymentName:"resolver", jobs:[{contract:contractOf("echo"), run: input => input}]}, []);
+  const served = handler.resolveRunnableJob(active);
+  assert.equal(served.status, 200);
+  assert.equal(served.job, handler.jobs.get("echo@1"));
+  assert.deepEqual(handler.resolveRunnableJob({...active, jobName:"absent"}), {status:404});
+  assert.deepEqual(handler.resolveRunnableJob({...active, jobVersion:2}), {status:404});
+  assert.deepEqual(handler.resolveRunnableJob({...active, operationActivationId:"activation"}), {status:409});
+  assert.deepEqual(handler.resolveRunnableJob({...active, operationPolicy:{}}), {status:409});
+  const body = (overrides) => new TextEncoder().encode(JSON.stringify({...active, ...overrides}));
+  assert.equal(handler.prepare(body({})).status, 200);
+  assert.equal(handler.prepare(body({jobName:"absent"})).status, 404);
+  assert.equal(handler.prepare(new TextEncoder().encode("\uFEFF"+JSON.stringify(active))).status, 200);
+  assert.equal(handler.prepare(new TextEncoder().encode("{")).status, 400);
 });

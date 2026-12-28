@@ -1,6 +1,7 @@
 using System.Data;
 
 using Bifrost.Contracts;
+using Bifrost.Postgres;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Npgsql;
@@ -111,10 +112,11 @@ internal sealed class DurableDependencyHistory(NpgsqlDataSource database, VisitA
             LEFT JOIN LATERAL (SELECT * FROM history WHERE revision > $3 ORDER BY revision LIMIT $4) e ON true
             ORDER BY e.revision
             """, conn, tx);
-        command.Parameters.AddWithValue(principal.TenantId);
-        command.Parameters.AddWithValue(workId);
-        command.Parameters.AddWithValue(after);
-        command.Parameters.AddWithValue(limit + 1);
+        PgParamBuilder.For(command.Parameters)
+            .Text(principal.TenantId)
+            .Uuid(workId)
+            .BigInt(after)
+            .Int(limit + 1);
 #if NET11_0_OR_GREATER
         List<JobWorkHistoryEntryV1> entries = [with(capacity: Math.Min(limit + 1, 256))];
 #else

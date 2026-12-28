@@ -41,7 +41,12 @@ import {
 } from "@lvlup-sw/bifrost-contracts/platform";
 import type { CanonicalProgram } from "./canonical.js";
 import { Http2Peer } from "./transport.js";
-import { routePath, transportHeaders, type TransportReply } from "./wire.js";
+import {
+  BoundedUtf8StreamReader,
+  routePath,
+  transportHeaders,
+  type TransportReply,
+} from "./wire.js";
 
 /** Options of a client. */
 export interface ClientOptions {
@@ -324,7 +329,7 @@ export class BifrostClient {
     }
     const bytes = body === undefined ? undefined : Buffer.from(JSON.stringify(body), "utf8");
     const reply: TransportReply = await this.peer.request(method, path, bytes, headers);
-    const text = reply.body.toString("utf8");
+    const text = BoundedUtf8StreamReader.decodeUtf8Text(reply.body);
     if (reply.status < 200 || reply.status > 299) {
       throw new BifrostRequestError(method, path, reply.status, text);
     }

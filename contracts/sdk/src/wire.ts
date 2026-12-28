@@ -1,7 +1,6 @@
 import type { ClientHttp2Session } from "node:http2";
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { Buffer } from "node:buffer";
-import { StringDecoder } from "node:string_decoder";
 
 /**
  * The HMAC keys of the transport. The signing key signs each request that this side
@@ -121,6 +120,24 @@ export function linkAbortController(
       binding.dispose();
     },
   };
+}
+
+/**
+ * Runs `release` once when `work` settles, on success and on failure, and gives the outcome of `work`.
+ * It is the single owner of teardown after a promise on the Node and Fetch side (BFT008), so no call
+ * site holds a `finally` of its own.
+ */
+export function releaseWhenSettled<T>(work: Promise<T>, release: () => void): Promise<T> {
+  return work.then(
+    (value) => {
+      release();
+      return value;
+    },
+    (error: unknown) => {
+      release();
+      throw error;
+    },
+  );
 }
 
 /** Refuses a key set that the C# transport would refuse. */
@@ -315,6 +332,18 @@ type NonDestroyingIterable = AsyncIterable<Buffer | string> & {
   iterator?: (options?: { destroyOnReturn?: boolean }) => AsyncIterableIterator<Buffer | string>;
 };
 
+/** The decoder and the unfinished line of one NDJSON stream. */
+interface NdjsonLineState {
+  /** A streaming decoder, so a code point split across two chunks stays whole. */
+  readonly decoder: InstanceType<typeof TextDecoder>;
+  /** The text of the line that has no newline yet. */
+  pending: string;
+  /** The bytes of `pending`. */
+  pendingBytes: number;
+  /** The largest line in bytes. */
+  readonly maxLineBytes: number;
+}
+
 /**
  * Single owner of bounded HTTP/2 and Fetch stream reading and UTF-8 decoding (DR-28, BFT001, BFT004).
  * Uses `stream.iterator({ destroyOnReturn: false })` so early returns never destroy an active response stream.
@@ -351,13 +380,16 @@ export class BoundedUtf8StreamReader {
   /**
    * Reads non-empty trimmed NDJSON lines from `stream`, preserving split multi-byte UTF-8
    * code points across chunk boundaries and enforcing `maxLineBytes` per frame (BFT001, BFT004).
+   * A line that passes the limit throws `RequestBodyTooLargeError` only after each complete line
+   * before it was given, so a reader acts on every command that arrived whole. The decoder is the
+   * `TextDecoder` of the platform, so the Fetch binding needs no Node stream module.
    */
   static async *readNdjsonLines(
     stream: AsyncIterable<Buffer | string>,
     maxLineBytes: number = defaultMaxInboundBytes,
   ): AsyncGenerator<string> {
-    const state = {
-      decoder: new StringDecoder("utf8"),
+    const state: NdjsonLineState = {
+      decoder: new TextDecoder("utf-8"),
       pending: "",
       pendingBytes: 0,
       maxLineBytes,
@@ -366,15 +398,32 @@ export class BoundedUtf8StreamReader {
     const source = BoundedUtf8StreamReader.nonDestroyingSource(stream);
     for await (const chunk of source) {
       const buf = typeof chunk === "string" ? Buffer.from(chunk, "utf8") : chunk;
-      BoundedUtf8StreamReader.extractChunkLines(buf, state, readyLines);
-      for (const line of readyLines) {
-        yield line;
+      const overflow = BoundedUtf8StreamReader.extractChunkLines(buf, state, readyLines);
+      yield* readyLines.splice(0);
+      if (overflow !== undefined) {
+        throw overflow;
       }
-      readyLines.length = 0;
     }
     const tail = BoundedUtf8StreamReader.flushRemainingLine(state);
     if (tail.length > 0) {
       yield tail;
+    }
+  }
+
+  /**
+   * Runs `body` over the NDJSON lines of `stream` and closes the line iterator on every path, which
+   * detaches it from the stream and does not destroy the stream (BFT004, BFT008).
+   */
+  static async useNdjsonLines<T>(
+    stream: AsyncIterable<Buffer | string>,
+    maxLineBytes: number,
+    body: (lines: AsyncGenerator<string>) => Promise<T>,
+  ): Promise<T> {
+    const lines = BoundedUtf8StreamReader.readNdjsonLines(stream, maxLineBytes);
+    try {
+      return await body(lines);
+    } finally {
+      await lines.return(undefined);
     }
   }
 
@@ -423,25 +472,24 @@ export class BoundedUtf8StreamReader {
       : stream;
   }
 
+  /**
+   * Moves each complete line of `buf` to `output` and keeps the unfinished rest in `state`. It gives
+   * the error of a line that passes the limit and does not throw it, so the caller can first give
+   * the lines before that one.
+   */
   private static extractChunkLines(
     buf: Buffer,
-    state: {
-      decoder: StringDecoder;
-      pending: string;
-      pendingBytes: number;
-      maxLineBytes: number;
-    },
+    state: NdjsonLineState,
     output: string[],
-  ): void {
+  ): RequestBodyTooLargeError | undefined {
     let offset = 0;
     let nl = buf.indexOf(0x0a, offset);
     while (nl >= 0) {
       const sliceLen = nl - offset;
       if (state.pendingBytes + sliceLen > state.maxLineBytes) {
-        throw new RequestBodyTooLargeError(state.maxLineBytes);
+        return new RequestBodyTooLargeError(state.maxLineBytes);
       }
-      const rawLine =
-        state.pending + state.decoder.write(buf.subarray(offset, nl)) + state.decoder.end();
+      const rawLine = state.pending + state.decoder.decode(buf.subarray(offset, nl));
       state.pending = "";
       state.pendingBytes = 0;
       offset = nl + 1;
@@ -452,23 +500,19 @@ export class BoundedUtf8StreamReader {
       nl = buf.indexOf(0x0a, offset);
     }
     if (offset >= buf.length) {
-      return;
+      return undefined;
     }
     const tailSlice = buf.subarray(offset);
     state.pendingBytes += tailSlice.byteLength;
     if (state.pendingBytes > state.maxLineBytes) {
-      throw new RequestBodyTooLargeError(state.maxLineBytes);
+      return new RequestBodyTooLargeError(state.maxLineBytes);
     }
-    state.pending += state.decoder.write(tailSlice);
+    state.pending += state.decoder.decode(tailSlice, { stream: true });
+    return undefined;
   }
 
-  private static flushRemainingLine(state: {
-    decoder: StringDecoder;
-    pending: string;
-    pendingBytes: number;
-    maxLineBytes: number;
-  }): string {
-    const rest = state.decoder.end();
+  private static flushRemainingLine(state: NdjsonLineState): string {
+    const rest = state.decoder.decode();
     if (rest.length > 0) {
       state.pending += rest;
     }

@@ -11,7 +11,6 @@ import {
   type ServerHttp2Stream,
 } from "node:http2";
 import type { AddressInfo } from "node:net";
-import { StringDecoder } from "node:string_decoder";
 import {
   StepExecuteRequestV1Schema,
   StepSessionContinueV1Schema,
@@ -22,6 +21,7 @@ import { Http2Peer, bindSessionListener } from "./transport.js";
 import {
   headerText,
   BoundedUtf8StreamReader,
+  NdjsonFrameEncoder,
   RequestBodyTooLargeError,
   verifyTransport,
 } from "./wire.js";
@@ -37,6 +37,7 @@ import {
   type FrameSink,
   type HandlerOptions,
   type WorkerCounters,
+  type WorkerJob,
 } from "./handler.js";
 
 /** Options of a worker. */
@@ -63,54 +64,10 @@ type SessionCommand =
   | { readonly kind: "refused"; readonly code: string; readonly message: string }
   | { readonly kind: "end" };
 
-/** Reads the lines of a request stream, one at a time, preserving split UTF-8 characters and enforcing `maxBytes`. */
-async function* lines(stream: ServerHttp2Stream, maxBytes: number): AsyncGenerator<string> {
-  const decoder = new StringDecoder("utf8");
-  let pending = "";
-  let pendingBytes = 0;
-  const source =
-    typeof stream.iterator === "function"
-      ? (stream.iterator({ destroyOnReturn: false }) as AsyncIterable<Buffer | string>)
-      : stream;
-  for await (const chunk of source) {
-    const buf = typeof chunk === "string" ? Buffer.from(chunk, "utf8") : chunk;
-    let offset = 0;
-    let nl = buf.indexOf(0x0a, offset);
-    while (nl >= 0) {
-      const sliceLen = nl - offset;
-      if (pendingBytes + sliceLen > maxBytes) {
-        throw new RequestBodyTooLargeError(maxBytes);
-      }
-      const rawLine = pending + decoder.write(buf.subarray(offset, nl)) + decoder.end();
-      pending = "";
-      pendingBytes = 0;
-      offset = nl + 1;
-      const line = rawLine.replace(/^﻿/, "").trim();
-      if (line.length > 0) {
-        yield line;
-      }
-      nl = buf.indexOf(0x0a, offset);
-    }
-    if (offset < buf.length) {
-      const tailSlice = buf.subarray(offset);
-      pendingBytes += tailSlice.byteLength;
-      if (pendingBytes > maxBytes) {
-        throw new RequestBodyTooLargeError(maxBytes);
-      }
-      pending += decoder.write(tailSlice);
-    }
-  }
-  const rest = decoder.end();
-  if (rest.length > 0) {
-    pending += rest;
-  }
-  if (Buffer.byteLength(pending, "utf8") > maxBytes) {
-    throw new RequestBodyTooLargeError(maxBytes);
-  }
-  const tail = pending.replace(/^﻿/, "").trim();
-  if (tail.length > 0) {
-    yield tail;
-  }
+/** One attempt of a session: the request of the command and the job that it names. */
+interface SessionStep {
+  readonly request: StepExecuteRequestV1;
+  readonly job: WorkerJob;
 }
 
 /**
@@ -126,21 +83,23 @@ class Http2Responder {
 
   /** Ends a server HTTP/2 stream when it is still writable. */
   static safeEnd(stream: ServerHttp2Stream, payload?: string): void {
-    if (!stream.destroyed && !stream.closed && !stream.writableEnded) {
-      if (payload === undefined) {
-        stream.end();
-      } else {
-        stream.end(payload);
-      }
+    if (stream.destroyed || stream.closed || stream.writableEnded) {
+      return;
     }
+    if (payload === undefined) {
+      stream.end();
+      return;
+    }
+    stream.end(payload);
   }
 
   /** Answers a request with a status and no body, draining any unread inbound data. */
   static answer(stream: ServerHttp2Stream, status: number): void {
-    if (Http2Responder.canRespond(stream)) {
-      stream.respond({ [constants.HTTP2_HEADER_STATUS]: status }, { endStream: true });
-      stream.resume();
+    if (!Http2Responder.canRespond(stream)) {
+      return;
     }
+    stream.respond({ [constants.HTTP2_HEADER_STATUS]: status }, { endStream: true });
+    stream.resume();
   }
 
   /** Serializes a JSON payload before committing 200 headers. */
@@ -199,7 +158,7 @@ function frameSink(stream: ServerHttp2Stream): FrameSink {
   return {
     write(frame, preSerializedLine) {
       if (!stream.destroyed && !stream.closed && !stream.writableEnded) {
-        stream.write(preSerializedLine ?? JSON.stringify(frame) + "\n");
+        stream.write(NdjsonFrameEncoder.encodeLine(frame, preSerializedLine));
       }
     },
   };
@@ -378,87 +337,108 @@ export class BifrostWorker {
     }
     this.handler.tally.sessionStreams += 1;
     const cancelled = this.streamSignal(stream);
-    const commands = lines(stream, this.handler.maxInboundBytes);
-    try {
-      let command = await this.nextCommand(commands, true);
-      if (command.kind !== "execute") {
-        answer(
-          stream,
-          command.kind === "refused" && command.code === "SessionCommandTooLarge" ? 413 : 400,
-        );
-        return;
-      }
-      let job = this.handler.jobs.get(jobKey(command.request.jobName, command.request.jobVersion));
-      if (job === undefined) {
-        answer(stream, 404);
-        return;
-      }
-      if (
-        command.request.operationPolicy !== undefined ||
-        command.request.operationActivationId !== undefined
-      ) {
-        answer(stream, 409);
-        return;
-      }
-      if (!Http2Responder.startNdjson(stream)) {
-        return;
-      }
-      const sink = frameSink(stream);
-      for (;;) {
-        this.handler.tally.sessionAttempts += 1;
-        const terminal = await this.handler.attempt(command.request, job, sink, cancelled);
-        if (terminal === undefined || cancelled.aborted) {
-          return;
-        }
-        command = await this.nextCommand(commands, false);
-        switch (command.kind) {
-          case "end":
-            safeEnd(stream);
-            return;
-          case "refused":
-            sink.write({
-              kind: "completed",
-              outcome: "failed",
-              failureCode: command.code,
-              failureMessage: command.message,
-              retryable: false,
-            });
-            safeEnd(stream);
-            if (!stream.destroyed && !stream.closed) {
-              stream.resume();
-            }
-            return;
-          case "execute": {
-            const next = this.handler.jobs.get(
-              jobKey(command.request.jobName, command.request.jobVersion),
-            );
-            if (
-              next === undefined ||
-              command.request.operationPolicy !== undefined ||
-              command.request.operationActivationId !== undefined
-            ) {
-              sink.write({
-                kind: "completed",
-                outcome: "failed",
-                failureCode: "HandlerJobNotFound",
-                failureMessage: `Job '${jobKey(command.request.jobName, command.request.jobVersion)}' is not available for sessions on this worker.`,
-                retryable: false,
-              });
-              safeEnd(stream);
-              if (!stream.destroyed && !stream.closed) {
-                stream.resume();
-              }
-              return;
-            }
-            job = next;
-            break;
-          }
-          default:
-            unreachable(command);
-        }
-      }
-    } finally {
-      await commands.return(undefined);
+    await BoundedUtf8StreamReader.useNdjsonLines(stream, this.handler.maxInboundBytes, (commands) =>
+      this.runSession(stream, commands, cancelled),
+    );
+  }
+
+  /** Answers the first command of a session, then runs each attempt until the session ends. */
+  private async runSession(
+    stream: ServerHttp2Stream,
+    commands: AsyncGenerator<string>,
+    cancelled: AbortSignal,
+  ): Promise<void> {
+    const first = await this.nextCommand(commands, true);
+    if (first.kind !== "execute") {
+      answer(
+        stream,
+        first.kind === "refused" && first.code === "SessionCommandTooLarge" ? 413 : 400,
+      );
+      return;
+    }
+    const resolved = this.handler.resolveRunnableJob(first.request);
+    if (resolved.status !== 200) {
+      answer(stream, resolved.status);
+      return;
+    }
+    if (!Http2Responder.startNdjson(stream)) {
+      return;
+    }
+    const sink = frameSink(stream);
+    let step: SessionStep | undefined = { request: first.request, job: resolved.job };
+    while (step !== undefined) {
+      step = await this.sessionStep(stream, commands, sink, cancelled, step);
+    }
+  }
+
+  /**
+   * Runs one attempt of a session and reads the next command. It gives the next attempt, or
+   * `undefined` when the session is over: the server cancelled the stream, ended its side, or
+   * sent a command that this worker refuses.
+   */
+  private async sessionStep(
+    stream: ServerHttp2Stream,
+    commands: AsyncGenerator<string>,
+    sink: FrameSink,
+    cancelled: AbortSignal,
+    step: SessionStep,
+  ): Promise<SessionStep | undefined> {
+    this.handler.tally.sessionAttempts += 1;
+    const terminal = await this.handler.attempt(step.request, step.job, sink, cancelled);
+    if (terminal === undefined || cancelled.aborted) {
+      return undefined;
+    }
+    const command = await this.nextCommand(commands, false);
+    switch (command.kind) {
+      case "end":
+        safeEnd(stream);
+        return undefined;
+      case "refused":
+        this.refuseSession(stream, sink, command.code, command.message);
+        return undefined;
+      case "execute":
+        return this.nextStep(stream, sink, command.request);
+      default:
+        return unreachable(command);
+    }
+  }
+
+  /** Gives the attempt of a later command, or refuses a job that this worker cannot run in a session. */
+  private nextStep(
+    stream: ServerHttp2Stream,
+    sink: FrameSink,
+    request: StepExecuteRequestV1,
+  ): SessionStep | undefined {
+    const resolved = this.handler.resolveRunnableJob(request);
+    if (resolved.status === 200) {
+      return { request, job: resolved.job };
+    }
+    this.refuseSession(
+      stream,
+      sink,
+      "HandlerJobNotFound",
+      `Job '${jobKey(request.jobName, request.jobVersion)}' is not available for sessions on this worker.`,
+    );
+    return undefined;
+  }
+
+  /** Ends a session with one failed frame, and drains what the server still sends. */
+  private refuseSession(
+    stream: ServerHttp2Stream,
+    sink: FrameSink,
+    code: string,
+    message: string,
+  ): void {
+    sink.write({
+      kind: "completed",
+      outcome: "failed",
+      failureCode: code,
+      failureMessage: message,
+      retryable: false,
+    });
+    safeEnd(stream);
+    if (!stream.destroyed && !stream.closed) {
+      stream.resume();
     }
   }
 
