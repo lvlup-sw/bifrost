@@ -456,7 +456,7 @@ internal static class VersionedBlobCodec
             throw new InvalidDataException("Truncated Zstandard-compressed blob payload.");
         }
 
-        ZstandardDictionary? dictionary = ResolveDecompressionDictionary(dictionaryId, options);
+        BorrowDecompressionDictionary(dictionaryId, options, out var dictionary);
 
         if (ZstandardDecoder.TryGetMaxDecompressedLength(compressed, out long expectedLength) &&
             expectedLength >= 0)
@@ -547,18 +547,22 @@ internal static class VersionedBlobCodec
         }
     }
 
-    private static ZstandardDictionary? ResolveDecompressionDictionary(
+    /// <summary>Both configured and rotated dictionaries belong to the caller and may be shared across decodes.</summary>
+    private static void BorrowDecompressionDictionary(
         uint dictionaryId,
-        BlobCompressionOptions? options)
+        BlobCompressionOptions? options,
+        out ZstandardDictionary? dictionary)
     {
         if (dictionaryId == 0)
         {
-            return null;
+            dictionary = null;
+            return;
         }
 
-        if (options?.ZstandardDictionaryResolver?.Invoke(dictionaryId) is { } resolved)
+        dictionary = options?.ZstandardDictionaryResolver?.Invoke(dictionaryId);
+        if (dictionary is not null)
         {
-            return resolved;
+            return;
         }
 
         if (options?.ZstandardDictionary is { } configured)
@@ -566,7 +570,8 @@ internal static class VersionedBlobCodec
             uint configuredId = ResolveDictionaryId(configured, options.ZstandardDictionaryId);
             if (configuredId == dictionaryId)
             {
-                return configured;
+                dictionary = configured;
+                return;
             }
 
             throw new InvalidDataException(
