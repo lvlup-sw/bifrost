@@ -6,6 +6,7 @@
 
 using System;
 using System.IO;
+using System.IO.Pipelines;
 using System.Net;
 using System.Net.Http;
 using System.Text.Json;
@@ -13,6 +14,7 @@ using System.Text.Json.Serialization.Metadata;
 using System.Threading;
 using System.Threading.Tasks;
 using Bifrost.Buffers;
+using Bifrost.Concurrency;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
@@ -299,20 +301,20 @@ internal static class BoundedIngress
 
         if (read.IsCompleted && buffer.IsSingleSegment)
         {
-            try
-            {
-                return Decode(buffer.FirstSpan, typeInfo, options, onEmpty);
-            }
-            finally
-            {
-                reader.AdvanceTo(buffer.End);
-            }
+            using var readLease = new CompletedRead(reader, buffer.End);
+            return Decode(buffer.FirstSpan, typeInfo, options, onEmpty);
         }
 
         reader.AdvanceTo(buffer.Start);
         await using var stream = reader.AsStream(leaveOpen: true);
         using var bytes = await ReadBytesAsync(stream, (int)Math.Min(maxBytes, Array.MaxLength), cancellationToken);
         return Decode(bytes.WrittenSpan, typeInfo, options, onEmpty);
+    }
+
+    [Bifrost.Conventions.ResourcePrimitive]
+    private readonly struct CompletedRead(PipeReader reader, SequencePosition end) : IDisposable
+    {
+        public void Dispose() => reader.AdvanceTo(end);
     }
 
     private static T? Decode<T>(
@@ -397,18 +399,16 @@ internal static class Http2RelayClient
     /// <returns>The configured HTTP/2 client.</returns>
     public static HttpClient CreateClient(HttpMessageHandler handler, bool disposeHandler = true, TimeSpan? timeout = null)
     {
+        using var client = ResourceAcquisition.Own(new HttpClient(handler, disposeHandler));
         DisableRedirectsRecursively(handler);
-        var client = new HttpClient(handler, disposeHandler)
-        {
-            DefaultRequestVersion = HttpVersion.Version20,
-            DefaultVersionPolicy = HttpVersionPolicy.RequestVersionExact,
-        };
+        client.Value.DefaultRequestVersion = HttpVersion.Version20;
+        client.Value.DefaultVersionPolicy = HttpVersionPolicy.RequestVersionExact;
         if (timeout is { } configuredTimeout)
         {
-            client.Timeout = configuredTimeout;
+            client.Value.Timeout = configuredTimeout;
         }
 
-        return client;
+        return client.Transfer();
     }
 
     private static void DisableRedirectsRecursively(HttpMessageHandler? handler)
