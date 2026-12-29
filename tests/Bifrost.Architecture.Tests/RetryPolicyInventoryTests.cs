@@ -5,6 +5,8 @@
 // =============================================================================
 
 using System.Text.RegularExpressions;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
 
 namespace Bifrost.Architecture.Tests;
 
@@ -17,13 +19,8 @@ public sealed class RetryPolicyInventoryTests
     private static readonly string[] Roots =
         ["src/", "samples/", "eng/", "scripts/", "verification/", "benchmarks/", "templates/", "tests/"];
 
-    private static readonly Regex Marker = new(
-        @"^[ \t]*\[(?:[^\]\r\n]*[\s,.:])?RetryPolicy(?:Attribute)?(?:\s*\(\s*\))?\s*(?:,[^\]\r\n]*)?\]",
-        RegexOptions.CultureInvariant | RegexOptions.Multiline);
-
-    private static readonly Regex Declaration = new(
-        @"\G\s*(?:\[[^\]]*\]\s*)*(?:(?:public|internal|private|protected|file|static|sealed|abstract|readonly|ref|partial|unsafe)\s+)*(?:record\s+struct|record\s+class|struct|class|record)\s+(?<name>\w+)",
-        RegexOptions.CultureInvariant);
+    /// <summary>A preprocessor line. Without these lines the parser reads each branch of a condition as code.</summary>
+    private static readonly Regex Directive = new(@"^[ \t]*#.*$", RegexOptions.CultureInvariant | RegexOptions.Multiline);
 
     /// <summary>
     /// BackoffRetry drives every retry that is not a PostgreSQL transaction, PostgresTransientRetry drives those,
@@ -70,18 +67,67 @@ public sealed class RetryPolicyInventoryTests
     [Arguments("[ResourcePrimitive, RetryPolicy]\npublic sealed partial class Rogue { }", "Rogue")]
     [Arguments("    [Bifrost.Conventions.RetryPolicyAttribute()]\n    [MustScopeResource]\n    private readonly struct Rogue { }", "Rogue")]
     [Arguments("[global::Bifrost.Conventions.RetryPolicy]\nprivate async Task RunAsync() { }", "a member that is not a type")]
+    [Arguments("[ResourcePrimitive] [RetryPolicy]\ninternal struct Rogue { }", "Rogue")]
+    [Arguments("[ResourcePrimitive,\n    RetryPolicy]\ninternal struct Rogue { }", "Rogue")]
+    [Arguments("[\n    RetryPolicy\n]\ninternal struct Rogue { }", "Rogue")]
+    [Arguments("public sealed class Outer { [RetryPolicy] private struct Rogue { } }", "Rogue")]
+    [Arguments("#if NET11_0_OR_GREATER\n[RetryPolicy]\n#endif\ninternal struct Rogue { }", "Rogue")]
+    [Arguments("using Driver = Bifrost.Conventions.RetryPolicyAttribute;\n[Driver] class Rogue { }", "the alias Driver")]
+    [Arguments("global using Driver = global::Bifrost.Conventions.RetryPolicyAttribute;", "the alias Driver")]
     public async Task BrokenControls_AnUndeclaredMarkerIsFound(string source, string expected)
     {
         await Assert.That(MarkedMembers(source).ToArray()).IsEquivalentTo([expected]);
     }
 
+    /// <summary>The marker in a comment, a string or another name marks nothing.</summary>
+    [Test]
+    [Arguments("// [RetryPolicy]\ninternal struct Plain { }")]
+    [Arguments("internal static class Plain { private const string Text = \"[RetryPolicy]\"; }")]
+    [Arguments("using Settings = Fixture.RetryPolicyOptions;\n[RetryPolicyOptions] internal struct Plain { }")]
+    public async Task TextThatIsNotTheMarkerIsNotFound(string source)
+    {
+        await Assert.That(MarkedMembers(source)).IsEmpty();
+    }
+
+    /// <summary>A Using item of a project file can declare the same alias without a line of C#.</summary>
+    [Test]
+    public async Task NoProjectFileNamesTheMarker()
+    {
+        var named = RepoTree.TrackedFiles
+            .Where(static path => Path.GetExtension(path) is ".csproj" or ".props" or ".targets" or ".in")
+            .Where(static path => File.ReadAllText(RepoTree.Absolute(path)).Contains("RetryPolicy", StringComparison.Ordinal))
+            .ToArray();
+
+        await Assert.That(named).IsEmpty().Because(string.Join("\n", named));
+    }
+
     private static IEnumerable<string> MarkedMembers(string source)
     {
-        var code = SourceText.StripCSharpCommentsAndStrings(source);
-        foreach (Match marker in Marker.Matches(code))
+        if (!source.Contains("RetryPolicy", StringComparison.Ordinal))
         {
-            var declaration = Declaration.Match(code, marker.Index + marker.Length);
-            yield return declaration.Success ? declaration.Groups["name"].Value : "a member that is not a type";
+            return [];
         }
+
+        var root = CSharpSyntaxTree.ParseText(Directive.Replace(source, string.Empty)).GetCompilationUnitRoot();
+        var aliases = root.DescendantNodes().OfType<UsingDirectiveSyntax>()
+            .Where(static directive => directive.Alias is not null && NamesMarker(directive.NamespaceOrType))
+            .Select(static directive => "the alias " + directive.Alias!.Name.Identifier.ValueText);
+        var members = root.DescendantNodes().OfType<AttributeSyntax>()
+            .Where(static attribute => NamesMarker(attribute.Name))
+            .Select(static attribute => attribute.Parent?.Parent is BaseTypeDeclarationSyntax type
+                ? type.Identifier.ValueText
+                : "a member that is not a type");
+        return aliases.Concat(members);
+    }
+
+    private static bool NamesMarker(TypeSyntax name)
+    {
+        var last = name switch
+        {
+            QualifiedNameSyntax qualified => qualified.Right,
+            AliasQualifiedNameSyntax qualified => qualified.Name,
+            _ => name as SimpleNameSyntax,
+        };
+        return last?.Identifier.ValueText is "RetryPolicy" or "RetryPolicyAttribute";
     }
 }
