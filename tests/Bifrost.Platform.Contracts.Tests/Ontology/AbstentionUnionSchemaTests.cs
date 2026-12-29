@@ -358,7 +358,7 @@ public sealed class AbstentionUnionSchemaTests
 
     /// <summary>
     /// The abstention family derives to Zod with no manual post-processing (the
-    /// Exarchos derivation path): the union, both arms, the RecordRef moniker, and
+    /// Remit derivation path): the union, both arms, the RecordRef moniker, and
     /// the abstained event each convert to a Zod module.
     /// </summary>
     [Test]

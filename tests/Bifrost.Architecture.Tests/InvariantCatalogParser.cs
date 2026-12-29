@@ -11,7 +11,7 @@ namespace Bifrost.Architecture.Tests;
 
 /// <summary>
 /// A deliberately small, line-based reader for the YAML frontmatter of
-/// <c>.exarchos/invariants.md</c>. It understands exactly the shape the catalog uses
+/// <c>.remit/invariants.md</c>. It understands exactly the shape the catalog uses
 /// (schema-version 3: a top-level <c>invariants:</c> list whose items carry scalar
 /// keys, the <c>applies-to</c> / <c>references</c> lists, the <c>severity</c> and
 /// <c>enforcement</c> mappings and folded <c>summary</c> / <c>audit-prompt</c>
@@ -22,7 +22,7 @@ namespace Bifrost.Architecture.Tests;
 internal static class InvariantCatalogParser
 {
     /// <summary>Repo-relative path of the catalog.</summary>
-    public const string CatalogPath = ".exarchos/invariants.md";
+    public const string CatalogPath = ".remit/invariants.md";
 
     private const string Fence = "---";
     private const string IdItem = "- id:";

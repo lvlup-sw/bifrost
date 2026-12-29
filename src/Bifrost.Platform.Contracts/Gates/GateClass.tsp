@@ -10,7 +10,7 @@ namespace LevelUp.Bifrost.Contracts;
  * contract boundary so both runtimes consume ONE gate vocabulary.
  *
  * Member names are PascalCase; the wire VALUES are the exact snake_case tokens
- * cross-repo consumers match on. Exarchos's TypeScript enum and Basileus's C#
+ * cross-repo consumers match on. Remit's TypeScript enum and Basileus's C#
  * enum round-trip against these **by value** (INV-8 polyglot identity) — never by
  * ordinal. Adding a class is an additive minor; renaming or removing one is a
  * breaking major.

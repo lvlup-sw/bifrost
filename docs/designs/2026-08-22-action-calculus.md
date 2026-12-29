@@ -22,7 +22,7 @@ source as it stood on 2026-08-22, and the **register** of questions the review r
 The live plan, sequencing and issue map live in #172 — this file does not restate them.
 
 > **A note on the source canvas.** It spans four pages and three repositories. Pages 1, 2 and 4 are the
-> calculus, the consumption model and the exarchos reading. **Page 3 is a separate design review for
+> calculus, the consumption model and the remit reading. **Page 3 is a separate design review for
 > `lvlup-sw/timedat`** (a Convex/MCP closed-surface design) that shares the canvas. Read pages 1, 2 and 4
 > for anything Bifrost.
 
@@ -171,25 +171,25 @@ opaque precondition keeps working at runtime and drops out of every composition 
 That is the difference between a restriction and a limitation, and it is the mitigation for this program's
 real failure mode: a calculus too elegant to use.
 
-**Measure whether anything actually composes.** `lvlup-sw/exarchos#1763` measures its own tool surface at
+**Measure whether anything actually composes.** `lvlup-sw/remit#1763` measures its own tool surface at
 **13%** carrying a substantive output schema (16 of 124). Under this frame that is the fraction of a surface
 that can appear in any composition check — an action with a vacuous `ensures` satisfies no downstream
 `requires` and drops out silently. Report the same statistic here from the start.
 
 ---
 
-## The asymmetry with exarchos
+## The asymmetry with remit
 
 Worth recording because it affects what a shared IR may assume.
 
-`lvlup-sw/exarchos` is not a candidate for this calculus — it is most of the way to it already, and its
+`lvlup-sw/remit` is not a candidate for this calculus — it is most of the way to it already, and its
 coordination rule 6 asks that the shared IR be born speaking gate classes, fork edges, compensation edges and
 abstention unions. Those are `requires`, `∥`, `⁻¹` and `⊓`: three of four operators, already named.
 
 Its authority is an append-only log, so the inverse of any action is a fold that stops one event earlier.
 **`A⁻¹` is the cheapest operator there and the most expensive one here**, because Bifrost's authority is
 state and its inverses must be authored where they cannot be derived. A shared IR that assumes derived
-inverses are cheap is assuming exarchos's substrate. #169 says so explicitly.
+inverses are cheap is assuming remit's substrate. #169 says so explicitly.
 
 Its v2.11 resolver also already ships `riskTier × designDepth` as two independent orders on one context,
 resolved once on phase entry and evolving as one schema. That is the exact shape the register asks for on

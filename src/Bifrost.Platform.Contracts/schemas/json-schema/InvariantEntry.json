@@ -88,5 +88,5 @@
         "summary",
         "references"
     ],
-    "description": "A single invariant-catalog entry (#98), v3. Carries the v2 fields plus the\nadditive v3 fields. **Every v3 field is optional** so a v2 catalog parses\nunchanged (back-compat).\n\nWire names are preserved verbatim — kebab-case (`cost-of-load`, `applies-to`,\nthe affinities, `integrity-class`) — via\nquoted TypeSpec identifiers, so the generated decoder validates Exarchos's\nYAML frontmatter without re-casing. Declarative-only (LB-1 / INV-4): the only\nenforcement payload is the `Enforcement` union, which itself carries no\nexecutable code."
+    "description": "A single invariant-catalog entry (#98), v3. Carries the v2 fields plus the\nadditive v3 fields. **Every v3 field is optional** so a v2 catalog parses\nunchanged (back-compat).\n\nWire names are preserved verbatim — kebab-case (`cost-of-load`, `applies-to`,\nthe affinities, `integrity-class`) — via\nquoted TypeSpec identifiers, so the generated decoder validates Remit's\nYAML frontmatter without re-casing. Declarative-only (LB-1 / INV-4): the only\nenforcement payload is the `Enforcement` union, which itself carries no\nexecutable code."
 }

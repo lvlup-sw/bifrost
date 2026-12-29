@@ -15,7 +15,7 @@ Link: [`docs/designs/2026-05-17-bifrost-agents-meai-10-5.md`](../designs/2026-05
 
 **Toolchain reminders (per Bifrost conventions):**
 - Test runner: TUnit. Test invocation MUST use `dotnet test --project <proj> -- --treenode-filter "/*/*/*/Name"` (NOT `dotnet test --filter`). See [[feedback_tunit_test_invocation]].
-- Mocking allowed only at the `IChatClient` boundary (NSubstitute). Internal collaborators are constructed real. See [[feedback_implementer_no_exarchos_mcp]] for the past-incident pattern this guards against.
+- Mocking allowed only at the `IChatClient` boundary (NSubstitute). Internal collaborators are constructed real. See [[feedback_implementer_no_remit_mcp]] for the past-incident pattern this guards against.
 - All new public types sealed by default ([[INV-6]]); records-by-default for value types ([[INV-7]]).
 
 ## Spec Traceability

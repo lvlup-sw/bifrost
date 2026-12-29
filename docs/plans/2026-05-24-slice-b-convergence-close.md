@@ -117,13 +117,13 @@ Two viable representations, both keeping `.tsp` the single source:
 
 **Dependencies:** T5 · **Parallelizable:** No
 
-### Task 8: Cross-product round-trip-by-name (exarchos T6)
+### Task 8: Cross-product round-trip-by-name (remit T6)
 **Phase:** RED → GREEN
 
 1. [RED] `AgwfCatalog_RoundTripsByName_AgainstGeneratedEnum`
    - File: `src/Bifrost.Platform.Contracts.Tests/Diagnostics/AgwfRoundTripTests.cs`
    - Asserts: every `agwf-catalog.json` entry's `id` maps to an `AgwfCode` member **by name**
-     (not ordinal — INV-5 condition), and back. This is the contract exarchos's TS enum mirrors.
+     (not ordinal — INV-5 condition), and back. This is the contract remit's TS enum mirrors.
 2. [GREEN] Adjust emitter naming so member name ⇄ catalog id is total and stable.
 
 **Dependencies:** T6 · **Parallelizable:** No
@@ -180,9 +180,9 @@ Two viable representations, both keeping `.tsp` the single source:
 1. [RED] `DriftWorkflow_ShippedDiverges_ProducesIssuePayload`
    - File: `src/Bifrost.Tests/PublicApi/DriftPayloadTests.cs` (test the payload-builder script
      in isolation): given a baseline diff, builds a `gh issue create` invocation with
-     `--repo lvlup-sw/exarchos --label cross-product:bifrost` and a diff link.
+     `--repo lvlup-sw/remit --label cross-product:bifrost` and a diff link.
 2. [GREEN] Add `.github/workflows/public-api-drift.yml` (on push to `main`): diff
-   `PublicAPI.Shipped.txt` vs previous tag; **if `EXARCHOS_ISSUES_PAT` present** → `gh issue create`;
+   `PublicAPI.Shipped.txt` vs previous tag; **if `REMIT_ISSUES_PAT` present** → `gh issue create`;
    **else** → warn-and-skip (never fails `main`).
 
 **Dependencies:** T10 · **Parallelizable:** No

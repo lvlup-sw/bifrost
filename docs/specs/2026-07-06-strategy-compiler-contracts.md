@@ -1,7 +1,7 @@
 # Spec: Strategy-Compiler Contract Layer (v2.10.0 bundle)
 
 **Date:** 2026-07-06 · **Feature:** `strategy-compiler-contracts` · **Depth:** deep · **Revision:** 2 (post plan-review round 1)
-**Inputs:** roadmap `lvlup-sw/bifrost#153` (strategy-compiler program) · issues #100 · #150 · #151 · #145 · #152 · consumer trackers `lvlup-sw/basileus#182` (addendum 2026-07-05/06) and `lvlup-sw/exarchos#1599` (coordination rule 6) · in-session exploration reports (Contracts/TypeSpec pipeline, generator lowering surface, ontology MCP response shapes) · plan-review round 1 (3-voter adversarial panel, all gaps folded in)
+**Inputs:** roadmap `lvlup-sw/bifrost#153` (strategy-compiler program) · issues #100 · #150 · #151 · #145 · #152 · consumer trackers `lvlup-sw/basileus#182` (addendum 2026-07-05/06) and `lvlup-sw/remit#1599` (coordination rule 6) · in-session exploration reports (Contracts/TypeSpec pipeline, generator lowering surface, ontology MCP response shapes) · plan-review round 1 (3-voter adversarial panel, all gaps folded in)
 
 > One unified artifact: `## Requirements` is the DR-N source; `## Decomposition` maps tasks → DR-N within this same document.
 > Ships as **v2.10.0 re-themed** to the contract layer; edge remnants #128/#130 are bumped out of the milestone (verified non-blocking, see Open Questions).
@@ -9,10 +9,10 @@
 
 ## Problem Statement
 
-Both runtimes are converging on `Bifrost.Contracts` as the shared IR spine (basileus consumes it as the U-8 source-generated saga layer; exarchos as the #1258 Workflow Builder IR target), but four contract capabilities are missing, and #153's contract-first acceptance rule requires them to land here before any consumer IR phase:
+Both runtimes are converging on `Bifrost.Contracts` as the shared IR spine (basileus consumes it as the U-8 source-generated saga layer; remit as the #1258 Workflow Builder IR target), but four contract capabilities are missing, and #153's contract-first acceptance rule requires them to land here before any consumer IR phase:
 
-1. **The workflow IR is export-only** (#100). `ToContract()` projects builder → `WorkflowDefinitionV1`, but nothing can execute or round-trip a JSON-authored workflow — the strategy-compiler endpoint (exarchos authors IR → basileus executes generated sagas) has no import half. No moniker→CLR resolution exists anywhere (LB-2 is a doc-comment reservation only).
-2. **Gates have no typed identity or reliability slot** (#150). Verifier FPR is the denominator of achievable autonomous horizon; basileus #392 (`horizon:now`) and exarchos #1646 (v2.12.0, priority:high) both measure it and need one shared taxonomy to declare it against. Nothing named `GateClass`/`GateDeclaration` exists in code today (#150 also names `ExecutionProfiles`; profile *composition* is consumer-side and explicitly out of scope here — see Open Questions).
+1. **The workflow IR is export-only** (#100). `ToContract()` projects builder → `WorkflowDefinitionV1`, but nothing can execute or round-trip a JSON-authored workflow — the strategy-compiler endpoint (remit authors IR → basileus executes generated sagas) has no import half. No moniker→CLR resolution exists anywhere (LB-2 is a doc-comment reservation only).
+2. **Gates have no typed identity or reliability slot** (#150). Verifier FPR is the denominator of achievable autonomous horizon; basileus #392 (`horizon:now`) and remit #1646 (v2.12.0, priority:high) both measure it and need one shared taxonomy to declare it against. Nothing named `GateClass`/`GateDeclaration` exists in code today (#150 also names `ExecutionProfiles`; profile *composition* is consumer-side and explicitly out of scope here — see Open Questions).
 3. **Fork/compensation is not a first-class DSL edge** (#151), and its base is unsound: fork-path `RequireConfidence`/`OnLowConfidence` reach the IR but are never lowered, and nested-`RepeatUntil` confidence config is dropped from the IR entirely — silently inert, structurally undiagnosable (#145, the AGWF022 `Deferred` debt).
 4. **Ontology responses cannot express licensed abstention** (#152). A calibrated model must sometimes hallucinate closed-book; the system-level escape is retrieval plus a typed null decided by the retrieval layer. No citation/abstention shape exists (grep: zero hits), and there is no mechanism making the abstention coverage metric unskippable.
 
@@ -36,7 +36,7 @@ Snake_case deviates from #150's illustrative kebab list deliberately: existing w
 - `GateClass` model exists in a new `.tsp` under `src/Bifrost.Platform.Contracts/`, imported from `main.tsp`; `tsp compile` + codegen emit the JSON Schema and the C# enum with snake_case wire values.
 - An unclassified gate is unrepresentable: `GateDeclaration.class` is non-optional and enum-typed in both projections.
 - `ZodConsumabilityTests` / cross-product round-trip covers the new schema file.
-- Member-list freeze: the proposal comment on #150 (tagging basileus#392 + exarchos#1646) is posted before implementation starts; absent objection by implementation start, the list above is the timeboxed default — later additions follow the DR-18 enum-evolution policy.
+- Member-list freeze: the proposal comment on #150 (tagging basileus#392 + remit#1646) is posted before implementation starts; absent objection by implementation start, the list above is the timeboxed default — later additions follow the DR-18 enum-evolution policy.
 
 ### DR-2: `GateDeclaration` with measured-reliability annotation (#150)
 
@@ -100,7 +100,7 @@ Naming follows INV-4 (concrete domain nomenclature): working name `AllowDiagnost
 ### DR-8: Closed fork-trigger contract — declaration and occurrence split (#151)
 
 `ForkTrigger` closed enum `{ ratification_failure, gate_contradiction, operator_explicit }` in Contracts TypeSpec.
-Two shapes, deliberately distinct: the **declaration** side (in `DiagnosticForkDefinition`, DR-10) names permitted triggers and the evidence-ref *fields* each requires; the **occurrence** side (`ForkOccurrence`, the `{Pascal}WorkflowForked` payload analog and exarchos `workflow.forked` sibling) carries the runtime evidence *values* (e.g. `ratification_failure` ⇒ provisional-stamp event id + non-empty taint set).
+Two shapes, deliberately distinct: the **declaration** side (in `DiagnosticForkDefinition`, DR-10) names permitted triggers and the evidence-ref *fields* each requires; the **occurrence** side (`ForkOccurrence`, the `{Pascal}WorkflowForked` payload analog and remit `workflow.forked` sibling) carries the runtime evidence *values* (e.g. `ratification_failure` ⇒ provisional-stamp event id + non-empty taint set).
 Evidence values exist only at runtime, so completeness is enforced where occurrences are born: the generated guard (DR-9), never at workflow authoring.
 The trigger-enum schema is versioned so a future budget-bounded `exploratory` member (basileus PR #401 rec L-4) is additive under the DR-18 enum-evolution policy, not a redesign.
 
@@ -120,10 +120,10 @@ The SG emits fork handling, compensation seeding, guard wiring, and events for t
 - The edge round-trips through the wire IR (DR-10) and the import front-end compiles it back to an equivalent saga (import-fixture proof).
 - Compensation seeded by the fork composes with the existing `Compensate`/`OnFailure` merged trigger site (#140) — proven behaviorally.
 
-### DR-10: Fork edge on the wire (#151 → #100, exarchos #1648/#1258)
+### DR-10: Fork edge on the wire (#151 → #100, remit #1648/#1258)
 
 The declarative fork edge is a contract shape: an additive `DiagnosticForkDefinition` (anchor refs, permitted triggers, per-trigger evidence-ref schema, `maxForks`, compensation seed moniker) on `WorkflowDefinitionV1`, exportable by `ToContract()` and importable by the DR-12 front-end.
-This is the shared combinator exarchos #1258 lowers to and basileus #394 consumes; `ForkOccurrence` (DR-8) is its runtime companion in the Events family.
+This is the shared combinator remit #1258 lowers to and basileus #394 consumes; `ForkOccurrence` (DR-8) is its runtime companion in the Events family.
 
 **Acceptance criteria:**
 - `ToContract()` projects the DR-7 builder edge to the wire shape (extending `WorkflowDefinitionProjection`; the throwing `default` + exhaustiveness tests force explicit wiring).
@@ -192,7 +192,7 @@ Round-trip fidelity is proven behaviorally where it is claimed, and rejection is
 
 ### DR-16: Contracts twin + mechanical parity for the abstention union (#152)
 
-The abstention union exists in Contracts TypeSpec (for basileus #155 and exarchos Zod derivation) and in `Bifrost.Ontology.MCP` C# (the ontology layer does not reference the Contracts package); divergence is prevented mechanically, not by convention — on **both** halves, the response union and the abstained event payload.
+The abstention union exists in Contracts TypeSpec (for basileus #155 and remit Zod derivation) and in `Bifrost.Ontology.MCP` C# (the ontology layer does not reference the Contracts package); divergence is prevented mechanically, not by convention — on **both** halves, the response union and the abstained event payload.
 
 **Acceptance criteria:**
 - TypeSpec union emitted through the standard pipeline (discriminated-union path: abstract record + `[JsonDerivedType]`).
@@ -240,7 +240,7 @@ The union + `RecordRef` + `OntologyAnswerComposer` + `IOntologyAuditSink` all li
 
 ### Sequencing (contract-first, mirroring #153)
 
-DR-1/2/3 + DR-8 + DR-16/17 wire shapes land first (unblocks basileus #392 and exarchos #1646 immediately); #145 (DR-4/5/6) precedes the fork-edge lowering (DR-7/9/10); the import front-end (DR-12–15) closes the bundle. #152's implementation (DR-11/17) runs as a parallel track.
+DR-1/2/3 + DR-8 + DR-16/17 wire shapes land first (unblocks basileus #392 and remit #1646 immediately); #145 (DR-4/5/6) precedes the fork-edge lowering (DR-7/9/10); the import front-end (DR-12–15) closes the bundle. #152's implementation (DR-11/17) runs as a parallel track.
 
 ## Integration Points
 
@@ -263,7 +263,7 @@ DR-1/2/3 + DR-8 + DR-16/17 wire shapes land first (unblocks basileus #392 and ex
 Divergent loop (designDepth: deep). Three postures for #100 — the bundle's load-bearing fork — were scored across DIM-1..DIM-8 with the project invariants interleaved:
 
 - **A — Compiler-first (chosen):** JSON as generator input via `AdditionalFiles`; same emitters; compile-time moniker resolution; runtime-bindable behavior rejected. Won on DIM-3 (zero new public runtime API; wire unchanged), DIM-4 (behavioral proof on the existing real-host harness), DIM-6 (INV-1 by construction — only the SG produces execution), DIM-7 (failures are loud build diagnostics).
-- **B — Audit-first runtime API:** `FromContract()` + moniker registry, non-executable by contract. Rejected: mints a versioned-forever public API with no current consumer, proves fidelity only structurally, and fails the exarchos unifying discipline (churn the SDK would undo — the endpoint still needs the build-time path).
+- **B — Audit-first runtime API:** `FromContract()` + moniker registry, non-executable by contract. Rejected: mints a versioned-forever public API with no current consumer, proves fidelity only structurally, and fails the remit unifying discipline (churn the SDK would undo — the endpoint still needs the build-time path).
 - **C — Shared front-end (both):** endpoint-complete but XL surface; dual maintenance from day one with no consumer for the runtime half.
 
 Sub-fork (#152 event rail), two rounds: round 1 chose a core audit sink over a hosting-layer observer (bypassable) and shapes-only deferral (violates the chokepoint clause). **Plan-review round 1 refuted the core-sink premise** — no answer/abstain decision site exists in core, and core cannot reference the union — so the chokepoint moved to the **composer**: internal union constructors + a single producing factory that emits on abstention. The unskippable property survives in stronger form (bypassing the chokepoint = cannot construct the type); the layer moved.
@@ -285,9 +285,9 @@ The opt-in discover bridge was surfaced and declined — the three in-session ex
 
 ## Open Questions
 
-- **`GateClass` member freeze:** proposal comment on #150 (tagging basileus#392 + exarchos#1646, proposing the DR-1 snake_case list) is posted as part of this plan's finalization; absent objection by implementation start, the DR-1 list is the timeboxed default — additions ride the DR-18 policy. *(Was "resolve at plan-review"; now executed with a default so the critical path cannot stall.)*
+- **`GateClass` member freeze:** proposal comment on #150 (tagging basileus#392 + remit#1646, proposing the DR-1 snake_case list) is posted as part of this plan's finalization; absent objection by implementation start, the DR-1 list is the timeboxed default — additions ride the DR-18 policy. *(Was "resolve at plan-review"; now executed with a default so the critical path cannot stall.)*
 - **`ontology.abstained` envelope naming:** confirm the `type` string + payload fields against basileus#155's coverage-metric consumer before DR-17 merges (same #150-comment mechanism; non-blocking — the shape is additive).
-- **ExecutionProfile narrowing (explicit deferral):** #150 says "ExecutionProfiles / workflow definitions"; `ExecutionProfile` exists only in docs, and profile *composition* is consumer-side (basileus #392 / the exarchos resolver). This bundle delivers the declaration layer (`GateDeclaration` + workflow-definition slots); the deferral is recorded on #150 at synthesis.
+- **ExecutionProfile narrowing (explicit deferral):** #150 says "ExecutionProfiles / workflow definitions"; `ExecutionProfile` exists only in docs, and profile *composition* is consumer-side (basileus #392 / the remit resolver). This bundle delivers the declaration layer (`GateDeclaration` + workflow-definition slots); the deferral is recorded on #150 at synthesis.
 - **#128/#130 milestone placement:** bumped out of v2.10.0 (this spec re-themes it). Both verified non-blocking for every DR here. Needs the milestone edit + a note on each issue.
 - **DSL/type verb names:** `AllowDiagnosticFork` and `OntologyAnswerComposer` are working names; final INV-4 check at implementation (concrete domain nomenclature, no abstract structural terms).
 

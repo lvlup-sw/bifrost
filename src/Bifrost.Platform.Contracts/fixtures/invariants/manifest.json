@@ -16,8 +16,8 @@
       ]
     },
     {
-      "file": "exarchos.md",
-      "repository": "lvlup-sw/exarchos",
+      "file": "remit.md",
+      "repository": "lvlup-sw/remit",
       "revision": "e4c6b579ad1ac81ab3c50194eb503fabcee04cd0",
       "migration": "Rename exactly three fileGlob keys to file-glob; no other edits.",
       "ids": [

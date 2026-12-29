@@ -18,7 +18,7 @@ namespace Bifrost.Contracts.Generated;
 /// contract boundary so both runtimes fork on ONE trigger identity.
 /// 
 /// Member names are PascalCase; the wire VALUES are the exact snake_case tokens
-/// cross-repo consumers match on. Exarchos&apos;s TypeScript enum and Basileus&apos;s C#
+/// cross-repo consumers match on. Remit&apos;s TypeScript enum and Basileus&apos;s C#
 /// enum round-trip against these by VALUE (INV-8 polyglot identity) — never by
 /// ordinal.
 /// 

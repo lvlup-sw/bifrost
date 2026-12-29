@@ -12,7 +12,7 @@ namespace Bifrost.Contracts.Tests;
 
 /// <summary>
 /// The npm package and the NuGet package are two shapes of ONE contract version
-/// (exarchos#1901). These pin the places that can silently drift apart.
+/// (remit#1901). These pin the places that can silently drift apart.
 /// </summary>
 /// <remarks>
 /// The publish workflow already refuses a tag whose version does not match

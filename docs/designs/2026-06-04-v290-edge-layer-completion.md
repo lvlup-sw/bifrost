@@ -78,7 +78,7 @@ The bundle scope (all four remaining DRs + #128 in one delegation) is settled. T
 
 ## Technical Design
 
-The requirements below constitute the technical design. Each `DR-N` is a provenance anchor with concrete, testable acceptance criteria; `/exarchos:plan` traces tasks to them.
+The requirements below constitute the technical design. Each `DR-N` is a provenance anchor with concrete, testable acceptance criteria; `/remit:plan` traces tasks to them.
 
 ## Requirements
 
@@ -162,7 +162,7 @@ Both are safe (neither mis-routes to a wrong/arbitrary partition). Closing the g
 
 ## Integration Points & Delegation shape
 
-Keystone-first, then two parallel tracks. Suggested task slicing for `/exarchos:plan`:
+Keystone-first, then two parallel tracks. Suggested task slicing for `/remit:plan`:
 
 | Task | DR | Issue | Depends on | Surface |
 |---|---|---|---|---|

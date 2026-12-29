@@ -1,9 +1,9 @@
 ---
-title: Exarchos Architectural Invariants
+title: Remit Architectural Invariants
 description: >
   Machine-readable catalog of architectural invariants (INV-*) consumed by
   /ideate, the check_invariant_conformance gate, and the vocabulary-lint
-  scanner. Source of truth for the invariant vocabulary in the Exarchos repo.
+  scanner. Source of truth for the invariant vocabulary in the Remit repo.
 schema-version: 3
 invariants:
   - id: INV-1
@@ -41,9 +41,9 @@ invariants:
       - "Vaughn Vernon, *Implementing Domain-Driven Design* (Addison-Wesley
         2013) — chapter on Event Sourcing"
     references:
-      - lvlup-sw/docs:exarchos/docs/architecture/invariants/references/INV-1-event-sourcing.md
+      - lvlup-sw/docs:remit/docs/architecture/invariants/references/INV-1-event-sourcing.md
       - src/verbs/gates/check-invariant-conformance.ts
-      - lvlup-sw/docs:exarchos/docs/architecture/projections.md
+      - lvlup-sw/docs:remit/docs/architecture/projections.md
 
   - id: INV-7
     dimension: substrate-serialization
@@ -86,7 +86,7 @@ invariants:
       - src/events/atomic-appender.ts
       - src/storage/sqlite-backend.ts
       - tests/core/process/multi-process-append.test.ts
-      - lvlup-sw/docs:exarchos/docs/architecture/runtime.md#§4
+      - lvlup-sw/docs:remit/docs/architecture/runtime.md#§4
 
   - id: INV-8
     dimension: idempotency-at-the-boundary
@@ -132,7 +132,7 @@ invariants:
         https://leanpub.com/esversioning"
     references:
       - src/events/atomic-appender.ts
-      - lvlup-sw/docs:exarchos/docs/architecture/runtime.md#§4
+      - lvlup-sw/docs:remit/docs/architecture/runtime.md#§4
 
   - id: INV-9
     dimension: hsm-as-state-machine
@@ -159,7 +159,7 @@ invariants:
     references:
       - src/workflow/topology/phase-contract.ts
       - src/workflow/hsm-definitions.ts
-      - lvlup-sw/docs:exarchos/docs/architecture/runtime.md#§3-L4
+      - lvlup-sw/docs:remit/docs/architecture/runtime.md#§3-L4
 
   - id: INV-10
     dimension: liveness-event-protocol
@@ -188,7 +188,7 @@ invariants:
         -agent-supervisor"
     references:
       - src/verbs/merge/merge-orchestrate.ts
-      - lvlup-sw/docs:exarchos/docs/architecture/runtime.md#§6
+      - lvlup-sw/docs:remit/docs/architecture/runtime.md#§6
 
   - id: INV-11
     dimension: posture-declared-capabilities
@@ -248,7 +248,7 @@ invariants:
       - src/workflow/capabilities/resolver.ts
       - src/runtime/agents/generate-agents.ts
       - src/runtime/launcher/create-worktree.ts
-      - lvlup-sw/docs:exarchos/docs/architecture/runtime.md#§7
+      - lvlup-sw/docs:remit/docs/architecture/runtime.md#§7
 
   - id: INV-12
     dimension: next-actions-as-affordance
@@ -281,7 +281,7 @@ invariants:
     references:
       - src/next-actions-computer.ts
       - src/format.ts
-      - lvlup-sw/docs:exarchos/docs/architecture/runtime.md#§7
+      - lvlup-sw/docs:remit/docs/architecture/runtime.md#§7
 
   - id: INV-13
     dimension: process-manager-two-event-split
@@ -342,7 +342,7 @@ invariants:
     references:
       - src/verbs/merge/merge-orchestrate.ts
       - src/events/atomic-appender.ts
-      - lvlup-sw/docs:exarchos/docs/architecture/runtime.md#§4-process-manager-handlers
+      - lvlup-sw/docs:remit/docs/architecture/runtime.md#§4-process-manager-handlers
 
   - id: INV-14
     dimension: native-primitive-first-recovery
@@ -394,7 +394,7 @@ invariants:
         https://git-scm.com/docs/git-reset"
     references:
       - src/verbs/merge/merge-orchestrate.ts
-      - lvlup-sw/docs:exarchos/docs/architecture/runtime.md#§5
+      - lvlup-sw/docs:remit/docs/architecture/runtime.md#§5
 
   - id: INV-15
     dimension: single-machine-frame
@@ -405,7 +405,7 @@ invariants:
       - rejected-patterns
       - architecture-baseline
     summary: >
-      Exarchos is a single-machine event-sourced process manager with
+      Remit is a single-machine event-sourced process manager with
       cooperative agents — concurrent, not distributed. No saga, no
       Scheduler-Agent-Supervisor, no 2PC, no leader election, no vector clocks,
       no BFT consensus, no distributed locks. Compensation is local rewind over
@@ -426,8 +426,8 @@ invariants:
         https://learn.microsoft.com/en-us/archive/blogs/clemensv/cloud-architec\
         ture-the-scheduler-agent-supervisor-pattern"
     references:
-      - lvlup-sw/docs:exarchos/docs/architecture/runtime.md#§1
-      - lvlup-sw/docs:exarchos/docs/architecture/runtime.md#§8
+      - lvlup-sw/docs:remit/docs/architecture/runtime.md#§1
+      - lvlup-sw/docs:remit/docs/architecture/runtime.md#§8
 
   - id: INV-2
     dimension: contract-client-equivalence
@@ -496,11 +496,11 @@ invariants:
       - "Anthropic, *Model Context Protocol — Tools* (2024):
         https://modelcontextprotocol.io/specification/2025-06-18/server/tools"
     references:
-      - lvlup-sw/docs:exarchos/docs/architecture/invariants/references/INV-2-facade-equivalence.md
+      - lvlup-sw/docs:remit/docs/architecture/invariants/references/INV-2-facade-equivalence.md
       - src/contract/cli/cli-contract-seam.ts
       - src/contract/cli/generated-client.ts
       - src/verbs/gates/check-invariant-conformance.ts
-      - lvlup-sw/docs:exarchos/docs/designs/archive/2026-05-07-milestone-16-mcp-alignment.md
+      - lvlup-sw/docs:remit/docs/designs/archive/2026-05-07-milestone-16-mcp-alignment.md
 
   - id: INV-3
     dimension: basileus-forward
@@ -511,7 +511,7 @@ invariants:
       audit-prompt: >
         Does any decision presume the MCP transport is co-located with the
         workflow process? Capability resolution must stay
-        handshake-authoritative and configuration .exarchos.yml-only, so the
+        handshake-authoritative and configuration .remit.yml-only, so the
         same code path serves a remote channel without change.
     axis: substrate
     cost-of-load: reference-only
@@ -523,7 +523,7 @@ invariants:
     summary: >
       No design decision presumes MCP is local-only. Workflow and Ontology
       channels have independent client lifecycles, handshake-authoritative
-      capability resolution, and .exarchos.yml-only configuration. Workspace
+      capability resolution, and .remit.yml-only configuration. Workspace
       discovery prefers the MCP roots capability over cwd heuristics
       (post-#1269). The remote-MCP surface throws-not-degrades when called
       (#1081).
@@ -539,7 +539,7 @@ invariants:
         Remote Facade (Addison-Wesley 2002):
         https://martinfowler.com/eaaCatalog/remoteFacade.html"
     references:
-      - lvlup-sw/docs:exarchos/docs/architecture/invariants/references/INV-3-basileus-forward.md
+      - lvlup-sw/docs:remit/docs/architecture/invariants/references/INV-3-basileus-forward.md
       - src/verbs/gates/check-invariant-conformance.ts
       - src/workflow/capabilities/resolver.ts
       - src/adapters/mcp/remote-mcp.ts
@@ -581,7 +581,7 @@ invariants:
       - "Anthropic, *Model Context Protocol — Architecture* (2025):
         https://modelcontextprotocol.io/specification/2025-06-18/architecture"
     references:
-      - lvlup-sw/docs:exarchos/docs/architecture/invariants/references/INV-4-platform-agnosticity.md
+      - lvlup-sw/docs:remit/docs/architecture/invariants/references/INV-4-platform-agnosticity.md
       - src/verbs/gates/check-invariant-conformance.ts
       - content/_shared/SKILL_AUTHORING.md
     phase-affinity:
@@ -652,7 +652,7 @@ invariants:
       - "JSON Schema, *Validation* (draft 2020-12):
         https://json-schema.org/draft/2020-12/json-schema-validation"
     references:
-      - lvlup-sw/docs:exarchos/docs/architecture/invariants/references/INV-5a-input-ergonomics.md
+      - lvlup-sw/docs:remit/docs/architecture/invariants/references/INV-5a-input-ergonomics.md
       - src/verbs/gates/check-invariant-conformance.ts
       - src/registry/actions
       - src/adapters/cli/schema-to-flags.ts
@@ -683,7 +683,7 @@ invariants:
       - "JSON Schema, *Validation* (draft 2020-12):
         https://json-schema.org/draft/2020-12/json-schema-validation"
     references:
-      - lvlup-sw/docs:exarchos/docs/architecture/invariants/references/INV-5b-output-contract.md
+      - lvlup-sw/docs:remit/docs/architecture/invariants/references/INV-5b-output-contract.md
       - src/verbs/gates/check-invariant-conformance.ts
       - src/format.ts
       - src/next-actions-computer.ts
@@ -698,7 +698,7 @@ invariants:
       - composite-tools
       - process-lifecycle
     summary: >
-      Exarchos CLI design borrows deliberately from Aspire — queryable,
+      Remit CLI design borrows deliberately from Aspire — queryable,
       dry-run-capable, JSON-explicit control-plane verbs. Agents query state;
       they don't drive scripts. ps / describe / wait / export are observation
       verbs; mutating verbs default to --dry-run.
@@ -711,7 +711,7 @@ invariants:
       - "Adam Wiggins, *The Twelve-Factor App — Admin processes* (2017):
         https://12factor.net/admin-processes"
     references:
-      - lvlup-sw/docs:exarchos/docs/architecture/invariants/references/INV-5c-aspire-verbs.md
+      - lvlup-sw/docs:remit/docs/architecture/invariants/references/INV-5c-aspire-verbs.md
       - src/verbs/gates/check-invariant-conformance.ts
       - src/describe/handler.ts
       - src/adapters/cli/cli.ts
@@ -736,13 +736,13 @@ invariants:
       - composite-tools
       - tool-annotations
     summary: >
-      Exarchos exposes 4 visible composite tools, each with an action
-      discriminator (exarchos_workflow, exarchos_event, exarchos_orchestrate,
-      exarchos_view). The visible tool count stays under 15; per-action
+      Remit exposes 4 visible composite tools, each with an action
+      discriminator (remit_workflow, remit_event, remit_orchestrate,
+      remit_view). The visible tool count stays under 15; per-action
       annotations (destructiveHint / readOnlyHint / idempotentHint /
       openWorldHint) live on CompositeAction post-#1268.
     references:
-      - lvlup-sw/docs:exarchos/docs/architecture/invariants/references/INV-5d-action-discriminator.md
+      - lvlup-sw/docs:remit/docs/architecture/invariants/references/INV-5d-action-discriminator.md
       - src/verbs/gates/check-invariant-conformance.ts
       - src/registry/tools.ts
       - src/adapters/mcp/mcp.ts
@@ -786,9 +786,9 @@ invariants:
       - "Novita framework-agnostic runtime:
         https://blogs.novita.ai/novita-agent-runtime-agentcore-compatible/"
     references:
-      - lvlup-sw/docs:exarchos/docs/architecture/invariants/references/INV-6-workflow-agnosticism.md
+      - lvlup-sw/docs:remit/docs/architecture/invariants/references/INV-6-workflow-agnosticism.md
       - tools/audit/gates/lint-inv6.mjs
-      - lvlup-sw/docs:exarchos/docs/architecture/runtime.md#§1
+      - lvlup-sw/docs:remit/docs/architecture/runtime.md#§1
 
   - id: INV-16
     dimension: os-portability
@@ -854,17 +854,17 @@ invariants:
     axis: substrate
     cost-of-load: archivable
     applies-to:
-      - basileus-exarchos-coordination
+      - basileus-remit-coordination
       - ontology-mcp-server
       - cross-tier-mediation
     summary: >
-      Boundary discipline between Exarchos and Basileus. AgentHost ↔ Sandbox
+      Boundary discipline between Remit and Basileus. AgentHost ↔ Sandbox
       calls must route through ControlPlane (Basileus INV-1). Cross-product
       coordination uses the Ontology MCP Server (intent_register) rather than
       bespoke RPC. Bifrost.Contracts via TypeSpec governs schema.
     references:
       - src/verbs/gates/check-invariant-conformance.ts
-      - lvlup-sw/docs:exarchos/docs/research/2026-05-14-semantic-merge-queue-audit.md
+      - lvlup-sw/docs:remit/docs/research/2026-05-14-semantic-merge-queue-audit.md
       - src/sync
   - id: INV-17
     dimension: response-economy
@@ -895,7 +895,7 @@ invariants:
       - src/dispatch/core/dispatch.ts
       - src/dispatch/core/dispatch.economy-seam.ts
       - src/dispatch/core/economy.ts
-      - lvlup-sw/docs:exarchos/docs/specs/2026-07-12-tool-token-economy-remediation.md
+      - lvlup-sw/docs:remit/docs/specs/2026-07-12-tool-token-economy-remediation.md
     citations:
       - "Anthropic, *Writing effective tools for AI agents / tool-use best
         practices* (2024):
@@ -972,9 +972,9 @@ invariants:
     integrity-class: substrate
 ---
 
-# Exarchos Architectural Invariants
+# Remit Architectural Invariants
 
-Machine-readable catalog of the architectural invariants that govern Exarchos design and review. The YAML frontmatter above is the **source of truth** for tooling — the `/ideate` command, the `check_invariant_conformance` gate, and the `vocabulary-lint` scanner all consume the same shape.
+Machine-readable catalog of the architectural invariants that govern Remit design and review. The YAML frontmatter above is the **source of truth** for tooling — the `/ideate` command, the `check_invariant_conformance` gate, and the `vocabulary-lint` scanner all consume the same shape.
 
 This file pairs with the prose reference content under [`invariants/references/`](invariants/references/). The frontmatter `summary` field is the short version; the linked reference files carry the full prose, severity guides, worked examples, and external grounding. (Prior to T-23 these references lived under the now-retired `design-invariants` skill; the skill's audit behavior is now performed by the `check_invariant_conformance` gate.)
 
@@ -993,7 +993,7 @@ Each entry in `invariants:` carries:
 | `citations` | string[] | no (v2) | External research grounding — recommended ≥3 entries for substrate-axis invariants. Each entry is a free-form citation string (typically `Author, *Title* (Year): URL`). |
 | `references` | string[] | yes | Pointers to internal source files where the invariant is detailed in prose. |
 
-The catalog gates behind the `.exarchos.yml: invariants.devCatalog: enabled` flag (default disabled, no auto-detection). When disabled, the loader returns `[]` regardless of scope. See [`docs/guides/exarchos-yml-invariants.md`](../guides/exarchos-yml-invariants.md) for the consumer-facing reference.
+The catalog gates behind the `.remit.yml: invariants.devCatalog: enabled` flag (default disabled, no auto-detection). When disabled, the loader returns `[]` regardless of scope. See [`docs/guides/remit-yml-invariants.md`](../guides/remit-yml-invariants.md) for the consumer-facing reference.
 
 ## Vocabulary
 
@@ -1001,10 +1001,10 @@ The vocabulary-lint scanner (`src/architecture/vocabulary-lint.ts`, exposed via 
 
 ## Consumers
 
-- `/exarchos:ideate` — surfaces relevant invariants as Constraints during Phase 0 (before Phase 1), before the clarifying questions.
+- `/remit:ideate` — surfaces relevant invariants as Constraints during Phase 0 (before Phase 1), before the clarifying questions.
 - `check_invariant_conformance` gate (`src/verbs/gates/check-invariant-conformance.ts`) — audits design proposals against INV-1..INV-15 (substrate runtime invariants). The audit prompt is catalog-generated (`src/architecture/audit-prompt.ts`). This gate replaced the retired `design-invariants` skill (T-23).
 - `vocabulary-lint` — flags references to invariant IDs not registered here.
-- Future: `#1275` MCP Resources — expose this catalog as `resources/exarchos-invariants` once Resources land.
+- Future: `#1275` MCP Resources — expose this catalog as `resources/remit-invariants` once Resources land.
 
 ## See also
 

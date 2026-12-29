@@ -10,7 +10,7 @@ namespace Bifrost.Contracts.Tests.Diagnostics;
 /// T28 — <c>InvariantEntry</c> v3 (#98). The catalog entry carries the v2 fields
 /// plus the additive, OPTIONAL v3 fields (back-compat: every v3 field is
 /// optional). Wire names are preserved verbatim (kebab-case / snake_case) via
-/// quoted TypeSpec identifiers so the generated decoder validates Exarchos's YAML
+/// quoted TypeSpec identifiers so the generated decoder validates Remit's YAML
 /// frontmatter without re-casing.
 /// </summary>
 [Property("Category", "Diagnostics")]

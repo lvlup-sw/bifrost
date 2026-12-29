@@ -4,9 +4,9 @@
 # This is the machine-readable twin of docs/architecture/invariants/U-*.md. The
 # prose files carry the acceptance questions, repo-grounded checks, severity
 # guide and worked examples; this catalog carries the enforcement contract that
-# exarchos loads at design and review time (registered in .exarchos.yml).
+# remit loads at design and review time (registered in .remit.yml).
 #
-# Ids are U-N because exarchos reserves INV-* for its own substrate catalog and
+# Ids are U-N because remit reserves INV-* for its own substrate catalog and
 # rejects INV-* ids in a user catalog. U-N here is the invariant this repo wrote
 # as INV-N before 2026-09-10 (specs, CHANGELOG entries and issues keep the old
 # spelling as history). Change an entry here and its U-N-*.md together;

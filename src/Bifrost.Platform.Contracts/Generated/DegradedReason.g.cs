@@ -16,7 +16,7 @@ namespace Bifrost.Contracts.Generated;
 /// Closed enum of reasons a semantic-merge-queue response is **degraded** (#64).
 /// 
 /// Member names are PascalCase; the wire VALUES are the exact snake_case tokens
-/// cross-repo consumers match on. Exarchos&apos;s TypeScript enum and Basileus&apos;s C#
+/// cross-repo consumers match on. Remit&apos;s TypeScript enum and Basileus&apos;s C#
 /// enum round-trip against these **by value** (INV-8 polyglot identity) — never by
 /// ordinal. Adding a reason is an additive minor; renaming or removing one is a
 /// breaking major.

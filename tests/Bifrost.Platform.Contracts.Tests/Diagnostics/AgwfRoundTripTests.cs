@@ -10,7 +10,7 @@ namespace Bifrost.Contracts.Tests.Diagnostics;
 
 /// <summary>
 /// T8 — the round-trip-by-NAME contract. (A polyglot mirror of this enum was planned
-/// for exarchos as T6 and has not landed; the by-name property below is what any such
+/// for remit as T6 and has not landed; the by-name property below is what any such
 /// mirror would have to satisfy, and it is asserted here regardless.)
 /// Every <c>agwf-catalog.json</c> entry's <c>id</c> maps to an <c>AgwfCode</c>
 /// enum member <strong>by member name</strong> (NOT ordinal — the INV-5

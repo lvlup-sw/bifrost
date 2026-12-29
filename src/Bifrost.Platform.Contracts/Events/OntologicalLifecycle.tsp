@@ -9,13 +9,13 @@ namespace LevelUp.Bifrost.Contracts;
 //
 // The deeper validation/snapshot sub-types (OntologyNodeRef, ValidationVerdict,
 // BlastRadius, TaskSpec, QualityGateSpec, …) are ADR §4.4 contracts that land
-// with the consumer-migration issues (basileus#152 / exarchos#1125). This family
+// with the consumer-migration issues (basileus#152 / remit#1125). This family
 // models the named in-scope fields concretely and carries the not-yet-modelled
 // collections as open objects so the lifecycle round-trips without prematurely
 // pinning shapes owned by a later wave.
 
 /**
- * Process layer of an ontological record — authored by Exarchos at `/plan`.
+ * Process layer of an ontological record — authored by Remit at `/plan`.
  */
 @jsonSchema
 model ProcessLayerData {
@@ -62,7 +62,7 @@ model DomainLayerData {
 
 /**
  * Composite ontological record (ADR §2.5) — a Marten event-sourced aggregate.
- * Carries the process layer (Exarchos) and, once enriched, the domain layer
+ * Carries the process layer (Remit) and, once enriched, the domain layer
  * (Basileus).
  */
 @jsonSchema

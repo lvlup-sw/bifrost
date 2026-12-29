@@ -57,7 +57,7 @@ The prototype did not run the PostgreSQL suites, the package consumers, the anal
 - **Moves stay moves.** Use `git mv`. Do not edit the body of a moved file in the same change, except where a task says so.
 - **Namespaces do not change.** A namespace change breaks callers and the type names in `eng/Bifrost.Analyzers/scopes.json`. Folders in `Bifrost.Durable/Workflow` already differ from namespaces today.
 - **Dated records do not change.** Files in `docs/designs`, `docs/plans`, `docs/research` and `docs/handoffs` and old CHANGELOG entries keep the paths of their time. Fix one only if the docs build rejects its link. The benchmark reports in `docs/architecture/benchmarks` are live evidence, so their links move with the code. Their commands do not change.
-- **Path filters move with the code.** A stale `if_changed` glob in `.buildkite/pipeline.yml` skips a check without an error. For each moved path, search the pipeline, `CODEOWNERS`, `scripts/`, `eng/`, the architecture tests and `.exarchos/invariants.md`.
+- **Path filters move with the code.** A stale `if_changed` glob in `.buildkite/pipeline.yml` skips a check without an error. For each moved path, search the pipeline, `CODEOWNERS`, `scripts/`, `eng/`, the architecture tests and `.remit/invariants.md`.
 - **Verify every layer** with `dotnet build bifrost.slnx`, `scripts/ci/fast-gates.sh`, and `Bifrost.Architecture.Tests` and `Bifrost.Analyzers.Tests`. Each section adds its own checks.
 
 ## A1. Move the priority queue into `LevelUp.Bifrost`
@@ -152,7 +152,7 @@ The `Conventions` folders name the project that introduced their code, not what 
 **Tasks**
 
 1. Move the files.
-2. Update the references in `.exarchos/invariants.md` and U-1, U-10, U-11, U-12, U-13, U-17 and U-18, the constant in `DurablePositionRuleTests`, `docs/adrs/system-index.md`, and the links in the published docs.
+2. Update the references in `.remit/invariants.md` and U-1, U-10, U-11, U-12, U-13, U-17 and U-18, the constant in `DurablePositionRuleTests`, `docs/adrs/system-index.md`, and the links in the published docs.
 3. Regenerate the paths in `scripts/ci/schema-ownership.expected`. Only paths may change: compare the file with the path column removed.
 
 **Also run:** `scripts/ci/schema-ownership.sh`. `Bifrost.Durable.Tests` need only the PR build, because no code changes.
@@ -170,7 +170,7 @@ The `Conventions` folders name the project that introduced their code, not what 
 | `Operations/` (exists) | add `ServerAlertSignals`, `BifrostServerTelemetry`, `TenantScopedWorkflowInspectionSource` |
 | root | `BifrostServerOptions`, `BifrostServerRegistration*`, `AuthenticatedRouteBuilders`, `BifrostServerSharedDatabaseAdmission` |
 
-**Tasks.** Move the 28 files. Update U-10, the `ServerStepStore` reference in `.exarchos/invariants.md`, and the server paths in `ScopeFileTests`.
+**Tasks.** Move the 28 files. Update U-10, the `ServerStepStore` reference in `.remit/invariants.md`, and the server paths in `ScopeFileTests`.
 
 **Done when** the five files above are the only `.cs` files at the project root.
 
@@ -194,7 +194,7 @@ The `Conventions` folders name the project that introduced their code, not what 
 **C2: engine comparisons and probes**
 
 1. Move `verification/benchmarks/{postgres-dispatch,postgres-grant-next,operations}` to `benchmarks/engines/`, and `scripts/benchmarks/*` and `scripts/bench/*` to `benchmarks/probes/`.
-2. Update the ring 4 prefix in `Directory.Build.targets` and its twin in `RepositoryEnrollmentInventoryTests`, the prefixes in `TypeScriptEnrollmentInventoryTests`, the paths in `ReleaseContractTests` and `AnalyzerWiringTests`, the linked file in `Bifrost.Durable.Tests.csproj`, `fast-gates.sh`, U-20 with its deterministic checks, `.exarchos/invariants.md`, and the scripts in `verification/` that call the harness.
+2. Update the ring 4 prefix in `Directory.Build.targets` and its twin in `RepositoryEnrollmentInventoryTests`, the prefixes in `TypeScriptEnrollmentInventoryTests`, the paths in `ReleaseContractTests` and `AnalyzerWiringTests`, the linked file in `Bifrost.Durable.Tests.csproj`, `fast-gates.sh`, U-20 with its deterministic checks, `.remit/invariants.md`, and the scripts in `verification/` that call the harness.
 3. Correct the relative project references and the repository-root lookups in the moved scripts. Run each script with its help or dry-run option.
 4. The `benchmarks/**` filter now also matches harness code. Narrow the site step to `benchmarks/site/**`.
 5. `qualify.py` and `short_jobs.py` read the harness of an older commit. Let them fall back to the old path.
@@ -212,4 +212,4 @@ The `Conventions` folders name the project that introduced their code, not what 
 
 ## Decided
 
-**A3 stays in v4.2.0.** It depended on what the consumers use. A GitHub code search of basileus, valkyrie, dynatoi and exarchos on 27 December 2026 found no reference to `Bifrost.Rag`, and found the two adapter types only in design documents and one recorded test response. The search covers the default branches only.
+**A3 stays in v4.2.0.** It depended on what the consumers use. A GitHub code search of basileus, valkyrie, dynatoi and remit on 27 December 2026 found no reference to `Bifrost.Rag`, and found the two adapter types only in design documents and one recorded test response. The search covers the default branches only.

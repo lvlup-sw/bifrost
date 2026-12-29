@@ -478,7 +478,7 @@ All tasks in Stream C are parallel-safe (distinct files) and depend on Stream B 
 
 ## Notes on plan-coverage checks
 
-The `exarchos_orchestrate({ action: "check_plan_coverage" })` and `action: "spec_coverage_check"` actions are designed for code projects with test files in TypeScript/C#. This plan's "tests" are CLI verification gates against the build output, not test files in a discoverable test runner. **Expected behavior:** these checks will likely return `passed: false` because they look for test file paths the implementer cannot produce.
+The `remit_orchestrate({ action: "check_plan_coverage" })` and `action: "spec_coverage_check"` actions are designed for code projects with test files in TypeScript/C#. This plan's "tests" are CLI verification gates against the build output, not test files in a discoverable test runner. **Expected behavior:** these checks will likely return `passed: false` because they look for test file paths the implementer cannot produce.
 
 Mitigation: implementers should treat the verification gate column as the test specification. The plan-review delta check should map each design § to a task by reading the spec traceability table above, not by counting test files.
 

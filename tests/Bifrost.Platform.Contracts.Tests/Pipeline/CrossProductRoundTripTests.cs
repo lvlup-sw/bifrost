@@ -13,29 +13,29 @@ namespace Bifrost.Contracts.Tests.Pipeline;
 
 /// <summary>
 /// T31 — the cross-product round-trip harness (design §Resilience item 2,
-/// exarchos#1247). Two directions, both run OFFLINE against OUR OWN emitted
+/// remit#1247). Two directions, both run OFFLINE against OUR OWN emitted
 /// artifacts:
 /// <list type="number">
 ///   <item>
 ///     <b>fixture → Zod:</b> our emitted workflow-IR fixtures must parse against
 ///     a Zod schema generated from our own bundled JSON Schema (the zod-smoke
 ///     pipeline proves the JSON Schema → Zod step). This stands in, offline, for
-///     "a fixture must parse against Exarchos's generated Zod".
+///     "a fixture must parse against Remit's generated Zod".
 ///   </item>
 ///   <item>
 ///     <b>IR → our C# schema:</b> a representative IR JSON validates against our
 ///     C#-side (NJsonSchema) workflow schema — standing in, offline, for "an
-///     Exarchos-emitted IR must validate against our schema".
+///     Remit-emitted IR must validate against our schema".
 ///   </item>
 /// </list>
 /// <para>
-/// EXTERNAL-COORDINATION SEAM (exarchos#1247): the PRODUCTION cross-product gate
-/// must pin Exarchos's *published* Zod snapshot and run our fixtures against
+/// EXTERNAL-COORDINATION SEAM (remit#1247): the PRODUCTION cross-product gate
+/// must pin Remit's *published* Zod snapshot and run our fixtures against
 /// THAT (not against Zod we re-derive from our own schema). Pinning that
-/// snapshot is coordinated in exarchos#1247 and is OUT OF SCOPE here — this
+/// snapshot is coordinated in remit#1247 and is OUT OF SCOPE here — this
 /// harness derives Zod from our own schema so it stays runnable offline and in a
 /// single repo. The seam is the <c>--zod-source</c> input of the harness
-/// (currently "self"); production swaps it for the pinned Exarchos barrel. See
+/// (currently "self"); production swaps it for the pinned Remit barrel. See
 /// also <c>src/Bifrost.Platform.Contracts/scripts/cross-product-roundtrip.mjs</c> and
 /// the README "Cross-product round-trip" note.
 /// </para>

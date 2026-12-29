@@ -144,8 +144,8 @@ the generator reference; the binding is then exported and proved in whichever pr
 lowers `knowledge-ingestion`. Set `BifrostProofRequireLocalBindings` in the host
 application.
 
-**exarchos.** `ProofCatalogV1` is emitted JSON Schema like every other contract and is
-carried in the Contracts package. Nothing in exarchos must change for 3.0.0; the manifest
+**remit.** `ProofCatalogV1` is emitted JSON Schema like every other contract and is
+carried in the Contracts package. Nothing in remit must change for 3.0.0; the manifest
 is available when a TypeScript arm wants to read a catalog.
 
 ## Where the evidence is

@@ -1,7 +1,7 @@
 # Implementation Plan: refactor-dbsf-qdrant-parity
 
 **Workflow type:** refactor (overhaul track)
-**Brief:** workflow state (`exarchos_workflow get featureId: refactor-dbsf-qdrant-parity`)
+**Brief:** workflow state (`remit_workflow get featureId: refactor-dbsf-qdrant-parity`)
 **Source issue:** #79
 **Target release:** Ontology 2.6.0 (reconciliation lands before v2.6.0 tag; current main HEAD c4e69d9 is unreleased)
 **Date:** 2026-05-16

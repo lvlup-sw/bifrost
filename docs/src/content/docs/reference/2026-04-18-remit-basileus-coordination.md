@@ -2,10 +2,10 @@
 pagefind: false
 sidebar:
   hidden: true
-title: "ADR: Exarchos ↔ Basileus Coordination Architecture"
+title: "ADR: Remit ↔ Basileus Coordination Architecture"
 ---
 
-# ADR: Exarchos ↔ Basileus Coordination Architecture
+# ADR: Remit ↔ Basileus Coordination Architecture
 
 **Date:** 2026-04-18 (rev 2026-04-19 — synthesized with research findings)
 **Status:** Accepted
@@ -15,14 +15,14 @@ title: "ADR: Exarchos ↔ Basileus Coordination Architecture"
 - the prior v1 of this ADR (2026-04-18), which specified a reinvented Basileus-hosted ontology tool surface; v2 reorients around the existing `Bifrost.Ontology.MCP` tools
 
 **Synthesis of:**
-- `docs/designs/2026-04-18-exarchos-basileus-coordination.md` (design)
+- `docs/designs/2026-04-18-remit-basileus-coordination.md` (design)
 - `docs/research/2026-04-18-platform-agnostic-coordination.md` (research — notification surface)
 - `docs/research/2026-04-18-bifrost-ontology-gap-analysis.md` (research — ontology gaps)
-- `docs/decisions/2026-04-18-strategic-framing-exarchos-basileus.md` (product boundaries)
+- `docs/decisions/2026-04-18-strategic-framing-remit-basileus.md` (product boundaries)
 
 **Issues (source of truth):**
 basileus #112, #119, #120, #121, #122, #123, #124, #145, #147, #152, #156, **#167** (hybrid retrieval composition epic) ·
-exarchos #1109, #1125 · bifrost #16, #23, #37, #38, #39, #40, #41, #43, #44, **#47** (hybrid retrieval seams, 2.6.0)
+remit #1109, #1125 · bifrost #16, #23, #37, #38, #39, #40, #41, #43, #44, **#47** (hybrid retrieval seams, 2.6.0)
 
 ---
 
@@ -35,7 +35,7 @@ Every agent harness in production today — Claude Code, Cursor, Copilot, Codex,
 This has four structural costs:
 
 1. **Cost scales with the codebase.** Each session pays O(codebase) investigation tokens before any useful work begins.
-2. **Models diverge between agents.** Ten agents on the same code form ten slightly different models. Two coordinating agents (Exarchos local + Basileus remote) cannot assume a shared mental map.
+2. **Models diverge between agents.** Ten agents on the same code form ten slightly different models. Two coordinating agents (Remit local + Basileus remote) cannot assume a shared mental map.
 3. **Refactor-fragile.** Rename a type, move a file — the grep patterns agents learned break. The model does not survive the territory's churn.
 4. **Ephemeral.** The map dies with the session. The next agent repays the cost.
 
@@ -46,7 +46,7 @@ An ontology-anchored flow flips all four:
 `prompt → ontology_explore → ontology_validate(intent) → fabric_resolve(state) → plan against constraints → act`
 
 - **Cost scales with the schema**, not the codebase. Schemas are small; codebases grow unboundedly.
-- **One authoritative map.** Every agent — local subagent, remote Basileus agent, Exarchos coordinator — queries the same ontology graph and sees the same constraints, links, lifecycle states, and blast radii.
+- **One authoritative map.** Every agent — local subagent, remote Basileus agent, Remit coordinator — queries the same ontology graph and sees the same constraints, links, lifecycle states, and blast radii.
 - **Refactor-stable surface.** Agent queries use declared ontology names rather than source strings, so the churn that breaks grep-pattern agents (moves, reformatting) doesn't silently invalidate the interface, and renames surface as build errors or rename deltas rather than quiet drift. Keeping the data behind that interface in sync with source truth at the latency the inversion requires is load-bearing work, not a sidebar — §1.3 (completeness) and §2.14 (ingestion cost/freshness SLOs) are how the ADR pays that bill.
 - **Durable.** The `OntologicalRecord` (§2.5) is the cached top-down mental model — layered, event-sourced, persisted. The next session skips the discovery cost the previous one paid.
 
@@ -64,13 +64,13 @@ The following non-negotiables shape every decision below:
 
 | Constraint | Source | Implication |
 |---|---|---|
-| Convergence, not overlap | Strategic framing | Exarchos owns process; Basileus owns execution; same contracts, different scope |
-| Graceful degradation | Strategic framing | Exarchos is fully functional with no Basileus connection at all |
+| Convergence, not overlap | Strategic framing | Remit owns process; Basileus owns execution; same contracts, different scope |
+| Graceful degradation | Strategic framing | Remit is fully functional with no Basileus connection at all |
 | Same contracts, different scope | Strategic framing | Both products consume `Bifrost.Contracts`; neither depends on the other |
-| Two-hop MCP chain | platform-architecture §11.7 | Claude Code → Exarchos MCP Server → Basileus (MCP client role) |
+| Two-hop MCP chain | platform-architecture §11.7 | Claude Code → Remit MCP Server → Basileus (MCP client role) |
 | Local-first | distributed-sdlc-pipeline §12 | Operational mode `local` requires no Basileus; `remote` and `dual` enrich, never replace |
-| Runtime-agnosticity | Exarchos `2026-03-09-platform-agnosticity.md` | No design may depend on Claude Code-specific features for correctness |
-| Event-sourcing integrity | exarchos #1109 | Every coordination output reconstructible from the event stream |
+| Runtime-agnosticity | Remit `2026-03-09-platform-agnosticity.md` | No design may depend on Claude Code-specific features for correctness |
+| Event-sourcing integrity | remit #1109 | Every coordination output reconstructible from the event stream |
 | **Single ontology tool surface** | Gap analysis §1 | Basileus hosts Bifrost's existing tools; it does not reinvent them |
 | **Ontology completeness before reliance** | §1.3 | No `/ideate` phase may treat the ontology as authoritative for a domain until that domain's registration coverage gate passes |
 
@@ -80,10 +80,10 @@ The following non-negotiables shape every decision below:
 
 ### 2.1 Two-channel MCP transport (unchanged)
 
-Exarchos maintains two **independent** outbound MCP connections to Basileus:
+Remit maintains two **independent** outbound MCP connections to Basileus:
 
 ```
-Exarchos MCP Server process
+Remit MCP Server process
 ├── MCP Client A → Basileus Workflow MCP Server  (/mcp/workflow)
 │     Lifecycle: active during /delegate phases that dispatch remote work
 │     Surface : workflow_subscribe (SSE in), sync command/respond/subscribe
@@ -94,7 +94,7 @@ Exarchos MCP Server process
                 fabric_resolve, intent_register (write-restricted; see §2.2)
 ```
 
-Independence enables the **Fabric-only integration tier** (Ontology connected, Workflow disconnected) — Exarchos enriches local orchestration with live ontology state without dispatching any work to Basileus.
+Independence enables the **Fabric-only integration tier** (Ontology connected, Workflow disconnected) — Remit enriches local orchestration with live ontology state without dispatching any work to Basileus.
 
 ### 2.2 Basileus Ontology MCP **Endpoint** (revised)
 
@@ -117,9 +117,9 @@ No parallel `OntologyMcpTools` class. The "thin facade" is wiring, not reimpleme
 
 ### 2.3 Composite NotificationPipeline (unchanged — orthogonal)
 
-[Retained verbatim from v1 §2.3 — tiers T0–T5, sink segregation `InlineSink` / `AsyncSink`, observable `degradedSinks`, piggyback envelope schema in Exarchos-side Zod (not in `Bifrost.Contracts`), and elicitation lift. The notification architecture is independent of the ontology work and its design review in the agnostic-coordination research remains authoritative.]
+[Retained verbatim from v1 §2.3 — tiers T0–T5, sink segregation `InlineSink` / `AsyncSink`, observable `degradedSinks`, piggyback envelope schema in Remit-side Zod (not in `Bifrost.Contracts`), and elicitation lift. The notification architecture is independent of the ontology work and its design review in the agnostic-coordination research remains authoritative.]
 
-### 2.4 Sideband daemon (`exarchos watch`) (unchanged — orthogonal)
+### 2.4 Sideband daemon (`remit watch`) (unchanged — orthogonal)
 
 [Retained verbatim from v1 §2.4 — `INotificationPublisher` boundary, Unix socket / JSONL transports, desktop / status-line / webhook transport sinks, resilience requirements, test seam.]
 
@@ -137,7 +137,7 @@ interface OntologicalRecord {
   ontologyVersion: string;        // pins the graph version (§2.12)
   branch?: string;                // NEW — VCS branch the record is scoped to
   prNumber?: number;              // NEW — correlated GitHub PR number (null if no PR yet)
-  processLayer: ProcessLayer;     // Authored by Exarchos at /plan
+  processLayer: ProcessLayer;     // Authored by Remit at /plan
   domainLayer?: DomainLayer;      // Enriched by Basileus on intent.proposed
 }
 
@@ -165,9 +165,9 @@ interface DomainLayer {
 
 **Validation gate.** `intent.validated` is a new explicit phase between `proposed` and `enriched` where `ValidationVerdict.passed = false` routes to a rejection path instead of proceeding to enrichment. This is the shift-left promise of the inversion (§1.2): rejected designs never reach `/delegate`. Validation is evaluated against the record's `branch`-scoped graph (main ⊕ branch-delta), not against main alone — so blast radius and constraint evaluation reflect the actual feature-branch state.
 
-**PR lifecycle correlation** (from source-ingestion design §4.9). When a GitHub PR webhook fires on a branch that has an active record: `pull_request.opened` → backfills `PrNumber` if null; `pull_request.closed (merged=true)` → transitions status to `completed`; `pull_request.closed (merged=false)` → transitions to `failed`. Direct `intent.executing → intent.completed` transitions from Exarchos (task completion) still drive the record independently — the webhook and Exarchos paths both write to the same saga with deterministic merge on timestamps.
+**PR lifecycle correlation** (from source-ingestion design §4.9). When a GitHub PR webhook fires on a branch that has an active record: `pull_request.opened` → backfills `PrNumber` if null; `pull_request.closed (merged=true)` → transitions status to `completed`; `pull_request.closed (merged=false)` → transitions to `failed`. Direct `intent.executing → intent.completed` transitions from Remit (task completion) still drive the record independently — the webhook and Remit paths both write to the same saga with deterministic merge on timestamps.
 
-TypeSpec models for the record, layers, and lifecycle events live in `Bifrost.Contracts` (basileus#152 + exarchos#1125). C# records are consumed by Basileus; Zod schemas are derived for Exarchos.
+TypeSpec models for the record, layers, and lifecycle events live in `Bifrost.Contracts` (basileus#152 + remit#1125). C# records are consumed by Basileus; Zod schemas are derived for Remit.
 
 ### 2.6 Hybrid delegation + cross-tier dependency resolution (unchanged)
 
@@ -175,15 +175,15 @@ TypeSpec models for the record, layers, and lifecycle events live in `Bifrost.Co
 
 **Addition:** the router reads `domainLayer.blastRadius.scope` when deciding local vs. remote. `CrossDomain` or `Global` scope biases toward local (developer's machine, where the full repo is already resolved); `Local` scope permits remote.
 
-### 2.7 Configuration consolidation (`.exarchos.yml`) (unchanged)
+### 2.7 Configuration consolidation (`.remit.yml`) (unchanged)
 
-[Retained verbatim from v1 §2.7. `bridge-config.json` rejected; all Basileus-connection and notification config moves to `.exarchos.yml` under `basileus:`. Per-transport daemon configs in `~/.exarchos/notifications.toml`.]
+[Retained verbatim from v1 §2.7. `bridge-config.json` rejected; all Basileus-connection and notification config moves to `.remit.yml` under `basileus:`. Per-transport daemon configs in `~/.remit/notifications.toml`.]
 
 ### 2.8 Capability resolution (yaml ⊕ MCP handshake) (unchanged)
 
 [Retained verbatim from v1 §2.8. Capability taxonomy (`realtimeChannel`, `elicitation`, `resourceSubscription`, `loggingNotifications`); MCP `initialize` handshake authoritative; single resolver merges yaml ⊕ handshake; pipeline constructed lazily after handshake.]
 
-**Addition for §2.12:** the resolver also captures the ontology graph version hash returned on `initialize` — Exarchos uses it to invalidate cached schema views.
+**Addition for §2.12:** the resolver also captures the ontology graph version hash returned on `initialize` — Remit uses it to invalidate cached schema views.
 
 ### 2.9 Skills bootstrap pull (capability-guarded) (unchanged)
 
@@ -323,7 +323,7 @@ Surfaced in:
 - Every `ontology_explore` / `ontology_query` / `ontology_validate` / `fabric_resolve` response `_meta.ontologyVersion`
 - `OntologicalRecord.ontologyVersion` at record creation
 
-Exarchos compares cached version against fresh responses; mismatch invalidates its schema cache. On hot reload of a domain (future work), Bifrost emits `notifications/resources/updated` for `ontology://{domain}/*` (Gap 8 — deferred to a follow-up issue).
+Remit compares cached version against fresh responses; mismatch invalidates its schema cache. On hot reload of a domain (future work), Bifrost emits `notifications/resources/updated` for `ontology://{domain}/*` (Gap 8 — deferred to a follow-up issue).
 
 ### 2.13 Deferred refinements (captured, not scheduled)
 
@@ -377,7 +377,7 @@ The mechanism and implementation details live in the ingestion design and worksp
 
 ## 4. `Bifrost.Contracts` additions (expanded)
 
-New TypeSpec models added to the canonical schema (basileus#152 / exarchos#1125). This is the full list after synthesis.
+New TypeSpec models added to the canonical schema (basileus#152 / remit#1125). This is the full list after synthesis.
 
 ### 4.1 Ontological record lifecycle
 
@@ -426,7 +426,7 @@ enum  ViolationSeverity        { Warning, Error }
 model ValidationVerdict        { passed, hardViolations, softWarnings, blastRadius, patternViolations }
 ```
 
-**Notification envelopes are still NOT added to `Bifrost.Contracts`** (§2.3.4 from v1). They remain Exarchos-internal Zod types.
+**Notification envelopes are still NOT added to `Bifrost.Contracts`** (§2.3.4 from v1). They remain Remit-internal Zod types.
 
 ---
 
@@ -437,9 +437,9 @@ model ValidationVerdict        { passed, hardViolations, softWarnings, blastRadi
 | `docs/designs/2026-02-19-remote-notification-bridge.md` | Superseded for the notification surface | Three-layer model replaced by composite pipeline + sideband floor |
 | basileus#122 three-layer notification model | Refactored | "Watcher teammate (Layer 3)" replaced by elicitation lift + sideband daemon; T1/T2 retained |
 | Single `NotificationSink` interface (design §3.3) | Refactored | Split into segregated `InlineSink` / `AsyncSink` with composite pipeline |
-| `bridge-config.json` (design §3.5) | Rejected | Consolidated into `.exarchos.yml` under `basileus:` |
+| `bridge-config.json` (design §3.5) | Rejected | Consolidated into `.remit.yml` under `basileus:` |
 | `hasRealtimeNotifications: bool` (design §3.3) | Refactored | Expanded to capability taxonomy + handshake-authoritative resolver |
-| Watcher teammate / `exarchos_notify_wait` (#122 Layer 3) | Replaced | Sideband daemon serves the same goal at universal scope |
+| Watcher teammate / `remit_notify_wait` (#122 Layer 3) | Replaced | Sideband daemon serves the same goal at universal scope |
 | **v1 §2.2 "Basileus Ontology MCP Server" with hand-written tools** | **Superseded** | v2 §2.2 mounts Bifrost's existing tools at `/mcp/ontology`; no parallel reinvention |
 | **v1 §2.5 "persisted as a `SemanticDocument`"** | **Superseded** | v2 §2.5 persists as a Marten event-sourced aggregate with summary-only fabric indexing |
 | **v1 §4 event list (six models)** | **Expanded** | v2 §4 adds `IntentValidated`, validation contracts (`BlastRadius`, `PatternViolation`, `ValidationVerdict`, `ConstraintViolationReport`, `OntologyNodeRef`), and `ontologyVersion` threading |
@@ -472,7 +472,7 @@ The issues below become the source of truth for execution. Each existing issue c
 
 | # | Action | Scope |
 |---|---|---|
-| bifrost#47 `IKeywordSearchProvider` + `RankFusion.Reciprocal` + `HybridQueryOptions` | **create** | Design §4 (DR-1/2/3) — parent issue covering all three seams; TypeSpec ships via basileus#152 + exarchos#1125 pipeline |
+| bifrost#47 `IKeywordSearchProvider` + `RankFusion.Reciprocal` + `HybridQueryOptions` | **create** | Design §4 (DR-1/2/3) — parent issue covering all three seams; TypeSpec ships via basileus#152 + remit#1125 pipeline |
 
 **Release target:** Bifrost 2.6.0 cut post-2.5.0. Basileus hybrid-composition epic (basileus#167) blocks on 2.6.0.
 
@@ -480,10 +480,10 @@ The issues below become the source of truth for execution. Each existing issue c
 
 | # | Action | Scope after this ADR |
 |---|---|---|
-| #119 Streaming Sync Engine | **update** | Cite §2.1 MCP Client A; correct the cross-repo reference (was `lvlup-sw/basileus#66`, should be exarchos#66); supersede the 2026-02-19 design for the notification surface only |
+| #119 Streaming Sync Engine | **update** | Cite §2.1 MCP Client A; correct the cross-repo reference (was `lvlup-sw/basileus#66`, should be remit#66); supersede the 2026-02-19 design for the notification surface only |
 | #120 Remote Event Types | **update** | Cite §4 — full list including `IntentValidated`, validation contracts, `ontologyVersion` threading |
 | #121 Task Router | **update** | Cite §2.6 + read `domainLayer.blastRadius.scope` for local-vs-remote bias |
-| #122 Notification Delivery Layer | **major refactor** | Replace 3-layer model with composite pipeline §2.3 + sideband daemon §2.4 + tier matrix §3. Drop watcher teammate. Move `exarchos watch` work to exarchos-side issue |
+| #122 Notification Delivery Layer | **major refactor** | Replace 3-layer model with composite pipeline §2.3 + sideband daemon §2.4 + tier matrix §3. Drop watcher teammate. Move `remit watch` work to remit-side issue |
 | #123 Cross-Session Coordination | **update** | Cite §2.6 + reframe in terms of cross-tier dependency resolution events |
 | #124 Agentic Coder Dispatch | **update** | Cite §2.6 hybrid delegation + §2.5 ontological record handoff |
 | #145 Data fabric ingestion | **link** | Fabric ingestion of the *record summary* (not full record) — see §2.5 |
@@ -494,28 +494,28 @@ The issues below become the source of truth for execution. Each existing issue c
 | **NEW** `IntentProposedHandler` + validation gate | **create** | §2.5 — Wolverine handler; calls `ontology_validate`, emits `intent.validated`, routes to `intent.enriched` or rejection. |
 | **NEW** Ontology completeness CI gate | **create** | §1.3 — build-time check: public domain types in `Basileus.{Trading,StyleEngine,Knowledge}` must appear in `OntologyGraph.ObjectTypes`. Failure blocks merge. *Design in separate ideation `ingest-ontology-from-source`.* |
 | #167 Epic: Hybrid retrieval composition | **create** | `docs/designs/2026-04-19-retrieval-composition-for-ontology-mcp.md` §11 — `PostgresTsVectorKeywordSearchProvider`, `CohereReranker` (Azure AI Foundry MaaS), `BoundedGraphExpander` (1-hop), `IOntologyVersionedCache<TKey, TValue>` + `MemoryOntologyVersionedCache`, `AzureAiSearchKeywordSearchProvider` (fallback, feature-gated), pipeline orchestration with BM25-saturation early-exit, MCP tool parameter + `_meta` envelope enrichment, qrel-set measurement harness, OTel metrics + burn alerts. **Blocked by Bifrost 2.6.0 (bifrost#47).** Resolves ADR §9.8 + §9.9. |
-| #112 Cross-Tier Event Bridge | **leave** | Orthogonal — ControlPlane↔AgentHost SSE durability, not Exarchos↔Basileus |
+| #112 Cross-Tier Event Bridge | **leave** | Orthogonal — ControlPlane↔AgentHost SSE durability, not Remit↔Basileus |
 
-### 6.3 Exarchos
+### 6.3 Remit
 
 | # | Action | Scope after this ADR |
 |---|---|---|
 | #1109 v2.8–v3.0 cross-cutting | **update** | Cite §2.8 — basileus-forward constraint means MCP handshake-authoritative capability resolution AND ontology-version-aware cache invalidation |
 | #1125 Bifrost.Contracts pipeline | **update** | Cite §4 full model list for contract pipeline emission |
 | **NEW** Epic: NotificationPipeline composite refactor | **create** | §2.3 |
-| **NEW** Epic: `exarchos watch` sideband daemon | **create** | §2.4 |
+| **NEW** Epic: `remit watch` sideband daemon | **create** | §2.4 |
 | **NEW** ElicitationSink + escalation lift | **create** | §2.3.5 |
 | **NEW** Capability resolver (yaml ⊕ handshake) | **create** | §2.8 + §2.12 ontology version capture |
 | **NEW** PiggybackSink + `_notifications` envelope | **create** | §2.3.4 |
-| **NEW** `.exarchos.yml` consolidation (`basileus:` section) | **create** | §2.7 |
+| **NEW** `.remit.yml` consolidation (`basileus:` section) | **create** | §2.7 |
 | **NEW** Skills bootstrap pull (capability-guarded) | **create** | §2.9 |
-| **NEW** Fabric-action surface in `exarchos_sync` | **create** | Actions: `query_fabric` (→ `ontology_query` + `fabric_resolve`), `validate_design` (→ `ontology_validate`), `register_intent` (→ `intent_register`), `get_record` (→ record stream read). Proxy through MCP Client B with graceful-degradation responses. |
-| **NEW** Ontology cache + version invalidation | **create** | §2.12 — Exarchos-side cache of `ontology_explore` results, invalidated on `_meta.ontologyVersion` mismatch. |
-| **NEW** Hybrid retrieval parameter pass-through in `exarchos_sync` | **update** | Retrieval design §11 — extend `query_fabric` proxy wiring to pass through `precision`, `followLinks`, `linkDepth`, `chunkLevel`, `provenance` parameters when Basileus reports `ontology_query` hybrid capability in the MCP `initialize` response. Graceful degradation: if the upstream response lacks `_meta.hybrid`, call stays semantic-only. |
+| **NEW** Fabric-action surface in `remit_sync` | **create** | Actions: `query_fabric` (→ `ontology_query` + `fabric_resolve`), `validate_design` (→ `ontology_validate`), `register_intent` (→ `intent_register`), `get_record` (→ record stream read). Proxy through MCP Client B with graceful-degradation responses. |
+| **NEW** Ontology cache + version invalidation | **create** | §2.12 — Remit-side cache of `ontology_explore` results, invalidated on `_meta.ontologyVersion` mismatch. |
+| **NEW** Hybrid retrieval parameter pass-through in `remit_sync` | **update** | Retrieval design §11 — extend `query_fabric` proxy wiring to pass through `precision`, `followLinks`, `linkDepth`, `chunkLevel`, `provenance` parameters when Basileus reports `ontology_query` hybrid capability in the MCP `initialize` response. Graceful degradation: if the upstream response lacks `_meta.hybrid`, call stays semantic-only. |
 
 ### 6.4 Bifrost.Contracts
 
-No new issues needed. The package itself is owned by basileus#152 / exarchos#1125; the new TypeSpec models in §4 ship through that pipeline. `ontology-to-tools` and `ontological-semantics` reference docs in the bifrost repo are updated to reflect the new `ValidationVerdict` / `BlastRadius` contracts.
+No new issues needed. The package itself is owned by basileus#152 / remit#1125; the new TypeSpec models in §4 ship through that pipeline. `ontology-to-tools` and `ontological-semantics` reference docs in the bifrost repo are updated to reflect the new `ValidationVerdict` / `BlastRadius` contracts.
 
 ---
 
@@ -524,7 +524,7 @@ No new issues needed. The package itself is owned by basileus#152 / exarchos#112
 ### Positive
 
 - **Top-down planning is economically viable — quantitatively.** Per-session discovery cost drops from O(codebase) to O(schema). Every `/ideate` starts with authoritative schema, not archaeology. Steady-state embedding cost for the reference workload (10 devs, 500k LOC, 50 PRs/week): **< $0.05 per workspace per day** (~$18/year) after the chunk cache warms. Propagation latency from push to `ontology_query`: **p50 10s, p95 30s, p99 3 min under burst** — sits comfortably inside the "agents query the ontology freely" latency regime.
-- **Coordination via shared map, not shared guesses.** Exarchos local and Basileus remote agents query the same ontology and operate against the same `OntologicalRecord`. "Same contracts, different scope" becomes runtime-enforced, not aspirational.
+- **Coordination via shared map, not shared guesses.** Remit local and Basileus remote agents query the same ontology and operate against the same `OntologicalRecord`. "Same contracts, different scope" becomes runtime-enforced, not aspirational.
 - **Validation shifts left.** `intent.validated` gate rejects designs before `/delegate` — blast radius, constraint violations, and pattern violations surface pre-commit, not post-merge.
 - **Refactor-stable agent memory.** The agent's map is phrased against declared ontology names, not source strings — so the churn that wrecks grep-based recall surfaces as build errors, rename deltas, or a version-hash mismatch rather than silent drift.
 - **Generic-runtime parity.** (Unchanged from v1.) OpenCode / generic MCP clients get the same proactive-awareness floor as Claude Code.
@@ -538,12 +538,12 @@ No new issues needed. The package itself is owned by basileus#152 / exarchos#112
 - **Bifrost release coupling.** Basileus cannot ship its §2.2 endpoint until Bifrost 2.5.0 lands §2.10/§2.11/§2.12. This is a coordination-floor dependency — six new bifrost issues gate the Basileus epic.
 - **Completeness risk.** Top-down confidence is as good as the ontology is complete. Incomplete registration yields silent blind spots — worse than bottom-up archaeology. The `ingest-ontology-from-source` ideation (§9.1) is the load-bearing mitigation; until it lands, the ontology-completeness CI gate (§6.2 new) enforces coverage by build failure.
 - **Lifecycle complexity.** (Unchanged from v1.) Pipeline lifecycle bound to MCP handshake; now also bound to ontology graph version.
-- **New process to install** (`exarchos watch`). (Unchanged from v1.)
+- **New process to install** (`remit watch`). (Unchanged from v1.)
 
 ### Neutral
 
-- **`exarchos_sync subscribe` now carries two responsibilities** (event streaming + escalation UX). (Unchanged from v1.)
-- **`ontology_action` write path deliberately excluded from `/mcp/ontology`.** Writes continue to flow through Phronesis. Exarchos can still invoke actions via Workflow-channel delegation that ultimately calls the dispatcher — the exclusion is about the Basileus-facing tool surface, not about denying Exarchos write capability.
+- **`remit_sync subscribe` now carries two responsibilities** (event streaming + escalation UX). (Unchanged from v1.)
+- **`ontology_action` write path deliberately excluded from `/mcp/ontology`.** Writes continue to flow through Phronesis. Remit can still invoke actions via Workflow-channel delegation that ultimately calls the dispatcher — the exclusion is about the Basileus-facing tool surface, not about denying Remit write capability.
 
 ---
 
@@ -561,7 +561,7 @@ No new issues needed. The package itself is owned by basileus#152 / exarchos#112
 | §2.8 capability resolver | Handshake-authoritative for MCP capabilities | Also captures `ontologyVersion` | Gap 7 — cache invalidation requires version signal |
 | §2.11 MCP conformance | Silent | Explicit `outputSchema` + `ToolAnnotations` + annotation matrix | Gap 5 — Cursor/Copilot/Codex auto-approval gating |
 | §1.3 ontology completeness | Not mentioned | Explicit constraint; CI gate; separate ideation to design ingestion | Research surfaced this as the load-bearing unnamed risk |
-| §6 implementation map | Basileus + Exarchos sections | Bifrost (new) + Basileus + Exarchos; Bifrost 2.5.0 as coordination floor | Basileus work blocked on Bifrost refinements |
+| §6 implementation map | Basileus + Remit sections | Bifrost (new) + Basileus + Remit; Bifrost 2.5.0 as coordination floor | Basileus work blocked on Bifrost refinements |
 
 ---
 
@@ -575,10 +575,10 @@ These remain open and tracked on the relevant issues:
    - Incremental ingestion as a CI step
    - Drift detection between source truth and ontology truth
    - Interaction with the §6.2 ontology-completeness CI gate
-2. **Should `ontology_action` be exposed on `/mcp/ontology` at all?** Writing to the domain goes through Phronesis `ThinkStep → ActStep`. Exposing `ontology_action` over MCP to Exarchos creates a second write path that bypasses orchestration. Recommendation (this ADR): keep it out of `/mcp/ontology` until a concrete use case emerges. Revisit in v3.
+2. **Should `ontology_action` be exposed on `/mcp/ontology` at all?** Writing to the domain goes through Phronesis `ThinkStep → ActStep`. Exposing `ontology_action` over MCP to Remit creates a second write path that bypasses orchestration. Recommendation (this ADR): keep it out of `/mcp/ontology` until a concrete use case emerges. Revisit in v3.
 3. **Sideband daemon: opt-in or mandatory on non-Claude runtimes?** (Unchanged from v1.) Recommendation: opt-in but auto-prompt.
 4. **Reciprocal Basileus-hosted webhook endpoint?** (Unchanged from v1.)
-5. **Cryptographic signing of ontological records.** (Unchanged from v1.) Does the piggyback envelope need a verifiable digest? Now additionally: does the `OntologicalRecord.id` → ontology-version binding need a signature so Exarchos can verify it was validated against a known-good schema?
+5. **Cryptographic signing of ontological records.** (Unchanged from v1.) Does the piggyback envelope need a verifiable digest? Now additionally: does the `OntologicalRecord.id` → ontology-version binding need a signature so Remit can verify it was validated against a known-good schema?
 6. **Runtime detection for sideband daemon.** (Unchanged from v1.)
 7. **Ontology-version skew during active workflow.** If `OntologicalRecord` is created at `ontologyVersion = A` and the graph updates to `B` mid-workflow, does `/delegate` reject the record, re-validate, or proceed? Recommendation: re-validate on transition from `enriched → executing`; re-validation failure routes to `failed` with reason = `ontology-drift`.
 8. **~~Hybrid retrieval composition for `ontology_query(semanticQuery=...)`~~ — RESOLVED by `docs/designs/2026-04-19-retrieval-composition-for-ontology-mcp.md`.** The design commits to Framing A (external-agent MCP parity), Layering C (Bifrost 2.6.0 thin seams: `IKeywordSearchProvider` + `RankFusion.Reciprocal` + `HybridQueryOptions`; Basileus supplies Azure-specific implementations), Shape 2/3 optimization, and Approach 3 (fixed parameter-driven pipeline with one BM25-saturation early-exit). Composition: (a) Postgres `tsvector` inline with pgvector, Azure AI Search as feature-gated fallback; (b) RRF `k=60` with `sparseTopK`/`denseTopK=50` by default; (c) Cohere Rerank v3.5 via Azure AI Foundry serverless MaaS, opt-in via `precision` parameter (default `true`); (d) 1-hop `BoundedGraphExpander` via `OntologyGraph.TraverseLinks`, context-only (not re-ranked). Gated ship by measurement harness on a 75-query qrel set (Shape 2 nDCG@10 ≥ 0.80 goal 0.86; Shape 3 Recall@10 ≥ 0.85; p95 < 400 ms; Cohere cost ≤ $7/workspace/month).
@@ -588,7 +588,7 @@ These remain open and tracked on the relevant issues:
 
 ## 10. Related
 
-- Strategic Framing: Exarchos × Basileus × Bifrost
+- Strategic Framing: Remit × Basileus × Bifrost
 - Coordination design (input)
 - Platform-agnostic coordination research (input)
 - Bifrost ontology gap analysis (input, this rev)

@@ -197,7 +197,7 @@ New stable IDs on `AgentDiagnostics`: `AGAG007` (in-process tool-source resoluti
 - The streaming integration test asserts handler token callbacks occurred before `ApplyResult` ran (ordering observable via a shared recorder).
 - The tool-source integration test asserts an `AgentToolSource` function was actually invoked (round-trip), not merely registered.
 - All assertions run in the standard test job — no `[Trait("Category","Integration")]` filter that could be silently skipped (mirrors the 2.7.0 real-chain gate).
-- Mocking is confined to the `IChatClient` boundary; `AgentToolSource`, `AgentStepBuilder`, `BifrostFunctionsChatClient` are constructed real ([[feedback_implementer_no_exarchos_mcp]]).
+- Mocking is confined to the `IChatClient` boundary; `AgentToolSource`, `AgentStepBuilder`, `BifrostFunctionsChatClient` are constructed real ([[feedback_implementer_no_remit_mcp]]).
 
 ## Integration Points
 

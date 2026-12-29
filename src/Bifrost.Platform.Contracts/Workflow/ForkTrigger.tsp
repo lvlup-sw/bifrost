@@ -10,7 +10,7 @@ namespace LevelUp.Bifrost.Contracts;
  * contract boundary so both runtimes fork on ONE trigger identity.
  *
  * Member names are PascalCase; the wire VALUES are the exact snake_case tokens
- * cross-repo consumers match on. Exarchos's TypeScript enum and Basileus's C#
+ * cross-repo consumers match on. Remit's TypeScript enum and Basileus's C#
  * enum round-trip against these by VALUE (INV-8 polyglot identity) — never by
  * ordinal.
  *

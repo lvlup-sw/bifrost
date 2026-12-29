@@ -63,7 +63,7 @@ Also check every project file for a silenced **AGWF039** or **AGWF040**. Both ar
 `NotConfigurable`, so the suppression is inert — and it was very likely silencing exactly
 this layout. Remove it and let the new behavior decide.
 
-### exarchos — nothing required
+### remit — nothing required
 
 `ProofCatalogV1` is emitted JSON Schema like every other contract and travels in the
 Contracts package. Nothing must change for 3.0.0. The manifest is available if a
