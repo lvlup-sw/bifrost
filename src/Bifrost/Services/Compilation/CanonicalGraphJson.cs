@@ -4,7 +4,6 @@
 // </copyright>
 // =============================================================================
 
-using System.Buffers;
 using System.Collections.Immutable;
 using System.Globalization;
 using System.Numerics;
@@ -149,11 +148,13 @@ internal static class CanonicalGraphJson
         var lineStart = 0;
         for (var index = 0; index < end; index++)
         {
-            if (utf8Json[index] == (byte)'\n')
+            if (utf8Json[index] != (byte)'\n')
             {
-                line++;
-                lineStart = index + 1;
+                continue;
             }
+
+            line++;
+            lineStart = index + 1;
         }
 
         return new(line, end - lineStart + 1);
@@ -595,24 +596,23 @@ internal static class CanonicalGraphJson
                 continue;
             }
 
-            if (reachesLower && reachesUpper)
-            {
-                var nearer = (scaled << 1).CompareTo(unit);
-                if (nearer > 0 || (nearer == 0 && (digit & 1) == 1))
-                {
-                    digit++;
-                }
-            }
-            else if (reachesUpper)
-            {
-                digit++;
-            }
-
+            digit = AdjustTerminalDigit(digit, reachesLower, reachesUpper, scaled, unit);
             digits[count++] = (byte)('0' + digit);
             break;
         }
 
         WriteEcmaScriptNumber(digits.Slice(0, count), point, writer);
+    }
+
+    private static int AdjustTerminalDigit(int digit, bool reachesLower, bool reachesUpper, BigInteger scaled, BigInteger unit)
+    {
+        if (reachesLower && reachesUpper)
+        {
+            var nearer = (scaled << 1).CompareTo(unit);
+            return nearer > 0 || (nearer == 0 && (digit & 1) == 1) ? digit + 1 : digit;
+        }
+
+        return reachesUpper ? digit + 1 : digit;
     }
 
     /// <summary>
@@ -815,23 +815,9 @@ internal static class CanonicalGraphJson
                 }
                 else if (reader.ValueTextEquals(FeaturesMember))
                 {
-                    if (features is not null || !reader.Read() || reader.TokenType != JsonTokenType.StartArray)
+                    if (features is not null || !TryReadFeaturesArray(ref reader, out features, out featureOffsets))
                     {
                         return NoHeader;
-                    }
-
-                    features = ImmutableArray.CreateBuilder<string>();
-                    featureOffsets = [];
-                    while (reader.Read() && reader.TokenType != JsonTokenType.EndArray)
-                    {
-                        var offset = reader.TokenStartIndex;
-                        if (reader.TokenType != JsonTokenType.String || !TryReadText(ref reader, out var feature))
-                        {
-                            return NoHeader;
-                        }
-
-                        features.Add(feature);
-                        featureOffsets.Add(offset);
                     }
                 }
                 else
@@ -865,6 +851,35 @@ internal static class CanonicalGraphJson
             }
 
             return new PortableCase(listed);
+        }
+
+        private static bool TryReadFeaturesArray(
+            ref Utf8JsonReader reader,
+            out ImmutableArray<string>.Builder? features,
+            out List<long>? featureOffsets)
+        {
+            features = null;
+            featureOffsets = null;
+            if (!reader.Read() || reader.TokenType != JsonTokenType.StartArray)
+            {
+                return false;
+            }
+
+            features = ImmutableArray.CreateBuilder<string>();
+            featureOffsets = [];
+            while (reader.Read() && reader.TokenType != JsonTokenType.EndArray)
+            {
+                var offset = reader.TokenStartIndex;
+                if (reader.TokenType != JsonTokenType.String || !TryReadText(ref reader, out var feature))
+                {
+                    return false;
+                }
+
+                features.Add(feature);
+                featureOffsets.Add(offset);
+            }
+
+            return true;
         }
 
         /// <summary>
@@ -1086,31 +1101,35 @@ internal static class CanonicalGraphJson
         internal void Assemble(int start, List<Member> members)
         {
             var length = this.Length - start;
-            var values = ArrayPool<byte>.Shared.Rent(length);
-            try
-            {
-                this.bytes.AsSpan(start, length).CopyTo(values);
-                this.Length = start;
-                this.Append((byte)'{');
-                for (var index = 0; index < members.Count; index++)
-                {
-                    if (index != 0)
-                    {
-                        this.Append((byte)',');
-                    }
+#if !BIFROST_ANALYZER
+            using var values = Bifrost.Buffers.PooledArrayLease<byte>.Rent(length);
+            this.bytes.AsSpan(start, length).CopyTo(values.Span);
+            this.AppendMembers(start, values.Span, members);
+#else
+            var values = new byte[length];
+            this.bytes.AsSpan(start, length).CopyTo(values);
+            this.AppendMembers(start, values.AsSpan(), members);
+#endif
+        }
 
-                    var member = members[index];
-                    this.AppendString(member.Name);
-                    this.Append((byte)':');
-                    this.Append(values.AsSpan(member.Start, member.Length));
+        private void AppendMembers(int start, ReadOnlySpan<byte> values, List<Member> members)
+        {
+            this.Length = start;
+            this.Append((byte)'{');
+            for (var index = 0; index < members.Count; index++)
+            {
+                if (index != 0)
+                {
+                    this.Append((byte)',');
                 }
 
-                this.Append((byte)'}');
+                var member = members[index];
+                this.AppendString(member.Name);
+                this.Append((byte)':');
+                this.Append(values.Slice(member.Start, member.Length));
             }
-            finally
-            {
-                ArrayPool<byte>.Shared.Return(values);
-            }
+
+            this.Append((byte)'}');
         }
 
         private static byte HexDigit(int value) => (byte)(value < 10 ? '0' + value : 'a' + value - 10);

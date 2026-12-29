@@ -9,6 +9,7 @@ using System.Collections.Immutable;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using Bifrost.Collections;
 using Bifrost.Execution.Portable;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
@@ -73,8 +74,13 @@ public sealed class WorkflowActivation
         Manifest = manifest;
         Coordinator = coordinator;
         binding = bindings;
-        tables = coordinator.Workflows.ToFrozenDictionary(workflow => workflow.Key,
-            workflow => RoleArtifacts.TransitionsFor(coordinator, workflow.Key));
+        var transitions = new Dictionary<VersionedKey, WorkflowTransitionTable>(coordinator.Workflows.Length);
+        foreach (var workflow in coordinator.Workflows)
+        {
+            transitions.Add(workflow.Key, RoleArtifacts.TransitionsFor(coordinator, workflow.Key));
+        }
+
+        tables = transitions.ToFrozenDictionary();
     }
 
     /// <summary>
@@ -127,17 +133,11 @@ public sealed class WorkflowActivation
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static JsonElement ParseFacts(string rawJson)
-    {
-        using var facts = JsonDocument.Parse(rawJson, StrictFactsOptions);
-        return facts.RootElement.Clone();
-    }
+    private static JsonElement ParseFacts(string rawJson) =>
+        Bifrost.Buffers.DetachedJson.ParseElement(rawJson, StrictFactsOptions);
 
-    private static JsonElement ParseClonedLiteral(string literal)
-    {
-        using var document = JsonDocument.Parse(literal, StrictFactsOptions);
-        return document.RootElement.Clone();
-    }
+    private static JsonElement ParseClonedLiteral(string literal) =>
+        Bifrost.Buffers.DetachedJson.ParseElement(literal, StrictFactsOptions);
 
     private static bool Matches(ImmutableArray<ActivationComponent> registered, ImmutableArray<ActivationComponent> deployed) =>
         registered.SequenceEqual(deployed.OrderBy(component => component.Name, StringComparer.Ordinal));
@@ -161,7 +161,7 @@ public sealed class WorkflowActivationCatalog
         ArgumentNullException.ThrowIfNull(current);
         Current = current;
         var registrations = (retained ?? []).Append(current).ToArray();
-        if (registrations.Any(entry => entry.Manifest.Service != current.Manifest.Service) ||
+        if (registrations.Any(current, static (current, entry) => entry.Manifest.Service != current.Manifest.Service) ||
             registrations.Select(entry => entry.Manifest.Identity).Distinct(StringComparer.Ordinal).Count() != registrations.Length)
         {
             throw new ArgumentException("The coordinator activation catalog requires unique identities for the same service.", nameof(retained));

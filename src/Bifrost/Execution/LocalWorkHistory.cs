@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using Bifrost.Collections;
 using Bifrost.Services;
 
 namespace Bifrost.Execution;
@@ -196,25 +197,33 @@ internal sealed class LocalWorkHistory(int terminalLimit)
             counters.Add(state, 1);
         }
 
-        if (state is LocalWorkState.Succeeded or LocalWorkState.Failed or LocalWorkState.Cancelled or LocalWorkState.Abandoned)
+        if (state is not (LocalWorkState.Succeeded or LocalWorkState.Failed or LocalWorkState.Cancelled or LocalWorkState.Abandoned))
         {
-            this.terminal.Enqueue(workId);
-            if (this.terminal.Count > terminalLimit)
-            {
-                var evicted = this.terminal.Dequeue();
-                if (this.items.Remove(evicted, out var evictedItem) &&
-                    this.countsByTenant.TryGetValue(evictedItem.Tenant, out var evictedCounters))
-                {
-                    evictedCounters.Add(evictedItem.Current.State, -1);
-                    if (evictedCounters.IsEmpty)
-                    {
-                        this.countsByTenant.Remove(evictedItem.Tenant);
-                    }
-                }
+            return;
+        }
 
-                this.commands.Remove(evicted);
+        this.terminal.Enqueue(workId);
+        if (this.terminal.Count <= terminalLimit)
+        {
+            return;
+        }
+
+        this.EvictTerminalItem(this.terminal.Dequeue());
+    }
+
+    private void EvictTerminalItem(Guid evicted)
+    {
+        if (this.items.Remove(evicted, out var evictedItem) &&
+            this.countsByTenant.TryGetValue(evictedItem.Tenant, out var evictedCounters))
+        {
+            evictedCounters.Add(evictedItem.Current.State, -1);
+            if (evictedCounters.IsEmpty)
+            {
+                this.countsByTenant.Remove(evictedItem.Tenant);
             }
         }
+
+        this.commands.Remove(evicted);
     }
 
     internal LocalWorkSnapshot? Find(string tenant, Guid workId) =>
@@ -238,15 +247,15 @@ internal sealed class LocalWorkHistory(int terminalLimit)
             return null;
         }
 
-        var hits = this.items.Values.Where(item => item.Tenant == tenant && item.Job == query.Job &&
-            (scope is null || (item.Origin?.Scope == scope && item.Origin.Generation == generation)) &&
-            (query.Class is null || item.Class == query.Class) && query.MatchesState(item.Current.State) &&
-            (query.From is null || item.History[0].At >= query.From) && (query.Before is null || item.History[0].At < query.Before));
+        var hits = this.items.Values.Where((tenant, query, scope, generation), static (state, item) => item.Tenant == state.tenant && item.Job == state.query.Job &&
+            (state.scope is null || (item.Origin?.Scope == state.scope && item.Origin.Generation == state.generation)) &&
+            (state.query.Class is null || item.Class == state.query.Class) && state.query.MatchesState(item.Current.State) &&
+            (state.query.From is null || item.History[0].At >= state.query.From) && (state.query.Before is null || item.History[0].At < state.query.Before));
         if (position is not null)
         {
             var key = (position.History[0].At, position.WorkId);
-            hits = hits.Where(item => descending ? (item.History[0].At, item.WorkId).CompareTo(key) < 0 :
-                (item.History[0].At, item.WorkId).CompareTo(key) > 0);
+            hits = hits.Where((descending, key), static (state, item) => state.descending ? (item.History[0].At, item.WorkId).CompareTo(state.key) < 0 :
+                (item.History[0].At, item.WorkId).CompareTo(state.key) > 0);
         }
 
         return (descending ? hits.OrderByDescending(item => (item.History[0].At, item.WorkId)) :
@@ -264,10 +273,10 @@ internal sealed class LocalWorkHistory(int terminalLimit)
             throw new ArgumentException("The local continuation belongs to a different pool, tenant or query.", nameof(cursor));
         }
 
-        var hits = this.items.Values.Where(item => item.Tenant == tenant &&
-            (cursor is null || item.AdmissionSequence < cursor.BeforeSequence) && (query.Job is null || item.Job == query.Job) &&
-            (query.Class is null || item.Class == query.Class) && query.MatchesState(item.Current.State) &&
-            (!query.From.HasValue || item.History[0].At >= query.From) && (!query.Before.HasValue || item.History[0].At < query.Before))
+        var hits = this.items.Values.Where((tenant, query, cursor), static (state, item) => item.Tenant == state.tenant &&
+            (state.cursor is null || item.AdmissionSequence < state.cursor.BeforeSequence) && (state.query.Job is null || item.Job == state.query.Job) &&
+            (state.query.Class is null || item.Class == state.query.Class) && state.query.MatchesState(item.Current.State) &&
+            (!state.query.From.HasValue || item.History[0].At >= state.query.From) && (!state.query.Before.HasValue || item.History[0].At < state.query.Before))
             .OrderByDescending(item => item.AdmissionSequence).Take(limit + 1).ToArray();
         return hits.Length <= limit ? new(hits, null) : new(hits[..limit], new(this, tenant, query, hits[limit - 1].AdmissionSequence));
     }

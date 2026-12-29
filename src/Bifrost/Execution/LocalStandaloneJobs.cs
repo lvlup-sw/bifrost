@@ -39,24 +39,42 @@ internal sealed class LocalStartBinding<TRequest, TResult>(TypedJob<TRequest, TR
             return null;
         }
 
-        var outcome = task.IsCompletedSuccessfully ? OutcomeKindV1.Succeeded : task.IsCanceled ? OutcomeKindV1.Cancelled : OutcomeKindV1.Failed;
+        var outcome = ClassifyOutcome(task);
         return new(1, receipt.Job, receipt.TenantId, receipt.InvocationId, receipt.WorkId, receipt.Generation, 1, outcome,
             task.IsCompletedSuccessfully ? job.Result.Id : null,
             task.IsCompletedSuccessfully ? snapshot.Value : default);
     }
 
+    private static OutcomeKindV1 ClassifyOutcome(Task task)
+    {
+        if (task.IsCompletedSuccessfully)
+        {
+            return OutcomeKindV1.Succeeded;
+        }
+
+        return task.IsCanceled ? OutcomeKindV1.Cancelled : OutcomeKindV1.Failed;
+    }
+
     internal override void Bind(WorkerBindings worker, IServiceScopeFactory scopes) =>
-        worker.BindLocal(job, handlerId, async (context, request, token) =>
+        worker.BindLocal(job, handlerId, new Invocation(scopes, handler, resultMetadata).RunAsync, retry);
+
+    private sealed class Invocation(
+        IServiceScopeFactory scopes,
+        Func<IServiceProvider, TRequest, JobAttemptContext, CancellationToken, ValueTask<TResult>> invoke,
+        JsonTypeInfo<TResult> resultType)
+    {
+        internal async ValueTask<TResult> RunAsync(JobAttemptContext context, TRequest request, CancellationToken token)
         {
             await using var scope = scopes.CreateAsyncScope();
-            var result = await handler(scope.ServiceProvider, request, context, token);
+            var result = await invoke(scope.ServiceProvider, request, context, token);
             if (context.ResultSnapshot is { } snapshot)
             {
-                snapshot.Value = JsonSerializer.SerializeToElement(result, resultMetadata);
+                snapshot.Value = JsonSerializer.SerializeToElement(result, resultType);
             }
 
             return result;
-        }, retry);
+        }
+    }
 
     // Without a validator, preserve JSON null for handlers that accept a nullable TRequest.
     internal override LocalStartTicket Submit(LocalDispatcher dispatcher, JsonElement input, string tenant, Guid invocation,
@@ -113,90 +131,50 @@ internal sealed class LocalStartLedger(IReadOnlyDictionary<JobKeyV1, LocalStartB
         TaskCompletionSource owner;
         while (true)
         {
-            Task pending;
-            lock (this.gate)
+            var claim = this.TryClaimStartSlot(key, start, binding, replayDenied, cancellationToken);
+            if (claim.Immediate is not null)
             {
-                cancellationToken.ThrowIfCancellationRequested();
-                this.Expire(clock.GetUtcNow());
-                if (this.expired.Contains(key))
-                {
-                    return replayDenied ?? Reject(JobStartFailure.Expired);
-                }
-
-                if (this.entries.TryGetValue(key, out var existing))
-                {
-                    if (replayDenied is not null)
-                    {
-                        return replayDenied;
-                    }
-
-                    return existing.Schema == start.InputSchema && JsonElement.DeepEquals(existing.Input, start.Input)
-                        ? new JobStartResult.Accepted(existing.Receipt, true) : Reject(JobStartFailure.Conflict);
-                }
-
-                if (start.InputSchema != binding.Schema)
-                {
-                    return Reject(JobStartFailure.InvalidRequest);
-                }
-
-                if (!this.starting.TryGetValue(key, out var current))
-                {
-                    if (this.entries.Count + this.expired.Count + this.starting.Count >= options.KeyCapacity)
-                    {
-                        return Reject(JobStartFailure.Full);
-                    }
-
-                    owner = new(TaskCreationOptions.RunContinuationsAsynchronously);
-                    this.starting.Add(key, owner);
-                    break;
-                }
-
-                pending = current.Task;
+                return claim.Immediate;
             }
 
-            await pending.WaitAsync(cancellationToken);
+            if (claim.Owner is not null)
+            {
+                owner = claim.Owner;
+                break;
+            }
+
+            await (claim.Pending ?? Task.CompletedTask).WaitAsync(cancellationToken);
         }
 
-        try
+        using var slotScope = new StartingSlotScope(this, key, owner);
+        var now = clock.GetUtcNow();
+        var deadline = now.Add(options.Lifetime);
+        var invocation = Guid.NewGuid();
+        var input = start.Input.Clone();
+        var ticket = binding.Submit(dispatcher, input, caller.TenantId, invocation, start.DeliveryKey, deadline);
+        if (ticket.Outcome != LocalAdmissionOutcome.Accepted)
         {
-            var now = clock.GetUtcNow();
-            var deadline = now.Add(options.Lifetime);
-            var invocation = Guid.NewGuid();
-            var input = start.Input.Clone();
-            var ticket = binding.Submit(dispatcher, input, caller.TenantId, invocation, start.DeliveryKey, deadline);
-            if (ticket.Outcome != LocalAdmissionOutcome.Accepted)
+            return Reject(ticket.Outcome switch
             {
-                return Reject(ticket.Outcome switch
-                {
-                    LocalAdmissionOutcome.PoolFull or LocalAdmissionOutcome.TenantFull or LocalAdmissionOutcome.FairnessKeyFull or LocalAdmissionOutcome.WatermarkExceeded => JobStartFailure.Full,
-                    LocalAdmissionOutcome.Stopped => JobStartFailure.Unsupported,
-                    _ => JobStartFailure.InvalidRequest,
-                });
-            }
-
-            var receipt = new ReceiptV1(1, start.Job, caller.TenantId, invocation.ToString("N"), start.DeliveryKey, ticket.WorkId.ToString("N"),
-                1, now, deadline);
-            var entry = new Entry(receipt, start.InputSchema, input, binding.Pool, ticket.Completion!, ticket.Snapshot!);
-            lock (this.gate)
-            {
-                this.entries.Add(key, entry);
-                this.byWork.Add(ticket.WorkId, entry);
-                this.expirations.Enqueue(key, deadline);
-            }
-
-            _ = ticket.Completion!.ContinueWith(static task => _ = task.Exception, CancellationToken.None,
-                TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
-            return new JobStartResult.Accepted(receipt, false);
+                LocalAdmissionOutcome.PoolFull or LocalAdmissionOutcome.TenantFull or LocalAdmissionOutcome.FairnessKeyFull or LocalAdmissionOutcome.WatermarkExceeded => JobStartFailure.Full,
+                LocalAdmissionOutcome.Stopped => JobStartFailure.Unsupported,
+                _ => JobStartFailure.InvalidRequest,
+            });
         }
-        finally
+
+        var receipt = new ReceiptV1(1, start.Job, caller.TenantId, invocation.ToString("N"), start.DeliveryKey, ticket.WorkId.ToString("N"),
+            1, now, deadline);
+        var entry = new Entry(receipt, start.InputSchema, input, binding.Pool, ticket.Completion!, ticket.Snapshot!);
+        lock (this.gate)
         {
-            lock (this.gate)
-            {
-                this.starting.Remove(key);
-            }
-
-            owner.TrySetResult();
+            this.entries.Add(key, entry);
+            this.byWork.Add(ticket.WorkId, entry);
+            this.expirations.Enqueue(key, deadline);
         }
+
+        _ = ticket.Completion!.ContinueWith(static task => _ = task.Exception, CancellationToken.None,
+            TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+        return new JobStartResult.Accepted(receipt, false);
     }
 
     internal JobStartResult Recover(string tenant, JobStartKeyV1 key)
@@ -205,8 +183,12 @@ internal sealed class LocalStartLedger(IReadOnlyDictionary<JobKeyV1, LocalStartB
         {
             this.Expire(clock.GetUtcNow());
             var identity = (tenant, key.Job, key.DeliveryKey);
-            return this.entries.TryGetValue(identity, out var entry) ? new JobStartResult.Accepted(entry.Receipt, true) :
-                Reject(this.expired.Contains(identity) ? JobStartFailure.Expired : JobStartFailure.NotFound);
+            if (this.entries.TryGetValue(identity, out var entry))
+            {
+                return new JobStartResult.Accepted(entry.Receipt, true);
+            }
+
+            return Reject(this.expired.Contains(identity) ? JobStartFailure.Expired : JobStartFailure.NotFound);
         }
     }
 
@@ -243,10 +225,69 @@ internal sealed class LocalStartLedger(IReadOnlyDictionary<JobKeyV1, LocalStartB
                 LocalWorkState.Cancelled or LocalWorkState.Abandoned => JobStateV1.Cancelled,
                 LocalWorkState.Failed => JobStateV1.Failed,
                 LocalWorkState.Succeeded => JobStateV1.Succeeded,
-                _ => entry.Completion.IsCompletedSuccessfully ? JobStateV1.Succeeded :
-                    entry.Completion.IsCanceled ? JobStateV1.Cancelled : JobStateV1.Failed,
+                _ => ClassifyCompletionState(entry.Completion),
             };
             return new(1, entry.Receipt, state, state is JobStateV1.Pending or JobStateV1.Running ? 0 : 1);
+        }
+    }
+
+    private static JobStateV1 ClassifyCompletionState(Task completion)
+    {
+        if (completion.IsCompletedSuccessfully)
+        {
+            return JobStateV1.Succeeded;
+        }
+
+        return completion.IsCanceled ? JobStateV1.Cancelled : JobStateV1.Failed;
+    }
+
+    private (JobStartResult? Immediate, TaskCompletionSource? Owner, Task? Pending) TryClaimStartSlot(
+        (string Tenant, JobKeyV1 Job, string Delivery) key,
+        JobStartV1 start,
+        LocalStartBinding binding,
+        JobStartResult? replayDenied,
+        CancellationToken cancellationToken)
+    {
+        lock (this.gate)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            this.Expire(clock.GetUtcNow());
+            if (this.expired.Contains(key))
+            {
+                return (replayDenied ?? Reject(JobStartFailure.Expired), null, null);
+            }
+
+            if (this.entries.TryGetValue(key, out var existing))
+            {
+                if (replayDenied is not null)
+                {
+                    return (replayDenied, null, null);
+                }
+
+                JobStartResult replayResult = existing.Schema == start.InputSchema && JsonElement.DeepEquals(existing.Input, start.Input)
+                    ? new JobStartResult.Accepted(existing.Receipt, true)
+                    : Reject(JobStartFailure.Conflict);
+                return (replayResult, null, null);
+            }
+
+            if (start.InputSchema != binding.Schema)
+            {
+                return (Reject(JobStartFailure.InvalidRequest), null, null);
+            }
+
+            if (this.starting.TryGetValue(key, out var current))
+            {
+                return (null, null, current.Task);
+            }
+
+            if (this.entries.Count + this.expired.Count + this.starting.Count >= options.KeyCapacity)
+            {
+                return (Reject(JobStartFailure.Full), null, null);
+            }
+
+            var owner = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            this.starting.Add(key, owner);
+            return (null, owner, null);
         }
     }
 
@@ -265,6 +306,24 @@ internal sealed class LocalStartLedger(IReadOnlyDictionary<JobKeyV1, LocalStartB
     }
 
     private static JobStartResult.Rejected Reject(JobStartFailure reason) => new(reason);
+
+    [Bifrost.Conventions.MustScopeResource]
+    [Bifrost.Conventions.ResourcePrimitive]
+    private readonly struct StartingSlotScope(
+        LocalStartLedger ledger,
+        (string Tenant, JobKeyV1 Job, string Delivery) key,
+        TaskCompletionSource owner) : IDisposable
+    {
+        public void Dispose()
+        {
+            lock (ledger.gate)
+            {
+                ledger.starting.Remove(key);
+            }
+
+            owner.TrySetResult();
+        }
+    }
 
     private sealed record Entry(ReceiptV1 Receipt, string Schema, JsonElement Input, string Pool, Task Completion, LocalResultSnapshot Snapshot);
 }

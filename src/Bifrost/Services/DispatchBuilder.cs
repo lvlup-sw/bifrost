@@ -107,10 +107,45 @@ internal static class DispatchOutcomeDefaults
         new(EdgeKind.ReviewRequired, "review-required"),
     ];
 
-    internal static EdgeDefinition For(EdgeKind disposition) =>
-        Array.Find(Defaults, edge => edge.Kind == disposition)
-        ?? throw new ArgumentOutOfRangeException(nameof(disposition), "Select a non-success dispatch outcome.");
+    internal static EdgeDefinition For(EdgeKind disposition)
+    {
+        foreach (var edge in Defaults)
+        {
+            if (edge.Kind == disposition)
+            {
+                return edge;
+            }
+        }
+
+        throw new ArgumentOutOfRangeException(nameof(disposition), "Select a non-success dispatch outcome.");
+    }
 
     internal static IEnumerable<EdgeDefinition> Fill(IReadOnlyCollection<EdgeDefinition> edges)
-        => edges.Concat(Defaults.Where(fallback => !edges.Any(edge => edge?.Kind == fallback.Kind)));
+    {
+        foreach (var edge in edges)
+        {
+            yield return edge;
+        }
+
+        foreach (var fallback in Defaults)
+        {
+            if (!HasOutcome(edges, fallback.Kind))
+            {
+                yield return fallback;
+            }
+        }
+    }
+
+    private static bool HasOutcome(IReadOnlyCollection<EdgeDefinition> edges, EdgeKind disposition)
+    {
+        foreach (var edge in edges)
+        {
+            if (edge?.Kind == disposition)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
 }

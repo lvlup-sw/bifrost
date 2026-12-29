@@ -130,17 +130,7 @@ internal static class JobCatalogCompiler
         {
             foreach (var node in workflow.Nodes)
             {
-                if (node.Dispatch is { } dispatch)
-                {
-                    dispatches ??= new Dictionary<VersionedKey, List<CompiledDispatchSite>>(sourceJobs.Length);
-                    if (!dispatches.TryGetValue(dispatch.Job, out var list))
-                    {
-                        list = new List<CompiledDispatchSite>(2);
-                        dispatches.Add(dispatch.Job, list);
-                    }
-
-                    list.Add(Site(workflow.Key, node));
-                }
+                RecordDispatchNode(workflow.Key, node, sourceJobs.Length, ref dispatches);
             }
         }
 
@@ -168,6 +158,27 @@ internal static class JobCatalogCompiler
             DispatchClock.AdmissionStore,
             DispatchClock.ExecutionLease,
             GraphValidator.WrapImmutable(contracts));
+    }
+
+    private static void RecordDispatchNode(
+        VersionedKey workflowKey,
+        NodeDefinition node,
+        int capacityHint,
+        ref Dictionary<VersionedKey, List<CompiledDispatchSite>>? dispatches)
+    {
+        if (node.Dispatch is not { } dispatch)
+        {
+            return;
+        }
+
+        dispatches ??= new Dictionary<VersionedKey, List<CompiledDispatchSite>>(capacityHint);
+        if (!dispatches.TryGetValue(dispatch.Job, out var list))
+        {
+            list = new List<CompiledDispatchSite>(2);
+            dispatches.Add(dispatch.Job, list);
+        }
+
+        list.Add(Site(workflowKey, node));
     }
 
     private static CompiledJobCatalog CompileDispatcher(CompiledService service)
@@ -231,17 +242,7 @@ internal static class JobCatalogCompiler
         for (var i = 0; i < Outcomes.Length; i++)
         {
             var kind = Outcomes[i];
-            EdgeDefinition? matched = null;
-            for (var j = 0; j < edges.Length; j++)
-            {
-                if (edges[j].Kind == kind)
-                {
-                    matched = edges[j];
-                    break;
-                }
-            }
-
-            outcomes[i] = Handling(matched, kind);
+            outcomes[i] = Handling(FindOutcomeEdge(edges, kind), kind);
         }
 
         var dispatch = node.Dispatch ?? throw new InvalidOperationException($"Dispatch node '{node.Key}' has no dispatch specification.");
@@ -254,6 +255,19 @@ internal static class JobCatalogCompiler
             node.Timeout,
             node.Retry,
             GraphValidator.WrapImmutable(outcomes));
+    }
+
+    private static EdgeDefinition? FindOutcomeEdge(ImmutableArray<EdgeDefinition> edges, EdgeKind kind)
+    {
+        for (var j = 0; j < edges.Length; j++)
+        {
+            if (edges[j].Kind == kind)
+            {
+                return edges[j];
+            }
+        }
+
+        return null;
     }
 
     private static CompiledOutcomeHandling Handling(EdgeDefinition? edge, EdgeKind kind) =>

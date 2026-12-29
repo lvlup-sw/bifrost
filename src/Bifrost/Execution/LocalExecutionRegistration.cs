@@ -53,7 +53,7 @@ public static partial class LocalExecutionRegistration
         LocalScheduleBindings? schedules, LocalFairnessBinding[] fairnessBindings, HostConfigurationSource source)
     {
         ArgumentNullException.ThrowIfNull(worker);
-        return AddLocalExecution(services, compiled, worker.Manifest, _ => worker, limits, capabilities, schedules, fairnessBindings, source);
+        return AddLocalExecution(services, compiled, worker.Manifest, ServiceFactory.Bind(worker, static (_, worker) => worker), limits, capabilities, schedules, fairnessBindings, source);
     }
 
     internal static IServiceCollection AddLocalExecution(IServiceCollection services, CompiledService compiled, WorkerManifest manifest,
@@ -103,17 +103,17 @@ public static partial class LocalExecutionRegistration
         });
 
         services.AddSingleton(createWorker);
-        services.AddSingleton(provider => new LocalDispatcher(compiled.Dispatcher, provider.GetRequiredService<BoundWorker>(), compiled.Dispatcher.Header.GraphDigest,
-            configuredLimits, provider.GetService<TimeProvider>(), registeredCapabilities, schedules, fairnessBindings, receiptLifetime));
-        services.AddHostedService(provider => new LocalStartup(provider, compiled.Dispatcher));
+        services.AddSingleton(ServiceFactory.Bind((compiled, schedules, fairnessBindings, receiptLifetime, configuredLimits, registeredCapabilities), static (provider, state) => new LocalDispatcher(state.compiled.Dispatcher, provider.GetRequiredService<BoundWorker>(), state.compiled.Dispatcher.Header.GraphDigest,
+            state.configuredLimits, provider.GetService<TimeProvider>(), state.registeredCapabilities, state.schedules, state.fairnessBindings, state.receiptLifetime)));
+        services.AddHostedService(ServiceFactory.Bind(compiled, static (provider, compiled) => new LocalStartup(provider, compiled.Dispatcher)));
         var autoscaling = configuredLimits.Where(pool => pool.Value.Autoscaling is not null)
             .Select(pool => (pool.Key, pool.Value.Autoscaling!.CheckInterval)).ToArray();
         if (autoscaling.Length != 0)
         {
-            services.AddHostedService(provider => new LocalAutoscalingHost(
+            services.AddHostedService(ServiceFactory.Bind(autoscaling, static (provider, autoscaling) => new LocalAutoscalingHost(
                 provider.GetRequiredService<LocalDispatcher>(), autoscaling,
                 provider.GetService<TimeProvider>() ?? TimeProvider.System,
-                provider.GetRequiredService<ILogger<LocalAutoscalingHost>>()));
+                provider.GetRequiredService<ILogger<LocalAutoscalingHost>>())));
         }
 
         if (schedules is not null)
@@ -145,72 +145,103 @@ public static partial class LocalExecutionRegistration
     private sealed partial class LocalScheduleHost(LocalScheduleDelivery delivery, ILogger<LocalScheduleHost> logger,
         LocalScheduleHealth health, LocalScheduleRestartPolicy? restart = null) : BackgroundService
     {
+        private enum PollOutcome
+        {
+            WaitTickRunning,
+            WaitTickRetrying,
+            ContinueImmediately,
+            Stop,
+        }
+
         protected override async Task ExecuteAsync(CancellationToken stoppingToken)
         {
             var clock = health.Clock;
             using var timer = new PeriodicTimer(LocalScheduleHealth.PollingInterval, clock);
+            using var stoppedScope = new StoppedHealthScope(health);
             var restarts = new Queue<long>();
-            try
+            while (!stoppingToken.IsCancellationRequested)
             {
-                while (!stoppingToken.IsCancellationRequested)
+                var outcome = await this.RunPollIterationAsync(clock, restarts, stoppingToken);
+                if (outcome == PollOutcome.Stop)
                 {
-                    var waiting = LocalScheduleHealthState.Running;
-                    health.Transition(waiting);
-                    try
-                    {
-                        await delivery.RunDueForHostAsync(32, health, stoppingToken);
-                    }
-                    catch (Exception error) when (!stoppingToken.IsCancellationRequested)
-                    {
-                        waiting = LocalScheduleHealthState.Retrying;
-                        string errorType = error.GetType().Name;
-                        delivery.NotifyHostFault(errorType);
-                        if (restart is not null)
-                        {
-                            var now = clock.GetTimestamp();
-                            while (restarts.TryPeek(out long prior) && clock.GetElapsedTime(prior, now) > restart.Window)
-                            {
-                                restarts.Dequeue();
-                            }
+                    return;
+                }
 
-                            if (restarts.Count == restart.MaxRestartsInWindow)
-                            {
-                                health.Transition(LocalScheduleHealthState.Faulted);
-                                LogScheduleStopped(logger, errorType, restart.MaxRestartsInWindow);
-                                return;
-                            }
+                if (outcome == PollOutcome.ContinueImmediately)
+                {
+                    continue;
+                }
 
-                            restarts.Enqueue(now);
-                            LogScheduleRetry(logger, errorType);
-                            if (restarts.Count == 1)
-                            {
-                                continue;
-                            }
-
-                            if (restart.Backoff > TimeSpan.Zero)
-                            {
-                                health.Transition(waiting, restart.Backoff);
-                                await Task.Delay(restart.Backoff, clock, stoppingToken);
-                                continue;
-                            }
-                        }
-                        else
-                        {
-                            LogScheduleRetry(logger, errorType);
-                        }
-                    }
-
-                    health.Transition(waiting, LocalScheduleHealth.PollingInterval);
-                    if (!await timer.WaitForNextTickAsync(stoppingToken))
-                    {
-                        return;
-                    }
+                var waiting = outcome == PollOutcome.WaitTickRunning
+                    ? LocalScheduleHealthState.Running
+                    : LocalScheduleHealthState.Retrying;
+                health.Transition(waiting, LocalScheduleHealth.PollingInterval);
+                if (!await timer.WaitForNextTickAsync(stoppingToken))
+                {
+                    return;
                 }
             }
-            finally
+        }
+
+        private async Task<PollOutcome> RunPollIterationAsync(
+            TimeProvider clock,
+            Queue<long> restarts,
+            CancellationToken stoppingToken)
+        {
+            health.Transition(LocalScheduleHealthState.Running);
+            try
             {
-                health.Transition(LocalScheduleHealthState.Stopped);
+                await delivery.RunDueForHostAsync(32, health, stoppingToken);
+                return PollOutcome.WaitTickRunning;
             }
+            catch (Exception error) when (!stoppingToken.IsCancellationRequested)
+            {
+                return await this.HandleHostFaultAsync(error, clock, restarts, stoppingToken);
+            }
+        }
+
+        private async Task<PollOutcome> HandleHostFaultAsync(
+            Exception error,
+            TimeProvider clock,
+            Queue<long> restarts,
+            CancellationToken stoppingToken)
+        {
+            string errorType = error.GetType().Name;
+            delivery.NotifyHostFault(errorType);
+            if (restart is null)
+            {
+                LogScheduleRetry(logger, errorType);
+                return PollOutcome.WaitTickRetrying;
+            }
+
+            var now = clock.GetTimestamp();
+            while (restarts.TryPeek(out long prior) && clock.GetElapsedTime(prior, now) > restart.Window)
+            {
+                restarts.Dequeue();
+            }
+
+            if (restarts.Count == restart.MaxRestartsInWindow)
+            {
+                health.Transition(LocalScheduleHealthState.Faulted);
+                LogScheduleStopped(logger, errorType, restart.MaxRestartsInWindow);
+                return PollOutcome.Stop;
+            }
+
+            restarts.Enqueue(now);
+            LogScheduleRetry(logger, errorType);
+            if (restarts.Count == 1)
+            {
+                return PollOutcome.ContinueImmediately;
+            }
+
+            if (restart.Backoff > TimeSpan.Zero)
+            {
+                health.Transition(LocalScheduleHealthState.Retrying, restart.Backoff);
+                await Task.Delay(restart.Backoff, clock, stoppingToken);
+                return PollOutcome.ContinueImmediately;
+            }
+
+            return PollOutcome.WaitTickRetrying;
         }
 
         [LoggerMessage(Level = LogLevel.Warning, Message = "Local scheduled delivery will retry recoverable claims after {ErrorType}")]
@@ -218,6 +249,13 @@ public static partial class LocalExecutionRegistration
 
         [LoggerMessage(Level = LogLevel.Error, Message = "Local scheduled delivery stopped after {MaxRestarts} restarts with {ErrorType}")]
         private static partial void LogScheduleStopped(ILogger logger, string errorType, int maxRestarts);
+
+        [Bifrost.Conventions.MustScopeResource]
+        [Bifrost.Conventions.ResourcePrimitive]
+        private readonly struct StoppedHealthScope(LocalScheduleHealth health) : IDisposable
+        {
+            public void Dispose() => health.Transition(LocalScheduleHealthState.Stopped);
+        }
     }
 
     private sealed class LocalStartup(IServiceProvider services, DispatcherManifest manifest) : IHostedLifecycleService

@@ -11,6 +11,7 @@ using System.ComponentModel;
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
 
+using Bifrost.Collections;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
 using Bifrost.Services.Routes;
@@ -27,7 +28,7 @@ public sealed class LocalScheduleBinding
         VersionedKey job,
         string schema,
         ScheduleTargetKind target,
-        Func<WorkflowOccurrence, LocalScheduleTargets, Func<WorkflowOccurrence, (ScheduleSettlement Settlement, Guid? WorkId, string? Reason)>> prepare) =>
+        Func<WorkflowOccurrence, LocalScheduleTargets, PreparedOffer> prepare) =>
         (this.Schedule, this.Projection, this.Job, this.Schema, this.Target, this.Prepare) = (schedule, projection, job, schema, target, prepare);
 
     internal string Schedule { get; }
@@ -40,7 +41,7 @@ public sealed class LocalScheduleBinding
 
     internal ScheduleTargetKind Target { get; }
 
-    internal Func<WorkflowOccurrence, LocalScheduleTargets, Func<WorkflowOccurrence, (ScheduleSettlement Settlement, Guid? WorkId, string? Reason)>> Prepare { get; }
+    internal Func<WorkflowOccurrence, LocalScheduleTargets, PreparedOffer> Prepare { get; }
 
     /// <summary>Creates a binding for the exact compiled schedule key, job and named projection.</summary>
     public static LocalScheduleBinding Create<TRequest, TResult>(
@@ -60,36 +61,8 @@ public sealed class LocalScheduleBinding
         _ = new OperationKey(projection);
         ArgumentNullException.ThrowIfNull(job);
         ArgumentNullException.ThrowIfNull(project);
-        return new(schedule, projection, job.Key, job.Input.Id, ScheduleTargetKind.Job, (occurrence, targets) =>
-        {
-            var dispatcher = targets.Dispatcher;
-            var request = new LocalDispatchRequest<TRequest>(occurrence.Scope.Tenant, Invocation(occurrence), new(occurrence.Id),
-                occurrence.AdmissionDeadline, project(occurrence.Projection), workClass)
-            {
-                Scope = occurrence.Scope.Key,
-                Generation = occurrence.Generation,
-            };
-            return candidate =>
-            {
-                var admission = dispatcher.TryDispatch(job, request);
-                if (admission.Ticket is { } ticket)
-                {
-                    targets.Track(candidate, ticket.Completion);
-                }
-
-                return admission.Outcome switch
-                {
-                    LocalAdmissionOutcome.Accepted => (ScheduleSettlement.Delivered, admission.Ticket?.WorkId, null),
-                    LocalAdmissionOutcome.PoolFull or LocalAdmissionOutcome.TenantFull or LocalAdmissionOutcome.FairnessKeyFull or LocalAdmissionOutcome.WatermarkExceeded
-                        when candidate.RejectOnFull =>
-                        (ScheduleSettlement.Rejected, null, "Full"),
-                    LocalAdmissionOutcome.PoolFull or LocalAdmissionOutcome.TenantFull or LocalAdmissionOutcome.FairnessKeyFull or LocalAdmissionOutcome.WatermarkExceeded or
-                        LocalAdmissionOutcome.Stopped =>
-                        (ScheduleSettlement.Deferred, null, null),
-                    _ => (ScheduleSettlement.Reconcile, null, admission.Outcome.ToString()),
-                };
-            };
-        });
+        var binding = new JobProjection<TRequest, TResult>(job, project, workClass);
+        return new(schedule, projection, job.Key, job.Input.Id, ScheduleTargetKind.Job, binding.Prepare);
     }
 
     /// <summary>Creates a binding that starts one run of an included workflow per occurrence of the compiled schedule.</summary>
@@ -107,11 +80,68 @@ public sealed class LocalScheduleBinding
         ArgumentNullException.ThrowIfNull(state);
         var target = new WorkflowTarget<TWorkflow, TState>();
         var workflow = new VersionedKey(target.Key, target.Version);
-        return new(schedule, projection, workflow, target.InputSchema, ScheduleTargetKind.Workflow, (occurrence, targets) =>
+        var binding = new WorkflowProjection<TState>(workflow, project, state);
+        return new(schedule, projection, workflow, target.InputSchema, ScheduleTargetKind.Workflow, binding.Prepare);
+    }
+
+    /// <summary>The projection runs before taking the journal lock. Only a live claim may submit the prepared offer.</summary>
+    internal abstract class PreparedOffer
+    {
+        internal abstract (ScheduleSettlement Settlement, Guid? WorkId, string? Reason) Submit(WorkflowOccurrence candidate);
+    }
+
+    private sealed class JobProjection<TRequest, TResult>(
+        TypedJob<TRequest, TResult> job, Func<ScheduleOccurrence, TRequest> project, PoolWorkClass workClass)
+    {
+        internal PreparedOffer Prepare(WorkflowOccurrence occurrence, LocalScheduleTargets targets)
         {
-            var initial = JsonSerializer.SerializeToElement(project(occurrence.Projection), state);
-            return candidate => targets.StartWorkflow(workflow, candidate, initial);
-        });
+            var request = new LocalDispatchRequest<TRequest>(
+                occurrence.Scope.Tenant, Invocation(occurrence), new(occurrence.Id),
+                occurrence.AdmissionDeadline, project(occurrence.Projection), workClass)
+            {
+                Scope = occurrence.Scope.Key,
+                Generation = occurrence.Generation,
+            };
+            return new JobOffer<TRequest, TResult>(targets, job, request);
+        }
+    }
+
+    private sealed class JobOffer<TRequest, TResult>(
+        LocalScheduleTargets targets, TypedJob<TRequest, TResult> job, LocalDispatchRequest<TRequest> request) : PreparedOffer
+    {
+        internal override (ScheduleSettlement Settlement, Guid? WorkId, string? Reason) Submit(WorkflowOccurrence candidate)
+        {
+            var admission = targets.Dispatcher.TryDispatch(job, request);
+            if (admission.Ticket is { } ticket)
+            {
+                targets.Track(candidate, ticket.Completion);
+            }
+
+            return admission.Outcome switch
+            {
+                LocalAdmissionOutcome.Accepted => (ScheduleSettlement.Delivered, admission.Ticket?.WorkId, null),
+                LocalAdmissionOutcome.PoolFull or LocalAdmissionOutcome.TenantFull or LocalAdmissionOutcome.FairnessKeyFull or
+                    LocalAdmissionOutcome.WatermarkExceeded when candidate.RejectOnFull =>
+                    (ScheduleSettlement.Rejected, null, "Full"),
+                LocalAdmissionOutcome.PoolFull or LocalAdmissionOutcome.TenantFull or LocalAdmissionOutcome.FairnessKeyFull or
+                    LocalAdmissionOutcome.WatermarkExceeded or LocalAdmissionOutcome.Stopped =>
+                    (ScheduleSettlement.Deferred, null, null),
+                _ => (ScheduleSettlement.Reconcile, null, admission.Outcome.ToString()),
+            };
+        }
+    }
+
+    private sealed class WorkflowProjection<TState>(
+        VersionedKey workflow, Func<ScheduleOccurrence, TState> project, JsonTypeInfo<TState> state)
+    {
+        internal PreparedOffer Prepare(WorkflowOccurrence occurrence, LocalScheduleTargets targets) =>
+            new WorkflowOffer(targets, workflow, JsonSerializer.SerializeToElement(project(occurrence.Projection), state));
+    }
+
+    private sealed class WorkflowOffer(LocalScheduleTargets targets, VersionedKey workflow, JsonElement initial) : PreparedOffer
+    {
+        internal override (ScheduleSettlement Settlement, Guid? WorkId, string? Reason) Submit(WorkflowOccurrence candidate) =>
+            targets.StartWorkflow(workflow, candidate, initial);
     }
 
     internal static Guid Invocation(WorkflowOccurrence occurrence)
@@ -125,8 +155,6 @@ public sealed class LocalScheduleBinding
 /// <summary>The local destinations a schedule occurrence can reach: the dispatcher, and the workflow runner when a schedule starts workflows.</summary>
 internal sealed class LocalScheduleTargets(LocalDispatcher dispatcher, LocalWorkflowRunner? workflows, InMemoryWorkflowScheduleJournal journal)
 {
-    private readonly ConcurrentDictionary<Task, byte> runs = new();
-
     internal LocalDispatcher Dispatcher => dispatcher;
 
     internal void Track(WorkflowOccurrence occurrence, Task task) => journal.TrackExecution(occurrence, task);
@@ -139,17 +167,15 @@ internal sealed class LocalScheduleTargets(LocalDispatcher dispatcher, LocalWork
             return (ScheduleSettlement.Reconcile, null, "NoWorkflowRunner");
         }
 
-        var scope = $"schedule-{occurrence.Scope.Key}-{occurrence.Id}";
-        var run = Task.Run(() => workflows.RunJsonAsync(workflow, new LocalWorkflowScope { Tenant = occurrence.Scope.Tenant, Scope = scope }, initial, PoolWorkClass.Batch));
+        var scope = new LocalWorkflowScope
+        {
+            Tenant = occurrence.Scope.Tenant,
+            Scope = $"schedule-{occurrence.Scope.Key}-{occurrence.Id}",
+        };
+        var run = dispatcher.StartScheduledWorkflow(workflows, workflow, scope, initial);
         this.Track(occurrence, run);
-        this.runs.TryAdd(run, 0);
-        _ = run.ContinueWith(finished => this.runs.TryRemove(finished, out _), CancellationToken.None,
-            TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
         return (ScheduleSettlement.Delivered, null, null);
     }
-
-    // Faulted runs surface here so a host or test waiting on schedule delivery sees them.
-    internal Task WhenRunsCompleteAsync() => Task.WhenAll(this.runs.Keys);
 }
 
 /// <summary>The complete set of local deliveries for one compiled dispatcher manifest.</summary>
@@ -170,9 +196,9 @@ public sealed class LocalScheduleBindings
         var bySchedule = bindings.ToFrozenDictionary(binding => binding.Schedule, StringComparer.Ordinal);
         var jobs = manifest.Jobs.ToDictionary(job => job.Key);
         if (manifest.Schedules.Length == 0 || manifest.Schedules.Length != bySchedule.Count ||
-            manifest.Schedules.Any(schedule => !bySchedule.TryGetValue(schedule.Key, out var binding) ||
+            manifest.Schedules.Any((bySchedule, jobs), static (state, schedule) => !state.bySchedule.TryGetValue(schedule.Key, out var binding) ||
                 schedule.Target != binding.Target || schedule.Job != binding.Job ||
-                (schedule.Target == ScheduleTargetKind.Job && (!jobs.TryGetValue(schedule.Job, out var job) || job.InputSchema != binding.Schema)) ||
+                (schedule.Target == ScheduleTargetKind.Job && (!state.jobs.TryGetValue(schedule.Job, out var job) || job.InputSchema != binding.Schema)) ||
                 schedule.Input is not { InputSchemas: [PlatformSchemas.Occurrence] } projection ||
                 projection.Id != binding.Projection || projection.OutputSchema != binding.Schema))
         {
@@ -196,7 +222,7 @@ public sealed class LocalScheduleBindings
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(service);
         ArgumentNullException.ThrowIfNull(create);
-        Generated.AddOrUpdate(service, _ => [create], (_, existing) => existing.Add(create));
+        Generated.AddOrUpdate(service, static (_, factory) => [factory], static (_, existing, factory) => existing.Add(factory), create);
     }
 
     // The generated bindings of the catalog that compiled this service, or null when its assembly registered none.
@@ -321,10 +347,6 @@ public sealed class LocalScheduleDelivery
         this.targets = new(dispatcher, workflows, journal);
     }
 
-#pragma warning disable CA2213 // SemaphoreSlim without AvailableWaitHandle holds no unmanaged handle
-    private readonly SemaphoreSlim pass = new(1, 1);
-#pragma warning restore CA2213
-
     internal TimeProvider Clock => this.clock;
 
     internal void NotifyHostFault(string errorType) =>
@@ -341,7 +363,7 @@ public sealed class LocalScheduleDelivery
                 cancellationToken.ThrowIfCancellationRequested();
             }
 
-            await this.targets.WhenRunsCompleteAsync().WaitAsync(cancellationToken);
+            await this.dispatcher.WhenScheduledRunsCompleteAsync().WaitAsync(cancellationToken);
             await this.dispatcher.WaitForIdleAsync(cancellationToken);
             more = await this.RunDueAsync(64, null, cancellationToken);
         }
@@ -357,15 +379,8 @@ public sealed class LocalScheduleDelivery
 
     private async Task<bool> RunDueAsync(int limit, LocalScheduleHealth? health, CancellationToken cancellationToken)
     {
-        await this.pass.WaitAsync(cancellationToken);
-        try
-        {
-            return await this.RunPassAsync(limit, health, cancellationToken);
-        }
-        finally
-        {
-            this.pass.Release();
-        }
+        using var pass = await this.dispatcher.EnterDeliveryAsync(this, cancellationToken);
+        return await this.RunPassAsync(limit, health, cancellationToken);
     }
 
     private async Task<bool> RunPassAsync(int limit, LocalScheduleHealth? health, CancellationToken cancellationToken)
@@ -380,32 +395,44 @@ public sealed class LocalScheduleDelivery
                 return index > 0 || (await this.journal.ReadDueAsync(this.bindings.Service, this.clock.GetUtcNow(), 1, cancellationToken)).Count > 0;
             }
 
-            try
-            {
-                var binding = this.bindings.Resolve(claim.Occurrence);
-                if (binding is null)
-                {
-                    if (await this.journal.SettleAsync(claim, ScheduleSettlement.Reconcile, this.clock.GetUtcNow(), cancellationToken: cancellationToken))
-                    {
-                        health?.RecordOffer(success: false);
-                    }
-
-                    continue;
-                }
-
-                var offer = binding.Prepare(claim.Occurrence, this.targets);
-                if (this.journal.OfferLocal(claim, this.clock.GetUtcNow(), TimeSpan.FromSeconds(1), offer, cancellationToken) is { } settlement)
-                {
-                    health?.RecordOffer(settlement == ScheduleSettlement.Delivered);
-                }
-            }
-            catch (Exception) when (!cancellationToken.IsCancellationRequested)
-            {
-                health?.RecordOffer(success: false);
-                throw;
-            }
+            await this.DeliverClaimAsync(claim, health, cancellationToken);
         }
 
         return true;
+    }
+
+    private async Task DeliverClaimAsync(ScheduleDeliveryClaim claim, LocalScheduleHealth? health, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await this.DeliverClaimCoreAsync(claim, health, cancellationToken);
+        }
+        catch (Exception) when (!cancellationToken.IsCancellationRequested)
+        {
+            health?.RecordOffer(success: false);
+            throw;
+        }
+    }
+
+    private async Task DeliverClaimCoreAsync(ScheduleDeliveryClaim claim, LocalScheduleHealth? health, CancellationToken cancellationToken)
+    {
+        var binding = this.bindings.Resolve(claim.Occurrence);
+        if (binding is null)
+        {
+            if (await this.journal.SettleAsync(claim, ScheduleSettlement.Reconcile, this.clock.GetUtcNow(), cancellationToken: cancellationToken))
+            {
+                health?.RecordOffer(success: false);
+            }
+
+            return;
+        }
+
+        var offer = binding.Prepare(claim.Occurrence, this.targets);
+        var result = this.journal.OfferLocal(claim, this.clock.GetUtcNow(), TimeSpan.FromSeconds(1),
+            offer, static (prepared, candidate) => prepared.Submit(candidate), cancellationToken);
+        if (result is { } settlement)
+        {
+            health?.RecordOffer(settlement == ScheduleSettlement.Delivered);
+        }
     }
 }

@@ -6,6 +6,7 @@
 
 using MemoryPack;
 
+using Bifrost.Collections;
 namespace Bifrost.Orchestration.Ledgers;
 
 /// <summary>
@@ -194,6 +195,6 @@ public sealed partial record TaskEntry
         ArgumentNullException.ThrowIfNull(completedTaskIds, nameof(completedTaskIds));
 
         return Status == WorkflowTaskStatus.Pending &&
-               Dependencies.All(dep => completedTaskIds.Contains(dep));
+               Dependencies.All(completedTaskIds, static (completedTaskIds, dep) => completedTaskIds.Contains(dep));
     }
 }

@@ -2,6 +2,7 @@ using System.Collections.Immutable;
 using System.Text;
 using System.Text.Json.Serialization.Metadata;
 
+using Bifrost.Collections;
 using Bifrost.Services;
 
 namespace Bifrost.Execution;
@@ -89,17 +90,31 @@ internal static class BatchRules
         return candidate < due ? candidate : due;
     }
 
-    internal static BatchFlushReason? Before(BatchPolicy policy, DateTimeOffset due, DateTimeOffset now, int bytes, int incoming) =>
-        now >= due ? BatchFlushReason.Age : incoming > policy.MaxBytes - bytes ? BatchFlushReason.Bytes : null;
+    internal static BatchFlushReason? Before(BatchPolicy policy, DateTimeOffset due, DateTimeOffset now, int bytes, int incoming)
+    {
+        if (now >= due)
+        {
+            return BatchFlushReason.Age;
+        }
 
-    internal static BatchFlushReason? After(BatchPolicy policy, int count, int bytes) =>
-        count == policy.MaxItems ? BatchFlushReason.Count : bytes == policy.MaxBytes ? BatchFlushReason.Bytes : null;
+        return incoming > policy.MaxBytes - bytes ? BatchFlushReason.Bytes : null;
+    }
+
+    internal static BatchFlushReason? After(BatchPolicy policy, int count, int bytes)
+    {
+        if (count == policy.MaxItems)
+        {
+            return BatchFlushReason.Count;
+        }
+
+        return bytes == policy.MaxBytes ? BatchFlushReason.Bytes : null;
+    }
 
     internal static bool Valid<T>(IEnumerable<Guid> expected, ImmutableArray<BatchOutcome<T>> results)
     {
         if (results.IsDefault) return false;
         var missing = expected.ToHashSet();
-        return results.Length == missing.Count && results.All(item => item is not null && missing.Remove(item.Id) &&
+        return results.Length == missing.Count && results.All(missing, static (missing, item) => item is not null && missing.Remove(item.Id) &&
             item.Disposition is >= BatchDisposition.Succeeded and <= BatchDisposition.ReviewRequired && item.Reason is not { Length: > 512 } && item.Reason?.Contains('\0') != true);
     }
 }

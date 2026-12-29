@@ -414,11 +414,13 @@ public sealed class LocalityAndSessionTests
                 probedRemote,
                 ref hotClusterBase,
                 ref stealBudget);
-            if (chosen < 16)
+            if (chosen >= 16)
             {
-                remoteWins++;
-                stripePriorities[chosen] += 20;
+                continue;
             }
+
+            remoteWins++;
+            stripePriorities[chosen] += 20;
         }
 
         await Assert.That(remoteWins).IsGreaterThan(40);
@@ -652,14 +654,16 @@ public sealed class LocalityAndSessionTests
                     throw new InvalidOperationException("Uncontended stripe push failed.");
                 }
 
-                if ((i & 3) == 2)
+                if ((i & 3) != 2)
                 {
-                    SubQueuePopStatus s1 = simdStripe.TryLockedPop(out TElement? e1, out TPriority? p1);
-                    SubQueuePopStatus s2 = oracleStripe.TryLockedPop(out TElement? e2, out TPriority? p2);
-                    if (s1 != s2 || !EqualityComparer<TPriority>.Default.Equals(p1!, p2!) || !EqualityComparer<TElement>.Default.Equals(e1!, e2!))
-                    {
-                        throw new InvalidOperationException($"Mismatch during interleaved pop at cap={bufferCapacity}: ({e1}, {p1}) vs ({e2}, {p2}).");
-                    }
+                    continue;
+                }
+
+                SubQueuePopStatus s1 = simdStripe.TryLockedPop(out TElement? e1, out TPriority? p1);
+                SubQueuePopStatus s2 = oracleStripe.TryLockedPop(out TElement? e2, out TPriority? p2);
+                if (s1 != s2 || !EqualityComparer<TPriority>.Default.Equals(p1!, p2!) || !EqualityComparer<TElement>.Default.Equals(e1!, e2!))
+                {
+                    throw new InvalidOperationException($"Mismatch during interleaved pop at cap={bufferCapacity}: ({e1}, {p1}) vs ({e2}, {p2}).");
                 }
             }
         }
@@ -1016,10 +1020,7 @@ public sealed class LocalityAndSessionTests
             {
                 int a = sample & mask;
                 int b = (sample + 1 + ((sample >> 2) % mask)) & mask;
-                if (b == a)
-                {
-                    b = (a + 1) & mask;
-                }
+                EnsureDistinctStripes(mask, a, ref b);
 
                 int third = ThreadHandle.NextThirdDistinct(ref seed, mask, a, b);
                 await Assert.That(third).IsGreaterThanOrEqualTo(0);
@@ -1028,19 +1029,21 @@ public sealed class LocalityAndSessionTests
                 await Assert.That(third).IsNotEqualTo(b);
             }
 
-            if (mask <= 15)
+            if (mask > 15)
             {
-                var observed = new HashSet<int>();
-                for (int draw = 0; draw < 128; draw++)
-                {
-                    int third = ThreadHandle.NextThirdDistinct(ref seed, mask, 0, 1);
-                    await Assert.That(third).IsGreaterThanOrEqualTo(2);
-                    await Assert.That(third).IsLessThanOrEqualTo(mask);
-                    observed.Add(third);
-                }
-
-                await Assert.That(observed.Count).IsEqualTo(mask - 1);
+                continue;
             }
+
+            var observed = new HashSet<int>();
+            for (int draw = 0; draw < 128; draw++)
+            {
+                int third = ThreadHandle.NextThirdDistinct(ref seed, mask, 0, 1);
+                await Assert.That(third).IsGreaterThanOrEqualTo(2);
+                await Assert.That(third).IsLessThanOrEqualTo(mask);
+                observed.Add(third);
+            }
+
+            await Assert.That(observed.Count).IsEqualTo(mask - 1);
         }
 
         var twoStripe = ConcurrentPriorityQueue<int, int>.Create(new()
@@ -1131,17 +1134,7 @@ public sealed class LocalityAndSessionTests
             {
                 return RunOnDedicatedThread(() =>
                 {
-                    var s = fourStripe.CreateSession();
-                    var list = new List<int>(3);
-                    for (int n = 0; n < 3; n++)
-                    {
-                        if (s.TryDequeue(out _, out int pr))
-                        {
-                            list.Add(pr);
-                        }
-                    }
-
-                    return list;
+                    return DrainUnlockedStripes(fourStripe);
                 });
             }
             finally
@@ -1158,6 +1151,29 @@ public sealed class LocalityAndSessionTests
         await Assert.That(fourStripe.TryDequeue(out string? finalElem, out int finalPrio)).IsTrue();
         await Assert.That(finalElem).IsEqualTo("urgent");
         await Assert.That(finalPrio).IsEqualTo(1);
+
+        static void EnsureDistinctStripes(int mask, int a, ref int b)
+        {
+            if (b == a)
+            {
+                b = (a + 1) & mask;
+            }
+        }
+
+        static List<int> DrainUnlockedStripes(ConcurrentPriorityQueue<string, int> fourStripe)
+        {
+            var s = fourStripe.CreateSession();
+            var list = new List<int>(3);
+            for (int n = 0; n < 3; n++)
+            {
+                if (s.TryDequeue(out _, out int pr))
+                {
+                    list.Add(pr);
+                }
+            }
+
+            return list;
+        }
     }
 
     private static TResult RunOnDedicatedThread<TResult>(Func<TResult> action)
@@ -1206,86 +1222,103 @@ public sealed class LocalityAndSessionTests
         int faulted = 0;
         using var watchdog = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(30)));
 
+        void RunWorker(int workerId)
+        {
+            try
+            {
+                EnqueueAndDrain(workerId);
+            }
+            catch
+            {
+                Volatile.Write(ref faulted, 1);
+                throw;
+            }
+        }
+
+        void Record(string element)
+        {
+            int parsed = int.Parse(element);
+            Interlocked.Increment(ref seen[parsed]);
+            Interlocked.Decrement(ref remaining);
+        }
+
+        void EnqueueAndDrain(int workerId)
+        {
+            var session = q.CreateSession();
+            var inBatch = new (string Element, SurrogateRank16 Priority)[4];
+            var outBatch = new (string Element, SurrogateRank16 Priority)[4];
+            int baseId = workerId * itemsPerWorker;
+            int offset = 0;
+            while (offset < itemsPerWorker && Volatile.Read(ref faulted) == 0)
+            {
+                if ((offset & 15) == 0 && offset + 4 <= itemsPerWorker)
+                {
+                    ProcessBatch();
+                    continue;
+                }
+
+                ProcessSingle();
+            }
+
+            while (Volatile.Read(ref remaining) > 0
+                && Volatile.Read(ref faulted) == 0
+                && !watchdog.IsCancellationRequested)
+            {
+                if (session.TryDequeue(out string? elem, out _))
+                {
+                    Record(elem!);
+                }
+                else
+                {
+                    Thread.Yield();
+                }
+            }
+
+            void ProcessBatch()
+            {
+                for (int b = 0; b < 4; b++)
+                {
+                    int id = baseId + offset + b;
+                    inBatch[b] = (id.ToString(), new SurrogateRank16(id & 63, id));
+                }
+
+                session.EnqueueRange(inBatch);
+                offset += 4;
+                int got = session.TryDequeueRange(outBatch);
+                for (int b = 0; b < got; b++)
+                {
+                    Record(outBatch[b].Element);
+                }
+            }
+
+            void ProcessSingle()
+            {
+                int id = baseId + offset;
+                if ((workerId & 1) == 0)
+                {
+                    session.Enqueue(id.ToString(), new SurrogateRank16(id & 31, id));
+                }
+                else
+                {
+                    q.Enqueue(id.ToString(), new SurrogateRank16(id & 31, id));
+                }
+
+                offset++;
+                bool popped = (workerId & 1) == 0
+                    ? session.TryDequeue(out string? elem, out _)
+                    : q.TryDequeue(out elem, out _);
+                if (popped)
+                {
+                    Record(elem!);
+                }
+            }
+        }
+
         Task[] tasks = new Task[workerCount];
         for (int w = 0; w < workerCount; w++)
         {
             int workerId = w;
-            tasks[w] = Task.Run(() =>
-            {
-                try
-                {
-                    var session = q.CreateSession();
-                    var inBatch = new (string Element, SurrogateRank16 Priority)[4];
-                    var outBatch = new (string Element, SurrogateRank16 Priority)[4];
-                    int baseId = workerId * itemsPerWorker;
-                    int offset = 0;
-                    while (offset < itemsPerWorker && Volatile.Read(ref faulted) == 0)
-                    {
-                        if ((offset & 15) == 0 && offset + 4 <= itemsPerWorker)
-                        {
-                            for (int b = 0; b < 4; b++)
-                            {
-                                int id = baseId + offset + b;
-                                inBatch[b] = (id.ToString(), new SurrogateRank16(id & 63, id));
-                            }
-
-                            session.EnqueueRange(inBatch);
-                            offset += 4;
-                            int got = session.TryDequeueRange(outBatch);
-                            for (int b = 0; b < got; b++)
-                            {
-                                int parsed = int.Parse(outBatch[b].Element);
-                                Interlocked.Increment(ref seen[parsed]);
-                                Interlocked.Decrement(ref remaining);
-                            }
-                        }
-                        else
-                        {
-                            int id = baseId + offset;
-                            if ((workerId & 1) == 0)
-                            {
-                                session.Enqueue(id.ToString(), new SurrogateRank16(id & 31, id));
-                            }
-                            else
-                            {
-                                q.Enqueue(id.ToString(), new SurrogateRank16(id & 31, id));
-                            }
-
-                            offset++;
-                            bool popped = (workerId & 1) == 0
-                                ? session.TryDequeue(out string? elem, out _)
-                                : q.TryDequeue(out elem, out _);
-                            if (popped)
-                            {
-                                int parsed = int.Parse(elem!);
-                                Interlocked.Increment(ref seen[parsed]);
-                                Interlocked.Decrement(ref remaining);
-                            }
-                        }
-                    }
-
-                    while (Volatile.Read(ref remaining) > 0
-                        && Volatile.Read(ref faulted) == 0
-                        && !watchdog.IsCancellationRequested)
-                    {
-                        if (session.TryDequeue(out string? elem, out _))
-                        {
-                            int parsed = int.Parse(elem!);
-                            Interlocked.Increment(ref seen[parsed]);
-                            Interlocked.Decrement(ref remaining);
-                        }
-                        else
-                        {
-                            Thread.Yield();
-                        }
-                    }
-                }
-                catch
-                {
-                    Volatile.Write(ref faulted, 1);
-                    throw;
-                }
-            });
+            tasks[w] = Task.Run(() => RunWorker(workerId));
         }
 
         await Task.WhenAll(tasks).WaitAsync(TestTiming.Deadline(TimeSpan.FromSeconds(35)));

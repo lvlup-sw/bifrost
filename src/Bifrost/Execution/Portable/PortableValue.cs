@@ -569,20 +569,7 @@ internal static class PortableText
             }
             else if (character < ' ')
             {
-                destination[written++] = (byte)'\\';
-                int named = "\b\t\n\f\r".IndexOf(character, StringComparison.Ordinal);
-                if (named >= 0)
-                {
-                    destination[written++] = (byte)"btnfr"[named];
-                }
-                else
-                {
-                    destination[written++] = (byte)'u';
-                    destination[written++] = (byte)'0';
-                    destination[written++] = (byte)'0';
-                    destination[written++] = (byte)"0123456789abcdef"[character >> 4];
-                    destination[written++] = (byte)"0123456789abcdef"[character & 15];
-                }
+                WriteControlEscape(character, destination, ref written);
             }
             else if (character < 0x80)
             {
@@ -602,6 +589,24 @@ internal static class PortableText
 
         destination[written++] = (byte)'"';
         return written;
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    private static void WriteControlEscape(char character, Span<byte> destination, ref int written)
+    {
+        destination[written++] = (byte)'\\';
+        int named = "\b\t\n\f\r".IndexOf(character, StringComparison.Ordinal);
+        if (named >= 0)
+        {
+            destination[written++] = (byte)"btnfr"[named];
+            return;
+        }
+
+        destination[written++] = (byte)'u';
+        destination[written++] = (byte)'0';
+        destination[written++] = (byte)'0';
+        destination[written++] = (byte)"0123456789abcdef"[character >> 4];
+        destination[written++] = (byte)"0123456789abcdef"[character & 15];
     }
 
     /// <summary>Gives the JSON text of a member name, with its colon when a value follows.</summary>

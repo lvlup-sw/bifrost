@@ -120,25 +120,33 @@ internal struct StripePayloadSlab<TElement>
     /// <summary>Clears all occupied chunks for GC hygiene and resets allocation cursors under the owning stripe lock.</summary>
     internal void Clear()
     {
-        if (_chunks is not null && _highWater > 0)
+        if (_chunks is null || _highWater <= 0)
         {
-            if (RuntimeHelpers.IsReferenceOrContainsReferences<TElement>())
-            {
-                int fullChunks = _highWater >> ChunkShift;
-                for (int c = 0; c < fullChunks; c++)
-                {
-                    Array.Clear(_chunks[c], 0, ChunkSize);
-                }
+            return;
+        }
 
-                int tail = _highWater & ChunkMask;
-                if (tail > 0)
-                {
-                    Array.Clear(_chunks[fullChunks], 0, tail);
-                }
-            }
+        if (RuntimeHelpers.IsReferenceOrContainsReferences<TElement>())
+        {
+            ClearOccupiedReferenceSlots(_chunks, _highWater);
+        }
 
-            _highWater = 0;
-            _freeHead = -1;
+        _highWater = 0;
+        _freeHead = -1;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void ClearOccupiedReferenceSlots(PayloadSlot[][] chunks, int highWater)
+    {
+        int fullChunks = highWater >> ChunkShift;
+        for (int c = 0; c < fullChunks; c++)
+        {
+            Array.Clear(chunks[c], 0, ChunkSize);
+        }
+
+        int tail = highWater & ChunkMask;
+        if (tail > 0)
+        {
+            Array.Clear(chunks[fullChunks], 0, tail);
         }
     }
 

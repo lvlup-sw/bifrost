@@ -13,6 +13,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.Json.Serialization.Metadata;
 
+using Bifrost.Collections;
 using Bifrost.Contracts;
 
 namespace Bifrost.Services.Compilation;
@@ -32,7 +33,10 @@ public static partial class HostPreflight
             return;
         }
 
-        var visited = WalkContracts(reader);
+        using var contracts = BoundedGraphWalk<JsonTypeInfo>.Create(
+            ReferenceEqualityComparer.Instance, maxVisited: 4096, maxDepth: 64);
+        WalkContracts(reader, contracts);
+        var visited = contracts.Visited;
         foreach (var validated in visited)
         {
             ValidatedContracts.TryAdd(validated, ValidatedMarker);
@@ -58,7 +62,10 @@ public static partial class HostPreflight
             return;
         }
 
-        var visited = WalkContracts(reader);
+        using var contracts = BoundedGraphWalk<JsonTypeInfo>.Create(
+            ReferenceEqualityComparer.Instance, maxVisited: 4096, maxDepth: 64);
+        WalkContracts(reader, contracts);
+        var visited = contracts.Visited;
         foreach (var contract in visited)
         {
             CheckProfile(contract);
@@ -71,116 +78,158 @@ public static partial class HostPreflight
         }
     }
 
-    private static HashSet<JsonTypeInfo> WalkContracts(JsonTypeInfo reader)
+    private static void WalkContracts(JsonTypeInfo reader, BoundedGraphWalk<JsonTypeInfo> pending)
     {
-        var pending = new Queue<(JsonTypeInfo Reader, int Depth)>();
-        var visited = new HashSet<JsonTypeInfo>(ReferenceEqualityComparer.Instance);
-        pending.Enqueue((reader, 0));
-        while (pending.TryDequeue(out var item))
+        pending.TryEnqueue(reader);
+        while (pending.TryDequeueBfs(out var contract, out var depth))
         {
-            var contract = item.Reader;
-            if (!visited.Add(contract))
-            {
-                continue;
-            }
+            ExpandContract(contract, depth + 1, pending);
+        }
+    }
 
-            if (item.Depth > 64 || visited.Count > 4096)
-            {
-                throw UnsupportedReader();
-            }
+    private static void EnqueueContract(BoundedGraphWalk<JsonTypeInfo> pending, JsonTypeInfo reader, int depth)
+    {
+        if (!pending.TryEnqueue(reader, depth) && !pending.HasVisited(reader))
+        {
+            throw UnsupportedReader();
+        }
+    }
 
-            contract.Options.MakeReadOnly();
-            contract.MakeReadOnly();
-            if (contract.Converter is IWorkflowUnionReader union)
-            {
-                foreach (var payload in union.CaseReaders)
-                {
-                    pending.Enqueue((payload, item.Depth + 1));
-                }
-
-                continue;
-            }
+    private static void ExpandContract(
+        JsonTypeInfo contract,
+        int childDepth,
+        BoundedGraphWalk<JsonTypeInfo> pending)
+    {
+        contract.Options.MakeReadOnly();
+        contract.MakeReadOnly();
+        if (contract.Converter is IWorkflowUnionReader union)
+        {
+            EnqueueCaseReaders(union, childDepth, pending);
+            return;
+        }
 
 #if NET11_0_OR_GREATER
-            if (typeof(System.Runtime.CompilerServices.IUnion).IsAssignableFrom(contract.Type))
-            {
-                throw UnsupportedReader();
-            }
+        if (typeof(System.Runtime.CompilerServices.IUnion).IsAssignableFrom(contract.Type))
+        {
+            throw UnsupportedReader();
+        }
 #endif
 
-            if ((contract.Converter.GetType().Assembly != typeof(JsonSerializer).Assembly && !IsPortableConverter(contract.Converter)) ||
-                contract.Type == typeof(object) ||
-                !IsDeclaredResolver(contract.OriginatingResolver) ||
-                contract.Options.TypeInfoResolverChain.Any(static resolver => !IsDeclaredResolver(resolver)))
+        if ((contract.Converter.GetType().Assembly != typeof(JsonSerializer).Assembly && !IsPortableConverter(contract.Converter)) ||
+            contract.Type == typeof(object) ||
+            !IsDeclaredResolver(contract.OriginatingResolver) ||
+            HasUndeclaredResolver(contract.Options.TypeInfoResolverChain))
+        {
+            throw UnsupportedReader();
+        }
+
+        EnqueueTypeIfPresent(contract.Options, contract.KeyType, childDepth, pending);
+        EnqueueTypeIfPresent(contract.Options, contract.ElementType, childDepth, pending);
+        if (contract.PolymorphismOptions is { } polymorphism)
+        {
+            foreach (var derived in polymorphism.DerivedTypes)
             {
-                throw UnsupportedReader();
-            }
-
-            void Visit(Type? type)
-            {
-                if (type is not null)
-                {
-                    pending.Enqueue((contract.Options.GetTypeInfo(type), item.Depth + 1));
-                }
-            }
-
-            Visit(contract.KeyType);
-            Visit(contract.ElementType);
-            if (contract.PolymorphismOptions is { } polymorphism)
-            {
-                foreach (var derived in polymorphism.DerivedTypes)
-                {
-                    Visit(derived.DerivedType);
-                }
-            }
-
-            foreach (var member in contract.Properties)
-            {
-                if (member.Get is null && member.Set is null)
-                {
-                    continue;
-                }
-
-                if (!IsDeclaredMember(contract, member))
-                {
-                    throw UnsupportedReader();
-                }
-
-                if (member.CustomConverter is IWorkflowUnionReader versioned)
-                {
-                    foreach (var payload in versioned.CaseReaders)
-                    {
-                        pending.Enqueue((payload, item.Depth + 1));
-                    }
-                }
-                else if (member.CustomConverter is { } custom)
-                {
-                    var underlying = Nullable.GetUnderlyingType(member.PropertyType) ?? member.PropertyType;
-                    if (custom is PortableInstantConverter && underlying == typeof(DateTimeOffset))
-                    {
-                        continue;
-                    }
-
-                    if (custom is PortableDurationConverter && underlying == typeof(TimeSpan))
-                    {
-                        continue;
-                    }
-
-                    if (custom.GetType().Assembly != typeof(JsonSerializer).Assembly)
-                    {
-                        throw UnsupportedReader();
-                    }
-
-                    Visit(member.PropertyType);
-                }
-                else
-                {
-                    Visit(member.PropertyType);
-                }
+                EnqueueTypeIfPresent(contract.Options, derived.DerivedType, childDepth, pending);
             }
         }
 
-        return visited;
+        foreach (var member in contract.Properties)
+        {
+            ExpandProperty(contract, member, childDepth, pending);
+        }
+    }
+
+    private static bool HasUndeclaredResolver(IList<IJsonTypeInfoResolver> resolvers)
+    {
+        for (var i = 0; i < resolvers.Count; i++)
+        {
+            if (!IsDeclaredResolver(resolvers[i]))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static void EnqueueCaseReaders(
+        IWorkflowUnionReader union,
+        int childDepth,
+        BoundedGraphWalk<JsonTypeInfo> pending)
+    {
+        foreach (var payload in union.CaseReaders)
+        {
+            EnqueueContract(pending, payload, childDepth);
+        }
+    }
+
+    private static void EnqueueTypeIfPresent(
+        JsonSerializerOptions options,
+        Type? type,
+        int childDepth,
+        BoundedGraphWalk<JsonTypeInfo> pending)
+    {
+        if (type is not null)
+        {
+            EnqueueContract(pending, options.GetTypeInfo(type), childDepth);
+        }
+    }
+
+    private static void ExpandProperty(
+        JsonTypeInfo contract,
+        JsonPropertyInfo member,
+        int childDepth,
+        BoundedGraphWalk<JsonTypeInfo> pending)
+    {
+        if (member.Get is null && member.Set is null)
+        {
+            return;
+        }
+
+        if (!IsDeclaredMember(contract, member))
+        {
+            throw UnsupportedReader();
+        }
+
+        if (member.CustomConverter is IWorkflowUnionReader versioned)
+        {
+            EnqueueCaseReaders(versioned, childDepth, pending);
+            return;
+        }
+
+        if (member.CustomConverter is { } custom)
+        {
+            ExpandCustomConvertedProperty(contract.Options, member.PropertyType, custom, childDepth, pending);
+            return;
+        }
+
+        EnqueueTypeIfPresent(contract.Options, member.PropertyType, childDepth, pending);
+    }
+
+    private static void ExpandCustomConvertedProperty(
+        JsonSerializerOptions options,
+        Type propertyType,
+        JsonConverter custom,
+        int childDepth,
+        BoundedGraphWalk<JsonTypeInfo> pending)
+    {
+        var underlying = Nullable.GetUnderlyingType(propertyType) ?? propertyType;
+        if (custom is PortableInstantConverter && underlying == typeof(DateTimeOffset))
+        {
+            return;
+        }
+
+        if (custom is PortableDurationConverter && underlying == typeof(TimeSpan))
+        {
+            return;
+        }
+
+        if (custom.GetType().Assembly != typeof(JsonSerializer).Assembly)
+        {
+            throw UnsupportedReader();
+        }
+
+        EnqueueTypeIfPresent(options, propertyType, childDepth, pending);
     }
 
     private static bool IsPortableConverter(JsonConverter converter) =>

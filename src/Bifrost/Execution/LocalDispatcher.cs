@@ -4,6 +4,8 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
 
+using Bifrost.Concurrency;
+using Bifrost.Collections;
 using Bifrost.Execution.Scheduling;
 
 using Bifrost.Services;
@@ -147,7 +149,7 @@ public sealed partial class LocalDispatcher : IAsyncDisposable
         foreach (var pool in manifest.Pools)
         {
             var configured = this.CheckLimits(pool, limits);
-            var required = this.jobs.Values.Where(job => job.Pool == pool.Key && !job.OperationDependencies.IsDefaultOrEmpty)
+            var required = this.jobs.Values.Where(pool, static (pool, job) => job.Pool == pool.Key && !job.OperationDependencies.IsDefaultOrEmpty)
                 .SelectMany(job => job.OperationDependencies).ToHashSet(StringComparer.Ordinal);
             if (!required.SetEquals(configured.OperationQuotas?.Keys ?? []))
             {
@@ -162,84 +164,119 @@ public sealed partial class LocalDispatcher : IAsyncDisposable
                 if (quotas.TryGetValue(name, out var existing) && quota != existing)
                     throw new ArgumentException($"Pools disagree on the quota for '{name}'.", nameof(limits));
                 quotas[name] = quota;
-                dependencies.TryAdd(name, (quota.MaximumConcurrent,
+                if (dependencies.ContainsKey(name))
+                {
+                    continue;
+                }
+
+                dependencies.Add(name, (quota.MaximumConcurrent,
                     new LocalDependency(quota.MaximumConcurrent, dependencyGate, actualClock, quota)));
             }
         }
 
-        this.metered = dependencies.Values.Select(item => item.Permit).ToArray();
         var operations = quotas.Count > 0 ? new LocalOperations(sharedMemoizer) : null;
-        this.pools = manifest.Pools.ToFrozenDictionary(pool => pool.Key, pool =>
+        var pools = new Dictionary<string, LocalPool>(StringComparer.Ordinal);
+        foreach (var pool in manifest.Pools)
         {
-            var configured = limits[pool.Key];
-            var topology = pool.Ordering == PoolOrdering.TenantRotationRelaxedPriority
-                ? new RelaxedDispatchTopology(Environment.ProcessorCount, configured.RelaxedStripeCount)
-                : null;
-            var required = this.jobs.Values.Where(job => job.Pool == pool.Key && job.Dependency is not null).ToArray();
-            var declared = configured.DependencyLimits;
-            if (required.Select(job => job.Dependency!).Distinct(StringComparer.Ordinal).Count() != (declared?.Count ?? 0))
-            {
-                throw new ArgumentException($"Pool '{pool.Key}' must configure each compiled dependency.", nameof(limits));
-            }
+            pools.Add(pool.Key, this.CreatePool(pool, limits, actualClock, dependencies, dependencyGate, sharedMemoizer));
+        }
 
-            var permits = new Dictionary<VersionedKey, LocalDependency>();
-            foreach (var job in required)
-            {
-                var name = job.Dependency!;
-                if (declared is null || !declared.TryGetValue(name, out int limit) || limit <= 0)
-                {
-                    throw new ArgumentException($"Pool '{pool.Key}' needs a positive limit for dependency '{name}'.", nameof(limits));
-                }
-
-                if (!dependencies.TryGetValue(name, out var shared))
-                {
-                    shared = (limit, new LocalDependency(limit, dependencyGate, actualClock, null));
-                    dependencies.Add(name, shared);
-                }
-                else if (shared.Limit != limit)
-                {
-                    throw new ArgumentException($"Pools disagree on the service limit for dependency '{name}'.", nameof(limits));
-                }
-
-                permits.Add(job.Key, shared.Permit);
-            }
-
-            var local = new LocalPool(pool.PerTenantConcurrency, configured, actualClock, topology, pool.Ordering,
-                permits.Count == 0 && configured.OperationQuotas is not { Count: > 0 } ? new Lock() : dependencyGate, permits, sharedMemoizer);
-            var inline = configured.OperationQuotas?.Keys.Select(name => dependencies[name].Permit) ?? [];
-            foreach (var permit in permits.Values.Concat(inline).Distinct())
-            {
-                permit.Register(local);
-            }
-
-            return local;
-        }, StringComparer.Ordinal);
+        this.metered = dependencies.Values.Select(static item => item.Permit).ToArray();
+        this.pools = pools.ToFrozenDictionary(StringComparer.Ordinal);
         if (this.fairness.Keys.Any(pool => !this.pools.ContainsKey(pool)))
         {
             throw new ArgumentException("A fairness projection names an unknown dispatcher pool.", nameof(fairness));
         }
 
         var probe = new LocalDispatchRequest<object?>("probe", Guid.Empty, new("probe"), default, null);
-        CompiledJobRoute? onlyRoute = null;
-        this.routes = this.jobs.Values.ToFrozenDictionary(
-            job => job.Key,
-            job =>
+        var compiledRoutes = new Dictionary<VersionedKey, CompiledJobRoute>(this.jobs.Count);
+        foreach (var job in this.jobs.Values)
+        {
+            var route = new CompiledJobRoute(
+                job.Pool,
+                this.pools[job.Pool],
+                this.fairness.GetValueOrDefault(job.Pool),
+                !ReferenceEquals(this.worker.ApplyBudget(job.Key, probe), probe));
+            if (!job.OperationDependencies.IsDefaultOrEmpty)
             {
-                var compiledRoute = new CompiledJobRoute(
-                    job.Pool,
-                    this.pools[job.Pool],
-                    this.fairness.GetValueOrDefault(job.Pool),
-                    !ReferenceEquals(this.worker.ApplyBudget(job.Key, probe), probe));
-                if (!job.OperationDependencies.IsDefaultOrEmpty)
-                {
-                    compiledRoute.Operations = operations;
-                    compiledRoute.Resources = job.OperationDependencies.ToFrozenDictionary(name => name, name => dependencies[name].Permit, StringComparer.Ordinal);
-                }
+                route.Operations = operations;
+                route.Resources = ResolveResources(job.OperationDependencies, dependencies);
+            }
 
-                onlyRoute = compiledRoute;
-                return compiledRoute;
-            });
-        this.soleRoute = this.routes.Count == 1 && onlyRoute?.Operations is null ? onlyRoute : null;
+            compiledRoutes.Add(job.Key, route);
+        }
+
+        this.routes = compiledRoutes.ToFrozenDictionary();
+        this.soleRoute = this.routes.Count == 1 && this.routes.Values[0].Operations is null ? this.routes.Values[0] : null;
+    }
+
+    private static FrozenDictionary<string, LocalDependency> ResolveResources(
+        ImmutableArray<string> names, Dictionary<string, (int Limit, LocalDependency Permit)> dependencies)
+    {
+        var resources = new Dictionary<string, LocalDependency>(names.Length, StringComparer.Ordinal);
+        foreach (var name in names)
+        {
+            resources[name] = dependencies[name].Permit;
+        }
+
+        return resources.ToFrozenDictionary(StringComparer.Ordinal);
+    }
+
+    private LocalPool CreatePool(
+        PoolDefinition pool,
+        IReadOnlyDictionary<string, LocalPoolLimits> limits,
+        TimeProvider actualClock,
+        Dictionary<string, (int Limit, LocalDependency Permit)> dependencies,
+        Lock dependencyGate,
+        InMemoryAttemptStepMemoizer sharedMemoizer)
+    {
+        var configured = limits[pool.Key];
+        var topology = pool.Ordering == PoolOrdering.TenantRotationRelaxedPriority
+            ? new RelaxedDispatchTopology(Environment.ProcessorCount, configured.RelaxedStripeCount)
+            : null;
+        var required = this.jobs.Values.Where(pool, static (pool, job) => job.Pool == pool.Key && job.Dependency is not null).ToArray();
+        var declared = configured.DependencyLimits;
+        if (required.Select(job => job.Dependency!).Distinct(StringComparer.Ordinal).Count() != (declared?.Count ?? 0))
+        {
+            throw new ArgumentException($"Pool '{pool.Key}' must configure each compiled dependency.", nameof(limits));
+        }
+
+        var permits = new Dictionary<VersionedKey, LocalDependency>();
+        foreach (var job in required)
+        {
+            var name = job.Dependency!;
+            if (declared is null || !declared.TryGetValue(name, out int limit) || limit <= 0)
+            {
+                throw new ArgumentException($"Pool '{pool.Key}' needs a positive limit for dependency '{name}'.", nameof(limits));
+            }
+
+            if (!dependencies.TryGetValue(name, out var shared))
+            {
+                dependencies.Add(name, (limit, new LocalDependency(limit, dependencyGate, actualClock, null)));
+                shared = dependencies[name];
+            }
+            else if (shared.Limit != limit)
+            {
+                throw new ArgumentException($"Pools disagree on the service limit for dependency '{name}'.", nameof(limits));
+            }
+
+            permits.Add(job.Key, shared.Permit);
+        }
+
+        var inline = configured.OperationQuotas?.Keys.Select(dependencies, static (dependencies, name) => dependencies[name].Permit) ?? [];
+        return RegisterPool(new LocalPool(pool.PerTenantConcurrency, configured, actualClock, topology, pool.Ordering,
+            permits.Count == 0 && configured.OperationQuotas is not { Count: > 0 } ? new Lock() : dependencyGate, permits, sharedMemoizer),
+            permits.Values.Concat(inline));
+    }
+
+    private static LocalPool RegisterPool(LocalPool local, IEnumerable<LocalDependency> dependencies)
+    {
+        foreach (var permit in dependencies.Distinct())
+        {
+            permit.Register(local);
+        }
+
+        return local;
     }
 
     /// <summary>Gets the shared in-process sub-step memoizer attached to every local job attempt context.</summary>
@@ -307,14 +344,22 @@ public sealed partial class LocalDispatcher : IAsyncDisposable
             throw new ArgumentException("A retained local command must fit within one MiB.", nameof(request));
         }
 
-        var original = request with { Input = default!, ResultSnapshot = null };
-        var effect = request.EffectId ?? request.InvocationId;
-        LocalDispatchRequest<TRequest> Restore() => original with
-        {
-            InvocationId = Guid.NewGuid(), EffectId = effect, Input = JsonSerializer.Deserialize(bytes, metadata)!,
-        };
+        var command = new RetainedCommand<TRequest>(
+            request with { Input = default!, ResultSnapshot = null }, request.EffectId ?? request.InvocationId, bytes, metadata);
+        return this.Dispatch(job, request with { Input = command.ReadInput() }, command.Restore, cancellationToken);
+    }
 
-        return this.Dispatch(job, request with { Input = JsonSerializer.Deserialize(bytes, metadata)! }, Restore, cancellationToken);
+    private sealed class RetainedCommand<TRequest>(
+        LocalDispatchRequest<TRequest> original, Guid effect, byte[] bytes, JsonTypeInfo<TRequest> metadata)
+    {
+        internal TRequest ReadInput() => JsonSerializer.Deserialize(bytes, metadata)!;
+
+        internal LocalDispatchRequest<TRequest> Restore() => original with
+        {
+            InvocationId = Guid.NewGuid(),
+            EffectId = effect,
+            Input = this.ReadInput(),
+        };
     }
 
     private LocalAdmission<TResult> Dispatch<TRequest, TResult>(TypedJob<TRequest, TResult> job, LocalDispatchRequest<TRequest> request,
@@ -498,36 +543,36 @@ public sealed partial class LocalDispatcher : IAsyncDisposable
             ? route.PoolKey : null;
 
     /// <summary>Reads retained state counts across jobs for an authorized tenant in this process.</summary>
-    public LocalWorkCounts ReadWorkCounts(string pool, string tenant) => this.RequirePool(pool).TenantCounts(tenant);
+    public LocalWorkCounts ReadWorkCounts(string pool, string tenant) => this[pool].TenantCounts(tenant);
 
     /// <summary>Returns retained work in admission-time and work-ID order, or null if the cursor was evicted.</summary>
     public IReadOnlyList<LocalWorkSnapshot>? SearchAdmissions(string pool, string tenant, LocalWorkQuery query,
         string? scope, long generation, Guid? afterWorkId, int limit, bool newestFirst) =>
-        this.RequirePool(pool).SearchAdmissions(tenant, query, scope, generation, afterWorkId, limit, newestFirst);
+        this[pool].SearchAdmissions(tenant, query, scope, generation, afterWorkId, limit, newestFirst);
 
     /// <summary>Gets the effective relaxed priority topology for a compiled pool, if enabled.</summary>
-    public RelaxedDispatchTopology? GetRelaxedTopology(string pool) => this.RequirePool(pool).Topology;
+    public RelaxedDispatchTopology? GetRelaxedTopology(string pool) => this[pool].Topology;
 
     /// <summary>Gets the trusted in-process observer when configured for this pool.</summary>
-    public LocalPoolObserver? GetPoolObserver(string pool) => this.RequirePool(pool).Observer;
+    public LocalPoolObserver? GetPoolObserver(string pool) => this[pool].Observer;
 
     /// <summary>Reads current execution identities and retiring capacity for an observed pool in this trusted host.</summary>
-    public LocalWorkerSnapshot? ReadPoolWorkers(string pool) => this.RequirePool(pool).ReadWorkers();
+    public LocalWorkerSnapshot? ReadPoolWorkers(string pool) => this[pool].ReadWorkers();
 
     /// <summary>Retires the named observed slot after its current assignment and lowers the pool target once.</summary>
-    public bool TryRetirePoolWorker(string pool, Guid workerId) => this.RequirePool(pool).TryRetireWorker(workerId);
+    public bool TryRetirePoolWorker(string pool, Guid workerId) => this[pool].TryRetireWorker(workerId);
 
     /// <summary>Reads the target and current active worker slots for the exact compiled pool key.</summary>
-    public LocalPoolConcurrency ReadPoolConcurrency(string pool) => this.RequirePool(pool).ReadConcurrency();
+    public LocalPoolConcurrency ReadPoolConcurrency(string pool) => this[pool].ReadConcurrency();
 
     /// <summary>Reads the retained status and transitions for an authorized tenant and pool.</summary>
-    public LocalWorkSnapshot? FindWork(string pool, string tenant, Guid workId) => this.RequirePool(pool).FindWork(tenant, workId);
+    public LocalWorkSnapshot? FindWork(string pool, string tenant, Guid workId) => this[pool].FindWork(tenant, workId);
 
     /// <summary>Stops an exact queued work revision for a trusted operator, or replays its retained decision.</summary>
     public LocalWorkSnapshot? StopQueuedWork(string pool, string tenant, Guid workId, LocalWorkDecision decision)
     {
         ArgumentNullException.ThrowIfNull(decision);
-        return this.RequirePool(pool).StopQueuedWork(tenant, workId, decision);
+        return this[pool].StopQueuedWork(tenant, workId, decision);
     }
 
     /// <summary>Reissues a frozen command only when the original was cancelled before execution. Exact replay returns the same child.</summary>
@@ -538,18 +583,18 @@ public sealed partial class LocalDispatcher : IAsyncDisposable
     public LocalWorkRerunResult TryRerunStoppedWork(string pool, string tenant, Guid workId, LocalWorkDecision decision)
     {
         ArgumentNullException.ThrowIfNull(decision);
-        return this.RequirePool(pool).RerunStoppedWork(tenant, workId, decision);
+        return this[pool].RerunStoppedWork(tenant, workId, decision);
     }
 
     /// <summary>Pages through retained local work in an authorized tenant and pool.</summary>
     public LocalWorkPage SearchWork(string pool, string tenant, LocalWorkQuery query, int limit = 50, LocalWorkCursor? cursor = null) =>
-        this.RequirePool(pool).SearchWork(tenant, query, limit, cursor);
+        this[pool].SearchWork(tenant, query, limit, cursor);
 
     /// <summary>Reads queued work across classes for a trusted tenant and compiled pool.</summary>
     public int ReadTenantPending(string pool, string tenant)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(tenant);
-        return this.RequirePool(pool).ReadTenantPending(tenant);
+        return this[pool].ReadTenantPending(tenant);
     }
 
     /// <summary>Finds aggregate health for an exact compiled pool key.</summary>
@@ -567,7 +612,7 @@ public sealed partial class LocalDispatcher : IAsyncDisposable
     /// <remarks>Only the trusted local host should call this method. Lowering the target lets active work finish and
     /// leaves pending work queued. A zero target holds queued attempts and suspends autoscaling until the target
     /// increases or the dispatcher drains.</remarks>
-    public void SetPoolConcurrencyTarget(string pool, int target) => this.RequirePool(pool).SetConcurrencyTarget(target);
+    public void SetPoolConcurrencyTarget(string pool, int target) => this[pool].SetConcurrencyTarget(target);
 
     /// <summary>Abandons queued admissions, signals active handlers and waits for those handlers to exit.</summary>
     /// <remarks>Cancelling the wait leaves the abort in progress. Repeated calls join the same termination.</remarks>
@@ -578,28 +623,39 @@ public sealed partial class LocalDispatcher : IAsyncDisposable
     /// <returns>A task that completes when all pools have drained.</returns>
     public async ValueTask DisposeAsync()
     {
-        await this.DisposeBatchQueuesAsync();
-        await Task.WhenAll(this.pools.Values.Select(pool => pool.Stop().AsTask()));
-        foreach (var resource in this.metered) resource.StopTimer();
+        try
+        {
+            var batches = this.DisposeBatchQueuesAsync();
+            await batches.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            await Task.WhenAll(batches, TrackedLoopOwner.DisposeAllAsync(this.pools.Values));
+        }
+        finally
+        {
+            foreach (var resource in this.metered) resource.Dispose();
+        }
     }
 
     internal Task WaitForIdleAsync(CancellationToken cancellationToken) =>
-        Task.WhenAll(this.pools.Values.Select(pool => pool.WaitForIdleAsync(cancellationToken)));
+        Task.WhenAll(this.pools.Values.Select(cancellationToken, static (cancellationToken, pool) => pool.WaitForIdleAsync(cancellationToken)));
 
-    internal int ReadRetainedTenantCount(string pool) => this.RequirePool(pool).ReadRetainedTenantCount();
+    internal int ReadRetainedTenantCount(string pool) => this[pool].ReadRetainedTenantCount();
 
-    internal void EvaluatePoolAutoscaling(string pool) => this.RequirePool(pool).EvaluateAutoscaling();
+    internal void EvaluatePoolAutoscaling(string pool) => this[pool].EvaluateAutoscaling();
 
-    internal int ReadLiveGrants(string pool) => this.RequirePool(pool).CurrentLiveGrants;
+    internal int ReadLiveGrants(string pool) => this[pool].CurrentLiveGrants;
 
-    internal LocalPool GetPoolForTest(string pool) => this.RequirePool(pool);
+    internal LocalPool GetPoolForTest(string pool) => this[pool];
 
-    private LocalPool RequirePool(string pool)
+    /// <summary>Borrows a compiled pool. Its lifetime belongs to this dispatcher.</summary>
+    private LocalPool this[string pool]
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(pool);
-        return this.pools.TryGetValue(pool, out var queue)
-            ? queue
-            : throw new ArgumentException("The dispatcher has no compiled pool with this key.", nameof(pool));
+        get
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(pool);
+            return this.pools.TryGetValue(pool, out var queue)
+                ? queue
+                : throw new ArgumentException("The dispatcher has no compiled pool with this key.", nameof(pool));
+        }
     }
 
     private LocalPoolLimits CheckLimits(PoolDefinition pool, IReadOnlyDictionary<string, LocalPoolLimits> limits)
@@ -638,7 +694,7 @@ public sealed partial class LocalDispatcher : IAsyncDisposable
         var binding = this.fairness.GetValueOrDefault(pool.Key);
         if ((pool.FairnessKey is null) != (binding is null) || (binding is null) != (configured.FairnessKey is null) ||
             (pool.FairnessKey is { } contract && (!binding!.Matches(contract) ||
-                this.jobs.Values.Any(job => job.Pool == pool.Key && !contract.InputSchemas.SequenceEqual([job.InputSchema])))))
+                this.jobs.Values.Any((pool, contract), static (state, job) => job.Pool == state.pool.Key && !state.contract.InputSchemas.SequenceEqual([job.InputSchema])))))
         {
             throw new ArgumentException("The dispatcher needs a matching fairness projection and key limits for each keyed pool.", nameof(limits));
         }

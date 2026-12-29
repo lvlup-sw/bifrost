@@ -208,11 +208,19 @@ public sealed class ForkEdgeFixtureTests
             var errors = schema.Validate(json);
             if (errors.Count > 0)
             {
-                failures.Add($"{entry.Name}: {string.Join("; ", errors.Select(e => e.ToString()))}");
+                ProcessEntry(failures, entry, errors);
             }
         }
 
         await Assert.That(failures.Count).IsEqualTo(0);
+
+        static void ProcessEntry(
+            List<string> failures,
+            FixtureExporter.ManifestEntry entry,
+            ICollection<NJsonSchema.Validation.ValidationError> errors)
+        {
+            failures.Add($"{entry.Name}: {string.Join("; ", errors.Select(e => e.ToString()))}");
+        }
     }
 
     [Test]

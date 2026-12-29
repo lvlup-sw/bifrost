@@ -1,7 +1,10 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
 
+using Bifrost.Concurrency;
+using Bifrost.Collections;
 using Bifrost.Contracts;
 using Bifrost.Execution.Continuation;
 using Bifrost.Execution.Portable;
@@ -60,23 +63,29 @@ internal sealed class LocalWorkflowRegistry(
 
     // Each run gets its own runner. A format 4 program takes its compiled functions from this cache, so a run compiles nothing.
     private readonly PortableProgramCache? programs = PortableFunctions.IsPortable(service) ? new PortableProgramCache(PortableProgramCacheLimits.Default) : null;
-    private Task? shutdown;
+    private TaskCompletionSource? shutdown;
 
     internal WorkflowRunIdentity? Identify<TState>(WorkflowHandle<TState> handle, string tenant, string deliveryKey)
     {
         var key = new VersionedKey(handle.Workflow, handle.Version);
         return handle.Service == service.Graph.ServiceKey &&
-            service.Coordinator.Workflows.Any(flow => flow.Key == key && flow.StateSchema == handle.StateSchema)
+            service.Coordinator.Workflows.Any((handle, key), static (state, flow) => flow.Key == state.key && flow.StateSchema == state.handle.StateSchema)
             ? new WorkflowRunIdentity(tenant, deliveryKey, 1, key, service.Digest) { ActivationId = this.activation }
             : null;
     }
 
-    internal LocalWorkflowEntry? Find<TState>(WorkflowHandle<TState> handle, WorkflowRunId id)
+    internal bool TryFind<TState>(WorkflowHandle<TState> handle, WorkflowRunId id, [NotNullWhen(true)] out LocalWorkflowEntry? entry)
     {
         lock (this.gate)
         {
             ObjectDisposedException.ThrowIf(this.shutdown is not null, this);
-            return this.runs.TryGetValue(id, out var entry) && handle.Equals(entry.Handle) ? entry : null;
+            if (this.runs.TryGetValue(id, out entry) && handle.Equals(entry.Handle))
+            {
+                return true;
+            }
+
+            entry = null;
+            return false;
         }
     }
 
@@ -113,8 +122,8 @@ internal sealed class LocalWorkflowRegistry(
                 }
 
                 var runner = new LocalWorkflowRunner(service, bindings, dispatcher, jobs, clock, approvalHandler: null, this.programs);
-                entry = new LocalWorkflowEntry(run, handle, input, runner, signals, capacity);
-                this.deliveries.Add(run, entry);
+                this.deliveries.Add(run, new LocalWorkflowEntry(run, handle, input, runner, signals, capacity));
+                entry = this.deliveries[run];
                 this.runs.Add(entry.Id, entry);
             }
         }
@@ -140,8 +149,8 @@ internal sealed class LocalWorkflowRegistry(
     {
         lock (this.gate)
         {
-            this.shutdown ??= Task.WhenAll(this.runs.Values.Select(entry => entry.Lifetime.CloseAsync()));
-            return this.runs.Values.Any(entry => entry.Lifetime.InOperation) ? Task.CompletedTask : this.shutdown;
+            var drain = TrackedLoopOwner.StopOnceAsync(ref this.shutdown, this.runs.Values, TrackedLoopOwner.DisposeAllAsync);
+            return this.runs.Values.Any(static entry => entry.Lifetime.InOperation) ? Task.CompletedTask : drain;
         }
     }
 
@@ -203,7 +212,7 @@ internal sealed class LocalWorkflowClient(
         ArgumentNullException.ThrowIfNull(workflow);
         ArgumentNullException.ThrowIfNull(id);
         cancellationToken.ThrowIfCancellationRequested();
-        return registry.Find(workflow, id) is { } entry &&
+        return registry.TryFind(workflow, id, out var entry) &&
             await this.AllowsAsync(entry.Identity, WorkflowRunOperation.Connect, cancellationToken)
             ? registry.Bind<TState>(entry, this)
             : null;
@@ -233,8 +242,9 @@ internal sealed class LocalWorkflowClient(
 }
 
 /// <summary>Isolates each run's mailbox and execution lifetime from the caller's DI scope and cancellation token.</summary>
-internal sealed class LocalWorkflowEntry
+internal sealed class LocalWorkflowEntry : IAsyncDisposable
 {
+    private readonly TaskCompletionSource<LocalWorkflowJsonResult> execution = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly LocalWorkflowRunner runner;
     private readonly LocalWorkflowScope scope;
     private readonly WorkflowSignalCatalog signals;
@@ -253,7 +263,7 @@ internal sealed class LocalWorkflowEntry
         this.signals = signals;
         this.capacity = capacity;
         this.scope = new() { Tenant = run.Tenant, Scope = run.Scope, Generation = run.Generation };
-        this.Execution = this.ExecuteAsync();
+        TrackedLoopOwner.Publish(this.execution, this.ExecuteAsync());
     }
 
     internal WorkflowRunId Id { get; } = new(Guid.NewGuid().ToString("N"));
@@ -266,43 +276,38 @@ internal sealed class LocalWorkflowEntry
 
     internal LocalWorkflowLifetime Lifetime { get; }
 
-    internal Task<LocalWorkflowJsonResult> Execution { get; }
+    internal Task<LocalWorkflowJsonResult> Execution => this.execution.Task;
+
+    public ValueTask DisposeAsync() => this.Lifetime.DisposeAsync();
 
     internal async ValueTask<WorkflowSignalDisposition> SignalAsync<T>(WorkflowSignal<T> signal, T payload,
         string deliveryKey, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(signal);
         ArgumentException.ThrowIfNullOrWhiteSpace(deliveryKey);
-        await this.Lifetime.Signals.WaitAsync(cancellationToken);
-        try
+        using var signalLease = await this.Lifetime.Signals.AcquireAsync(cancellationToken);
+        var key = (signal.Name, deliveryKey);
+        if (!this.deliveries.Contains(key))
         {
-            var key = (signal.Name, deliveryKey);
-            if (!this.deliveries.Contains(key))
+            if (this.Execution.IsCompleted)
             {
-                if (this.Execution.IsCompleted)
-                {
-                    return WorkflowSignalDisposition.Ignored;
-                }
-
-                if (this.deliveries.Count >= this.capacity)
-                {
-                    throw new InvalidOperationException("Local signal capacity exhausted. Increase AddLocalWorkflows capacity.");
-                }
+                return WorkflowSignalDisposition.Ignored;
             }
 
-            var delivery = await this.runner.SignalAsync(this.Identity.Workflow, this.scope, this.signals, signal, payload,
-                deliveryKey, cancellationToken);
-            if (delivery is WorkflowSignalDisposition.Buffered or WorkflowSignalDisposition.Consumed)
+            if (this.deliveries.Count >= this.capacity)
             {
-                this.deliveries.Add(key);
+                throw new InvalidOperationException("Local signal capacity exhausted. Increase AddLocalWorkflows capacity.");
             }
+        }
 
-            return delivery;
-        }
-        finally
+        var delivery = await this.runner.SignalAsync(this.Identity.Workflow, this.scope, this.signals, signal, payload,
+            deliveryKey, cancellationToken);
+        if (delivery is WorkflowSignalDisposition.Buffered or WorkflowSignalDisposition.Consumed)
         {
-            this.Lifetime.Signals.Release();
+            this.deliveries.Add(key);
         }
+
+        return delivery;
     }
 
     private async Task<LocalWorkflowJsonResult> ExecuteAsync()

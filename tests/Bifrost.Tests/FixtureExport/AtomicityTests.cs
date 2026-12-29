@@ -46,70 +46,49 @@ public class AtomicityTests
     [Test]
     public async Task FixtureExport_SingleFailure_LeavesNoHalfWrittenArtifacts()
     {
-        var destination = Path.Combine(
-            Path.GetTempPath(), "bifrost-fixture-atomicity-" + Guid.NewGuid().ToString("N"));
-        var parent = Path.GetDirectoryName(destination)!;
+        using var export = new ExportDirectory();
+        string parent = export.Root;
+        string destination = export.Destination;
 
-        try
+        var good = FixtureExporter.Export(WorkflowCorpus.All(), destination);
+        await Assert.That(Directory.Exists(destination)).IsTrue();
+        var goodFileCount = Directory.GetFiles(destination, "*.json", SearchOption.AllDirectories).Length;
+        await Assert.That(goodFileCount).IsGreaterThan(0);
+
+        var seen = 0;
+        await Assert.That(() => FixtureExporter.Export(WorkflowCorpus.All(), destination, FailDuringStaging))
+            .Throws<InvalidOperationException>();
+
+        var tempDirs = Directory.GetDirectories(parent, ".builder-fixtures.tmp-*");
+        await Assert.That(tempDirs.Length).IsEqualTo(0)
+            .Because("a failed export must clean up its temp staging directory.");
+
+        var oldDirs = Directory.GetDirectories(parent, ".builder-fixtures.old-*");
+        await Assert.That(oldDirs.Length).IsEqualTo(0)
+            .Because("a failed export must not leak a move-aside (.old) directory.");
+
+        await Assert.That(Directory.Exists(destination)).IsTrue();
+        var afterFileCount = Directory.GetFiles(destination, "*.json", SearchOption.AllDirectories).Length;
+        await Assert.That(afterFileCount).IsEqualTo(goodFileCount)
+            .Because("the failed export must not corrupt the existing artifacts.");
+
+        await Assert.That(File.Exists(Path.Combine(destination, "index.json"))).IsTrue();
+        await Assert.That(good.Count).IsGreaterThanOrEqualTo(100);
+
+        var republished = FixtureExporter.Export(WorkflowCorpus.All(), destination);
+        await Assert.That(republished.Count).IsEqualTo(good.Count);
+        await Assert.That(Directory.GetDirectories(parent, ".builder-fixtures.old-*").Length).IsEqualTo(0)
+            .Because("a successful move-aside publish must delete its .old copy.");
+        await Assert.That(Directory.GetDirectories(parent, ".builder-fixtures.tmp-*").Length).IsEqualTo(0)
+            .Because("a successful publish must leave no temp staging directory.");
+        var republishedFileCount = Directory.GetFiles(destination, "*.json", SearchOption.AllDirectories).Length;
+        await Assert.That(republishedFileCount).IsEqualTo(goodFileCount);
+
+        void FailDuringStaging(WorkflowCorpus.Case item)
         {
-            var good = FixtureExporter.Export(WorkflowCorpus.All(), destination);
-            await Assert.That(Directory.Exists(destination)).IsTrue();
-            var goodFileCount = Directory.GetFiles(destination, "*.json", SearchOption.AllDirectories).Length;
-            await Assert.That(goodFileCount).IsGreaterThan(0);
-
-            var seen = 0;
-            await Assert.That(() => FixtureExporter.Export(
-                    WorkflowCorpus.All(),
-                    destination,
-                    _ =>
-                    {
-                        if (++seen == 50)
-                        {
-                            throw new InvalidOperationException("injected mid-export failure");
-                        }
-                    }))
-                .Throws<InvalidOperationException>();
-
-            var tempDirs = Directory.GetDirectories(parent, ".builder-fixtures.tmp-*");
-            await Assert.That(tempDirs.Length).IsEqualTo(0)
-                .Because("a failed export must clean up its temp staging directory.");
-
-            var oldDirs = Directory.GetDirectories(parent, ".builder-fixtures.old-*");
-            await Assert.That(oldDirs.Length).IsEqualTo(0)
-                .Because("a failed export must not leak a move-aside (.old) directory.");
-
-            await Assert.That(Directory.Exists(destination)).IsTrue();
-            var afterFileCount = Directory.GetFiles(destination, "*.json", SearchOption.AllDirectories).Length;
-            await Assert.That(afterFileCount).IsEqualTo(goodFileCount)
-                .Because("the failed export must not corrupt the existing artifacts.");
-
-            await Assert.That(File.Exists(Path.Combine(destination, "index.json"))).IsTrue();
-            await Assert.That(good.Count).IsGreaterThanOrEqualTo(100);
-
-            var republished = FixtureExporter.Export(WorkflowCorpus.All(), destination);
-            await Assert.That(republished.Count).IsEqualTo(good.Count);
-            await Assert.That(Directory.GetDirectories(parent, ".builder-fixtures.old-*").Length).IsEqualTo(0)
-                .Because("a successful move-aside publish must delete its .old copy.");
-            await Assert.That(Directory.GetDirectories(parent, ".builder-fixtures.tmp-*").Length).IsEqualTo(0)
-                .Because("a successful publish must leave no temp staging directory.");
-            var republishedFileCount = Directory.GetFiles(destination, "*.json", SearchOption.AllDirectories).Length;
-            await Assert.That(republishedFileCount).IsEqualTo(goodFileCount);
-        }
-        finally
-        {
-            if (Directory.Exists(destination))
+            if (++seen == 50)
             {
-                Directory.Delete(destination, recursive: true);
-            }
-
-            foreach (var tmp in Directory.GetDirectories(parent, ".builder-fixtures.tmp-*"))
-            {
-                Directory.Delete(tmp, recursive: true);
-            }
-
-            foreach (var old in Directory.GetDirectories(parent, ".builder-fixtures.old-*"))
-            {
-                Directory.Delete(old, recursive: true);
+                throw new InvalidOperationException("injected mid-export failure");
             }
         }
     }
@@ -132,51 +111,40 @@ public class AtomicityTests
     [Test]
     public async Task FixtureExport_PublishPhaseFailure_RecoversPriorExport()
     {
-        var destination = Path.Combine(
-            Path.GetTempPath(), "bifrost-fixture-atomicity-" + Guid.NewGuid().ToString("N"));
-        var parent = Path.GetDirectoryName(destination)!;
+        using var export = new ExportDirectory();
+        string parent = export.Root;
+        string destination = export.Destination;
 
-        try
-        {
-            var good = FixtureExporter.Export(WorkflowCorpus.All(), destination);
-            var goodFileCount = Directory.GetFiles(destination, "*.json", SearchOption.AllDirectories).Length;
-            await Assert.That(goodFileCount).IsGreaterThan(0);
+        var good = FixtureExporter.Export(WorkflowCorpus.All(), destination);
+        var goodFileCount = Directory.GetFiles(destination, "*.json", SearchOption.AllDirectories).Length;
+        await Assert.That(goodFileCount).IsGreaterThan(0);
 
-            await Assert.That(() => FixtureExporter.Export(
-                    WorkflowCorpus.All(),
-                    destination,
-                    onBeforePublish: () =>
-                        throw new InvalidOperationException("injected publish-phase failure")))
-                .Throws<InvalidOperationException>();
+        await Assert.That(() => FixtureExporter.Export(
+                WorkflowCorpus.All(),
+                destination,
+                onBeforePublish: static () =>
+                    throw new InvalidOperationException("injected publish-phase failure")))
+            .Throws<InvalidOperationException>();
 
-            await Assert.That(Directory.Exists(destination)).IsTrue()
-                .Because("a publish-phase failure must restore the prior export, not destroy it.");
-            var afterFileCount = Directory.GetFiles(destination, "*.json", SearchOption.AllDirectories).Length;
-            await Assert.That(afterFileCount).IsEqualTo(goodFileCount)
-                .Because("the recovered destination must hold the prior export's contents intact.");
-            await Assert.That(File.Exists(Path.Combine(destination, "index.json"))).IsTrue();
+        await Assert.That(Directory.Exists(destination)).IsTrue()
+            .Because("a publish-phase failure must restore the prior export, not destroy it.");
+        var afterFileCount = Directory.GetFiles(destination, "*.json", SearchOption.AllDirectories).Length;
+        await Assert.That(afterFileCount).IsEqualTo(goodFileCount)
+            .Because("the recovered destination must hold the prior export's contents intact.");
+        await Assert.That(File.Exists(Path.Combine(destination, "index.json"))).IsTrue();
 
-            await Assert.That(Directory.GetDirectories(parent, ".builder-fixtures.tmp-*").Length).IsEqualTo(0)
-                .Because("a failed publish must clean up its temp staging directory.");
-            await Assert.That(Directory.GetDirectories(parent, ".builder-fixtures.old-*").Length).IsEqualTo(0)
-                .Because("a recovered publish must not leak a move-aside (.old) directory.");
-        }
-        finally
-        {
-            if (Directory.Exists(destination))
-            {
-                Directory.Delete(destination, recursive: true);
-            }
+        await Assert.That(Directory.GetDirectories(parent, ".builder-fixtures.tmp-*").Length).IsEqualTo(0)
+            .Because("a failed publish must clean up its temp staging directory.");
+        await Assert.That(Directory.GetDirectories(parent, ".builder-fixtures.old-*").Length).IsEqualTo(0)
+            .Because("a recovered publish must not leak a move-aside (.old) directory.");
+    }
 
-            foreach (var tmp in Directory.GetDirectories(parent, ".builder-fixtures.tmp-*"))
-            {
-                Directory.Delete(tmp, recursive: true);
-            }
+    private sealed class ExportDirectory : IDisposable
+    {
+        internal string Root { get; } = Directory.CreateTempSubdirectory("bifrost-fixture-atomicity-").FullName;
 
-            foreach (var old in Directory.GetDirectories(parent, ".builder-fixtures.old-*"))
-            {
-                Directory.Delete(old, recursive: true);
-            }
-        }
+        internal string Destination => Path.Combine(this.Root, "fixtures");
+
+        public void Dispose() => Directory.Delete(this.Root, recursive: true);
     }
 }

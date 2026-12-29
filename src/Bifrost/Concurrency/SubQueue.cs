@@ -297,35 +297,18 @@ internal sealed class SubQueue<TElement, TPriority>
             return false;
         }
 
-        try
+        using var lockScope = new StripeStorage<int, TPriority>.LockScope(stripe);
+        ref StripePayloadSlab<TElement> slab = ref _slabs![_slabIndex];
+        if (stripe.HasNonThrowingComparer)
         {
-            ref StripePayloadSlab<TElement> slab = ref _slabs![_slabIndex];
-            if (stripe.HasNonThrowingComparer)
-            {
-                stripe.EnsurePushCapacityHeld(1);
-                int handle = slab.Allocate(in element);
-                stripe.PushHeldTrusted(handle, priority);
-            }
-            else
-            {
-                int handle = slab.Allocate(in element);
-                try
-                {
-                    stripe.PushHeld(handle, priority);
-                }
-                catch
-                {
-                    slab.Rollback(handle);
-                    throw;
-                }
-            }
-
+            stripe.EnsurePushCapacityHeld(1);
+            int handle = slab.Allocate(in element);
+            stripe.PushHeldTrusted(handle, priority);
             return true;
         }
-        finally
-        {
-            stripe.ExitLock();
-        }
+
+        PushIndirectWithRollback(stripe, ref slab, in element, priority);
+        return true;
     }
 
     internal bool TryLockedPushBatch(ReadOnlySpan<(TElement Element, TPriority Priority)> batch, out int pushedCount)
@@ -342,46 +325,56 @@ internal sealed class SubQueue<TElement, TPriority>
             return false;
         }
 
-        pushedCount = 0;
-        try
+        using var lockScope = new StripeStorage<int, TPriority>.LockScope(stripe);
+        ref StripePayloadSlab<TElement> slab = ref _slabs![_slabIndex];
+        if (stripe.HasNonThrowingComparer)
         {
-            ref StripePayloadSlab<TElement> slab = ref _slabs![_slabIndex];
-            if (stripe.HasNonThrowingComparer)
-            {
-                stripe.EnsurePushCapacityHeld(batch.Length);
-                slab.EnsureCapacity(batch.Length);
-                var handles = new (int Handle, TPriority Priority)[batch.Length];
-                for (int k = 0; k < batch.Length; k++)
-                {
-                    handles[k] = (slab.Allocate(in batch[k].Element), batch[k].Priority);
-                }
-
-                stripe.PushBatchHeldTrusted(handles);
-                pushedCount = batch.Length;
-                return true;
-            }
-
-            for (int k = 0; k < batch.Length; k++)
-            {
-                int handle = slab.Allocate(in batch[k].Element);
-                try
-                {
-                    stripe.PushHeld(handle, batch[k].Priority);
-                }
-                catch
-                {
-                    slab.Rollback(handle);
-                    throw;
-                }
-
-                pushedCount = k + 1;
-            }
-
+            PushIndirectBatchTrusted(stripe, ref slab, batch);
+            pushedCount = batch.Length;
             return true;
         }
-        finally
+
+        pushedCount = 0;
+        for (int k = 0; k < batch.Length; k++)
         {
-            stripe.ExitLock();
+            PushIndirectWithRollback(stripe, ref slab, in batch[k].Element, batch[k].Priority);
+            pushedCount = k + 1;
+        }
+
+        return true;
+    }
+
+    private static void PushIndirectBatchTrusted(
+        StripeStorage<int, TPriority> stripe,
+        ref StripePayloadSlab<TElement> slab,
+        ReadOnlySpan<(TElement Element, TPriority Priority)> batch)
+    {
+        stripe.EnsurePushCapacityHeld(batch.Length);
+        slab.EnsureCapacity(batch.Length);
+        var handles = new (int Handle, TPriority Priority)[batch.Length];
+        for (int k = 0; k < batch.Length; k++)
+        {
+            handles[k] = (slab.Allocate(in batch[k].Element), batch[k].Priority);
+        }
+
+        stripe.PushBatchHeldTrusted(handles);
+    }
+
+    private static void PushIndirectWithRollback(
+        StripeStorage<int, TPriority> stripe,
+        ref StripePayloadSlab<TElement> slab,
+        in TElement element,
+        TPriority priority)
+    {
+        int handle = slab.Allocate(in element);
+        try
+        {
+            stripe.PushHeld(handle, priority);
+        }
+        catch
+        {
+            slab.Rollback(handle);
+            throw;
         }
     }
 
@@ -402,28 +395,23 @@ internal sealed class SubQueue<TElement, TPriority>
             return SubQueuePopStatus.Contended;
         }
 
-        try
+        using var lockScope = new StripeStorage<int, TPriority>.LockScope(stripe);
+        ref StripePayloadSlab<TElement> slab = ref _slabs![_slabIndex];
+        var handles = new (int Handle, TPriority Priority)[destination.Length];
+        int popped = 0;
+        SubQueuePopStatus status = stripe.PopBatchHeld(handles, hasUpperBound, upperBound, ref popped);
+        if (status != SubQueuePopStatus.Success)
         {
-            ref StripePayloadSlab<TElement> slab = ref _slabs![_slabIndex];
-            var handles = new (int Handle, TPriority Priority)[destination.Length];
-            int popped = 0;
-            SubQueuePopStatus status = stripe.PopBatchHeld(handles, hasUpperBound, upperBound, ref popped);
-            if (status == SubQueuePopStatus.Success)
-            {
-                for (int k = 0; k < popped; k++)
-                {
-                    destination[k] = (slab.Consume(handles[k].Handle), handles[k].Priority);
-                }
-
-                totalPopped += popped;
-            }
-
             return status;
         }
-        finally
+
+        for (int k = 0; k < popped; k++)
         {
-            stripe.ExitLock();
+            destination[k] = (slab.Consume(handles[k].Handle), handles[k].Priority);
         }
+
+        totalPopped += popped;
+        return SubQueuePopStatus.Success;
     }
 
     internal SubQueuePopStatus TryLockedPop(out TElement element, out TPriority priority)
@@ -441,14 +429,8 @@ internal sealed class SubQueue<TElement, TPriority>
             return SubQueuePopStatus.Contended;
         }
 
-        try
-        {
-            return PopHeldRoot(out element, out priority);
-        }
-        finally
-        {
-            stripe.ExitLock();
-        }
+        using var lockScope = new StripeStorage<int, TPriority>.LockScope(stripe);
+        return PopHeldRoot(out element, out priority);
     }
 
     internal SubQueuePopStatus TryLockedPopPolite(out TElement element, out TPriority priority)
@@ -466,14 +448,8 @@ internal sealed class SubQueue<TElement, TPriority>
             return SubQueuePopStatus.Contended;
         }
 
-        try
-        {
-            return PopHeldRoot(out element, out priority);
-        }
-        finally
-        {
-            stripe.ExitLock();
-        }
+        using var lockScope = new StripeStorage<int, TPriority>.LockScope(stripe);
+        return PopHeldRoot(out element, out priority);
     }
 
     internal SubQueuePopStatus TryLockedPopPoliteRetry(out TElement element, out TPriority priority)
@@ -491,14 +467,8 @@ internal sealed class SubQueue<TElement, TPriority>
             return SubQueuePopStatus.Contended;
         }
 
-        try
-        {
-            return PopHeldRoot(out element, out priority);
-        }
-        finally
-        {
-            stripe.ExitLock();
-        }
+        using var lockScope = new StripeStorage<int, TPriority>.LockScope(stripe);
+        return PopHeldRoot(out element, out priority);
     }
 
     internal SubQueuePopStatus PopHeldRoot(out TElement element, out TPriority priority)
@@ -527,16 +497,14 @@ internal sealed class SubQueue<TElement, TPriority>
         }
 
         StripeStorage<int, TPriority> stripe = _indirect!;
-        using (stripe.EnterLockScope())
+        using var lockScope = stripe.EnterLockScope();
+        int removed = stripe.ClearHeld();
+        if (removed > 0)
         {
-            int removed = stripe.ClearHeld();
-            if (removed > 0)
-            {
-                _slabs![_slabIndex].Clear();
-            }
-
-            return removed;
+            _slabs![_slabIndex].Clear();
         }
+
+        return removed;
     }
 
     internal void SnapshotTo(List<(TElement Element, TPriority Priority)> buffer)
@@ -548,14 +516,15 @@ internal sealed class SubQueue<TElement, TPriority>
         }
 
         StripeStorage<int, TPriority> stripe = _indirect!;
-        using (stripe.EnterLockScope())
-        {
-            stripe.SnapshotIndirectHeldTo(in _slabs![_slabIndex], buffer);
-        }
+        using var lockScope = stripe.EnterLockScope();
+        stripe.SnapshotIndirectHeldTo(in _slabs![_slabIndex], buffer);
     }
 
+    [Bifrost.Conventions.MustScopeResource]
+    [Bifrost.Conventions.ResourcePrimitive]
     internal readonly ref struct LockScope(SubQueue<TElement, TPriority> owner)
     {
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
         public void Dispose() => owner.ExitLock();
     }
 }

@@ -7,6 +7,7 @@ using BitFaster.Caching.Scheduler;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 
+using Bifrost.Collections;
 using Bifrost.Services;
 using Bifrost.Services.Scheduling;
 
@@ -66,17 +67,19 @@ public sealed class WorkflowScheduleCadences(IServiceScopeFactory scopes)
         ArgumentNullException.ThrowIfNull(schedules);
         foreach (var schedule in schedules)
         {
-            if (schedule.Cadence.Registration is { } registration)
+            if (schedule.Cadence.Registration is not { } registration)
             {
-                this.Use(registration, _ => true);
+                continue;
             }
+
+            this.Use(registration, schedule, static (_, _) => true);
         }
     }
 
     /// <summary>Validates the registration and calculates the first due instant.</summary>
     public WorkflowScheduleState Initialize(WorkflowSchedule schedule) =>
         schedule?.Definition?.Cadence?.Registration is { } registration
-            ? this.Use(registration, next => ScheduleOccurrenceCalculator.Initialize(schedule, next))
+            ? this.Use(registration, schedule, static (value, next) => ScheduleOccurrenceCalculator.Initialize(value, next))
             : ScheduleOccurrenceCalculator.Initialize(schedule!);
 
     /// <summary>Calculates a bounded batch from the persisted cursor.</summary>
@@ -86,33 +89,44 @@ public sealed class WorkflowScheduleCadences(IServiceScopeFactory scopes)
         if (state.Wake is not { } wake || wake.DueAt > now || state.Schedule.Definition.Cadence.Registration is not { } registration)
             return ScheduleOccurrenceCalculator.Reconcile(state, now);
 
-        return this.Use(registration, next =>
-        {
-            try
-            {
-                var plan = ScheduleOccurrenceCalculator.Reconcile(state, now, next);
-                this.failedWakes.TryRemove(new KeyValuePair<ScheduleScope, ScheduleWake>(wake.Scope, wake));
-                return plan;
-            }
-            catch (Exception error) when (error is not (OperationCanceledException or OutOfMemoryException))
-            {
-                lock (this.failedWakesGate)
-                {
-                    if (!this.failedWakes.TryGet(wake.Scope, out var prior) ||
-                        (prior.Generation, prior.Revision, prior.DueAt).CompareTo((wake.Generation, wake.Revision, wake.DueAt)) <= 0)
-                    {
-                        this.failedWakes.AddOrUpdate(wake.Scope, wake);
-                    }
-                }
+        return this.Use(registration, (owner: this, state, now, wake),
+            static (args, next) => args.owner.ReconcileWithCallback(args.state, args.now, args.wake, next));
+    }
 
-                throw;
+    private WorkflowSchedulePlan ReconcileWithCallback(
+        WorkflowScheduleState state,
+        DateTimeOffset now,
+        ScheduleWake wake,
+        Func<DateTimeOffset, DateTimeOffset?> next)
+    {
+        try
+        {
+            var plan = ScheduleOccurrenceCalculator.Reconcile(state, now, next);
+            this.failedWakes.TryRemove(new KeyValuePair<ScheduleScope, ScheduleWake>(wake.Scope, wake));
+            return plan;
+        }
+        catch (Exception error) when (error is not (OperationCanceledException or OutOfMemoryException))
+        {
+            this.RecordFailedWake(wake);
+            throw;
+        }
+    }
+
+    private void RecordFailedWake(ScheduleWake wake)
+    {
+        lock (this.failedWakesGate)
+        {
+            if (!this.failedWakes.TryGet(wake.Scope, out var prior) ||
+                (prior.Generation, prior.Revision, prior.DueAt).CompareTo((wake.Generation, wake.Revision, wake.DueAt)) <= 0)
+            {
+                this.failedWakes.AddOrUpdate(wake.Scope, wake);
             }
-        });
+        }
     }
 
     private static IWorkflowScheduleCadence Resolve(IServiceProvider provider, VersionedKey key)
     {
-        using var candidates = provider.GetServices<IWorkflowScheduleCadence>().Where(candidate => candidate.Key == key).GetEnumerator();
+        using var candidates = provider.GetServices<IWorkflowScheduleCadence>().Where(key, static (key, candidate) => candidate.Key == key).GetEnumerator();
         if (!candidates.MoveNext())
         {
             throw new InvalidOperationException($"No custom cadence is registered for '{key.Name}' version {key.Version}.");
@@ -127,13 +141,19 @@ public sealed class WorkflowScheduleCadences(IServiceScopeFactory scopes)
         return cadence;
     }
 
-    private T Use<T>(RegisteredCadence registration, Func<Func<DateTimeOffset, DateTimeOffset?>, T> calculate)
+    private T Use<TState, T>(RegisteredCadence registration, TState state,
+        Func<TState, Func<DateTimeOffset, DateTimeOffset?>, T> calculate)
     {
         using var scope = scopes.CreateScope();
         var cadence = Resolve(scope.ServiceProvider, registration.Key);
         using var payload = JsonDocument.Parse(registration.PayloadJson);
         cadence.Validate(payload.RootElement, registration.MinimumSpacing);
-        return calculate(after => cadence.Next(payload.RootElement, after));
+        return calculate(state, new CadenceCallback(cadence, payload.RootElement).Next);
+    }
+
+    private sealed class CadenceCallback(IWorkflowScheduleCadence cadence, JsonElement payload)
+    {
+        internal DateTimeOffset? Next(DateTimeOffset after) => cadence.Next(payload, after);
     }
 }
 

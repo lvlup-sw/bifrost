@@ -1,5 +1,6 @@
 using System.Runtime.CompilerServices;
 using System.Threading.Channels;
+using Bifrost.Collections;
 using Bifrost.Services;
 
 namespace Bifrost.Execution;
@@ -59,10 +60,28 @@ public sealed record LocalWorkNotification(DateTimeOffset At, string Tenant, Ver
     internal bool PayloadCaptureFailed { get; init; }
 
     /// <summary>The stage that produced this terminal event.</summary>
-    public LocalTerminalStage Stage => Admission == LocalAdmissionOutcome.Stopped || State == LocalWorkState.Abandoned ? LocalTerminalStage.Shutdown :
-        Admission != LocalAdmissionOutcome.Accepted ? LocalTerminalStage.Admission :
-        State is LocalWorkState.Succeeded or LocalWorkState.Failed or LocalWorkState.Cancelled
-            ? AttemptCount == 0 ? LocalTerminalStage.Queue : LocalTerminalStage.Handler : LocalTerminalStage.None;
+    public LocalTerminalStage Stage
+    {
+        get
+        {
+            if (Admission == LocalAdmissionOutcome.Stopped || State == LocalWorkState.Abandoned)
+            {
+                return LocalTerminalStage.Shutdown;
+            }
+
+            if (Admission != LocalAdmissionOutcome.Accepted)
+            {
+                return LocalTerminalStage.Admission;
+            }
+
+            if (State is LocalWorkState.Succeeded or LocalWorkState.Failed or LocalWorkState.Cancelled)
+            {
+                return AttemptCount == 0 ? LocalTerminalStage.Queue : LocalTerminalStage.Handler;
+            }
+
+            return LocalTerminalStage.None;
+        }
+    }
 
     /// <summary>The elapsed duration across all handler attempts and delays.</summary>
     public TimeSpan? Duration { get; init; }
@@ -103,8 +122,18 @@ public sealed record LocalScalingNotification(DateTimeOffset At, int PreviousTar
     int Active, bool Automatic) : LocalPoolNotification(At)
 {
     /// <summary>The policy condition responsible for the change.</summary>
-    public LocalScalingReason Reason => !Automatic ? LocalScalingReason.Manual :
-        Target > PreviousTarget ? LocalScalingReason.HighRunnableBacklog : LocalScalingReason.LowTotalBacklog;
+    public LocalScalingReason Reason
+    {
+        get
+        {
+            if (!Automatic)
+            {
+                return LocalScalingReason.Manual;
+            }
+
+            return Target > PreviousTarget ? LocalScalingReason.HighRunnableBacklog : LocalScalingReason.LowTotalBacklog;
+        }
+    }
 }
 
 /// <summary>The cause of an observable local concurrency change.</summary>
@@ -155,16 +184,10 @@ public sealed class LocalPoolSubscription : IDisposable
             throw new InvalidOperationException("A pool subscription has one reader.");
         }
 
-        try
+        using var disposeOnExit = new SubscriptionDisposeScope(this);
+        await foreach (var entry in this.channel.Reader.ReadAllAsync(cancellationToken))
         {
-            await foreach (var entry in this.channel.Reader.ReadAllAsync(cancellationToken))
-            {
-                yield return entry;
-            }
-        }
-        finally
-        {
-            this.Dispose();
+            yield return entry;
         }
     }
 
@@ -174,6 +197,13 @@ public sealed class LocalPoolSubscription : IDisposable
     internal void Write(LocalPoolNotification entry) => this.channel.Writer.TryWrite(entry);
 
     internal void Complete() => this.channel.Writer.TryComplete();
+
+    [Bifrost.Conventions.MustScopeResource]
+    [Bifrost.Conventions.ResourcePrimitive]
+    private readonly struct SubscriptionDisposeScope(LocalPoolSubscription owner) : IDisposable
+    {
+        public void Dispose() => owner.Dispose();
+    }
 }
 
 /// <summary>Trusted in-process observer owned by one local pool. The application authorizes access.</summary>
@@ -237,7 +267,7 @@ public sealed class LocalPoolObserver
         ArgumentException.ThrowIfNullOrWhiteSpace(tenant);
         lock (this.gate)
         {
-            return this.failures.Concat(this.rejections).Where(item => item.Notice.Tenant == tenant)
+            return this.failures.Concat(this.rejections).Where(tenant, static (tenant, item) => item.Notice.Tenant == tenant)
                 .OrderBy(item => item.Order).Select(item => item.Notice).ToArray();
         }
     }
@@ -268,75 +298,15 @@ public sealed class LocalPoolObserver
 
             if (entry is LocalWorkNotification { WorkId: { } workId, State: { } state } transition)
             {
-                if (state == LocalWorkState.Running)
-                {
-                    var slot = this.workers.Values
-                        .Where(static worker => worker.WorkId is null && !worker.Retiring)
-                        .MinBy(static worker => worker.WorkerId)
-                        ?? new LocalWorkerRegistration(Guid.NewGuid(), null, this.workerTarget == 0, 0, 0, 0, TimeSpan.Zero);
-                    this.workers[slot.WorkerId] = slot with { WorkId = workId };
-                    this.assigned.Add(workId, slot.WorkerId);
-                    this.active[workId] = new(workId, transition.InvocationId, transition.Job, transition.At);
-                }
-                else if (state != LocalWorkState.Pending)
-                {
-                    this.active.Remove(workId);
-                    if (this.assigned.Remove(workId, out var workerId))
-                    {
-                        var worker = this.workers[workerId];
-                        if (worker.Retiring)
-                        {
-                            this.workers.Remove(workerId);
-                        }
-                        else
-                        {
-                            this.workers[workerId] = worker with
-                            {
-                                WorkId = null, Completed = worker.Completed + 1, Failed = worker.Failed + (state == LocalWorkState.Failed ? 1 : 0),
-                                Attempts = worker.Attempts + transition.AttemptCount,
-                                ProcessingTime = worker.ProcessingTime + (transition.Duration ?? TimeSpan.Zero),
-                            };
-                        }
-                    }
-                }
+                this.RecordTransitionLocked(transition, workId, state);
             }
 
-            if (entry is LocalWorkNotification work && this.options.DeadLetterCapacity > 0 &&
-                (work.Admission != LocalAdmissionOutcome.Accepted || work.State == LocalWorkState.Failed))
+            if (entry is LocalWorkNotification work && this.ShouldCaptureDeadLetter(work))
             {
-                var buffer = work.Admission == LocalAdmissionOutcome.Accepted ? this.failures : this.rejections;
-                if (buffer.Count == this.options.DeadLetterCapacity)
-                {
-                    buffer.Dequeue();
-                    Interlocked.Increment(ref this.evicted);
-                    ExecutionTelemetry.EvictDeadLetter();
-                }
-                else
-                {
-                    ExecutionTelemetry.ChangeDeadLetterDepth(1);
-                }
-
-                if (work.PayloadCaptureFailed)
-                {
-                    ExecutionTelemetry.DeadLetterCaptureFailed();
-                }
-
-                var retained = work with { Captured = true, Capture = work.PayloadCaptureFailed
-                    ? LocalCaptureDisposition.PayloadCaptureFailed : LocalCaptureDisposition.Captured };
-                buffer.Enqueue((++this.captureSequence, retained));
-                ExecutionTelemetry.CaptureDeadLetter();
-                entry = retained;
+                entry = this.CaptureDeadLetterLocked(work);
             }
 
-            foreach (var subscriber in this.subscriptions)
-            {
-                if (entry is LocalWorkNotification notice
-                    ? subscriber.Tenant == notice.Tenant && (subscriber.Invocation is null || subscriber.Invocation == notice.InvocationId)
-                    : subscriber.Tenant is null)
-                {
-                    subscriber.Write(entry);
-                }
-            }
+            this.PublishToSubscribersLocked(entry);
         }
     }
 
@@ -362,6 +332,115 @@ public sealed class LocalPoolObserver
         }
     }
 
+    private void RecordTransitionLocked(LocalWorkNotification transition, Guid workId, LocalWorkState state)
+    {
+        if (state == LocalWorkState.Running)
+        {
+            var slot = this.SelectIdleWorkerSlotLocked();
+            this.workers[slot.WorkerId] = slot with { WorkId = workId };
+            this.assigned.Add(workId, slot.WorkerId);
+            this.active[workId] = new(workId, transition.InvocationId, transition.Job, transition.At);
+            return;
+        }
+
+        if (state == LocalWorkState.Pending)
+        {
+            return;
+        }
+
+        this.active.Remove(workId);
+        if (!this.assigned.Remove(workId, out var workerId))
+        {
+            return;
+        }
+
+        var worker = this.workers[workerId];
+        if (worker.Retiring)
+        {
+            this.workers.Remove(workerId);
+            return;
+        }
+
+        this.workers[workerId] = worker with
+        {
+            WorkId = null,
+            Completed = worker.Completed + 1,
+            Failed = worker.Failed + (state == LocalWorkState.Failed ? 1 : 0),
+            Attempts = worker.Attempts + transition.AttemptCount,
+            ProcessingTime = worker.ProcessingTime + (transition.Duration ?? TimeSpan.Zero),
+        };
+    }
+
+    private LocalWorkerRegistration SelectIdleWorkerSlotLocked()
+    {
+        LocalWorkerRegistration? selected = null;
+        foreach (var candidate in this.workers.Values)
+        {
+            if (candidate.WorkId is not null || candidate.Retiring)
+            {
+                continue;
+            }
+
+            if (selected is null || candidate.WorkerId.CompareTo(selected.WorkerId) < 0)
+            {
+                selected = candidate;
+            }
+        }
+
+        return selected ?? new LocalWorkerRegistration(Guid.NewGuid(), null, this.workerTarget == 0, 0, 0, 0, TimeSpan.Zero);
+    }
+
+    private bool ShouldCaptureDeadLetter(LocalWorkNotification work) =>
+        this.options.DeadLetterCapacity > 0
+        && (work.Admission != LocalAdmissionOutcome.Accepted || work.State == LocalWorkState.Failed);
+
+    private LocalWorkNotification CaptureDeadLetterLocked(LocalWorkNotification work)
+    {
+        var buffer = work.Admission == LocalAdmissionOutcome.Accepted ? this.failures : this.rejections;
+        if (buffer.Count == this.options.DeadLetterCapacity)
+        {
+            buffer.Dequeue();
+            Interlocked.Increment(ref this.evicted);
+            ExecutionTelemetry.EvictDeadLetter();
+        }
+        else
+        {
+            ExecutionTelemetry.ChangeDeadLetterDepth(1);
+        }
+
+        if (work.PayloadCaptureFailed)
+        {
+            ExecutionTelemetry.DeadLetterCaptureFailed();
+        }
+
+        var retained = work with
+        {
+            Captured = true,
+            Capture = work.PayloadCaptureFailed
+                ? LocalCaptureDisposition.PayloadCaptureFailed
+                : LocalCaptureDisposition.Captured,
+        };
+        buffer.Enqueue((++this.captureSequence, retained));
+        ExecutionTelemetry.CaptureDeadLetter();
+        return retained;
+    }
+
+    private void PublishToSubscribersLocked(LocalPoolNotification entry)
+    {
+        foreach (var subscriber in this.subscriptions)
+        {
+            if (MatchesSubscriber(subscriber, entry))
+            {
+                subscriber.Write(entry);
+            }
+        }
+    }
+
+    private static bool MatchesSubscriber(LocalPoolSubscription subscriber, LocalPoolNotification entry) =>
+        entry is LocalWorkNotification notice
+            ? subscriber.Tenant == notice.Tenant && (subscriber.Invocation is null || subscriber.Invocation == notice.InvocationId)
+            : subscriber.Tenant is null;
+
     private void ResizeWorkers(int target)
     {
         this.workerTarget = target;
@@ -370,22 +449,30 @@ public sealed class LocalPoolObserver
         int excess = adjustable.Length - target;
         foreach (var slot in adjustable)
         {
-            if (excess > 0)
+            this.ApplySlotResizeLocked(slot, ref excess);
+        }
+    }
+
+    private void ApplySlotResizeLocked(LocalWorkerRegistration slot, ref int excess)
+    {
+        if (excess > 0)
+        {
+            --excess;
+            if (slot.WorkId is null)
             {
-                --excess;
-                if (slot.WorkId is null)
-                {
-                    this.workers.Remove(slot.WorkerId);
-                }
-                else
-                {
-                    this.workers[slot.WorkerId] = slot with { Retiring = true };
-                }
+                this.workers.Remove(slot.WorkerId);
             }
-            else if (slot.Retiring)
+            else
             {
-                this.workers[slot.WorkerId] = slot with { Retiring = false };
+                this.workers[slot.WorkerId] = slot with { Retiring = true };
             }
+
+            return;
+        }
+
+        if (slot.Retiring)
+        {
+            this.workers[slot.WorkerId] = slot with { Retiring = false };
         }
     }
 
@@ -428,9 +515,8 @@ public sealed class LocalPoolObserver
                 throw new InvalidOperationException("The pool has stopped or reached its configured subscriber limit.");
             }
 
-            var subscription = new LocalPoolSubscription(this, this.options.BufferPerSubscriber, tenant, invocation);
-            this.subscriptions.Add(subscription);
-            return subscription;
+            this.subscriptions.Add(new LocalPoolSubscription(this, this.options.BufferPerSubscriber, tenant, invocation));
+            return this.subscriptions[^1];
         }
     }
 }
