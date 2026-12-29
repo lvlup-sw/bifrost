@@ -42,13 +42,10 @@ internal static class CompiledPropertyAccessorCache
                 return true;
             }
         }
-        else if (instance is IDictionary untypedDict)
+        else if (instance is IDictionary untypedDict && untypedDict.Contains(propertyName))
         {
-            if (untypedDict.Contains(propertyName))
-            {
-                value = untypedDict[propertyName];
-                return true;
-            }
+            value = untypedDict[propertyName];
+            return true;
         }
 
         var accessor = GetClrAccessor(instance.GetType(), propertyName);

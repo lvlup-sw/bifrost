@@ -1,6 +1,7 @@
 using System.Collections.Generic;
 using System.Text.Json;
 using System.Threading.Tasks;
+using Bifrost.Postgres;
 using global::Npgsql;
 using Bifrost.Ontology;
 using Bifrost.Ontology.Descriptors;
@@ -79,7 +80,7 @@ internal sealed class NpgsqlRationaleHarness : IAsyncDisposable
     public static async Task<NpgsqlRationaleHarness> CreateAsync(
         string connectionString, OntologyGraph graph)
     {
-        var dataSource = NpgsqlDataSource.Create(connectionString);
+        var dataSource = BifrostNpgsqlDataSourceDefaults.CreatePooled(connectionString);
         var harness = new NpgsqlRationaleHarness(dataSource, graph);
         try
         {
@@ -275,19 +276,17 @@ internal sealed class NpgsqlRationaleHarness : IAsyncDisposable
     private string ResolveFarEndpointId(
         string sourceId, AssociationEndpoint sourceEndpoint, AssociationEndpoint targetEndpoint)
     {
-        var farTable = TypeMapper.ToSnakeCase(targetEndpoint.DescriptorName);
-        var farKey = ResolveKey(targetEndpoint.DescriptorName).Replace("'", "''");
+        var farTable = Bifrost.Postgres.PgIdentifier.Qualify(_schema, TypeMapper.ToSnakeCase(targetEndpoint.DescriptorName));
         var selfAssociation = sourceEndpoint.DescriptorName == targetEndpoint.DescriptorName;
-
-        var sql =
-            $"SELECT data->>'{farKey}' FROM \"{_schema}\".\"{farTable}\" "
-            + (selfAssociation ? $"WHERE data->>'{farKey}' <> @srcId " : string.Empty)
-            + "LIMIT 1;";
+        var sql = selfAssociation
+            ? $"SELECT data->> @key FROM {farTable} WHERE data->> @key <> @srcId LIMIT 1;"
+            : $"SELECT data->> @key FROM {farTable} LIMIT 1;";
 
         using var cmd = _dataSource.CreateCommand(sql);
+        PgParamBuilder.For(cmd.Parameters).Text("key", ResolveKey(targetEndpoint.DescriptorName));
         if (selfAssociation)
         {
-            cmd.Parameters.AddWithValue("srcId", sourceId);
+            PgParamBuilder.For(cmd.Parameters).Text("srcId", sourceId);
         }
 
         return cmd.ExecuteScalar() as string
@@ -342,7 +341,7 @@ internal sealed class NpgsqlRationaleHarness : IAsyncDisposable
         await using var cmd = _dataSource.CreateCommand(sql);
         foreach (var (name, value) in parameters)
         {
-            cmd.Parameters.AddWithValue(name, value);
+            PgParamBuilder.For(cmd.Parameters).Dynamic(name, value);
         }
 
         await cmd.ExecuteNonQueryAsync();

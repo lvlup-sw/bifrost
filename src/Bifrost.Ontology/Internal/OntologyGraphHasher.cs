@@ -1,7 +1,6 @@
-using System.Buffers;
 using System.Buffers.Binary;
-using System.Security.Cryptography;
 using System.Text;
+using Bifrost.Buffers;
 using Bifrost.Ontology.Descriptors;
 
 namespace Bifrost.Ontology.Internal;
@@ -15,7 +14,8 @@ namespace Bifrost.Ontology.Internal;
 /// </summary>
 internal static class OntologyGraphHasher
 {
-    private const int StackAllocByteLimit = 512;
+    private const int InitialScratchBytes = 2048;
+    private const int StackAllocTagByteLimit = 512;
 
     // What is hashed (per design 2026-04-19-mcp-surface-conformance.md §4.1):
     //   - Domain names (sorted).
@@ -55,92 +55,105 @@ internal static class OntologyGraphHasher
     {
         ArgumentNullException.ThrowIfNull(graph);
 
-        using var hasher = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-        WriteStableHeader(hasher, graph);
-        WriteAuthorities(hasher, graph);
-        WriteObjectTypes(hasher, graph);
-        WriteInterfaces(hasher, graph);
-        WriteCrossDomainLinks(hasher, graph);
-        WriteWorkflowChains(hasher, graph);
-
-        Span<byte> hash = stackalloc byte[SHA256.HashSizeInBytes];
-        hasher.GetHashAndReset(hash);
-        return Convert.ToHexStringLower(hash);
+        Span<byte> scratch = stackalloc byte[InitialScratchBytes];
+        return ValueByteBuffer.WithBuffer(scratch, graph, WriteVersion);
     }
 
-    private static void WriteAuthorities(IncrementalHash hasher, OntologyGraph graph)
+    private static string WriteVersion(ref ValueByteBuffer buffer, OntologyGraph graph)
     {
-        WriteTag(hasher, "AUTHORITIES|");
+        WriteStableHeader(ref buffer, graph);
+        WriteAuthorities(ref buffer, graph);
+        WriteObjectTypes(ref buffer, graph);
+        WriteInterfaces(ref buffer, graph);
+        WriteCrossDomainLinks(ref buffer, graph);
+        WriteWorkflowChains(ref buffer, graph);
+
+        return Utf8Sha256.HexLower(buffer.WrittenSpan);
+    }
+
+    private static void WriteAuthorities(ref ValueByteBuffer buffer, OntologyGraph graph)
+    {
+        WriteTag(ref buffer, "AUTHORITIES|");
         var domains = graph.Domains.OrderBy(domain => domain.DomainName, StringComparer.Ordinal).ToArray();
-        WriteInt32(hasher, domains.Length);
+        WriteInt32(ref buffer, domains.Length);
         foreach (var domain in domains)
         {
-            WriteString(hasher, domain.DomainName);
-            var axes = domain.AuthorityAxes.OrderBy(axis => axis.Name, StringComparer.Ordinal).ToArray();
-            WriteInt32(hasher, axes.Length);
-            foreach (var axis in axes)
-            {
-                WriteString(hasher, axis.Name);
-                WriteInt32(hasher, axis.Levels.Length);
-                foreach (var level in axis.Levels)
-                {
-                    WriteString(hasher, level);
-                }
-            }
+            WriteDomainAuthorities(ref buffer, domain);
+        }
 
-            var authorities = domain.Authorities.OrderBy(
-                authority => authority.Name,
-                StringComparer.Ordinal).ToArray();
-            WriteInt32(hasher, authorities.Length);
-            foreach (var authority in authorities)
-            {
-                WriteString(hasher, authority.Name);
-                var coordinates = authority.Coordinates.OrderBy(
-                    coordinate => coordinate.Key,
-                    StringComparer.Ordinal).ToArray();
-                WriteInt32(hasher, coordinates.Length);
-                foreach (var coordinate in coordinates)
-                {
-                    WriteString(hasher, coordinate.Key);
-                    WriteString(hasher, coordinate.Value);
-                }
+        WriteTag(ref buffer, "|END_AUTHORITIES");
+    }
 
-                var implications = authority.ExplicitImplications.Order(StringComparer.Ordinal).ToArray();
-                WriteInt32(hasher, implications.Length);
-                foreach (var implied in implications)
-                {
-                    WriteString(hasher, implied);
-                }
+    private static void WriteDomainAuthorities(ref ValueByteBuffer buffer, DomainDescriptor domain)
+    {
+        WriteString(ref buffer, domain.DomainName);
+        var axes = domain.AuthorityAxes.OrderBy(axis => axis.Name, StringComparer.Ordinal).ToArray();
+        WriteInt32(ref buffer, axes.Length);
+        foreach (var axis in axes)
+        {
+            WriteString(ref buffer, axis.Name);
+            WriteInt32(ref buffer, axis.Levels.Length);
+            foreach (var level in axis.Levels)
+            {
+                WriteString(ref buffer, level);
             }
         }
 
-        WriteTag(hasher, "|END_AUTHORITIES");
+        var authorities = domain.Authorities.OrderBy(
+            authority => authority.Name,
+            StringComparer.Ordinal).ToArray();
+        WriteInt32(ref buffer, authorities.Length);
+        foreach (var authority in authorities)
+        {
+            WriteAuthority(ref buffer, authority);
+        }
     }
 
-    private static void WriteStableHeader(IncrementalHash hasher, OntologyGraph graph)
+    private static void WriteAuthority(ref ValueByteBuffer buffer, AuthorityDescriptor authority)
     {
-        WriteTag(hasher, "DOMAINS|");
+        WriteString(ref buffer, authority.Name);
+        var coordinates = authority.Coordinates.OrderBy(
+            coordinate => coordinate.Key,
+            StringComparer.Ordinal).ToArray();
+        WriteInt32(ref buffer, coordinates.Length);
+        foreach (var coordinate in coordinates)
+        {
+            WriteString(ref buffer, coordinate.Key);
+            WriteString(ref buffer, coordinate.Value);
+        }
+
+        var implications = authority.ExplicitImplications.Order(StringComparer.Ordinal).ToArray();
+        WriteInt32(ref buffer, implications.Length);
+        foreach (var implied in implications)
+        {
+            WriteString(ref buffer, implied);
+        }
+    }
+
+    private static void WriteStableHeader(ref ValueByteBuffer buffer, OntologyGraph graph)
+    {
+        WriteTag(ref buffer, "DOMAINS|");
         var domainNames = graph.Domains.Select(d => d.DomainName).OrderBy(n => n, StringComparer.Ordinal);
         foreach (var name in domainNames)
         {
-            WriteString(hasher, name);
+            WriteString(ref buffer, name);
         }
 
-        WriteTag(hasher, "|END_DOMAINS");
+        WriteTag(ref buffer, "|END_DOMAINS");
     }
 
-    private static void WriteObjectTypes(IncrementalHash hasher, OntologyGraph graph)
+    private static void WriteObjectTypes(ref ValueByteBuffer buffer, OntologyGraph graph)
     {
-        WriteTag(hasher, "OBJECT_TYPES|");
+        WriteTag(ref buffer, "OBJECT_TYPES|");
         var sorted = graph.ObjectTypes
             .OrderBy(ot => ot.DomainName, StringComparer.Ordinal)
             .ThenBy(ot => ot.Name, StringComparer.Ordinal);
         foreach (var ot in sorted)
         {
-            WriteObjectType(hasher, ot);
+            WriteObjectType(ref buffer, ot);
         }
 
-        WriteTag(hasher, "|END_OBJECT_TYPES");
+        WriteTag(ref buffer, "|END_OBJECT_TYPES");
     }
 
     // Kind is structural: an Entity-vs-Process designation changes how
@@ -157,154 +170,154 @@ internal static class OntologyGraphHasher
     // InterfaceActionMappings record how a type's concrete actions satisfy
     // each declared interface action. Source-of-truth user input; rebinding
     // changes which concrete action the interface call routes to.
-    private static void WriteObjectType(IncrementalHash hasher, ObjectTypeDescriptor ot)
+    private static void WriteObjectType(ref ValueByteBuffer buffer, ObjectTypeDescriptor ot)
     {
-        WriteTag(hasher, "OT|");
-        WriteString(hasher, ot.DomainName);
-        WriteString(hasher, ot.Name);
-        WriteString(hasher, ot.ParentTypeName ?? string.Empty);
+        WriteTag(ref buffer, "OT|");
+        WriteString(ref buffer, ot.DomainName);
+        WriteString(ref buffer, ot.Name);
+        WriteString(ref buffer, ot.ParentTypeName ?? string.Empty);
 
-        WriteByte(hasher, (byte)ot.Kind);
+        WriteByte(ref buffer, (byte)ot.Kind);
 
-        WriteString(hasher, ot.KeyProperty?.Name ?? string.Empty);
+        WriteString(ref buffer, ot.KeyProperty?.Name ?? string.Empty);
 
-        WriteTag(hasher, "|PROPS|");
+        WriteTag(ref buffer, "|PROPS|");
         foreach (var p in ot.Properties.OrderBy(p => p.Name, StringComparer.Ordinal))
         {
-            WriteProperty(hasher, p);
+            WriteProperty(ref buffer, p);
         }
 
-        WriteTag(hasher, "|ACTIONS|");
+        WriteTag(ref buffer, "|ACTIONS|");
         foreach (var a in ot.Actions.OrderBy(a => a.Name, StringComparer.Ordinal))
         {
-            WriteAction(hasher, a);
+            WriteAction(ref buffer, a);
         }
 
-        WriteTag(hasher, "|LINKS|");
+        WriteTag(ref buffer, "|LINKS|");
         foreach (var l in ot.Links.OrderBy(l => l.Name, StringComparer.Ordinal))
         {
-            WriteLink(hasher, l);
+            WriteLink(ref buffer, l);
         }
 
-        WriteTag(hasher, "|EVENTS|");
+        WriteTag(ref buffer, "|EVENTS|");
         foreach (var e in ot.Events.OrderBy(e => e.EventType.FullName ?? string.Empty, StringComparer.Ordinal))
         {
-            WriteEvent(hasher, e);
+            WriteEvent(ref buffer, e);
         }
 
-        WriteTag(hasher, "|LIFECYCLE|");
+        WriteTag(ref buffer, "|LIFECYCLE|");
         if (ot.Lifecycle is not null)
         {
-            WriteLifecycle(hasher, ot.Lifecycle);
+            WriteLifecycle(ref buffer, ot.Lifecycle);
         }
 
-        WriteTag(hasher, "|IFACES|");
+        WriteTag(ref buffer, "|IFACES|");
         foreach (var i in ot.ImplementedInterfaces.OrderBy(i => i.Name, StringComparer.Ordinal))
         {
-            WriteString(hasher, i.Name);
+            WriteString(ref buffer, i.Name);
         }
 
-        WriteTag(hasher, "|IPM|");
+        WriteTag(ref buffer, "|IPM|");
         foreach (var m in ot.InterfacePropertyMappings
                               .OrderBy(m => m.InterfaceName, StringComparer.Ordinal)
                               .ThenBy(m => m.TargetPropertyName, StringComparer.Ordinal)
                               .ThenBy(m => m.SourcePropertyName, StringComparer.Ordinal))
         {
-            WriteString(hasher, m.InterfaceName);
-            WriteString(hasher, m.TargetPropertyName);
-            WriteString(hasher, m.SourcePropertyName);
+            WriteString(ref buffer, m.InterfaceName);
+            WriteString(ref buffer, m.TargetPropertyName);
+            WriteString(ref buffer, m.SourcePropertyName);
         }
 
-        WriteTag(hasher, "|IAM|");
+        WriteTag(ref buffer, "|IAM|");
         foreach (var m in ot.InterfaceActionMappings
                               .OrderBy(m => m.InterfaceActionName, StringComparer.Ordinal)
                               .ThenBy(m => m.ConcreteActionName, StringComparer.Ordinal))
         {
-            WriteString(hasher, m.InterfaceActionName);
-            WriteString(hasher, m.ConcreteActionName);
+            WriteString(ref buffer, m.InterfaceActionName);
+            WriteString(ref buffer, m.ConcreteActionName);
         }
 
-        WriteTag(hasher, "|END_OT");
+        WriteTag(ref buffer, "|END_OT");
     }
 
     // PropertyDescriptor exposes IsRequired (not IsNullable); record IsRequired
     // for structural sensitivity per design §4.1.
-    private static void WriteProperty(IncrementalHash hasher, PropertyDescriptor p)
+    private static void WriteProperty(ref ValueByteBuffer buffer, PropertyDescriptor p)
     {
-        WriteTag(hasher, "P|");
-        WriteString(hasher, p.Name);
-        WriteString(hasher, p.Kind.ToString());
-        WriteString(hasher, p.PropertyType.FullName ?? string.Empty);
+        WriteTag(ref buffer, "P|");
+        WriteString(ref buffer, p.Name);
+        WriteString(ref buffer, p.Kind.ToString());
+        WriteString(ref buffer, p.PropertyType.FullName ?? string.Empty);
 
-        WriteBool(hasher, p.IsRequired);
-        WriteInt32(hasher, p.VectorDimensions ?? 0);
+        WriteBool(ref buffer, p.IsRequired);
+        WriteInt32(ref buffer, p.VectorDimensions ?? 0);
     }
 
     // Action dispatch routing: rebinding from one workflow/tool to another
     // is a structural behavior change for cache invalidation, even if the
     // surface shape (Name/Accepts/Returns) is unchanged.
-    private static void WriteAction(IncrementalHash hasher, ActionDescriptor a)
+    private static void WriteAction(ref ValueByteBuffer buffer, ActionDescriptor a)
     {
-        WriteTag(hasher, "A|");
-        WriteString(hasher, a.Subject.DomainName);
-        WriteString(hasher, a.Subject.ObjectTypeName);
-        WriteString(hasher, a.Name);
-        WriteString(hasher, a.AcceptsType?.FullName ?? string.Empty);
-        WriteString(hasher, a.ReturnsType?.FullName ?? string.Empty);
-        WriteString(hasher, a.BindingType.ToString());
+        WriteTag(ref buffer, "A|");
+        WriteString(ref buffer, a.Subject.DomainName);
+        WriteString(ref buffer, a.Subject.ObjectTypeName);
+        WriteString(ref buffer, a.Name);
+        WriteString(ref buffer, a.AcceptsType?.FullName ?? string.Empty);
+        WriteString(ref buffer, a.ReturnsType?.FullName ?? string.Empty);
+        WriteString(ref buffer, a.BindingType.ToString());
 
-        WriteString(hasher, a.BoundWorkflow?.WorkflowId ?? string.Empty);
-        WriteString(hasher, a.BoundToolName ?? string.Empty);
-        WriteString(hasher, a.BoundToolMethod ?? string.Empty);
-        WriteBool(hasher, a.IsReadOnly);
-        WriteBool(hasher, a.Idempotent);
-        WriteBool(hasher, a.RequiresConfirmation);
-        WriteString(hasher, a.RequiredAuthority ?? string.Empty);
-        WriteString(hasher, a.CompensatingActionName ?? string.Empty);
+        WriteString(ref buffer, a.BoundWorkflow?.WorkflowId ?? string.Empty);
+        WriteString(ref buffer, a.BoundToolName ?? string.Empty);
+        WriteString(ref buffer, a.BoundToolMethod ?? string.Empty);
+        WriteBool(ref buffer, a.IsReadOnly);
+        WriteBool(ref buffer, a.Idempotent);
+        WriteBool(ref buffer, a.RequiresConfirmation);
+        WriteString(ref buffer, a.RequiredAuthority ?? string.Empty);
+        WriteString(ref buffer, a.CompensatingActionName ?? string.Empty);
 
-        WriteTag(hasher, "|CLIENTS|");
+        WriteTag(ref buffer, "|CLIENTS|");
         var clients = a.AllowedClients.Order(StringComparer.Ordinal).ToArray();
-        WriteInt32(hasher, clients.Length);
+        WriteInt32(ref buffer, clients.Length);
         foreach (var client in clients)
         {
-            WriteString(hasher, client);
+            WriteString(ref buffer, client);
         }
 
-        WriteTag(hasher, "|TOUCHES|");
+        WriteTag(ref buffer, "|TOUCHES|");
         var touchedResources = a.TouchedResources
             .OrderBy(resource => resource.Kind)
             .ThenBy(resource => resource.Name, StringComparer.Ordinal)
             .ToArray();
-        WriteInt32(hasher, touchedResources.Length);
+        WriteInt32(ref buffer, touchedResources.Length);
         foreach (var resource in touchedResources)
         {
-            WriteString(hasher, resource.Kind.ToString());
-            WriteString(hasher, resource.Name);
+            WriteString(ref buffer, resource.Kind.ToString());
+            WriteString(ref buffer, resource.Name);
         }
 
-        WriteTag(hasher, "|PRE|");
+        WriteTag(ref buffer, "|PRE|");
         var preconditions = a.Preconditions
             .OrderBy(precondition => precondition.Strength)
             .ThenBy(precondition => precondition.Predicate.CanonicalToken, StringComparer.Ordinal)
             .ToArray();
-        WriteInt32(hasher, preconditions.Length);
+        WriteInt32(ref buffer, preconditions.Length);
         foreach (var precondition in preconditions)
         {
-            WriteString(hasher, precondition.Predicate.CanonicalToken);
-            WriteString(hasher, precondition.Strength.ToString());
+            WriteString(ref buffer, precondition.Predicate.CanonicalToken);
+            WriteString(ref buffer, precondition.Strength.ToString());
         }
 
-        WriteTag(hasher, "|ENSURES|");
+        WriteTag(ref buffer, "|ENSURES|");
         var guarantees = a.Ensures
             .OrderBy(guarantee => guarantee.Predicate.CanonicalToken, StringComparer.Ordinal)
             .ToArray();
-        WriteInt32(hasher, guarantees.Length);
+        WriteInt32(ref buffer, guarantees.Length);
         foreach (var guarantee in guarantees)
         {
-            WriteString(hasher, guarantee.Predicate.CanonicalToken);
+            WriteString(ref buffer, guarantee.Predicate.CanonicalToken);
         }
 
-        WriteTag(hasher, "|POST|");
+        WriteTag(ref buffer, "|POST|");
         var postconditions = a.Postconditions
             .OrderBy(x => x.Kind.ToString(), StringComparer.Ordinal)
             .ThenBy(x => x.PropertyName ?? string.Empty, StringComparer.Ordinal)
@@ -312,99 +325,99 @@ internal static class OntologyGraphHasher
             .ThenBy(x => x.EventTypeName ?? string.Empty, StringComparer.Ordinal)
             .ThenBy(x => x.TargetTypeName ?? string.Empty, StringComparer.Ordinal)
             .ToArray();
-        WriteInt32(hasher, postconditions.Length);
+        WriteInt32(ref buffer, postconditions.Length);
         foreach (var pc in postconditions)
         {
-            WriteString(hasher, pc.Kind.ToString());
-            WriteString(hasher, pc.PropertyName ?? string.Empty);
-            WriteString(hasher, pc.LinkName ?? string.Empty);
-            WriteString(hasher, pc.EventTypeName ?? string.Empty);
-            WriteString(hasher, pc.TargetTypeName ?? string.Empty);
+            WriteString(ref buffer, pc.Kind.ToString());
+            WriteString(ref buffer, pc.PropertyName ?? string.Empty);
+            WriteString(ref buffer, pc.LinkName ?? string.Empty);
+            WriteString(ref buffer, pc.EventTypeName ?? string.Empty);
+            WriteString(ref buffer, pc.TargetTypeName ?? string.Empty);
         }
     }
 
-    private static void WriteLink(IncrementalHash hasher, LinkDescriptor l)
+    private static void WriteLink(ref ValueByteBuffer buffer, LinkDescriptor l)
     {
-        WriteTag(hasher, "L|");
-        WriteString(hasher, l.Name);
-        WriteString(hasher, l.TargetTypeName);
-        WriteString(hasher, l.Cardinality.ToString());
+        WriteTag(ref buffer, "L|");
+        WriteString(ref buffer, l.Name);
+        WriteString(ref buffer, l.TargetTypeName);
+        WriteString(ref buffer, l.Cardinality.ToString());
     }
 
-    private static void WriteEvent(IncrementalHash hasher, EventDescriptor e)
+    private static void WriteEvent(ref ValueByteBuffer buffer, EventDescriptor e)
     {
-        WriteTag(hasher, "E|");
-        WriteString(hasher, e.EventType.FullName ?? string.Empty);
-        WriteString(hasher, e.Severity.ToString());
-        WriteTag(hasher, "|ML|");
+        WriteTag(ref buffer, "E|");
+        WriteString(ref buffer, e.EventType.FullName ?? string.Empty);
+        WriteString(ref buffer, e.Severity.ToString());
+        WriteTag(ref buffer, "|ML|");
         foreach (var ml in e.MaterializedLinks.OrderBy(x => x, StringComparer.Ordinal))
         {
-            WriteString(hasher, ml);
+            WriteString(ref buffer, ml);
         }
 
-        WriteTag(hasher, "|UP|");
+        WriteTag(ref buffer, "|UP|");
         foreach (var up in e.UpdatedProperties.OrderBy(x => x, StringComparer.Ordinal))
         {
-            WriteString(hasher, up);
+            WriteString(ref buffer, up);
         }
     }
 
-    private static void WriteLifecycle(IncrementalHash hasher, LifecycleDescriptor lc)
+    private static void WriteLifecycle(ref ValueByteBuffer buffer, LifecycleDescriptor lc)
     {
-        WriteTag(hasher, "LC|");
-        WriteString(hasher, lc.PropertyName);
-        WriteString(hasher, lc.StateEnumTypeName);
+        WriteTag(ref buffer, "LC|");
+        WriteString(ref buffer, lc.PropertyName);
+        WriteString(ref buffer, lc.StateEnumTypeName);
 
-        WriteTag(hasher, "|STATES|");
+        WriteTag(ref buffer, "|STATES|");
         foreach (var s in lc.States.OrderBy(s => s.Name, StringComparer.Ordinal))
         {
-            WriteString(hasher, s.Name);
-            WriteBool(hasher, s.IsInitial);
-            WriteBool(hasher, s.IsTerminal);
+            WriteString(ref buffer, s.Name);
+            WriteBool(ref buffer, s.IsInitial);
+            WriteBool(ref buffer, s.IsTerminal);
         }
 
-        WriteTag(hasher, "|TRANS|");
+        WriteTag(ref buffer, "|TRANS|");
         foreach (var t in lc.Transitions
                               .OrderBy(t => t.FromState, StringComparer.Ordinal)
                               .ThenBy(t => t.ToState, StringComparer.Ordinal)
                               .ThenBy(t => t.TriggerActionName ?? string.Empty, StringComparer.Ordinal)
                               .ThenBy(t => t.TriggerEventTypeName ?? string.Empty, StringComparer.Ordinal))
         {
-            WriteString(hasher, t.FromState);
-            WriteString(hasher, t.ToState);
-            WriteString(hasher, t.TriggerActionName ?? string.Empty);
-            WriteString(hasher, t.TriggerEventTypeName ?? string.Empty);
+            WriteString(ref buffer, t.FromState);
+            WriteString(ref buffer, t.ToState);
+            WriteString(ref buffer, t.TriggerActionName ?? string.Empty);
+            WriteString(ref buffer, t.TriggerEventTypeName ?? string.Empty);
         }
     }
 
     // Interfaces can declare actions (InterfaceActionDescriptor); these
     // are part of the schema agents reason about and must influence the
     // hash. Free-form Description on each action is excluded.
-    private static void WriteInterfaces(IncrementalHash hasher, OntologyGraph graph)
+    private static void WriteInterfaces(ref ValueByteBuffer buffer, OntologyGraph graph)
     {
-        WriteTag(hasher, "INTERFACES|");
+        WriteTag(ref buffer, "INTERFACES|");
         foreach (var i in graph.Interfaces.OrderBy(i => i.Name, StringComparer.Ordinal))
         {
-            WriteTag(hasher, "I|");
-            WriteString(hasher, i.Name);
-            WriteTag(hasher, "|PROPS|");
+            WriteTag(ref buffer, "I|");
+            WriteString(ref buffer, i.Name);
+            WriteTag(ref buffer, "|PROPS|");
             foreach (var p in i.Properties.OrderBy(p => p.Name, StringComparer.Ordinal))
             {
-                WriteString(hasher, p.Name);
-                WriteString(hasher, p.Kind.ToString());
-                WriteString(hasher, p.PropertyType.FullName ?? string.Empty);
+                WriteString(ref buffer, p.Name);
+                WriteString(ref buffer, p.Kind.ToString());
+                WriteString(ref buffer, p.PropertyType.FullName ?? string.Empty);
             }
 
-            WriteTag(hasher, "|IACTIONS|");
+            WriteTag(ref buffer, "|IACTIONS|");
             foreach (var a in i.Actions.OrderBy(a => a.Name, StringComparer.Ordinal))
             {
-                WriteString(hasher, a.Name);
-                WriteString(hasher, a.AcceptsTypeName ?? string.Empty);
-                WriteString(hasher, a.ReturnsTypeName ?? string.Empty);
+                WriteString(ref buffer, a.Name);
+                WriteString(ref buffer, a.AcceptsTypeName ?? string.Empty);
+                WriteString(ref buffer, a.ReturnsTypeName ?? string.Empty);
             }
         }
 
-        WriteTag(hasher, "|END_INTERFACES");
+        WriteTag(ref buffer, "|END_INTERFACES");
     }
 
     // Tie-breaker chain covers every structurally-significant field of
@@ -412,9 +425,9 @@ internal static class OntologyGraphHasher
     // content always sort identically regardless of registration order.
     // CodeRabbit PR #49 Major: an incomplete sort key falls back to input
     // order for ties, which is not a stable canonicalization across builders.
-    private static void WriteCrossDomainLinks(IncrementalHash hasher, OntologyGraph graph)
+    private static void WriteCrossDomainLinks(ref ValueByteBuffer buffer, OntologyGraph graph)
     {
-        WriteTag(hasher, "XDL|");
+        WriteTag(ref buffer, "XDL|");
         foreach (var x in graph.CrossDomainLinks
                               .OrderBy(x => x.SourceDomain, StringComparer.Ordinal)
                               .ThenBy(x => x.SourceObjectType.Name, StringComparer.Ordinal)
@@ -423,16 +436,16 @@ internal static class OntologyGraphHasher
                               .ThenBy(x => x.TargetObjectType.Name, StringComparer.Ordinal)
                               .ThenBy(x => x.Cardinality.ToString(), StringComparer.Ordinal))
         {
-            WriteTag(hasher, "X|");
-            WriteString(hasher, x.SourceDomain);
-            WriteString(hasher, x.SourceObjectType.Name);
-            WriteString(hasher, x.Name);
-            WriteString(hasher, x.TargetDomain);
-            WriteString(hasher, x.TargetObjectType.Name);
-            WriteString(hasher, x.Cardinality.ToString());
+            WriteTag(ref buffer, "X|");
+            WriteString(ref buffer, x.SourceDomain);
+            WriteString(ref buffer, x.SourceObjectType.Name);
+            WriteString(ref buffer, x.Name);
+            WriteString(ref buffer, x.TargetDomain);
+            WriteString(ref buffer, x.TargetObjectType.Name);
+            WriteString(ref buffer, x.Cardinality.ToString());
         }
 
-        WriteTag(hasher, "|END_XDL");
+        WriteTag(ref buffer, "|END_XDL");
     }
 
     // Tie-breaker chain covers every structurally-significant field of
@@ -440,108 +453,80 @@ internal static class OntologyGraphHasher
     // sharing a workflow name still sort deterministically. CodeRabbit
     // PR #49 Major: WorkflowName uniqueness is not enforced by the
     // descriptor, so the tie-breaker is required for canonicalization.
-    private static void WriteWorkflowChains(IncrementalHash hasher, OntologyGraph graph)
+    private static void WriteWorkflowChains(ref ValueByteBuffer buffer, OntologyGraph graph)
     {
-        WriteTag(hasher, "WF|");
+        WriteTag(ref buffer, "WF|");
         foreach (var w in graph.WorkflowChains
                               .OrderBy(w => w.WorkflowName, StringComparer.Ordinal)
                               .ThenBy(w => w.ConsumedType.ClrType?.FullName ?? w.ConsumedType.SymbolKey ?? w.ConsumedType.Name, StringComparer.Ordinal)
                               .ThenBy(w => w.ProducedType.ClrType?.FullName ?? w.ProducedType.SymbolKey ?? w.ProducedType.Name, StringComparer.Ordinal))
         {
-            WriteTag(hasher, "W|");
-            WriteString(hasher, w.WorkflowName);
-            WriteString(hasher, w.ConsumedType.ClrType?.FullName ?? w.ConsumedType.SymbolKey ?? w.ConsumedType.Name);
-            WriteString(hasher, w.ProducedType.ClrType?.FullName ?? w.ProducedType.SymbolKey ?? w.ProducedType.Name);
+            WriteTag(ref buffer, "W|");
+            WriteString(ref buffer, w.WorkflowName);
+            WriteString(ref buffer, w.ConsumedType.ClrType?.FullName ?? w.ConsumedType.SymbolKey ?? w.ConsumedType.Name);
+            WriteString(ref buffer, w.ProducedType.ClrType?.FullName ?? w.ProducedType.SymbolKey ?? w.ProducedType.Name);
         }
 
-        WriteTag(hasher, "|END_WF");
+        WriteTag(ref buffer, "|END_WF");
+    }
+
+    private static Span<byte> ReserveTail(ref ValueByteBuffer buffer, int maxAdditionalBytes)
+    {
+        int offset = buffer.Length;
+        buffer.EnsureCapacity(offset + maxAdditionalBytes);
+        return buffer.RawSpan.Slice(offset, maxAdditionalBytes);
     }
 
     // Matches BinaryWriter.Write(string): 7-bit encoded UTF-8 byte length followed by UTF-8 bytes.
-    private static void WriteTag(IncrementalHash hasher, ReadOnlySpan<char> tag)
+    private static void WriteTag(ref ValueByteBuffer buffer, ReadOnlySpan<char> tag)
     {
         int maxByteCount = Encoding.UTF8.GetMaxByteCount(tag.Length);
-        if (maxByteCount <= StackAllocByteLimit)
+        if (maxByteCount <= StackAllocTagByteLimit)
         {
-            Span<byte> utf8 = stackalloc byte[StackAllocByteLimit];
+            Span<byte> utf8 = stackalloc byte[StackAllocTagByteLimit];
             int byteCount = Encoding.UTF8.GetBytes(tag, utf8);
-            Span<byte> prefix = stackalloc byte[5];
-            int prefixBytes = Write7BitEncodedInt(prefix, byteCount);
-            hasher.AppendData(prefix[..prefixBytes]);
-            hasher.AppendData(utf8[..byteCount]);
+            Span<byte> dest = ReserveTail(ref buffer, 5 + byteCount);
+            int prefixBytes = Write7BitEncodedInt(dest, byteCount);
+            utf8[..byteCount].CopyTo(dest[prefixBytes..]);
+            buffer.Advance(prefixBytes + byteCount);
             return;
         }
 
         int exactByteCount = Encoding.UTF8.GetByteCount(tag);
-        byte[] rented = ArrayPool<byte>.Shared.Rent(5 + exactByteCount);
-        try
-        {
-            int prefixBytes = Write7BitEncodedInt(rented, exactByteCount);
-            int written = Encoding.UTF8.GetBytes(tag, rented.AsSpan(prefixBytes, exactByteCount));
-            hasher.AppendData(rented.AsSpan(0, prefixBytes + written));
-        }
-        finally
-        {
-            ArrayPool<byte>.Shared.Return(rented);
-        }
+        Span<byte> exactDest = ReserveTail(ref buffer, 5 + exactByteCount);
+        int exactPrefixBytes = Write7BitEncodedInt(exactDest, exactByteCount);
+        int written = Encoding.UTF8.GetBytes(tag, exactDest.Slice(exactPrefixBytes, exactByteCount));
+        buffer.Advance(exactPrefixBytes + written);
     }
 
     // Length-prefixed UTF-8 framing (4-byte little-endian Int32 + UTF-8 bytes)
     // prevents accidental cross-field collisions where adjacent fields could
     // otherwise concatenate to the same byte sequence under different splits.
-    private static void WriteString(IncrementalHash hasher, string s)
+    private static void WriteString(ref ValueByteBuffer buffer, string s)
     {
         int maxByteCount = Encoding.UTF8.GetMaxByteCount(s.Length);
-        if (maxByteCount <= StackAllocByteLimit)
-        {
-            Span<byte> buffer = stackalloc byte[4 + StackAllocByteLimit];
-            int byteCount = Encoding.UTF8.GetBytes(s, buffer[4..]);
-            BinaryPrimitives.WriteInt32LittleEndian(buffer, byteCount);
-            hasher.AppendData(buffer[..(4 + byteCount)]);
-            return;
-        }
-
-        int exactByteCount = Encoding.UTF8.GetByteCount(s);
-        if (exactByteCount <= StackAllocByteLimit)
-        {
-            Span<byte> buffer = stackalloc byte[4 + StackAllocByteLimit];
-            int byteCount = Encoding.UTF8.GetBytes(s, buffer[4..]);
-            BinaryPrimitives.WriteInt32LittleEndian(buffer, byteCount);
-            hasher.AppendData(buffer[..(4 + byteCount)]);
-            return;
-        }
-
-        byte[] rented = ArrayPool<byte>.Shared.Rent(4 + exactByteCount);
-        try
-        {
-            BinaryPrimitives.WriteInt32LittleEndian(rented, exactByteCount);
-            int written = Encoding.UTF8.GetBytes(s, rented.AsSpan(4, exactByteCount));
-            hasher.AppendData(rented.AsSpan(0, 4 + written));
-        }
-        finally
-        {
-            ArrayPool<byte>.Shared.Return(rented);
-        }
+        Span<byte> dest = ReserveTail(ref buffer, 4 + maxByteCount);
+        int byteCount = Encoding.UTF8.GetBytes(s, dest[4..]);
+        BinaryPrimitives.WriteInt32LittleEndian(dest, byteCount);
+        buffer.Advance(4 + byteCount);
     }
 
-    private static void WriteInt32(IncrementalHash hasher, int value)
+    private static void WriteInt32(ref ValueByteBuffer buffer, int value)
     {
-        Span<byte> buffer = stackalloc byte[sizeof(int)];
-        BinaryPrimitives.WriteInt32LittleEndian(buffer, value);
-        hasher.AppendData(buffer);
+        Span<byte> dest = ReserveTail(ref buffer, sizeof(int));
+        BinaryPrimitives.WriteInt32LittleEndian(dest, value);
+        buffer.Advance(sizeof(int));
     }
 
-    private static void WriteByte(IncrementalHash hasher, byte value)
+    private static void WriteByte(ref ValueByteBuffer buffer, byte value)
     {
-        Span<byte> buffer = [value];
-        hasher.AppendData(buffer);
+        Span<byte> dest = ReserveTail(ref buffer, 1);
+        dest[0] = value;
+        buffer.Advance(1);
     }
 
-    private static void WriteBool(IncrementalHash hasher, bool value)
-    {
-        Span<byte> buffer = [value ? (byte)1 : (byte)0];
-        hasher.AppendData(buffer);
-    }
+    private static void WriteBool(ref ValueByteBuffer buffer, bool value) =>
+        WriteByte(ref buffer, value ? (byte)1 : (byte)0);
 
     private static int Write7BitEncodedInt(Span<byte> destination, int value)
     {

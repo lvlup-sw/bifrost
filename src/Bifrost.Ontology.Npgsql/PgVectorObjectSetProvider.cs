@@ -12,6 +12,7 @@ using Bifrost.Ontology.Knowledge;
 using Bifrost.Ontology.Npgsql.Internal;
 using Bifrost.Ontology.Npgsql.Schema;
 using Bifrost.Ontology.ObjectSets;
+using Bifrost.Postgres;
 
 namespace Bifrost.Ontology.Npgsql;
 
@@ -188,14 +189,15 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
         var statement = SqlGenerator.BuildScopedAssociationQuery(_options.Schema, read.Path, source, edge, target, limit, offset);
         await using var cmd = _dataSource.CreateCommand(statement);
         AddTranslatedParameters(cmd, parameters);
-        cmd.Parameters.AddWithValue("sourceId", read.Path.SourceId);
+        PgParamBuilder.For(cmd.Parameters).Text("sourceId", read.Path.SourceId);
         var rows = new List<ScopedAssociationRow>();
         await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
         {
-            var association = JsonSerializer.Deserialize<TEdge>(reader.GetString(0))
+            var row = PgRowReader.Over(reader);
+            var association = JsonSerializer.Deserialize<TEdge>(row.String(0))
                 ?? throw new InvalidOperationException("The association row has no object.");
-            var endpoint = JsonSerializer.Deserialize<TTarget>(reader.GetString(1))
+            var endpoint = JsonSerializer.Deserialize<TTarget>(row.String(1))
                 ?? throw new InvalidOperationException("The association target row has no object.");
             rows.Add(new(association, endpoint));
         }
@@ -221,23 +223,28 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
         }
 
         var (selection, parameters) = LowerScopedSelection(source);
+        using var keywords = PooledUnnestColumn<string>.WrapBorrowed(terms);
         await using var cmd = _dataSource.CreateCommand(SqlGenerator.BuildLexicalQuery(selection));
         AddTranslatedParameters(cmd, parameters);
-        cmd.Parameters.AddWithValue("lexicalField", property.Member.Name);
+        var paramBuilder = PgParamBuilder.For(cmd.Parameters);
+        paramBuilder.Text("lexicalField", property.Member.Name);
         BindScopedRankingKey(cmd, source);
-        cmd.Parameters.AddWithValue("keywords", terms);
-        cmd.Parameters.AddWithValue("topK", topK);
+        paramBuilder.Array("keywords", NpgsqlDbType.Text, keywords);
+        paramBuilder.Int("topK", topK);
 
         var items = new List<T>();
         var scores = new List<double>();
         await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
         {
-            if (JsonSerializer.Deserialize<T>(reader.GetString(1)) is { } item)
+            var row = PgRowReader.Over(reader);
+            if (JsonSerializer.Deserialize<T>(row.String(1)) is not { } item)
             {
-                items.Add(item);
-                scores.Add(reader.GetDouble(2));
+                continue;
             }
+
+            items.Add(item);
+            scores.Add(row.Double(2));
         }
 
         return new(items, items.Count, ObjectSetInclusion.Properties, scores);
@@ -246,8 +253,7 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
     private void BindScopedRankingKey(NpgsqlCommand command, ObjectSetExpression source)
     {
         var key = _graph is null ? null : RequireDescriptor(_graph, source.ScopedSelectionDescriptor).KeyProperty;
-        command.Parameters.AddWithValue("rankingKey", NpgsqlDbType.Text,
-            key?.PropertyType == typeof(string) ? key.Name : (object)DBNull.Value);
+        PgParamBuilder.For(command.Parameters).Text("rankingKey", key?.PropertyType == typeof(string) ? key.Name : null);
     }
 
     private (string Sql, IReadOnlyList<ExpressionTranslator.SqlParameter> Parameters) LowerScopedSelection(
@@ -260,7 +266,7 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
 
         var table = ResolveTableName(source, _graph);
         var translation = ExpressionTranslator.Translate(source);
-        var from = $"SELECT id, data FROM {SqlGenerator.QuoteIdentifier(_options.Schema)}.{SqlGenerator.QuoteIdentifier(table)}";
+        var from = $"SELECT id, data FROM {SqlGenerator.QualifyTable(_options.Schema, table)}";
         var sql = translation.WhereClause is { } condition ? $"{from} WHERE {condition}" : from;
         return (sql, translation.Parameters);
     }
@@ -322,13 +328,13 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
             var composedSql = SqlGenerator.BuildIterativeScanSimilarityQuery(
                 _options.Schema, tableName, expression.Metric, iterativeScan, whereClause);
 
-            await using var connection = await _dataSource.OpenConnectionAsync(cancellationToken);
-            await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
-            await using var scopedCmd = new NpgsqlCommand(composedSql, connection, transaction);
+            await using var connectionScope = await WorkflowConnectionScope.OpenAsync(_dataSource, cancellationToken);
+            await using var transaction = await connectionScope.Connection.BeginTransactionAsync(cancellationToken);
+            await using var scopedCmd = new NpgsqlCommand(composedSql, connectionScope.Connection, transaction);
             BindSimilarityParameters(scopedCmd, queryVector, expression.TopK, filterParams);
 
             await ReadSimilarityRowsAsync(scopedCmd, expression, items, scores, cancellationToken);
-            await transaction.CommitAsync(cancellationToken);
+            await FencedCommit.CommitOnceAsync(transaction, cancellationToken);
 
             return new ScoredObjectSetResult<T>(items, items.Count, ObjectSetInclusion.Properties, scores);
         }
@@ -354,13 +360,14 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
         int topK,
         IReadOnlyList<ExpressionTranslator.SqlParameter> filterParams)
     {
-        cmd.Parameters.AddWithValue("query", new Vector(queryVector));
-        cmd.Parameters.AddWithValue("topK", topK);
+        var paramBuilder = PgParamBuilder.For(cmd.Parameters);
+        paramBuilder.Custom("query", new Vector(queryVector));
+        paramBuilder.Int("topK", topK);
 
         for (var i = 0; i < filterParams.Count; i++)
         {
             var p = filterParams[i];
-            cmd.Parameters.AddWithValue(p.Name.TrimStart('@'), p.Value);
+            paramBuilder.Dynamic(p.Name, p.Value);
         }
     }
 
@@ -387,8 +394,9 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
         var rowIndex = 0;
         while (await reader.ReadAsync(cancellationToken))
         {
-            var dataJson = reader.GetString(1);
-            var distance = reader.GetDouble(2);
+            var row = PgRowReader.Over(reader);
+            var dataJson = row.String(1);
+            var distance = row.Double(2);
 
             var similarity = ConvertDistanceToSimilarity(distance, expression.Metric);
 
@@ -434,7 +442,8 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
         while (await reader.ReadAsync(cancellationToken))
         {
             rowIndex++;
-            var dataJson = reader.GetString(1);
+            var row = PgRowReader.Over(reader);
+            var dataJson = row.String(1);
             var item = JsonSerializer.Deserialize<T>(dataJson);
             if (item is not null)
             {
@@ -453,6 +462,7 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
     // DR-12: a link traversal lowers to a junction-aware, depth-tiered
     // vertex ⋈ junction ⋈ vertex statement (graph-driven), NOT a plain
     // WHERE-over-one-table select — route it through the traversal seam.
+
     /// <summary>
     /// Lowers a read expression for <see cref="ExecuteAsync{T}"/> and
     /// <see cref="StreamAsync{T}"/>. An outermost <see cref="PageExpression"/> is pushed
@@ -537,6 +547,8 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
     // Symmetric with ExecuteAsync: the same lowering, page and default limit.
 
     /// <inheritdoc />
+    /// <remarks>Sequential access can leave the JSON payload on the wire after ReadAsync, so the
+    /// field read must also support asynchronous I/O and cancellation.</remarks>
     public async IAsyncEnumerable<T> StreamAsync<T>(
         ObjectSetExpression expression, [EnumeratorCancellation] CancellationToken cancellationToken = default) where T : class
     {
@@ -552,7 +564,7 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
         while (await reader.ReadAsync(cancellationToken))
         {
             rowIndex++;
-            var dataJson = reader.GetString(1);
+            var dataJson = await reader.GetFieldValueAsync<string>(1, cancellationToken);
             var item = JsonSerializer.Deserialize<T>(dataJson);
             if (item is not null)
             {
@@ -691,8 +703,9 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
             sql,
             configureParameters: parameters =>
             {
-                parameters.Add(new NpgsqlParameter("srcId", srcId));
-                parameters.Add(new NpgsqlParameter("tgtId", tgtId));
+                PgParamBuilder.For(parameters)
+                    .Text("srcId", srcId)
+                    .Text("tgtId", tgtId);
             },
             srcDescriptor,
             srcId,
@@ -743,8 +756,9 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
                     "Self-validating relate statement returned no endpoint-existence row.");
             }
 
-            srcExists = reader.GetBoolean(reader.GetOrdinal("src_exists"));
-            tgtExists = reader.GetBoolean(reader.GetOrdinal("tgt_exists"));
+            var row = PgRowReader.Over(reader);
+            srcExists = row.Boolean(reader.GetOrdinal("src_exists"));
+            tgtExists = row.Boolean(reader.GetOrdinal("tgt_exists"));
         }
 
         if (!srcExists)
@@ -814,8 +828,9 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
             target.KeyProperty);
 
         await using var cmd = _dataSource.CreateCommand(sql);
-        cmd.Parameters.AddWithValue("srcId", srcId);
-        cmd.Parameters.AddWithValue("tgtId", tgtId);
+        PgParamBuilder.For(cmd.Parameters)
+            .Text("srcId", srcId)
+            .Text("tgtId", tgtId);
         await cmd.ExecuteNonQueryAsync(cancellationToken);
     }
 
@@ -947,7 +962,7 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
             _options.Schema, endpoint.TableName, endpoint.KeyProperty, parameterName);
 
         await using var cmd = _dataSource.CreateCommand(sql);
-        cmd.Parameters.AddWithValue(parameterName.TrimStart('@'), id);
+        PgParamBuilder.For(cmd.Parameters).Text(parameterName, id);
         var exists = await cmd.ExecuteScalarAsync(cancellationToken) as bool?;
 
         if (exists != true)
@@ -1038,7 +1053,7 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
             plan.AssociationKeyProperty);
 
         await using var cmd = _dataSource.CreateCommand(sql);
-        cmd.Parameters.AddWithValue("associationId", associationId);
+        PgParamBuilder.For(cmd.Parameters).Text("associationId", associationId);
         await cmd.ExecuteNonQueryAsync(cancellationToken);
     }
 
@@ -1106,10 +1121,11 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
             sql,
             configureParameters: parameters =>
             {
-                parameters.Add(new NpgsqlParameter("id", Guid.NewGuid()));
-                parameters.Add(new NpgsqlParameter("data", serializedAssociation));
-                parameters.Add(new NpgsqlParameter("srcId", srcId));
-                parameters.Add(new NpgsqlParameter("tgtId", tgtId));
+                PgParamBuilder.For(parameters)
+                    .Uuid("id", Guid.NewGuid())
+                    .Text("data", serializedAssociation)
+                    .Text("srcId", srcId)
+                    .Text("tgtId", tgtId);
             },
             srcDescriptor,
             srcId,
@@ -1318,13 +1334,14 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
         var sql = SqlGenerator.BuildInsertSql(_options.Schema, tableName, hasEmbedding);
 
         await using var cmd = _dataSource.CreateCommand(sql);
-        cmd.Parameters.AddWithValue("id", Guid.NewGuid());
-        cmd.Parameters.AddWithValue("data", JsonSerializer.Serialize(item));
+        var paramBuilder = PgParamBuilder.For(cmd.Parameters);
+        paramBuilder.Uuid("id", Guid.NewGuid());
+        paramBuilder.Text("data", JsonSerializer.Serialize(item));
 
         if (item is ISearchable searchable)
         {
             ValidateEmbedding<T>(searchable.Embedding);
-            cmd.Parameters.AddWithValue("embedding", new Vector(searchable.Embedding));
+            paramBuilder.Custom("embedding", new Vector(searchable.Embedding));
         }
 
         await cmd.ExecuteNonQueryAsync(cancellationToken);
@@ -1344,14 +1361,14 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
 
         var hasEmbedding = items[0] is ISearchable;
 
-        await using var connection = await _dataSource.OpenConnectionAsync(cancellationToken);
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(_dataSource, cancellationToken);
 
-        var qualifiedTable = $"{SqlGenerator.QuoteIdentifier(_options.Schema)}.{SqlGenerator.QuoteIdentifier(tableName)}";
+        var qualifiedTable = SqlGenerator.QualifyTable(_options.Schema, tableName);
         var copyColumns = hasEmbedding
             ? $"{qualifiedTable} (id, data, embedding)"
             : $"{qualifiedTable} (id, data)";
 
-        await using var writer = await connection.BeginBinaryImportAsync(
+        await using var writer = await connectionScope.Connection.BeginBinaryImportAsync(
             $"COPY {copyColumns} FROM STDIN (FORMAT BINARY)", cancellationToken);
 
         foreach (var item in items)
@@ -1362,11 +1379,13 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
             await writer.WriteAsync(Guid.NewGuid(), cancellationToken);
             await writer.WriteAsync(JsonSerializer.Serialize(item), NpgsqlTypes.NpgsqlDbType.Jsonb, cancellationToken);
 
-            if (item is ISearchable searchable)
+            if (item is not ISearchable searchable)
             {
-                ValidateEmbedding<T>(searchable.Embedding);
-                await writer.WriteAsync(new Vector(searchable.Embedding), cancellationToken);
+                continue;
             }
+
+            ValidateEmbedding<T>(searchable.Embedding);
+            await writer.WriteAsync(new Vector(searchable.Embedding), cancellationToken);
         }
 
         await writer.CompleteAsync(cancellationToken);
@@ -1457,12 +1476,12 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
     // database-wide, and concurrent CREATE IF NOT EXISTS can still race in catalogs.
     private async Task ApplySchemaDdlAsync(IReadOnlyList<string> ddl, CancellationToken cancellationToken)
     {
-        await using var connection = await _dataSource.OpenConnectionAsync(cancellationToken);
-        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(_dataSource, cancellationToken);
+        await using var transaction = await connectionScope.Connection.BeginTransactionAsync(cancellationToken);
 
         await using var command = new NpgsqlCommand(
             "SELECT pg_advisory_xact_lock(hashtextextended('Bifrost.Ontology.Npgsql.SchemaBootstrap', 0));",
-            connection,
+            connectionScope.Connection,
             transaction);
         await command.ExecuteNonQueryAsync(cancellationToken);
 
@@ -1472,7 +1491,7 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
             await command.ExecuteNonQueryAsync(cancellationToken);
         }
 
-        await transaction.CommitAsync(cancellationToken);
+        await FencedCommit.CommitOnceAsync(transaction, cancellationToken);
     }
 
     internal static IReadOnlyList<string> BuildGraphSchemaDdl(
@@ -1486,7 +1505,7 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
         {
             cancellationToken.ThrowIfCancellationRequested();
             var table = SqlGenerator.ObjectTableName(descriptor.Name);
-            AddTableIdentity(table, $"object '{descriptor.DomainName}.{descriptor.Name}'");
+            AddTableIdentity(identities, table, $"object '{descriptor.DomainName}.{descriptor.Name}'");
 
             if (descriptor.Kind == Descriptors.ObjectKind.Association)
             {
@@ -1506,43 +1525,67 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
 
         foreach (var source in graph.ObjectTypes)
         {
-            var sourceTable = SqlGenerator.ObjectTableName(source.Name);
-            foreach (var link in source.Links)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                var isPolymorphic = IsPolymorphicLink(graph, link);
-                var junctions = ResolveLinkTargetDescriptors(graph, link)
-                    .Select(target => new JunctionTableDescriptor
-                    {
-                        SourceTable = sourceTable,
-                        LinkName = link.Name,
-                        TargetDescriptorName = target,
-                        TargetTable = SqlGenerator.ObjectTableName(target),
-                        IsPolymorphic = isPolymorphic,
-                    })
-                    .ToArray();
-
-                foreach (var junction in junctions)
-                {
-                    var table = SqlGenerator.JunctionTableNameFor(junction);
-                    AddTableIdentity(table, $"link '{source.DomainName}.{source.Name}.{link.Name}' to '{junction.TargetDescriptorName}'");
-                }
-
-                ddl.AddRange(SqlGenerator.BuildJunctionTableDdlForResolvedTargets(options.Schema, junctions));
-            }
+            AppendSourceJunctionDdl(graph, options, source, identities, ddl, cancellationToken);
         }
 
         return ddl;
+    }
 
-        void AddTableIdentity(string table, string identity)
+    private static void AppendSourceJunctionDdl(
+        OntologyGraph graph,
+        PgVectorOptions options,
+        Descriptors.ObjectTypeDescriptor source,
+        Dictionary<string, string> identities,
+        List<string> ddl,
+        CancellationToken cancellationToken)
+    {
+        var sourceTable = SqlGenerator.ObjectTableName(source.Name);
+        foreach (var link in source.Links)
         {
-            if (identities.TryGetValue(table, out var existing))
+            cancellationToken.ThrowIfCancellationRequested();
+            var junctions = BuildJunctionDescriptors(graph, sourceTable, link);
+            foreach (var junction in junctions)
             {
-                throw new OntologySchemaIdentifierException(existing, identity, table);
+                var table = SqlGenerator.JunctionTableNameFor(junction);
+                AddTableIdentity(identities, table, $"link '{source.DomainName}.{source.Name}.{link.Name}' to '{junction.TargetDescriptorName}'");
             }
 
-            identities.Add(table, identity);
+            ddl.AddRange(SqlGenerator.BuildJunctionTableDdlForResolvedTargets(options.Schema, junctions));
         }
+    }
+
+    private static JunctionTableDescriptor[] BuildJunctionDescriptors(
+        OntologyGraph graph,
+        string sourceTable,
+        Descriptors.LinkDescriptor link)
+    {
+        var isPolymorphic = IsPolymorphicLink(graph, link);
+        var targets = ResolveLinkTargetDescriptors(graph, link);
+        var junctions = new JunctionTableDescriptor[targets.Count];
+        for (var i = 0; i < targets.Count; i++)
+        {
+            var target = targets[i];
+            junctions[i] = new JunctionTableDescriptor
+            {
+                SourceTable = sourceTable,
+                LinkName = link.Name,
+                TargetDescriptorName = target,
+                TargetTable = SqlGenerator.ObjectTableName(target),
+                IsPolymorphic = isPolymorphic,
+            };
+        }
+
+        return junctions;
+    }
+
+    private static void AddTableIdentity(Dictionary<string, string> identities, string table, string identity)
+    {
+        if (identities.TryGetValue(table, out var existing))
+        {
+            throw new OntologySchemaIdentifierException(existing, identity, table);
+        }
+
+        identities.Add(table, identity);
     }
 
     /// <summary>
@@ -1671,10 +1714,11 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
 
     private static void AddTranslatedParameters(NpgsqlCommand cmd, IReadOnlyList<ExpressionTranslator.SqlParameter> parameters)
     {
+        var paramBuilder = PgParamBuilder.For(cmd.Parameters);
         for (var i = 0; i < parameters.Count; i++)
         {
             var p = parameters[i];
-            cmd.Parameters.AddWithValue(p.Name.TrimStart('@'), p.Value);
+            paramBuilder.Dynamic(p.Name, p.Value);
         }
     }
 
@@ -2243,6 +2287,7 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
     // The next step's source is THIS step's resolved target. A polymorphic
     // step has several targets, so a further chained hop is ambiguous —
     // refuse it rather than silently picking one descriptor.
+
     /// <summary>
     /// Resolves a (possibly chained) <see cref="ObjectSets.TraverseLinkExpression"/>
     /// into an anchor-outward <see cref="TraversalPlan"/> (DR-12): one
@@ -2345,19 +2390,21 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
                         $"({ExpressionTranslator.TranslatePredicate(filter, filterParameters, vertexAlias)})"));
             steps.Add(new TraversalStep(hop.LinkName, resolvedHops) { TargetPredicate = targetPredicate });
 
-            if (i + 1 < hopsAnchorFirst.Count)
+            if (i + 1 >= hopsAnchorFirst.Count)
             {
-                if (resolvedHops.Count != 1)
-                {
-                    throw new InvalidOperationException(
-                        $"Chained traversal after a POLYMORPHIC hop on link '{hop.LinkName}' "
-                        + $"(which fans out to {resolvedHops.Count} target descriptors) is ambiguous: "
-                        + $"the next hop's source descriptor is not uniquely defined. Disambiguate the "
-                        + $"polymorphic hop with an explicit target descriptor name before chaining.");
-                }
-
-                currentSourceDescriptor = resolvedHops[0].TargetDescriptorName;
+                continue;
             }
+
+            if (resolvedHops.Count != 1)
+            {
+                throw new InvalidOperationException(
+                    $"Chained traversal after a POLYMORPHIC hop on link '{hop.LinkName}' "
+                    + $"(which fans out to {resolvedHops.Count} target descriptors) is ambiguous: "
+                    + $"the next hop's source descriptor is not uniquely defined. Disambiguate the "
+                    + $"polymorphic hop with an explicit target descriptor name before chaining.");
+            }
+
+            currentSourceDescriptor = resolvedHops[0].TargetDescriptorName;
         }
 
         return new TraversalPlan

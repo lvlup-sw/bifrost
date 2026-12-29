@@ -56,11 +56,13 @@ internal static class DecimalNormalization
             }
 
             var quotient = BigInteger.DivRem(significand, powers[i], out var remainder);
-            if (remainder.IsZero)
+            if (!remainder.IsZero)
             {
-                significand = quotient;
-                scale -= step;
+                continue;
             }
+
+            significand = quotient;
+            scale -= step;
         }
 
         return significand;

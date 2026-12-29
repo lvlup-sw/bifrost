@@ -307,13 +307,7 @@ public static class ActionCalculus
                 ref hasOpaque);
         }
 
-        var status = hasInvalid
-            ? ActionInverseAnalysisStatus.Invalid
-            : hasRefuted
-                ? ActionInverseAnalysisStatus.Refuted
-                : hasOpaque
-                    ? ActionInverseAnalysisStatus.Opaque
-                    : ActionInverseAnalysisStatus.Proven;
+        var status = ResolveInverseStatus(hasInvalid, hasRefuted, hasOpaque);
         return new ActionInverseAnalysis(
             status,
             forwardAction,
@@ -734,33 +728,19 @@ public static class ActionCalculus
         List<string>? requiredAuthorities = null;
         for (var i = 0; i < immutableActions.Length; i++)
         {
-            if (immutableActions[i].RequiredAuthority is { } auth)
+            if (immutableActions[i].RequiredAuthority is not { } auth)
             {
-                requiredAuthorities ??= new List<string>(immutableActions.Length);
-                requiredAuthorities.Add(auth);
+                continue;
             }
+
+            requiredAuthorities ??= new List<string>(immutableActions.Length);
+            requiredAuthorities.Add(auth);
         }
 
-        AuthorityRequirement requiredAuthority;
-        try
+        if (!TryJoinRequiredAuthorities(authorityLattice, requiredAuthorities, out var requiredAuthority, out var authorityError)
+            || requiredAuthority is null)
         {
-            if (requiredAuthorities is null)
-            {
-                requiredAuthority = authorityLattice.Join([]);
-            }
-            else
-            {
-                for (var i = 0; i < requiredAuthorities.Count; i++)
-                {
-                    _ = authorityLattice.Resolve(requiredAuthorities[i]);
-                }
-
-                requiredAuthority = authorityLattice.Join(requiredAuthorities);
-            }
-        }
-        catch (KeyNotFoundException exception)
-        {
-            return Invalid(exception.Message);
+            return Invalid(authorityError);
         }
 
         var immutableSeams = seams is null
@@ -778,11 +758,7 @@ public static class ActionCalculus
                 : null,
             requiredAuthority,
             frame,
-            hasErrors
-                ? ActionContractVerificationStatus.Refuted
-                : hasOpaque
-                ? ActionContractVerificationStatus.PartiallyVerified
-                : ActionContractVerificationStatus.Proven,
+            ResolveVerificationStatus(hasErrors, hasOpaque),
             immutableSeams,
             exclusions,
             isIdentity: false);
@@ -964,17 +940,7 @@ public static class ActionCalculus
             var left = branches[leftIndex];
             for (var rightIndex = leftIndex + 1; rightIndex < branches.Length; rightIndex++)
             {
-                var right = branches[rightIndex];
-                conflicts.AddRange(ActionFrameConflicts.Find(
-                    left.Frame.Resources,
-                    left.ReadFootprint.Resources,
-                    right.Frame.Resources,
-                    right.ReadFootprint.Resources)
-                    .Select(conflict => (
-                        conflict.Resource,
-                        conflict.IsWriteWrite,
-                        conflict.LeftIsWriter ? leftIndex : rightIndex,
-                        conflict.LeftIsWriter ? rightIndex : leftIndex)));
+                AppendPairRollbackConflicts(conflicts, left, leftIndex, branches[rightIndex], rightIndex);
             }
         }
 
@@ -996,6 +962,26 @@ public static class ActionCalculus
             : "Parallel rollback branches must be noninterfering; resource "
                 + $"'{conflict.Resource.Kind}:{conflict.Resource.Name}' is written during rollback by branch "
                 + $"{conflict.WriterIndex} and read by branch {conflict.OtherIndex}.";
+    }
+
+    private static void AppendPairRollbackConflicts(
+        List<(ActionResource Resource, bool IsWriteWrite, int WriterIndex, int OtherIndex)> conflicts,
+        ActionRollbackPlan left,
+        int leftIndex,
+        ActionRollbackPlan right,
+        int rightIndex)
+    {
+        var found = ActionFrameConflicts.Find(
+            left.Frame.Resources,
+            left.ReadFootprint.Resources,
+            right.Frame.Resources,
+            right.ReadFootprint.Resources);
+        foreach (var conflict in found)
+        {
+            var writerIndex = conflict.LeftIsWriter ? leftIndex : rightIndex;
+            var otherIndex = conflict.LeftIsWriter ? rightIndex : leftIndex;
+            conflicts.Add((conflict.Resource, conflict.IsWriteWrite, writerIndex, otherIndex));
+        }
     }
 
     /// <summary>Preserves a nested compensation boundary around a derived body plan.</summary>
@@ -1084,20 +1070,25 @@ public static class ActionCalculus
         {
             if (resources[i] is null)
             {
-                var filtered = new List<ActionResource>(resources.Count);
-                for (var j = 0; j < resources.Count; j++)
-                {
-                    if (resources[j] is not null)
-                    {
-                        filtered.Add(resources[j]);
-                    }
-                }
-
-                return filtered;
+                return CopyNonNullResources(resources);
             }
         }
 
         return resources;
+    }
+
+    private static List<ActionResource> CopyNonNullResources(IReadOnlyList<ActionResource> resources)
+    {
+        var filtered = new List<ActionResource>(resources.Count);
+        for (var j = 0; j < resources.Count; j++)
+        {
+            if (resources[j] is not null)
+            {
+                filtered.Add(resources[j]);
+            }
+        }
+
+        return filtered;
     }
 
     private static ActionRefinementAnalysis CompleteClosedRefinement(
@@ -1145,41 +1136,13 @@ public static class ActionCalculus
             ref hasRefutedObligation,
             ref hasOpaqueObligation);
 
-        AuthorityRequirement? specificationAuthority = null;
-        try
-        {
-            specificationAuthority = specification.RequiredAuthority is null
-                ? authorityLattice.Join([])
-                : authorityLattice.Join(specification.RequiredAuthority);
-        }
-        catch (Exception exception) when (exception is KeyNotFoundException or ArgumentException)
-        {
-            (failures ??= new List<ActionRefinementFailure>()).Add(new ActionRefinementFailure(
-                ActionRefinementObligation.SpecificationContract,
-                exception.Message));
-            hasInvalidObligation = true;
-        }
-
-        if (specificationAuthority is not null)
-        {
-            try
-            {
-                if (!authorityLattice.IsAtMost(implementationAuthority, specificationAuthority))
-                {
-                    (failures ??= new List<ActionRefinementFailure>()).Add(new ActionRefinementFailure(
-                        ActionRefinementObligation.Authority,
-                        "The implementation requires more authority than the specification permits."));
-                    hasRefutedObligation = true;
-                }
-            }
-            catch (ArgumentException exception)
-            {
-                (failures ??= new List<ActionRefinementFailure>()).Add(new ActionRefinementFailure(
-                    ActionRefinementObligation.ImplementationContract,
-                    exception.Message));
-                hasInvalidObligation = true;
-            }
-        }
+        CheckClosedRefinementAuthority(
+            specification,
+            implementationAuthority,
+            authorityLattice,
+            ref failures,
+            ref hasInvalidObligation,
+            ref hasRefutedObligation);
 
         var specificationFrame = new ActionFrame(specification.TouchedResources);
         List<ActionResource>? outsideFrame = null;
@@ -1203,13 +1166,7 @@ public static class ActionCalculus
         }
 
         return new ActionRefinementAnalysis(
-            hasInvalidObligation
-                ? ActionRefinementStatus.Invalid
-                : hasRefutedObligation
-                    ? ActionRefinementStatus.Refuted
-                    : hasOpaqueObligation
-                        ? ActionRefinementStatus.Opaque
-                        : ActionRefinementStatus.Proven,
+            ResolveRefinementStatus(hasInvalidObligation, hasRefutedObligation, hasOpaqueObligation),
             failures is null ? [] : failures);
     }
 
@@ -1541,41 +1498,13 @@ public static class ActionCalculus
             }
         }
 
-        AuthorityRequirement? specificationAuthority = null;
-        try
-        {
-            specificationAuthority = specification.RequiredAuthority is null
-                ? authorityLattice.Join([])
-                : authorityLattice.Join(specification.RequiredAuthority);
-        }
-        catch (Exception exception) when (exception is KeyNotFoundException or ArgumentException)
-        {
-            failures.Add(new ActionRefinementFailure(
-                ActionRefinementObligation.SpecificationContract,
-                exception.Message));
-            hasInvalidObligation = true;
-        }
-
-        if (specificationAuthority is not null)
-        {
-            try
-            {
-                if (!authorityLattice.IsAtMost(implementationAuthority, specificationAuthority))
-                {
-                    failures.Add(new ActionRefinementFailure(
-                        ActionRefinementObligation.Authority,
-                        "The implementation requires more authority than the specification permits."));
-                    hasRefutedObligation = true;
-                }
-            }
-            catch (ArgumentException exception)
-            {
-                failures.Add(new ActionRefinementFailure(
-                    ActionRefinementObligation.ImplementationContract,
-                    exception.Message));
-                hasInvalidObligation = true;
-            }
-        }
+        CheckFallbackRefinementAuthority(
+            specification,
+            implementationAuthority,
+            authorityLattice,
+            failures,
+            ref hasInvalidObligation,
+            ref hasRefutedObligation);
 
         var specificationFrame = new ActionFrame(specification.TouchedResources);
         var outsideFrame = implementationFrame.Resources
@@ -1592,14 +1521,189 @@ public static class ActionCalculus
         }
 
         return new ActionRefinementAnalysis(
-            hasInvalidObligation
-                ? ActionRefinementStatus.Invalid
-                : hasRefutedObligation
-                    ? ActionRefinementStatus.Refuted
-                    : hasOpaqueObligation
-                        ? ActionRefinementStatus.Opaque
-                        : ActionRefinementStatus.Proven,
+            ResolveRefinementStatus(hasInvalidObligation, hasRefutedObligation, hasOpaqueObligation),
             failures);
+    }
+
+    private static ActionInverseAnalysisStatus ResolveInverseStatus(
+        bool hasInvalid,
+        bool hasRefuted,
+        bool hasOpaque)
+    {
+        if (hasInvalid)
+        {
+            return ActionInverseAnalysisStatus.Invalid;
+        }
+
+        if (hasRefuted)
+        {
+            return ActionInverseAnalysisStatus.Refuted;
+        }
+
+        return hasOpaque
+            ? ActionInverseAnalysisStatus.Opaque
+            : ActionInverseAnalysisStatus.Proven;
+    }
+
+    private static ActionContractVerificationStatus ResolveVerificationStatus(
+        bool hasErrors,
+        bool hasOpaque)
+    {
+        if (hasErrors)
+        {
+            return ActionContractVerificationStatus.Refuted;
+        }
+
+        return hasOpaque
+            ? ActionContractVerificationStatus.PartiallyVerified
+            : ActionContractVerificationStatus.Proven;
+    }
+
+    private static ActionRefinementStatus ResolveRefinementStatus(
+        bool hasInvalidObligation,
+        bool hasRefutedObligation,
+        bool hasOpaqueObligation)
+    {
+        if (hasInvalidObligation)
+        {
+            return ActionRefinementStatus.Invalid;
+        }
+
+        if (hasRefutedObligation)
+        {
+            return ActionRefinementStatus.Refuted;
+        }
+
+        return hasOpaqueObligation
+            ? ActionRefinementStatus.Opaque
+            : ActionRefinementStatus.Proven;
+    }
+
+    private static bool TryJoinRequiredAuthorities(
+        AuthorityLattice authorityLattice,
+        List<string>? requiredAuthorities,
+        out AuthorityRequirement? requiredAuthority,
+        out string errorMessage)
+    {
+        try
+        {
+            requiredAuthority = JoinRequiredAuthorities(authorityLattice, requiredAuthorities);
+            errorMessage = string.Empty;
+            return true;
+        }
+        catch (KeyNotFoundException exception)
+        {
+            requiredAuthority = null;
+            errorMessage = exception.Message;
+            return false;
+        }
+    }
+
+    private static AuthorityRequirement JoinRequiredAuthorities(
+        AuthorityLattice authorityLattice,
+        List<string>? requiredAuthorities)
+    {
+        if (requiredAuthorities is null)
+        {
+            return authorityLattice.Join([]);
+        }
+
+        for (var i = 0; i < requiredAuthorities.Count; i++)
+        {
+            _ = authorityLattice.Resolve(requiredAuthorities[i]);
+        }
+
+        return authorityLattice.Join(requiredAuthorities);
+    }
+
+    private static void CheckClosedRefinementAuthority(
+        ActionDescriptor specification,
+        AuthorityRequirement implementationAuthority,
+        AuthorityLattice authorityLattice,
+        ref List<ActionRefinementFailure>? failures,
+        ref bool hasInvalidObligation,
+        ref bool hasRefutedObligation)
+    {
+        AuthorityRequirement specificationAuthority;
+        try
+        {
+            specificationAuthority = specification.RequiredAuthority is null
+                ? authorityLattice.Join([])
+                : authorityLattice.Join(specification.RequiredAuthority);
+        }
+        catch (Exception exception) when (exception is KeyNotFoundException or ArgumentException)
+        {
+            (failures ??= new List<ActionRefinementFailure>()).Add(new ActionRefinementFailure(
+                ActionRefinementObligation.SpecificationContract,
+                exception.Message));
+            hasInvalidObligation = true;
+            return;
+        }
+
+        try
+        {
+            if (authorityLattice.IsAtMost(implementationAuthority, specificationAuthority))
+            {
+                return;
+            }
+
+            (failures ??= new List<ActionRefinementFailure>()).Add(new ActionRefinementFailure(
+                ActionRefinementObligation.Authority,
+                "The implementation requires more authority than the specification permits."));
+            hasRefutedObligation = true;
+        }
+        catch (ArgumentException exception)
+        {
+            (failures ??= new List<ActionRefinementFailure>()).Add(new ActionRefinementFailure(
+                ActionRefinementObligation.ImplementationContract,
+                exception.Message));
+            hasInvalidObligation = true;
+        }
+    }
+
+    private static void CheckFallbackRefinementAuthority(
+        ActionDescriptor specification,
+        AuthorityRequirement implementationAuthority,
+        AuthorityLattice authorityLattice,
+        ICollection<ActionRefinementFailure> failures,
+        ref bool hasInvalidObligation,
+        ref bool hasRefutedObligation)
+    {
+        AuthorityRequirement specificationAuthority;
+        try
+        {
+            specificationAuthority = specification.RequiredAuthority is null
+                ? authorityLattice.Join([])
+                : authorityLattice.Join(specification.RequiredAuthority);
+        }
+        catch (Exception exception) when (exception is KeyNotFoundException or ArgumentException)
+        {
+            failures.Add(new ActionRefinementFailure(
+                ActionRefinementObligation.SpecificationContract,
+                exception.Message));
+            hasInvalidObligation = true;
+            return;
+        }
+
+        try
+        {
+            if (authorityLattice.IsAtMost(implementationAuthority, specificationAuthority))
+            {
+                return;
+            }
+
+            failures.Add(new ActionRefinementFailure(
+                ActionRefinementObligation.Authority,
+                "The implementation requires more authority than the specification permits."));
+            hasRefutedObligation = true;
+        }
+        catch (ArgumentException exception)
+        {
+            failures.Add(new ActionRefinementFailure(
+                ActionRefinementObligation.ImplementationContract,
+                exception.Message));
+            hasInvalidObligation = true;
+        }
     }
 
     private static ActionRefinementAnalysis RefinementResult(

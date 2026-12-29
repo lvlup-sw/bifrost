@@ -7,6 +7,8 @@
 using System.Buffers.Binary;
 using System.Runtime.CompilerServices;
 
+using Bifrost.Buffers;
+
 using BitFaster.Caching;
 using BitFaster.Caching.Lfu;
 using BitFaster.Caching.Scheduler;
@@ -123,41 +125,41 @@ public sealed class InMemoryStepExecutionLedger : IStepExecutionLedger
 
         var key = (stepName, inputHash);
 
-        if (_cacheStore.TryGetValue(key, out var entry))
+        if (!_cacheStore.TryGetValue(key, out var entry))
         {
-            if (entry.ExpiresAt.HasValue && _timeProvider.GetUtcNow() > entry.ExpiresAt.GetValueOrDefault())
+            if (_hybridCache is not null)
             {
-                if (_logger.IsEnabled(LogLevel.Debug))
-                {
-                    _logger.LogDebug("Cache entry expired for step {StepName} with hash {InputHash}", stepName, inputHash);
-                }
-
-                _cacheStore.TryRemove(key);
-                return _hybridCache is null
-                    ? default
-                    : TryGetFromHybridAsync<TResult>(stepName, inputHash, key, cancellationToken);
+                return TryGetFromHybridAsync<TResult>(stepName, inputHash, key, cancellationToken);
             }
 
             if (_logger.IsEnabled(LogLevel.Debug))
             {
-                _logger.LogDebug("Cache hit for step {StepName} with hash {InputHash}", stepName, inputHash);
+                _logger.LogDebug("Cache miss for step {StepName} with hash {InputHash}", stepName, inputHash);
             }
 
-            var result = MemoryPackSerializer.Deserialize<TResult>(entry.Data);
-            return new ValueTask<TResult?>(result);
+            return default;
         }
 
-        if (_hybridCache is not null)
+        if (entry.ExpiresAt.HasValue && _timeProvider.GetUtcNow() > entry.ExpiresAt.GetValueOrDefault())
         {
-            return TryGetFromHybridAsync<TResult>(stepName, inputHash, key, cancellationToken);
+            if (_logger.IsEnabled(LogLevel.Debug))
+            {
+                _logger.LogDebug("Cache entry expired for step {StepName} with hash {InputHash}", stepName, inputHash);
+            }
+
+            _cacheStore.TryRemove(key);
+            return _hybridCache is null
+                ? default
+                : TryGetFromHybridAsync<TResult>(stepName, inputHash, key, cancellationToken);
         }
 
         if (_logger.IsEnabled(LogLevel.Debug))
         {
-            _logger.LogDebug("Cache miss for step {StepName} with hash {InputHash}", stepName, inputHash);
+            _logger.LogDebug("Cache hit for step {StepName} with hash {InputHash}", stepName, inputHash);
         }
 
-        return default;
+        var result = MemoryPackSerializer.Deserialize<TResult>(entry.Data);
+        return new ValueTask<TResult?>(result);
     }
 
     /// <inheritdoc/>
@@ -213,11 +215,7 @@ public sealed class InMemoryStepExecutionLedger : IStepExecutionLedger
 
         using var bufferWriter = new ArrayPoolBufferWriter<byte>();
         MemoryPackSerializer.Serialize(bufferWriter, input);
-
-        Span<byte> hashBytes = stackalloc byte[SHA256.HashSizeInBytes];
-        SHA256.HashData(bufferWriter.WrittenSpan, hashBytes);
-
-        return Convert.ToHexStringLower(hashBytes);
+        return Utf8Sha256.HexLower(bufferWriter.WrittenSpan);
     }
 
     // Versioned, format-specific prefix: this ledger stores a MemoryPack byte envelope, which is
@@ -266,8 +264,9 @@ public sealed class InMemoryStepExecutionLedger : IStepExecutionLedger
         CancellationToken cancellationToken)
         where TResult : class
     {
+        var cache = _hybridCache ?? throw new InvalidOperationException("HybridCache is not configured.");
         var hybridKey = FormatHybridKey(stepName, inputHash);
-        var payload = await _hybridCache!.GetOrCreateAsync<byte[]?>(
+        var payload = await cache.GetOrCreateAsync<byte[]?>(
             hybridKey,
             static _ => ValueTask.FromResult<byte[]?>(null),
             ReadOnlyProbeOptions,
@@ -312,13 +311,14 @@ public sealed class InMemoryStepExecutionLedger : IStepExecutionLedger
         TimeSpan? ttl,
         CancellationToken cancellationToken)
     {
+        var cache = _hybridCache ?? throw new InvalidOperationException("HybridCache is not configured.");
         var effectiveTtl = ttl ?? _defaultHybridExpiration;
         HybridCacheEntryOptions? entryOptions = effectiveTtl is { } duration && duration > TimeSpan.Zero
             ? new HybridCacheEntryOptions { Expiration = duration }
             : null;
 
         var payload = PackHybridPayload(data, expiresAt);
-        await _hybridCache!.SetAsync(
+        await cache.SetAsync(
             FormatHybridKey(stepName, inputHash),
             payload,
             entryOptions,

@@ -154,40 +154,45 @@ public sealed class OntologyToolDiscovery
         {
             foreach (var action in objectType.Actions)
             {
-                var preCount = action.Preconditions.Count;
-                if (preCount == 0)
+                if (action.Preconditions.Count == 0)
                 {
                     continue;
                 }
 
-                var hardCount = 0;
-                var softCount = 0;
-                var descriptions = new string[preCount];
-                for (var i = 0; i < preCount; i++)
-                {
-                    var pre = action.Preconditions[i];
-                    if (pre.Strength == ConstraintStrength.Hard)
-                    {
-                        hardCount++;
-                    }
-                    else if (pre.Strength == ConstraintStrength.Soft)
-                    {
-                        softCount++;
-                    }
-
-                    descriptions[i] = pre.Description;
-                }
-
-                summaries.Add(new ActionConstraintSummary(
-                    objectType.Name,
-                    action.Name,
-                    hardCount,
-                    softCount,
-                    descriptions));
+                summaries.Add(BuildConstraintSummary(objectType.Name, action));
             }
         }
 
         return summaries.AsReadOnly();
+    }
+
+    private static ActionConstraintSummary BuildConstraintSummary(string objectTypeName, ActionDescriptor action)
+    {
+        var preCount = action.Preconditions.Count;
+        var hardCount = 0;
+        var softCount = 0;
+        var descriptions = new string[preCount];
+        for (var i = 0; i < preCount; i++)
+        {
+            var pre = action.Preconditions[i];
+            if (pre.Strength == ConstraintStrength.Hard)
+            {
+                hardCount++;
+            }
+            else if (pre.Strength == ConstraintStrength.Soft)
+            {
+                softCount++;
+            }
+
+            descriptions[i] = pre.Description;
+        }
+
+        return new ActionConstraintSummary(
+            objectTypeName,
+            action.Name,
+            hardCount,
+            softCount,
+            descriptions);
     }
 
     private static IReadOnlyList<ActionSemanticSummary> BuildActionSemantics(OntologyGraph graph)
@@ -209,42 +214,48 @@ public sealed class OntologyToolDiscovery
             var objectType = graph.ObjectTypes[i];
             for (var j = 0; j < objectType.Actions.Count; j++)
             {
-                var action = objectType.Actions[j];
-                var requiresBuilder = ImmutableArray.CreateBuilder<ActionRequirementV1>(action.Preconditions.Count);
-                for (var p = 0; p < action.Preconditions.Count; p++)
-                {
-                    requiresBuilder.Add(ActionPredicateContractProjection.Requirement(action.Preconditions[p]));
-                }
-
-                var ensuresBuilder = ImmutableArray.CreateBuilder<ActionGuaranteeV1>(action.Ensures.Count);
-                for (var e = 0; e < action.Ensures.Count; e++)
-                {
-                    ensuresBuilder.Add(ActionPredicateContractProjection.Guarantee(action.Ensures[e]));
-                }
-
-                semantics.Add(new ActionSemanticSummary(
-                    objectType.DomainName,
-                    objectType.Name,
-                    action.Name,
-                    new ToolAnnotations(
-                        ReadOnlyHint: action.IsReadOnly,
-                        DestructiveHint: !action.IsReadOnly,
-                        IdempotentHint: action.Idempotent,
-                        OpenWorldHint: false),
-                    ActionPredicateContractProjection.MandatoryRelations(action.Preconditions),
-                    action.RequiredAuthority,
-                    action.AllowedClients,
-                    action.RequiresConfirmation,
-                    action.TouchedResources,
-                    action.CompensatingActionName)
-                {
-                    Requires = requiresBuilder.MoveToImmutable(),
-                    Ensures = ensuresBuilder.MoveToImmutable(),
-                });
+                semantics.Add(BuildActionSemanticSummary(objectType, objectType.Actions[j]));
             }
         }
 
         return semantics.AsReadOnly();
+    }
+
+    private static ActionSemanticSummary BuildActionSemanticSummary(
+        ObjectTypeDescriptor objectType,
+        ActionDescriptor action)
+    {
+        var requiresBuilder = ImmutableArray.CreateBuilder<ActionRequirementV1>(action.Preconditions.Count);
+        for (var p = 0; p < action.Preconditions.Count; p++)
+        {
+            requiresBuilder.Add(ActionPredicateContractProjection.Requirement(action.Preconditions[p]));
+        }
+
+        var ensuresBuilder = ImmutableArray.CreateBuilder<ActionGuaranteeV1>(action.Ensures.Count);
+        for (var e = 0; e < action.Ensures.Count; e++)
+        {
+            ensuresBuilder.Add(ActionPredicateContractProjection.Guarantee(action.Ensures[e]));
+        }
+
+        return new ActionSemanticSummary(
+            objectType.DomainName,
+            objectType.Name,
+            action.Name,
+            new ToolAnnotations(
+                ReadOnlyHint: action.IsReadOnly,
+                DestructiveHint: !action.IsReadOnly,
+                IdempotentHint: action.Idempotent,
+                OpenWorldHint: false),
+            ActionPredicateContractProjection.MandatoryRelations(action.Preconditions),
+            action.RequiredAuthority,
+            action.AllowedClients,
+            action.RequiresConfirmation,
+            action.TouchedResources,
+            action.CompensatingActionName)
+        {
+            Requires = requiresBuilder.MoveToImmutable(),
+            Ensures = ensuresBuilder.MoveToImmutable(),
+        };
     }
 
     private static string BuildExploreDescription(string domainNames, int objectTypeCount)

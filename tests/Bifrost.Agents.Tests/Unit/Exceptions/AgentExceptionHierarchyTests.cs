@@ -130,15 +130,17 @@ public sealed class AgentExceptionHierarchyTests
             return type == typeof(int) ? 1 : Activator.CreateInstance(type);
         }
 
-        if (type.IsInterface && type.IsGenericType)
+        if (!type.IsInterface || !type.IsGenericType)
         {
-            var definition = type.GetGenericTypeDefinition();
-            if (definition == typeof(IReadOnlyList<>) || definition == typeof(IReadOnlyCollection<>)
-                || definition == typeof(IList<>) || definition == typeof(ICollection<>)
-                || definition == typeof(IEnumerable<>))
-            {
-                return Array.CreateInstance(type.GetGenericArguments()[0], 0);
-            }
+            return null;
+        }
+
+        var definition = type.GetGenericTypeDefinition();
+        if (definition == typeof(IReadOnlyList<>) || definition == typeof(IReadOnlyCollection<>)
+            || definition == typeof(IList<>) || definition == typeof(ICollection<>)
+            || definition == typeof(IEnumerable<>))
+        {
+            return Array.CreateInstance(type.GetGenericArguments()[0], 0);
         }
 
         return null;

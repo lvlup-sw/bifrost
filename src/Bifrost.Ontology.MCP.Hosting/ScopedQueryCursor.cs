@@ -1,4 +1,3 @@
-using System.Buffers;
 using System.Buffers.Binary;
 using System.Security.Cryptography;
 using System.Text.Json;
@@ -6,6 +5,7 @@ using System.Text.Json;
 using ModelContextProtocol;
 using ModelContextProtocol.Protocol;
 
+using Bifrost.Buffers;
 using Bifrost.Ontology.Knowledge;
 
 namespace Bifrost.Ontology.MCP.Hosting;
@@ -85,17 +85,39 @@ internal sealed record ScopedQueryShape(
 internal sealed class ScopedQueryCursorBinding(
     ScopedQueryCursorKey key, KnowledgeScope scope, string graphVersion, string grant)
 {
-    internal string Protect(ScopedQueryShape query, int offset) => key.Protect(offset, this.WriteQueryScope(query).WrittenSpan);
+    internal string Protect(ScopedQueryShape query, int offset)
+    {
+        using var writerScope = PooledJsonWriterScope.Rent();
+        this.WriteQueryScope(writerScope.Writer, query);
+        writerScope.Writer.Flush();
+        return key.Protect(offset, writerScope.WrittenSpan);
+    }
 
-    internal int Unprotect(ScopedQueryShape query, string cursor) => key.Unprotect(cursor, this.WriteQueryScope(query).WrittenSpan);
+    internal int Unprotect(ScopedQueryShape query, string cursor)
+    {
+        using var writerScope = PooledJsonWriterScope.Rent();
+        this.WriteQueryScope(writerScope.Writer, query);
+        writerScope.Writer.Flush();
+        return key.Unprotect(cursor, writerScope.WrittenSpan);
+    }
 
-    internal string ProtectTraversal(TraversalRequest request, int offset) =>
-        key.Protect(offset, this.WriteTraversalScope(request).WrittenSpan);
+    internal string ProtectTraversal(TraversalRequest request, int offset)
+    {
+        using var writerScope = PooledJsonWriterScope.Rent();
+        this.WriteTraversalScope(writerScope.Writer, request);
+        writerScope.Writer.Flush();
+        return key.Protect(offset, writerScope.WrittenSpan);
+    }
 
-    internal int UnprotectTraversal(TraversalRequest request, string cursor) =>
-        key.Unprotect(cursor, this.WriteTraversalScope(request).WrittenSpan);
+    internal int UnprotectTraversal(TraversalRequest request, string cursor)
+    {
+        using var writerScope = PooledJsonWriterScope.Rent();
+        this.WriteTraversalScope(writerScope.Writer, request);
+        writerScope.Writer.Flush();
+        return key.Unprotect(cursor, writerScope.WrittenSpan);
+    }
 
-    private ArrayBufferWriter<byte> WriteQueryScope(ScopedQueryShape query)
+    private void WriteQueryScope(Utf8JsonWriter writer, ScopedQueryShape query)
     {
         string purpose = (query.LinkPath, query.ThenTraverseLink, query.TargetFilter) switch
         {
@@ -104,82 +126,75 @@ internal sealed class ScopedQueryCursorBinding(
             (_, _, not null) => "Bifrost.Ontology.MCP.structural-target-filter-cursor.v1",
             _ => "Bifrost.Ontology.MCP.structural-cursor.v1",
         };
-        return this.WriteScope(purpose, writer =>
-        {
-            writer.WriteStringValue(query.ObjectType);
-            writer.WriteStringValue(query.Domain);
-            writer.WriteStringValue(query.Filter);
-            writer.WriteStringValue(query.TraverseLink);
-            writer.WriteStringValue(query.InterfaceName);
-            writer.WriteStringValue(query.Include);
-            if (query.LinkPath is not null)
-            {
-                writer.WriteStartArray();
-                foreach (string link in query.LinkPath)
-                {
-                    writer.WriteStringValue(link);
-                }
-
-                writer.WriteEndArray();
-                writer.WriteStringValue(query.TargetFilter);
-            }
-            else if (query.ThenTraverseLink is not null)
-            {
-                writer.WriteStringValue(query.ThenTraverseLink);
-                writer.WriteStringValue(query.TargetFilter);
-            }
-            else if (query.TargetFilter is not null)
-            {
-                writer.WriteStringValue(query.TargetFilter);
-            }
-        });
-    }
-
-    private ArrayBufferWriter<byte> WriteTraversalScope(TraversalRequest request) =>
-        this.WriteScope("Bifrost.Ontology.MCP.association-cursor.v1", writer =>
-        {
-            writer.WriteStringValue(request.ObjectType);
-            writer.WriteStringValue(request.Domain);
-            writer.WriteStringValue(request.ObjectId);
-            writer.WriteStringValue(request.LinkName);
-            writer.WriteNumberValue((int)request.Direction);
-            writer.WriteNumberValue(request.Depth);
-            writer.WriteStartObject();
-            if (request.EdgeFilter is { } filter)
-            {
-                foreach (var (name, value) in filter.OrderBy(pair => pair.Key, StringComparer.Ordinal))
-                {
-                    writer.WriteString(name, value);
-                }
-            }
-
-            writer.WriteEndObject();
-        });
-
-    private ArrayBufferWriter<byte> WriteScope(string purpose, Action<Utf8JsonWriter> writeArguments)
-    {
-        var buffer = new ArrayBufferWriter<byte>();
-        using (var writer = new Utf8JsonWriter(buffer))
+        this.WriteScopeHeader(writer, purpose);
+        writer.WriteStringValue(query.ObjectType);
+        writer.WriteStringValue(query.Domain);
+        writer.WriteStringValue(query.Filter);
+        writer.WriteStringValue(query.TraverseLink);
+        writer.WriteStringValue(query.InterfaceName);
+        writer.WriteStringValue(query.Include);
+        if (query.LinkPath is not null)
         {
             writer.WriteStartArray();
-            writer.WriteStringValue(purpose);
-            writer.WriteStringValue(key.Catalog);
-            writer.WriteStringValue(graphVersion);
-            writer.WriteStringValue(grant);
-            writer.WriteStringValue(scope.TenantId);
-            writer.WriteStringValue(scope.Actor.PrincipalType);
-            writer.WriteStringValue(scope.Actor.PrincipalId);
-            writer.WriteStartArray();
-            foreach (var authority in scope.Actor.GrantedAuthorities.Order(StringComparer.Ordinal))
+            foreach (string link in query.LinkPath)
             {
-                writer.WriteStringValue(authority);
+                writer.WriteStringValue(link);
             }
 
             writer.WriteEndArray();
-            writeArguments(writer);
-            writer.WriteEndArray();
+            writer.WriteStringValue(query.TargetFilter);
+        }
+        else if (query.ThenTraverseLink is not null)
+        {
+            writer.WriteStringValue(query.ThenTraverseLink);
+            writer.WriteStringValue(query.TargetFilter);
+        }
+        else if (query.TargetFilter is not null)
+        {
+            writer.WriteStringValue(query.TargetFilter);
         }
 
-        return buffer;
+        writer.WriteEndArray();
+    }
+
+    private void WriteTraversalScope(Utf8JsonWriter writer, TraversalRequest request)
+    {
+        this.WriteScopeHeader(writer, "Bifrost.Ontology.MCP.association-cursor.v1");
+        writer.WriteStringValue(request.ObjectType);
+        writer.WriteStringValue(request.Domain);
+        writer.WriteStringValue(request.ObjectId);
+        writer.WriteStringValue(request.LinkName);
+        writer.WriteNumberValue((int)request.Direction);
+        writer.WriteNumberValue(request.Depth);
+        writer.WriteStartObject();
+        if (request.EdgeFilter is { } filter)
+        {
+            foreach (var (name, value) in filter.OrderBy(pair => pair.Key, StringComparer.Ordinal))
+            {
+                writer.WriteString(name, value);
+            }
+        }
+
+        writer.WriteEndObject();
+        writer.WriteEndArray();
+    }
+
+    private void WriteScopeHeader(Utf8JsonWriter writer, string purpose)
+    {
+        writer.WriteStartArray();
+        writer.WriteStringValue(purpose);
+        writer.WriteStringValue(key.Catalog);
+        writer.WriteStringValue(graphVersion);
+        writer.WriteStringValue(grant);
+        writer.WriteStringValue(scope.TenantId);
+        writer.WriteStringValue(scope.Actor.PrincipalType);
+        writer.WriteStringValue(scope.Actor.PrincipalId);
+        writer.WriteStartArray();
+        foreach (var authority in scope.Actor.GrantedAuthorities.Order(StringComparer.Ordinal))
+        {
+            writer.WriteStringValue(authority);
+        }
+
+        writer.WriteEndArray();
     }
 }

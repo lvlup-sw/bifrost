@@ -3,6 +3,8 @@ using Bifrost.Ontology.Descriptors;
 using Bifrost.Ontology.Knowledge;
 using Bifrost.Ontology.Npgsql.Schema;
 using Bifrost.Ontology.ObjectSets;
+using QualifiedPgObject = Bifrost.Postgres.QualifiedPgObject;
+using QuotedPgIdentifier = Bifrost.Postgres.QuotedPgIdentifier;
 
 namespace Bifrost.Ontology.Npgsql.Internal;
 
@@ -15,8 +17,14 @@ internal static class SqlGenerator
     /// <summary>
     /// Quotes a SQL identifier, escaping any embedded double quotes per the SQL standard.
     /// </summary>
-    internal static string QuoteIdentifier(string identifier) =>
-        $"\"{identifier.Replace("\"", "\"\"")}\"";
+    internal static QuotedPgIdentifier QuoteIdentifier(string identifier) =>
+        Bifrost.Postgres.PgIdentifier.Quote(identifier);
+
+    /// <summary>
+    /// Quotes the name of an object in a schema, so that each table hole of a statement carries the proof type.
+    /// </summary>
+    internal static QualifiedPgObject QualifyTable(string schema, string tableName) =>
+        Bifrost.Postgres.PgIdentifier.Qualify(schema, tableName);
 
     /// <summary>
     /// Escapes a value destined for a single-quoted SQL string LITERAL by doubling
@@ -63,7 +71,7 @@ internal static class SqlGenerator
     {
         var op = GetDistanceOperator(metric);
         var sb = new StringBuilder();
-        sb.Append($"SELECT id, data, (embedding {op} @query) AS distance FROM {QuoteIdentifier(schema)}.{QuoteIdentifier(tableName)}");
+        sb.Append($"SELECT id, data, (embedding {op} @query) AS distance FROM {QualifyTable(schema, tableName)}");
 
         if (!string.IsNullOrEmpty(whereClause))
         {
@@ -85,6 +93,7 @@ internal static class SqlGenerator
     //    only when supplied, so an unset knob leaves the session default.
 
     // Apply scope and content filters before the top-K limit.
+
     /// <summary>
     /// Builds a similarity query with pgvector ITERATIVE-SCAN knobs (DR-13/R8): the
     /// supplied <see cref="IterativeScanOptions"/> are emitted as transaction-scoped
@@ -191,7 +200,7 @@ internal static class SqlGenerator
         WITH visible AS ({filteredSource}),
              eligible AS MATERIALIZED (
                  SELECT visible.id, visible.data, target.embedding
-                   FROM visible JOIN {QuoteIdentifier(schema)}.{QuoteIdentifier(tableName)} target ON visible.id = target.id
+                   FROM visible JOIN {QualifyTable(schema, tableName)} target ON visible.id = target.id
                   WHERE target.embedding IS NOT NULL)
         SELECT id, data, (embedding {GetDistanceOperator(metric)} @query) AS distance
           FROM eligible
@@ -236,7 +245,7 @@ internal static class SqlGenerator
         ArgumentOutOfRangeException.ThrowIfNegative(offset);
 
         var sb = new StringBuilder();
-        sb.Append($"SELECT id, data FROM {QuoteIdentifier(schema)}.{QuoteIdentifier(tableName)}");
+        sb.Append($"SELECT id, data FROM {QualifyTable(schema, tableName)}");
 
         if (!string.IsNullOrEmpty(whereClause))
         {
@@ -271,8 +280,7 @@ internal static class SqlGenerator
         ArgumentOutOfRangeException.ThrowIfLessThan(path.Depth, 1);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(path.Depth, JoinChainDepthBudget);
 
-        var schemaName = QuoteIdentifier(schema);
-        string Table(string name) => $"{schemaName}.{QuoteIdentifier(ObjectTableName(name))}";
+        QualifiedPgObject Table(string name) => QualifyTable(schema, ObjectTableName(name));
         var sourceColumn = QuoteIdentifier(RoleColumnName(path.SourceRole));
         var targetColumn = QuoteIdentifier(RoleColumnName(path.TargetRole));
         var sourceKey = EscapeStringLiteral(path.Source.KeyProperty?.Name
@@ -314,10 +322,10 @@ internal static class SqlGenerator
     {
         if (hasEmbedding)
         {
-            return $"INSERT INTO {QuoteIdentifier(schema)}.{QuoteIdentifier(tableName)} (id, data, embedding) VALUES (@id, @data::jsonb, @embedding)";
+            return $"INSERT INTO {QualifyTable(schema, tableName)} (id, data, embedding) VALUES (@id, @data::jsonb, @embedding)";
         }
 
-        return $"INSERT INTO {QuoteIdentifier(schema)}.{QuoteIdentifier(tableName)} (id, data) VALUES (@id, @data::jsonb)";
+        return $"INSERT INTO {QualifyTable(schema, tableName)} (id, data) VALUES (@id, @data::jsonb)";
     }
 
     // #130 R3a: the index name is derived from the (already-capped) table name
@@ -365,7 +373,7 @@ internal static class SqlGenerator
 
         sb.AppendLine("CREATE EXTENSION IF NOT EXISTS vector;");
         sb.AppendLine();
-        sb.AppendLine($"CREATE TABLE IF NOT EXISTS {QuoteIdentifier(schema)}.{QuoteIdentifier(tableName)} (");
+        sb.AppendLine($"CREATE TABLE IF NOT EXISTS {QualifyTable(schema, tableName)} (");
         sb.AppendLine("    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),");
         sb.AppendLine("    data jsonb NOT NULL,");
         sb.AppendLine($"    embedding vector({vectorDimensions}),");
@@ -382,7 +390,7 @@ internal static class SqlGenerator
         };
 
         var indexName = QuoteIdentifier(PgIdentifier.Derive($"idx_{tableName}_embedding"));
-        sb.Append($"CREATE INDEX IF NOT EXISTS {indexName} ON {QuoteIdentifier(schema)}.{QuoteIdentifier(tableName)} USING {indexMethod} (embedding {opsClass})");
+        sb.Append($"CREATE INDEX IF NOT EXISTS {indexName} ON {QualifyTable(schema, tableName)} USING {indexMethod} (embedding {opsClass})");
 
         if (indexType == PgVectorIndexType.IvfFlat)
         {
@@ -398,7 +406,7 @@ internal static class SqlGenerator
             sb.AppendLine();
             sb.Append(
                 $"CREATE UNIQUE INDEX IF NOT EXISTS {QuoteIdentifier(keyIndexName)} "
-                + $"ON {QuoteIdentifier(schema)}.{QuoteIdentifier(tableName)} ((data->>'{key}'));");
+                + $"ON {QualifyTable(schema, tableName)} ((data->>'{key}'));");
         }
 
         return sb.ToString();
@@ -470,7 +478,7 @@ internal static class SqlGenerator
         var indexName = JunctionIdentifier.Derive($"ix_{junctionTableName}_target_source");
         sb.Append(
             $"CREATE INDEX IF NOT EXISTS {QuoteIdentifier(indexName)} "
-            + $"ON {QuoteIdentifier(schema)}.{QuoteIdentifier(junctionTableName)} (target_id, source_id);");
+            + $"ON {QualifyTable(schema, junctionTableName)} (target_id, source_id);");
     }
 
     /// <summary>
@@ -635,13 +643,11 @@ internal static class SqlGenerator
         ArgumentException.ThrowIfNullOrWhiteSpace(sourceTableName);
         ArgumentException.ThrowIfNullOrWhiteSpace(targetTableName);
 
-        var qSchema = QuoteIdentifier(schema);
-
         var sb = new StringBuilder();
-        sb.AppendLine($"CREATE TABLE IF NOT EXISTS {qSchema}.{QuoteIdentifier(junctionTableName)} (");
+        sb.AppendLine($"CREATE TABLE IF NOT EXISTS {QualifyTable(schema, junctionTableName)} (");
         sb.AppendLine("    edge_id uuid PRIMARY KEY DEFAULT gen_random_uuid(),");
-        sb.AppendLine($"    source_id uuid NOT NULL REFERENCES {qSchema}.{QuoteIdentifier(sourceTableName)} (id),");
-        sb.AppendLine($"    target_id uuid NOT NULL REFERENCES {qSchema}.{QuoteIdentifier(targetTableName)} (id),");
+        sb.AppendLine($"    source_id uuid NOT NULL REFERENCES {QualifyTable(schema, sourceTableName)} (id),");
+        sb.AppendLine($"    target_id uuid NOT NULL REFERENCES {QualifyTable(schema, targetTableName)} (id),");
         sb.AppendLine("    UNIQUE (source_id, target_id)");
         sb.AppendLine(");");
         AppendReverseJunctionIndex(sb, schema, junctionTableName);
@@ -696,17 +702,16 @@ internal static class SqlGenerator
         ArgumentException.ThrowIfNullOrWhiteSpace(targetTableName);
         ArgumentException.ThrowIfNullOrWhiteSpace(targetKeyProperty);
 
-        var qSchema = QuoteIdentifier(schema);
-        var qJunction = QuoteIdentifier(junctionTableName);
-        var qSource = QuoteIdentifier(sourceTableName);
-        var qTarget = QuoteIdentifier(targetTableName);
+        var qJunction = QualifyTable(schema, junctionTableName);
+        var qSource = QualifyTable(schema, sourceTableName);
+        var qTarget = QualifyTable(schema, targetTableName);
         var srcKey = EscapeStringLiteral(sourceKeyProperty);
         var tgtKey = EscapeStringLiteral(targetKeyProperty);
 
         return
-            $"INSERT INTO {qSchema}.{qJunction} (source_id, target_id) "
+            $"INSERT INTO {qJunction} (source_id, target_id) "
             + $"SELECT s.id, t.id "
-            + $"FROM {qSchema}.{qSource} s, {qSchema}.{qTarget} t "
+            + $"FROM {qSource} s, {qTarget} t "
             + $"WHERE s.data->>'{srcKey}' = @srcId AND t.data->>'{tgtKey}' = @tgtId "
             + "ON CONFLICT (source_id, target_id) DO NOTHING";
     }
@@ -760,18 +765,17 @@ internal static class SqlGenerator
         ArgumentException.ThrowIfNullOrWhiteSpace(targetTableName);
         ArgumentException.ThrowIfNullOrWhiteSpace(targetKeyProperty);
 
-        var qSchema = QuoteIdentifier(schema);
-        var qJunction = QuoteIdentifier(junctionTableName);
-        var qSource = QuoteIdentifier(sourceTableName);
-        var qTarget = QuoteIdentifier(targetTableName);
+        var qJunction = QualifyTable(schema, junctionTableName);
+        var qSource = QualifyTable(schema, sourceTableName);
+        var qTarget = QualifyTable(schema, targetTableName);
         var srcKey = EscapeStringLiteral(sourceKeyProperty);
         var tgtKey = EscapeStringLiteral(targetKeyProperty);
 
         return
-            $"WITH s AS (SELECT id FROM {qSchema}.{qSource} WHERE data->>'{srcKey}' = @srcId), "
-            + $"t AS (SELECT id FROM {qSchema}.{qTarget} WHERE data->>'{tgtKey}' = @tgtId), "
+            $"WITH s AS (SELECT id FROM {qSource} WHERE data->>'{srcKey}' = @srcId), "
+            + $"t AS (SELECT id FROM {qTarget} WHERE data->>'{tgtKey}' = @tgtId), "
             + $"ins AS ("
-            + $"INSERT INTO {qSchema}.{qJunction} (source_id, target_id) "
+            + $"INSERT INTO {qJunction} (source_id, target_id) "
             + $"SELECT s.id, t.id FROM s, t "
             + $"ON CONFLICT (source_id, target_id) DO NOTHING"
             + $") "
@@ -811,17 +815,16 @@ internal static class SqlGenerator
         ArgumentException.ThrowIfNullOrWhiteSpace(targetTableName);
         ArgumentException.ThrowIfNullOrWhiteSpace(targetKeyProperty);
 
-        var qSchema = QuoteIdentifier(schema);
-        var qJunction = QuoteIdentifier(junctionTableName);
-        var qSource = QuoteIdentifier(sourceTableName);
-        var qTarget = QuoteIdentifier(targetTableName);
+        var qJunction = QualifyTable(schema, junctionTableName);
+        var qSource = QualifyTable(schema, sourceTableName);
+        var qTarget = QualifyTable(schema, targetTableName);
         var srcKey = EscapeStringLiteral(sourceKeyProperty);
         var tgtKey = EscapeStringLiteral(targetKeyProperty);
 
         return
-            $"DELETE FROM {qSchema}.{qJunction} "
-            + $"WHERE source_id = (SELECT id FROM {qSchema}.{qSource} WHERE data->>'{srcKey}' = @srcId) "
-            + $"AND target_id = (SELECT id FROM {qSchema}.{qTarget} WHERE data->>'{tgtKey}' = @tgtId)";
+            $"DELETE FROM {qJunction} "
+            + $"WHERE source_id = (SELECT id FROM {qSource} WHERE data->>'{srcKey}' = @srcId) "
+            + $"AND target_id = (SELECT id FROM {qTarget} WHERE data->>'{tgtKey}' = @tgtId)";
     }
 
     /// <summary>
@@ -858,12 +861,11 @@ internal static class SqlGenerator
         ArgumentException.ThrowIfNullOrWhiteSpace(keyProperty);
         ArgumentException.ThrowIfNullOrWhiteSpace(parameterName);
 
-        var qSchema = QuoteIdentifier(schema);
-        var qTable = QuoteIdentifier(tableName);
+        var qTable = QualifyTable(schema, tableName);
         var key = EscapeStringLiteral(keyProperty);
 
         return
-            $"SELECT EXISTS(SELECT 1 FROM {qSchema}.{qTable} "
+            $"SELECT EXISTS(SELECT 1 FROM {qTable} "
             + $"WHERE data->>'{key}' = {parameterName})";
     }
 
@@ -922,17 +924,16 @@ internal static class SqlGenerator
         ArgumentException.ThrowIfNullOrWhiteSpace(junctionTableName);
         ArgumentException.ThrowIfNullOrWhiteSpace(targetTableName);
 
-        var qSchema = QuoteIdentifier(schema);
-        var qSource = QuoteIdentifier(sourceTableName);
-        var qJunction = QuoteIdentifier(junctionTableName);
-        var qTarget = QuoteIdentifier(targetTableName);
+        var qSource = QualifyTable(schema, sourceTableName);
+        var qJunction = QualifyTable(schema, junctionTableName);
+        var qTarget = QualifyTable(schema, targetTableName);
         var srcKey = EscapeStringLiteral(sourceKeyProperty);
 
         return
             $"SELECT t.id, t.data "
-            + $"FROM {qSchema}.{qSource} s "
-            + $"JOIN {qSchema}.{qJunction} j ON j.source_id = s.id "
-            + $"JOIN {qSchema}.{qTarget} t ON t.id = j.target_id "
+            + $"FROM {qSource} s "
+            + $"JOIN {qJunction} j ON j.source_id = s.id "
+            + $"JOIN {qTarget} t ON t.id = j.target_id "
             + $"WHERE s.data->>'{srcKey}' = @srcId";
     }
 
@@ -1062,8 +1063,7 @@ internal static class SqlGenerator
         string schema,
         PgVectorObjectSetProvider.TraversalPlan plan)
     {
-        var qSchema = QuoteIdentifier(schema);
-        var qSource = QuoteIdentifier(plan.SourceTable);
+        var qSource = QualifyTable(schema, plan.SourceTable);
         var srcKey = EscapeStringLiteral(plan.SourceKeyProperty);
 
         var sb = new StringBuilder();
@@ -1072,7 +1072,7 @@ internal static class SqlGenerator
         var targetAlias = PgVectorObjectSetProvider.TraversalStep.VertexAlias(lastStepIndex);
 
         var scoped = plan.ScopedFilters;
-        var source = scoped is null ? $"{qSchema}.{qSource}" : FilteredVertex(qSchema, qSource, scoped[0]);
+        var source = scoped is null ? qSource.Sql : FilteredVertex(qSource, scoped[0]);
         var distinct = scoped is null ? string.Empty : "DISTINCT ";
         sb.Append($"SELECT {distinct}{targetAlias}.id, {targetAlias}.data ");
         sb.Append($"FROM {source} s");
@@ -1083,31 +1083,39 @@ internal static class SqlGenerator
             var hop = plan.Steps[i].Hops[0];
             var junctionAlias = $"j{i}";
             var vertexAlias = PgVectorObjectSetProvider.TraversalStep.VertexAlias(i);
-            var qJunction = QuoteIdentifier(hop.JunctionTable);
-            var qTarget = QuoteIdentifier(hop.TargetTable);
+            var qJunction = QualifyTable(schema, hop.JunctionTable);
+            var qTarget = QualifyTable(schema, hop.TargetTable);
 
-            sb.Append($" JOIN {qSchema}.{qJunction} {junctionAlias} ON {junctionAlias}.source_id = {previousVertexAlias}.id");
-            var target = scoped is null ? $"{qSchema}.{qTarget}" : FilteredVertex(qSchema, qTarget, scoped[i + 1]);
+            sb.Append($" JOIN {qJunction} {junctionAlias} ON {junctionAlias}.source_id = {previousVertexAlias}.id");
+            var target = scoped is null ? qTarget.Sql : FilteredVertex(qTarget, scoped[i + 1]);
             sb.Append($" JOIN {target} {vertexAlias} ON {vertexAlias}.id = {junctionAlias}.target_id");
             previousVertexAlias = vertexAlias;
         }
 
         if (scoped is null)
         {
-            sb.Append($" WHERE s.data->>'{srcKey}' = @srcId");
-            foreach (var step in plan.Steps)
-            {
-                if (step.TargetPredicate is not null)
-                {
-                    sb.Append($" AND {step.TargetPredicate}");
-                }
-            }
+            AppendUnscopedJoinWhereClause(sb, srcKey, plan.Steps);
         }
 
         return sb.ToString();
 
-        static string FilteredVertex(string schemaName, string tableName, string filter) =>
-            $"(SELECT id, data FROM {schemaName}.{tableName} WHERE {filter})";
+        static string FilteredVertex(QualifiedPgObject table, string filter) =>
+            $"(SELECT id, data FROM {table} WHERE {filter})";
+    }
+
+    private static void AppendUnscopedJoinWhereClause(
+        StringBuilder sb,
+        string srcKey,
+        IReadOnlyList<PgVectorObjectSetProvider.TraversalStep> steps)
+    {
+        sb.Append($" WHERE s.data->>'{srcKey}' = @srcId");
+        foreach (var step in steps)
+        {
+            if (step.TargetPredicate is not null)
+            {
+                sb.Append($" AND {step.TargetPredicate}");
+            }
+        }
     }
 
     /// <summary>
@@ -1117,8 +1125,7 @@ internal static class SqlGenerator
     private static string BuildScopedRecursiveTraversalSql(
         string schema, PgVectorObjectSetProvider.TraversalPlan plan, IReadOnlyList<string> filters)
     {
-        var qSchema = QuoteIdentifier(schema);
-        string Table(string name) => $"{qSchema}.{QuoteIdentifier(name)}";
+        QualifiedPgObject Table(string name) => QualifyTable(schema, name);
 
         var stepLegs = new List<string>(plan.Depth);
         for (var index = 0; index < plan.Depth; index++)
@@ -1163,6 +1170,7 @@ internal static class SqlGenerator
 
     // A filtered step admits only the target vertices its predicate
     // accepts, so the frontier at the next depth is already constrained.
+
     /// <summary>
     /// Lowers a beyond-budget OR polymorphic plan to a RECURSIVE CTE (DR-12, T7).
     /// The CTE walks the junction edges level by level from the anchor, so a deep
@@ -1174,13 +1182,12 @@ internal static class SqlGenerator
         string schema,
         PgVectorObjectSetProvider.TraversalPlan plan)
     {
-        var qSchema = QuoteIdentifier(schema);
-        var qSource = QuoteIdentifier(plan.SourceTable);
+        var qSource = QualifyTable(schema, plan.SourceTable);
         var srcKey = EscapeStringLiteral(plan.SourceKeyProperty);
 
         var sb = new StringBuilder();
         sb.Append("WITH RECURSIVE traversal(node_id, depth) AS (");
-        sb.Append($"SELECT s.id, 0 FROM {qSchema}.{qSource} s WHERE s.data->>'{srcKey}' = @srcId");
+        sb.Append($"SELECT s.id, 0 FROM {qSource} s WHERE s.data->>'{srcKey}' = @srcId");
         sb.Append(" UNION ALL ");
 
         var stepLegs = new List<string>();
@@ -1189,22 +1196,7 @@ internal static class SqlGenerator
             var step = plan.Steps[i];
             foreach (var hop in step.Hops)
             {
-                var qJunction = QuoteIdentifier(hop.JunctionTable);
-                var leg =
-                    $"SELECT {qJunction}.target_id, tr.depth + 1 "
-                    + $"FROM traversal tr JOIN {qSchema}.{qJunction} {qJunction} "
-                    + $"ON {qJunction}.source_id = tr.node_id AND tr.depth = {i}";
-
-                if (step.TargetPredicate is not null)
-                {
-                    var vertexAlias = PgVectorObjectSetProvider.TraversalStep.VertexAlias(i);
-                    leg +=
-                        $" JOIN {qSchema}.{QuoteIdentifier(hop.TargetTable)} {vertexAlias} "
-                        + $"ON {vertexAlias}.id = {qJunction}.target_id "
-                        + $"WHERE {step.TargetPredicate}";
-                }
-
-                stepLegs.Add(leg);
+                stepLegs.Add(BuildRecursiveStepLeg(schema, i, step, hop));
             }
         }
 
@@ -1215,14 +1207,38 @@ internal static class SqlGenerator
         var projections = new List<string>();
         foreach (var hop in terminalStep.Hops)
         {
-            var qTarget = QuoteIdentifier(hop.TargetTable);
+            var qTarget = QualifyTable(schema, hop.TargetTable);
             projections.Add(
-                $"SELECT t.id, t.data FROM {qSchema}.{qTarget} t "
+                $"SELECT t.id, t.data FROM {qTarget} t "
                 + $"JOIN traversal tr ON tr.node_id = t.id AND tr.depth = {plan.Steps.Count}");
         }
 
         sb.Append(string.Join(" UNION ALL ", projections));
         return sb.ToString();
+    }
+
+    private static string BuildRecursiveStepLeg(
+        string schema,
+        int stepIndex,
+        PgVectorObjectSetProvider.TraversalStep step,
+        PgVectorObjectSetProvider.TraversalHop hop)
+    {
+        var qJunction = QuoteIdentifier(hop.JunctionTable);
+        var leg =
+            $"SELECT {qJunction}.target_id, tr.depth + 1 "
+            + $"FROM traversal tr JOIN {QualifyTable(schema, hop.JunctionTable)} {qJunction} "
+            + $"ON {qJunction}.source_id = tr.node_id AND tr.depth = {stepIndex}";
+
+        if (step.TargetPredicate is null)
+        {
+            return leg;
+        }
+
+        var vertexAlias = PgVectorObjectSetProvider.TraversalStep.VertexAlias(stepIndex);
+        return leg
+            + $" JOIN {QualifyTable(schema, hop.TargetTable)} {vertexAlias} "
+            + $"ON {vertexAlias}.id = {qJunction}.target_id "
+            + $"WHERE {step.TargetPredicate}";
     }
 
     // Two endpoint roles that normalize to the SAME {role}_id column would emit
@@ -1345,8 +1361,6 @@ internal static class SqlGenerator
             }
         }
 
-        var qSchema = QuoteIdentifier(schema);
-
         var tableName = ObjectTableName(association.Name);
 
         var sb = new StringBuilder();
@@ -1354,18 +1368,18 @@ internal static class SqlGenerator
         sb.AppendLine("CREATE EXTENSION IF NOT EXISTS btree_gist;");
         sb.AppendLine();
 
-        sb.AppendLine($"CREATE TABLE IF NOT EXISTS {qSchema}.{QuoteIdentifier(tableName)} (");
+        sb.AppendLine($"CREATE TABLE IF NOT EXISTS {QualifyTable(schema, tableName)} (");
         sb.AppendLine("    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),");
         sb.AppendLine("    data jsonb NOT NULL,");
 
-        var endpointKeyColumns = new List<string>(association.AssociationEndpoints.Count);
+        var endpointKeyColumns = new List<QuotedPgIdentifier>(association.AssociationEndpoints.Count);
         foreach (var endpoint in association.AssociationEndpoints)
         {
             var columnName = QuoteIdentifier(RoleColumnName(endpoint.Role));
             var endpointTable = ObjectTableName(endpoint.DescriptorName);
             endpointKeyColumns.Add(columnName);
             sb.AppendLine(
-                $"    {columnName} uuid NOT NULL REFERENCES {qSchema}.{QuoteIdentifier(endpointTable)} (id),");
+                $"    {columnName} uuid NOT NULL REFERENCES {QualifyTable(schema, endpointTable)} (id),");
         }
 
         sb.AppendLine("    created_at timestamptz DEFAULT now(),");
@@ -1384,7 +1398,7 @@ internal static class SqlGenerator
         var asOfNowIndex = QuoteIdentifier(PgIdentifier.Derive($"idx_{tableName}_as_of_now"));
         sb.Append(
             $"CREATE INDEX IF NOT EXISTS {asOfNowIndex} "
-            + $"ON {qSchema}.{QuoteIdentifier(tableName)} (system_from) "
+            + $"ON {QualifyTable(schema, tableName)} (system_from) "
             + "INCLUDE (valid_from, valid_to) "
             + "WHERE system_to IS NULL;");
 
@@ -1419,12 +1433,11 @@ internal static class SqlGenerator
         ArgumentException.ThrowIfNullOrWhiteSpace(schema);
         ArgumentException.ThrowIfNullOrWhiteSpace(associationTableName);
 
-        var qSchema = QuoteIdentifier(schema);
-        var qAssoc = QuoteIdentifier(associationTableName);
+        var qAssoc = QualifyTable(schema, associationTableName);
 
         return
             $"SELECT id, data, valid_from, valid_to, system_from, system_to "
-            + $"FROM {qSchema}.{qAssoc} "
+            + $"FROM {qAssoc} "
             + "WHERE system_from <= @asOfTx "
             + "AND (system_to IS NULL OR system_to > @asOfTx)";
     }
@@ -1496,10 +1509,9 @@ internal static class SqlGenerator
         ArgumentException.ThrowIfNullOrWhiteSpace(targetTableName);
         ArgumentException.ThrowIfNullOrWhiteSpace(targetKeyProperty);
 
-        var qSchema = QuoteIdentifier(schema);
-        var qAssoc = QuoteIdentifier(associationTableName);
-        var qSource = QuoteIdentifier(sourceTableName);
-        var qTarget = QuoteIdentifier(targetTableName);
+        var qAssoc = QualifyTable(schema, associationTableName);
+        var qSource = QualifyTable(schema, sourceTableName);
+        var qTarget = QualifyTable(schema, targetTableName);
         var srcKey = EscapeStringLiteral(sourceKeyProperty);
         var tgtKey = EscapeStringLiteral(targetKeyProperty);
 
@@ -1507,9 +1519,9 @@ internal static class SqlGenerator
         var qTargetColumn = QuoteIdentifier(targetColumn);
 
         return
-            $"INSERT INTO {qSchema}.{qAssoc} (id, data, {qSourceColumn}, {qTargetColumn}) "
+            $"INSERT INTO {qAssoc} (id, data, {qSourceColumn}, {qTargetColumn}) "
             + $"SELECT @id, @data::jsonb, s.id, t.id "
-            + $"FROM {qSchema}.{qSource} s, {qSchema}.{qTarget} t "
+            + $"FROM {qSource} s, {qTarget} t "
             + $"WHERE s.data->>'{srcKey}' = @srcId AND t.data->>'{tgtKey}' = @tgtId";
     }
 
@@ -1561,20 +1573,19 @@ internal static class SqlGenerator
         ArgumentException.ThrowIfNullOrWhiteSpace(targetTableName);
         ArgumentException.ThrowIfNullOrWhiteSpace(targetKeyProperty);
 
-        var qSchema = QuoteIdentifier(schema);
-        var qAssoc = QuoteIdentifier(associationTableName);
-        var qSource = QuoteIdentifier(sourceTableName);
-        var qTarget = QuoteIdentifier(targetTableName);
+        var qAssoc = QualifyTable(schema, associationTableName);
+        var qSource = QualifyTable(schema, sourceTableName);
+        var qTarget = QualifyTable(schema, targetTableName);
         var srcKey = EscapeStringLiteral(sourceKeyProperty);
         var tgtKey = EscapeStringLiteral(targetKeyProperty);
         var qSourceColumn = QuoteIdentifier(sourceColumn);
         var qTargetColumn = QuoteIdentifier(targetColumn);
 
         return
-            $"WITH s AS (SELECT id FROM {qSchema}.{qSource} WHERE data->>'{srcKey}' = @srcId), "
-            + $"t AS (SELECT id FROM {qSchema}.{qTarget} WHERE data->>'{tgtKey}' = @tgtId), "
+            $"WITH s AS (SELECT id FROM {qSource} WHERE data->>'{srcKey}' = @srcId), "
+            + $"t AS (SELECT id FROM {qTarget} WHERE data->>'{tgtKey}' = @tgtId), "
             + $"ins AS ("
-            + $"INSERT INTO {qSchema}.{qAssoc} (id, data, {qSourceColumn}, {qTargetColumn}) "
+            + $"INSERT INTO {qAssoc} (id, data, {qSourceColumn}, {qTargetColumn}) "
             + $"SELECT @id, @data::jsonb, s.id, t.id FROM s, t"
             + $") "
             + $"SELECT EXISTS(SELECT 1 FROM s) AS src_exists, EXISTS(SELECT 1 FROM t) AS tgt_exists";
@@ -1607,12 +1618,11 @@ internal static class SqlGenerator
         ArgumentException.ThrowIfNullOrWhiteSpace(associationTableName);
         ArgumentException.ThrowIfNullOrWhiteSpace(associationKeyProperty);
 
-        var qSchema = QuoteIdentifier(schema);
-        var qAssoc = QuoteIdentifier(associationTableName);
+        var qAssoc = QualifyTable(schema, associationTableName);
         var assocKey = EscapeStringLiteral(associationKeyProperty);
 
         return
-            $"DELETE FROM {qSchema}.{qAssoc} "
+            $"DELETE FROM {qAssoc} "
             + $"WHERE data->>'{assocKey}' = @associationId";
     }
 }

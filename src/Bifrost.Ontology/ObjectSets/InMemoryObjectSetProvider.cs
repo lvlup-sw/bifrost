@@ -1,8 +1,8 @@
-using System.Buffers;
 using System.Collections.Concurrent;
 using System.Linq.Expressions;
-using System.Numerics.Tensors;
 using System.Runtime.CompilerServices;
+using Bifrost.Buffers;
+using Bifrost.Numerics;
 using Bifrost.Ontology.Descriptors;
 using Bifrost.Ontology.Embeddings;
 using Bifrost.Ontology.Identity;
@@ -452,15 +452,18 @@ public sealed partial class InMemoryObjectSetProvider : IObjectSetProvider, IObj
         {
             if (_relations.TryGetValue((srcDescriptor, srcId, linkName), out var rows))
             {
-                rows.RemoveAll(r =>
-                    r.Row.TargetDescriptor == tgtDescriptor
-                    && r.Row.TargetId == tgtId
-                    && r.Row.AssociationObjectId is null);
+                RemovePlainRelationRows(rows, tgtDescriptor, tgtId);
             }
         }
 
         return Task.CompletedTask;
     }
+
+    private static void RemovePlainRelationRows(List<StoredRelation> rows, string tgtDescriptor, string tgtId) =>
+        rows.RemoveAll(r =>
+            r.Row.TargetDescriptor == tgtDescriptor
+            && r.Row.TargetId == tgtId
+            && r.Row.AssociationObjectId is null);
 
     // Symmetric with the attributed RelateAsync<TRel> write key: remove the
     // single row whose AssociationObjectId equals associationId. The plain
@@ -488,15 +491,9 @@ public sealed partial class InMemoryObjectSetProvider : IObjectSetProvider, IObj
 
         lock (_relationsGate)
         {
-            var removed = 0;
-            if (_relations.TryGetValue((srcDescriptor, srcId, linkName), out var rows))
-            {
-                removed = rows.RemoveAll(r =>
-                    r.Row.TargetDescriptor == tgtDescriptor
-                    && r.Row.TargetId == tgtId
-                    && r.Row.AssociationObjectId == associationId
-                    && r.AssociationDescriptor == associationDescriptor);
-            }
+            var removed = _relations.TryGetValue((srcDescriptor, srcId, linkName), out var rows)
+                ? RemoveAttributedRelationRows(rows, tgtDescriptor, tgtId, associationId, associationDescriptor)
+                : 0;
 
             if (removed > 0 && !AnyRowReferencesAssociation(associationDescriptor, associationId))
             {
@@ -506,6 +503,18 @@ public sealed partial class InMemoryObjectSetProvider : IObjectSetProvider, IObj
 
         return Task.CompletedTask;
     }
+
+    private static int RemoveAttributedRelationRows(
+        List<StoredRelation> rows,
+        string tgtDescriptor,
+        string tgtId,
+        string associationId,
+        string associationDescriptor) =>
+        rows.RemoveAll(r =>
+            r.Row.TargetDescriptor == tgtDescriptor
+            && r.Row.TargetId == tgtId
+            && r.Row.AssociationObjectId == associationId
+            && r.AssociationDescriptor == associationDescriptor);
 
     /// <summary>
     /// Reports whether any relation row still references the association under
@@ -517,18 +526,32 @@ public sealed partial class InMemoryObjectSetProvider : IObjectSetProvider, IObj
         {
             foreach (var partition in _relations.Values)
             {
-                foreach (var row in partition)
+                if (PartitionReferencesAssociation(partition, associationDescriptor, associationId))
                 {
-                    if (row.AssociationDescriptor == associationDescriptor
-                        && string.Equals(row.Row.AssociationObjectId, associationId, StringComparison.Ordinal))
-                    {
-                        return true;
-                    }
+                    return true;
                 }
             }
 
             return false;
         }
+    }
+
+    private static bool PartitionReferencesAssociation(
+        List<StoredRelation> partition,
+        string associationDescriptor,
+        string associationId)
+    {
+        for (var i = 0; i < partition.Count; i++)
+        {
+            var row = partition[i];
+            if (row.AssociationDescriptor == associationDescriptor
+                && string.Equals(row.Row.AssociationObjectId, associationId, StringComparison.Ordinal))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     // Keep the parallel lists aligned with _items (same partition key,
@@ -569,16 +592,22 @@ public sealed partial class InMemoryObjectSetProvider : IObjectSetProvider, IObj
                 embeddings.RemoveAt(i);
             }
 
-            if (_projectedIdCounts.TryGetValue(descriptorName, out var idCounts))
-            {
-                var remaining = idCounts.AddOrUpdate(id, 0, static (_, current) => Math.Max(0, current - 1));
-                if (remaining == 0)
-                {
-                    idCounts.TryRemove(new KeyValuePair<string, int>(id, 0));
-                }
-            }
-
+            UntrackProjectedId(descriptorName, id);
             return;
+        }
+    }
+
+    private void UntrackProjectedId(string descriptorName, string id)
+    {
+        if (!_projectedIdCounts.TryGetValue(descriptorName, out var idCounts))
+        {
+            return;
+        }
+
+        var remaining = idCounts.AddOrUpdate(id, 0, static (_, current) => Math.Max(0, current - 1));
+        if (remaining == 0)
+        {
+            idCounts.TryRemove(new KeyValuePair<string, int>(id, 0));
         }
     }
 
@@ -609,91 +638,90 @@ public sealed partial class InMemoryObjectSetProvider : IObjectSetProvider, IObj
                 return [];
             }
 
-            if (rows.Count == 1)
+            return SnapshotSortedRelations(rows);
+        }
+    }
+
+    private static RelationRow[] SnapshotSortedRelations(List<StoredRelation> rows)
+    {
+        var count = rows.Count;
+        if (count == 1)
+        {
+            return [rows[0].Row];
+        }
+
+        using var lease = PooledArrayLease<(RelationRow Row, int Order)>.Rent(count);
+        var buffer = lease.Span;
+        var uniqueCount = count <= 8
+            ? DeduplicateSmallRelations(rows, buffer)
+            : DeduplicateLargeRelations(rows, buffer);
+
+        var uniqueSpan = buffer[..uniqueCount];
+        uniqueSpan.Sort(default(OrderedRelationRowComparer));
+
+        var result = new RelationRow[uniqueCount];
+        for (var i = 0; i < uniqueCount; i++)
+        {
+            result[i] = uniqueSpan[i].Row;
+        }
+
+        return result;
+    }
+
+    private static int DeduplicateSmallRelations(
+        List<StoredRelation> rows,
+        Span<(RelationRow Row, int Order)> destination)
+    {
+        var uniqueCount = 0;
+        for (var i = 0; i < rows.Count; i++)
+        {
+            var candidate = rows[i].Row;
+            if (ContainsOrderedRow(destination[..uniqueCount], candidate))
             {
-                return [rows[0].Row];
+                continue;
             }
 
-            var count = rows.Count;
-            var rented = ArrayPool<(RelationRow Row, int Order)>.Shared.Rent(count);
-            var uniqueCount = 0;
-            try
+            destination[uniqueCount] = (candidate, uniqueCount);
+            uniqueCount++;
+        }
+
+        return uniqueCount;
+    }
+
+    private static bool ContainsOrderedRow(
+        ReadOnlySpan<(RelationRow Row, int Order)> entries,
+        RelationRow candidate)
+    {
+        for (var j = 0; j < entries.Length; j++)
+        {
+            if (entries[j].Row.Equals(candidate))
             {
-                if (count <= 8)
-                {
-#if NET11_0_OR_GREATER
-                candidateLoop:
-                    for (var i = 0; i < count; i++)
-                    {
-                        var candidate = rows[i].Row;
-                        for (var j = 0; j < uniqueCount; j++)
-                        {
-                            if (rented[j].Row.Equals(candidate))
-                            {
-                                continue candidateLoop;
-                            }
-                        }
-
-                        rented[uniqueCount] = (candidate, uniqueCount);
-                        uniqueCount++;
-                    }
-#else
-                    for (var i = 0; i < count; i++)
-                    {
-                        var candidate = rows[i].Row;
-                        var duplicate = false;
-                        for (var j = 0; j < uniqueCount; j++)
-                        {
-                            if (rented[j].Row.Equals(candidate))
-                            {
-                                duplicate = true;
-                                break;
-                            }
-                        }
-
-                        if (!duplicate)
-                        {
-                            rented[uniqueCount] = (candidate, uniqueCount);
-                            uniqueCount++;
-                        }
-                    }
-#endif
-                }
-                else
-                {
-                    var seen = new HashSet<RelationRow>(count);
-                    for (var i = 0; i < count; i++)
-                    {
-                        var candidate = rows[i].Row;
-                        if (seen.Add(candidate))
-                        {
-                            rented[uniqueCount] = (candidate, uniqueCount);
-                            uniqueCount++;
-                        }
-                    }
-                }
-
-                var span = rented.AsSpan(0, uniqueCount);
-                span.Sort(default(OrderedRelationRowComparer));
-
-                var result = new RelationRow[uniqueCount];
-                for (var i = 0; i < uniqueCount; i++)
-                {
-                    result[i] = span[i].Row;
-                }
-
-                return result;
-            }
-            finally
-            {
-                if (uniqueCount > 0)
-                {
-                    rented.AsSpan(0, uniqueCount).Clear();
-                }
-
-                ArrayPool<(RelationRow Row, int Order)>.Shared.Return(rented);
+                return true;
             }
         }
+
+        return false;
+    }
+
+    private static int DeduplicateLargeRelations(
+        List<StoredRelation> rows,
+        Span<(RelationRow Row, int Order)> destination)
+    {
+        var uniqueCount = 0;
+        var seen = new HashSet<RelationRow>(rows.Count);
+        for (var i = 0; i < rows.Count; i++)
+        {
+            var candidate = rows[i].Row;
+            if (!seen.Add(candidate))
+            {
+                continue;
+            }
+
+            destination[uniqueCount] = (candidate, uniqueCount);
+            uniqueCount++;
+        }
+
+        return uniqueCount;
     }
 
     private readonly struct OrderedRelationRowComparer : IComparer<(RelationRow Row, int Order)>
@@ -1036,39 +1064,7 @@ public sealed partial class InMemoryObjectSetProvider : IObjectSetProvider, IObj
     {
         if (expression is FilterExpression filter)
         {
-            var filtered = ApplyExpressionLegacy(items, filter.Source);
-
-            if (InMemoryExpressionEvaluator.TryExtractDirectObjectPredicate(filter.Predicate, out var directObj))
-            {
-                var matchedDirect = new List<T>(filtered.Count);
-                for (var i = 0; i < filtered.Count; i++)
-                {
-                    if (directObj!(filtered[i]))
-                    {
-                        matchedDirect.Add(filtered[i]);
-                    }
-                }
-
-                return matchedDirect;
-            }
-
-            var entry = InMemoryExpressionEvaluator.GetOrCompilePredicate(filter.Predicate);
-            if (entry.CompiledDelegate is not Func<T, bool> func)
-            {
-                throw new InvalidOperationException(
-                    $"Filter predicate type '{entry.CompiledDelegate.GetType()}' is not compatible with Func<{typeof(T).Name}, bool>.");
-            }
-
-            var matched = new List<T>(filtered.Count);
-            for (var i = 0; i < filtered.Count; i++)
-            {
-                if (func(filtered[i]))
-                {
-                    matched.Add(filtered[i]);
-                }
-            }
-
-            return matched;
+            return ApplyLegacyFilter(items, filter);
         }
 
         if (expression is IncludeExpression include)
@@ -1096,6 +1092,56 @@ public sealed partial class InMemoryObjectSetProvider : IObjectSetProvider, IObj
         }
 
         return items;
+    }
+
+    private static List<T> ApplyLegacyFilter<T>(List<T> items, FilterExpression filter) where T : class
+    {
+        var filtered = ApplyExpressionLegacy(items, filter.Source);
+
+        if (InMemoryExpressionEvaluator.TryExtractDirectObjectPredicate(filter.Predicate, out var directObj)
+            && directObj is not null)
+        {
+            return FilterLegacyItemsWithObject(filtered, directObj);
+        }
+
+        var entry = InMemoryExpressionEvaluator.GetOrCompilePredicate(filter.Predicate);
+        if (entry.CompiledDelegate is not Func<T, bool> func)
+        {
+            throw new InvalidOperationException(
+                $"Filter predicate type '{entry.CompiledDelegate.GetType()}' is not compatible with Func<{typeof(T).Name}, bool>.");
+        }
+
+        return FilterLegacyItemsWithTyped(filtered, func);
+    }
+
+    private static List<T> FilterLegacyItemsWithObject<T>(List<T> filtered, Func<object, bool> predicate)
+        where T : class
+    {
+        var matched = new List<T>(filtered.Count);
+        for (var i = 0; i < filtered.Count; i++)
+        {
+            if (predicate(filtered[i]))
+            {
+                matched.Add(filtered[i]);
+            }
+        }
+
+        return matched;
+    }
+
+    private static List<T> FilterLegacyItemsWithTyped<T>(List<T> filtered, Func<T, bool> predicate)
+        where T : class
+    {
+        var matched = new List<T>(filtered.Count);
+        for (var i = 0; i < filtered.Count; i++)
+        {
+            if (predicate(filtered[i]))
+            {
+                matched.Add(filtered[i]);
+            }
+        }
+
+        return matched;
     }
 
     private static double CalculateKeywordScore(string[] queryTerms, string content)
@@ -1148,37 +1194,7 @@ public sealed partial class InMemoryObjectSetProvider : IObjectSetProvider, IObj
 
     internal static double CosineSimilarity(ReadOnlySpan<float> a, ReadOnlySpan<float> b)
     {
-        if (a.Length == 0 || b.Length == 0 || a.Length != b.Length)
-        {
-            return 0.0;
-        }
-
-        var similarity = TensorPrimitives.CosineSimilarity(a, b);
-        if (float.IsFinite(similarity))
-        {
-            return Math.Clamp((double)similarity, -1.0, 1.0);
-        }
-
-        return CosineSimilarityDouble(a, b);
-    }
-
-    private static double CosineSimilarityDouble(ReadOnlySpan<float> a, ReadOnlySpan<float> b)
-    {
-        double dot = 0, normA = 0, normB = 0;
-        for (var i = 0; i < a.Length; i++)
-        {
-            double x = a[i];
-            double y = b[i];
-            dot += x * y;
-            normA += x * x;
-            normB += y * y;
-        }
-
-        if (normA == 0 || normB == 0 || !double.IsFinite(dot) || !double.IsFinite(normA) || !double.IsFinite(normB))
-        {
-            return 0.0;
-        }
-
-        return Math.Clamp(dot / (Math.Sqrt(normA) * Math.Sqrt(normB)), -1.0, 1.0);
+        var similarity = VectorMath.CosineSimilarityOrZero(a, b);
+        return double.IsFinite(similarity) ? similarity : 0.0;
     }
 }

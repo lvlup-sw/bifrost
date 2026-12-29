@@ -81,6 +81,47 @@ public class TestProducerOntology : DomainOntology
 
 public class OntologyGraphBuilderInterfaceValidationTests
 {
+    private sealed class DuplicateInterfaceMember(bool repeatMapping) : DomainOntology
+    {
+        public override string DomainName => "duplicate-interface";
+
+        protected override void Define(IOntologyBuilder builder)
+        {
+            builder.Interface<IIdentifiable>("IIdentifiable", intf => intf.Property(i => i.Id));
+            builder.Object<IdentifiablePosition>(obj =>
+            {
+                obj.Key(p => p.Id);
+                obj.Property(p => p.Id).Required();
+                obj.Property(p => p.Symbol).Required();
+                if (!repeatMapping)
+                {
+                    obj.Property(p => p.Symbol);
+                }
+
+                obj.Implements<IIdentifiable>(Configure);
+            });
+        }
+
+        private void Configure(IInterfaceMapping<IdentifiablePosition, IIdentifiable> map)
+        {
+            map.Via(p => p.Id, i => i.Id);
+            if (repeatMapping)
+            {
+                map.Via(p => p.Symbol, i => i.Id);
+            }
+        }
+    }
+
+    [Test]
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task DuplicateInterfacePropertiesAndMappingsAreRejected(bool repeatMapping)
+    {
+        var builder = new OntologyGraphBuilder();
+        builder.AddDomain(new DuplicateInterfaceMember(repeatMapping));
+        await Assert.That(() => builder.Build()).ThrowsException().WithExceptionType(typeof(ArgumentException));
+    }
+
     [Test]
     public async Task OntologyGraphBuilder_Build_ValidInterfaceImpl_Succeeds()
     {

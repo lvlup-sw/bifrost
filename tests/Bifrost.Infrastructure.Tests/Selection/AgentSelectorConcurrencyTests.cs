@@ -194,24 +194,26 @@ public sealed class AgentSelectorConcurrencyTests
         var workers = new Task[concurrency];
         for (var w = 0; w < concurrency; w++)
         {
-            workers[w] = Task.Run(async () =>
-            {
-                await gate.Task.WaitAsync(token);
-                for (var i = 0; i < iterationsPerWorker; i++)
-                {
-                    token.ThrowIfCancellationRequested();
-                    var selection = await selector.SelectAgentAsync(context, token);
-                    if (!selection.IsSuccess
-                        || !double.IsFinite(selection.Value.SampledTheta)
-                        || selection.Value.SampledTheta < 0.0
-                        || selection.Value.SampledTheta > 1.0)
-                    {
-                        Interlocked.Increment(ref invalidSamples);
-                    }
+            workers[w] = Task.Run(RunWorkerAsync);
+        }
 
-                    Interlocked.Increment(ref completedIterations);
+        async Task RunWorkerAsync()
+        {
+            await gate.Task.WaitAsync(token);
+            for (var i = 0; i < iterationsPerWorker; i++)
+            {
+                token.ThrowIfCancellationRequested();
+                var selection = await selector.SelectAgentAsync(context, token);
+                if (!selection.IsSuccess
+                    || !double.IsFinite(selection.Value.SampledTheta)
+                    || selection.Value.SampledTheta < 0.0
+                    || selection.Value.SampledTheta > 1.0)
+                {
+                    Interlocked.Increment(ref invalidSamples);
                 }
-            });
+
+                Interlocked.Increment(ref completedIterations);
+            }
         }
 
         var allTask = Task.WhenAll(workers);

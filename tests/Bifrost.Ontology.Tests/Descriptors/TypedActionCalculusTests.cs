@@ -799,19 +799,30 @@ public sealed class TypedActionCalculusTests
         {
             foreach (var consequent in formulas)
             {
-                var expected = states.All(value =>
-                    !antecedent.Evaluate(value) || consequent.Evaluate(value));
-                var actual = FiniteDomainSolver.Implies(
-                    antecedent.Formula,
-                    consequent.Formula).Kind == LogicDecisionKind.Unsatisfiable;
-                if (actual != expected)
-                {
-                    failures.Add($"{antecedent.Name} => {consequent.Name}: expected {expected}, got {actual}");
-                }
+                ProcessConsequent(states, failures, antecedent, consequent);
             }
         }
 
         await Assert.That(failures).IsEmpty();
+
+        static void ProcessConsequent(
+            OracleState[] states,
+            List<string> failures,
+            (string Name, LogicFormula Formula, Func<OracleState, bool> Evaluate) antecedent,
+            (string Name, LogicFormula Formula, Func<OracleState, bool> Evaluate) consequent)
+        {
+            var expected = states.All(value =>
+                !antecedent.Evaluate(value) || consequent.Evaluate(value));
+            var actual = FiniteDomainSolver.Implies(
+                antecedent.Formula,
+                consequent.Formula).Kind == LogicDecisionKind.Unsatisfiable;
+            if (actual == expected)
+            {
+                return;
+            }
+
+            failures.Add($"{antecedent.Name} => {consequent.Name}: expected {expected}, got {actual}");
+        }
     }
 
     [Test]
@@ -836,11 +847,7 @@ public sealed class TypedActionCalculusTests
         {
             foreach (var consequent in formulas)
             {
-                var expected = new[] { false, true }
-                    .SelectMany(xValue => new[] { false, true }
-                        .Select(yValue => (xValue, yValue)))
-                    .All(values => !antecedent.Evaluate(values.xValue, values.yValue)
-                        || consequent.Evaluate(values.xValue, values.yValue));
+                var expected = ProcessConsequent(antecedent, consequent);
                 var actual = FiniteDomainSolver.Implies(
                     antecedent.Formula,
                     consequent.Formula);
@@ -848,6 +855,19 @@ public sealed class TypedActionCalculusTests
                 await Assert.That(actual.Kind == LogicDecisionKind.Unsatisfiable)
                     .IsEqualTo(expected);
             }
+        }
+
+        static bool ProcessConsequent(
+            (LogicFormula Formula, Func<bool, bool, bool> Evaluate) antecedent,
+            (LogicFormula Formula, Func<bool, bool, bool> Evaluate) consequent)
+        {
+            var expected = new[] { false, true }
+                .SelectMany(xValue => new[] { false, true }
+                    .Select(yValue => (xValue, yValue)))
+                .All(values => !antecedent.Evaluate(values.xValue, values.yValue)
+                    || consequent.Evaluate(values.xValue, values.yValue));
+
+            return expected;
         }
     }
 
@@ -1005,75 +1025,77 @@ public sealed class TypedActionCalculusTests
             _ => throw new InvalidOperationException($"Unexpected witness key '{entry.Key}'."),
         };
 
+        bool MatchesWitness(
+            OracleState state,
+            ImmutableArray<KeyValuePair<string, string>> witness,
+            int omit = -1)
+        {
+            for (var i = 0; i < witness.Length; i++)
+            {
+                if (i != omit && !MatchesWitnessEntry(state, witness[i]))
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
         var states = OracleStates().ToArray();
         var rng = new Random(20261227);
         for (var trial = 0; trial < 500; trial++)
         {
-            var (formula, eval) = BuildRandom(rng, depth: 3);
-            var expectedSat = false;
-            for (var i = 0; i < states.Length; i++)
-            {
-                if (eval(states[i]))
-                {
-                    expectedSat = true;
-                    break;
-                }
-            }
+            await CheckRandomFormulaAsync();
+        }
 
+        async ValueTask CheckRandomFormulaAsync()
+        {
+            var (formula, eval) = BuildRandom(rng, depth: 3);
+            var expectedSat = states.Any(eval);
             var decision = FiniteDomainSolver.IsSatisfiable(formula);
             var actualSat = decision.Kind == LogicDecisionKind.Satisfiable;
             await Assert.That(actualSat).IsEqualTo(expectedSat);
 
-            if (actualSat)
+            if (!actualSat)
             {
-                var witness = decision.Witness;
-                var matchingCount = 0;
-                for (var i = 0; i < states.Length; i++)
-                {
-                    var stateMatch = true;
-                    for (var w = 0; w < witness.Length; w++)
-                    {
-                        if (!MatchesWitnessEntry(states[i], witness[w]))
-                        {
-                            stateMatch = false;
-                            break;
-                        }
-                    }
+                return;
+            }
 
-                    if (stateMatch)
-                    {
-                        matchingCount++;
-                        await Assert.That(eval(states[i])).IsTrue();
-                    }
+            var witness = decision.Witness;
+            var matchingCount = 0;
+            foreach (var candidate in states)
+            {
+                if (!MatchesWitness(candidate, witness))
+                {
+                    continue;
                 }
 
-                await Assert.That(matchingCount).IsGreaterThan(0);
+                matchingCount++;
+                await Assert.That(eval(candidate)).IsTrue();
+            }
 
-                for (var omit = 0; omit < witness.Length; omit++)
+            await Assert.That(matchingCount).IsGreaterThan(0);
+
+            for (var omit = 0; omit < witness.Length; omit++)
+            {
+                await Assert.That(HasCounterexample(witness, omit, eval)).IsTrue();
+            }
+        }
+
+        bool HasCounterexample(
+            ImmutableArray<KeyValuePair<string, string>> witness,
+            int omit,
+            Func<OracleState, bool> eval)
+        {
+            foreach (var candidate in states)
+            {
+                if (MatchesWitness(candidate, witness, omit) && !eval(candidate))
                 {
-                    var foundCounterexample = false;
-                    for (var i = 0; i < states.Length; i++)
-                    {
-                        var partialMatch = true;
-                        for (var w = 0; w < witness.Length; w++)
-                        {
-                            if (w != omit && !MatchesWitnessEntry(states[i], witness[w]))
-                            {
-                                partialMatch = false;
-                                break;
-                            }
-                        }
-
-                        if (partialMatch && !eval(states[i]))
-                        {
-                            foundCounterexample = true;
-                            break;
-                        }
-                    }
-
-                    await Assert.That(foundCounterexample).IsTrue();
+                    return true;
                 }
             }
+
+            return false;
         }
     }
 
@@ -1155,35 +1177,14 @@ public sealed class TypedActionCalculusTests
         string[] owners = ["alpha", "beta"];
         string[] phases = ["Ready", "Closed"];
         bool[] booleans = [false, true];
-        foreach (var count in counts)
-        {
-            foreach (var price in prices)
-            {
-                foreach (var state in states)
-                {
-                    foreach (var owner in owners)
-                    {
-                        foreach (var phase in phases)
-                        {
-                            foreach (var link in booleans)
-                            {
-                                foreach (var relation in booleans)
-                                {
-                                    yield return new OracleState(
-                                        count,
-                                        price,
-                                        state,
-                                        owner,
-                                        phase,
-                                        link,
-                                        relation);
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
+        return from count in counts
+               from price in prices
+               from state in states
+               from owner in owners
+               from phase in phases
+               from link in booleans
+               from relation in booleans
+               select new OracleState(count, price, state, owner, phase, link, relation);
     }
 
     private sealed record OracleState(

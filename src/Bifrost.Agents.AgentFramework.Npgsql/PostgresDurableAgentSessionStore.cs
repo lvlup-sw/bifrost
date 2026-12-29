@@ -5,16 +5,16 @@
 // =============================================================================
 
 using System.Data;
-using System.Data.Common;
 using System.Text.Json;
 
+using Bifrost.Buffers;
+using Bifrost.Postgres;
 using Bifrost.Schema;
 
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 
 using Npgsql;
-using NpgsqlTypes;
 
 namespace Bifrost.Agents.AgentFramework;
 
@@ -71,9 +71,9 @@ public static class PostgresDurableAgentSessionStoreRegistration
         ArgumentNullException.ThrowIfNull(services);
         ArgumentException.ThrowIfNullOrWhiteSpace(connectionString);
         var options = ValidateOptions(configure);
-        string normalized = ApplyDefaultDataSourceSettings(connectionString);
+        string normalized = BifrostNpgsqlDataSourceDefaults.Normalize(connectionString);
         services.RemoveAll<PostgresDurableAgentSessionStore>();
-        services.AddSingleton(_ => new PostgresDurableAgentSessionStore(NpgsqlDataSource.Create(normalized), options, ownsDataSource: true));
+        services.AddSingleton(_ => new PostgresDurableAgentSessionStore(BifrostNpgsqlDataSourceDefaults.CreatePooled(normalized), options, ownsDataSource: true));
         services.RemoveAll<IDurableAgentSessionStore>();
         services.AddSingleton<IDurableAgentSessionStore>(provider => provider.GetRequiredService<PostgresDurableAgentSessionStore>());
         return services;
@@ -116,28 +116,6 @@ public static class PostgresDurableAgentSessionStoreRegistration
             PostgresDurableAgentSessionStore.MinimumLeaseDuration,
             nameof(configure));
         return options;
-    }
-
-    private static string ApplyDefaultDataSourceSettings(string connectionString)
-    {
-        var builder = new NpgsqlConnectionStringBuilder(connectionString);
-        var raw = new DbConnectionStringBuilder { ConnectionString = builder.ConnectionString };
-        if (!raw.ContainsKey("No Reset On Close") && !raw.ContainsKey("NoResetOnClose"))
-        {
-            builder.NoResetOnClose = true;
-        }
-
-        if (!raw.ContainsKey("Max Auto Prepare") && !raw.ContainsKey("MaxAutoPrepare"))
-        {
-            builder.MaxAutoPrepare = 64;
-        }
-
-        if (!raw.ContainsKey("Auto Prepare Min Usages") && !raw.ContainsKey("AutoPrepareMinUsages") && builder.MaxAutoPrepare > 0)
-        {
-            builder.AutoPrepareMinUsages = 2;
-        }
-
-        return builder.ConnectionString;
     }
 }
 
@@ -287,10 +265,10 @@ public sealed class PostgresDurableAgentSessionStore : IRenewableAgentSessionSto
     /// <returns>A task that completes when the <c>effects</c> schema is current.</returns>
     public async Task InitializeAsync(CancellationToken cancellationToken = default)
     {
-        await using var connection = await this.dataSource.OpenConnectionAsync(cancellationToken);
-        await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
+        await using var scope = await WorkflowConnectionScope.OpenAsync(this.dataSource, cancellationToken);
+        await using var transaction = await scope.Connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
         await this.InitializeAsync(transaction, cancellationToken);
-        await transaction.CommitAsync(cancellationToken);
+        await FencedCommit.CommitOnceAsync(transaction, cancellationToken);
     }
 
     /// <summary>Applies the current <c>effects</c> store migrations inside the caller's read-committed migration transaction.</summary>
@@ -312,26 +290,31 @@ public sealed class PostgresDurableAgentSessionStore : IRenewableAgentSessionSto
         cancellationToken.ThrowIfCancellationRequested();
         Guid token = Guid.CreateVersion7();
 
-        await using var connection = await this.dataSource.OpenConnectionAsync(cancellationToken);
-        await using var command = new NpgsqlCommand(CheckOutSql, connection);
-        command.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = session.Tenant });
-        command.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = session.SessionId });
-        command.Parameters.Add(new NpgsqlParameter<Guid> { NpgsqlDbType = NpgsqlDbType.Uuid, TypedValue = token });
-        command.Parameters.Add(new NpgsqlParameter<TimeSpan> { NpgsqlDbType = NpgsqlDbType.Interval, TypedValue = this.leaseDuration });
+        await using var scope = await WorkflowConnectionScope.OpenAsync(this.dataSource, cancellationToken);
+        await using var command = new NpgsqlCommand(CheckOutSql, scope.Connection);
+        PgParamBuilder.For(command.Parameters)
+            .Text(session.Tenant)
+            .Text(session.SessionId)
+            .Uuid(token)
+            .Interval(this.leaseDuration);
 
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-        if (!await reader.ReadAsync(cancellationToken) || !reader.GetBoolean(0))
+        if (!await reader.ReadAsync(cancellationToken))
         {
             throw new InvalidOperationException($"Session '{session}' already has an active turn lease.");
         }
 
-        long version = reader.GetInt64(1);
-        JsonElement? snapshot = null;
-        if (!await reader.IsDBNullAsync(2, cancellationToken))
+        var row = PgRowReader.Over(reader);
+        if (!row.Boolean(0))
         {
-            using var document = JsonDocument.Parse(reader.GetString(2), SnapshotOptions);
-            snapshot = document.RootElement.Clone();
+            throw new InvalidOperationException($"Session '{session}' already has an active turn lease.");
         }
+
+        long version = row.Int64(1);
+        string? rawSnapshot = row.StringOrNull(2);
+        JsonElement? snapshot = rawSnapshot is not null
+            ? DetachedJson.ParseElement(rawSnapshot, SnapshotOptions)
+            : null;
 
         return new AgentSessionLease(session, token, version, snapshot);
     }
@@ -353,7 +336,7 @@ public sealed class PostgresDurableAgentSessionStore : IRenewableAgentSessionSto
         string rawJson = updatedSession.GetRawText();
         try
         {
-            using var readable = JsonDocument.Parse(rawJson, SnapshotOptions);
+            _ = DetachedJson.ParseElement(rawJson, SnapshotOptions);
         }
         catch (JsonException error)
         {
@@ -363,13 +346,14 @@ public sealed class PostgresDurableAgentSessionStore : IRenewableAgentSessionSto
                 error);
         }
 
-        await using var connection = await this.dataSource.OpenConnectionAsync(cancellationToken);
-        await using var command = new NpgsqlCommand(CommitSql, connection);
-        command.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = lease.Session.Tenant });
-        command.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = lease.Session.SessionId });
-        command.Parameters.Add(new NpgsqlParameter<long> { NpgsqlDbType = NpgsqlDbType.Bigint, TypedValue = lease.Version });
-        command.Parameters.Add(new NpgsqlParameter<Guid> { NpgsqlDbType = NpgsqlDbType.Uuid, TypedValue = lease.LeaseToken });
-        command.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = rawJson });
+        await using var scope = await WorkflowConnectionScope.OpenAsync(this.dataSource, cancellationToken);
+        await using var command = new NpgsqlCommand(CommitSql, scope.Connection);
+        PgParamBuilder.For(command.Parameters)
+            .Text(lease.Session.Tenant)
+            .Text(lease.Session.SessionId)
+            .BigInt(lease.Version)
+            .Uuid(lease.LeaseToken)
+            .Text(rawJson);
 
         int affected = await command.ExecuteNonQueryAsync(cancellationToken);
         if (affected == 0)
@@ -388,11 +372,12 @@ public sealed class PostgresDurableAgentSessionStore : IRenewableAgentSessionSto
         lease.Session.Validate();
         cancellationToken.ThrowIfCancellationRequested();
 
-        await using var connection = await this.dataSource.OpenConnectionAsync(cancellationToken);
-        await using var command = new NpgsqlCommand(ReleaseSql, connection);
-        command.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = lease.Session.Tenant });
-        command.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = lease.Session.SessionId });
-        command.Parameters.Add(new NpgsqlParameter<Guid> { NpgsqlDbType = NpgsqlDbType.Uuid, TypedValue = lease.LeaseToken });
+        await using var scope = await WorkflowConnectionScope.OpenAsync(this.dataSource, cancellationToken);
+        await using var command = new NpgsqlCommand(ReleaseSql, scope.Connection);
+        PgParamBuilder.For(command.Parameters)
+            .Text(lease.Session.Tenant)
+            .Text(lease.Session.SessionId)
+            .Uuid(lease.LeaseToken);
         await command.ExecuteNonQueryAsync(cancellationToken);
     }
 
@@ -414,13 +399,14 @@ public sealed class PostgresDurableAgentSessionStore : IRenewableAgentSessionSto
         lease.Session.Validate();
         cancellationToken.ThrowIfCancellationRequested();
 
-        await using var connection = await this.dataSource.OpenConnectionAsync(cancellationToken);
-        await using var command = new NpgsqlCommand(RenewSql, connection);
-        command.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = lease.Session.Tenant });
-        command.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = lease.Session.SessionId });
-        command.Parameters.Add(new NpgsqlParameter<long> { NpgsqlDbType = NpgsqlDbType.Bigint, TypedValue = lease.Version });
-        command.Parameters.Add(new NpgsqlParameter<Guid> { NpgsqlDbType = NpgsqlDbType.Uuid, TypedValue = lease.LeaseToken });
-        command.Parameters.Add(new NpgsqlParameter<TimeSpan> { NpgsqlDbType = NpgsqlDbType.Interval, TypedValue = this.leaseDuration });
+        await using var scope = await WorkflowConnectionScope.OpenAsync(this.dataSource, cancellationToken);
+        await using var command = new NpgsqlCommand(RenewSql, scope.Connection);
+        PgParamBuilder.For(command.Parameters)
+            .Text(lease.Session.Tenant)
+            .Text(lease.Session.SessionId)
+            .BigInt(lease.Version)
+            .Uuid(lease.LeaseToken)
+            .Interval(this.leaseDuration);
 
         int affected = await command.ExecuteNonQueryAsync(cancellationToken);
         if (affected == 0)
@@ -441,10 +427,11 @@ public sealed class PostgresDurableAgentSessionStore : IRenewableAgentSessionSto
         session.Validate();
         cancellationToken.ThrowIfCancellationRequested();
 
-        await using var connection = await this.dataSource.OpenConnectionAsync(cancellationToken);
-        await using var command = new NpgsqlCommand(ReadSnapshotSql, connection);
-        command.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = session.Tenant });
-        command.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = session.SessionId });
+        await using var scope = await WorkflowConnectionScope.OpenAsync(this.dataSource, cancellationToken);
+        await using var command = new NpgsqlCommand(ReadSnapshotSql, scope.Connection);
+        PgParamBuilder.For(command.Parameters)
+            .Text(session.Tenant)
+            .Text(session.SessionId);
 
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         if (!await reader.ReadAsync(cancellationToken))
@@ -452,14 +439,14 @@ public sealed class PostgresDurableAgentSessionStore : IRenewableAgentSessionSto
             return (0L, null);
         }
 
-        long version = reader.GetInt64(0);
-        if (await reader.IsDBNullAsync(1, cancellationToken))
+        var row = PgRowReader.Over(reader);
+        long version = row.Int64(0);
+        if (row.StringOrNull(1) is not { } rawSnapshot)
         {
             return (version, null);
         }
 
-        using var document = JsonDocument.Parse(reader.GetString(1), SnapshotOptions);
-        return (version, document.RootElement.Clone());
+        return (version, DetachedJson.ParseElement(rawSnapshot, SnapshotOptions));
     }
 
     /// <inheritdoc />

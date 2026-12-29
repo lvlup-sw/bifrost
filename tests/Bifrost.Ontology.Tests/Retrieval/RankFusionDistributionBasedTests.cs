@@ -40,6 +40,13 @@ public sealed class RankFusionDistributionBasedTests
         var results = new List<OracleQuery>();
         foreach (var q in queries.EnumerateArray())
         {
+            ProcessGetProperty(results, q);
+        }
+
+        return results;
+
+        static void ProcessGetProperty(List<OracleQuery> results, JsonElement q)
+        {
             var lists = new List<IReadOnlyList<OracleScored>>();
             foreach (var lst in q.GetProperty("lists").EnumerateArray())
             {
@@ -78,9 +85,10 @@ public sealed class RankFusionDistributionBasedTests
                 q.GetProperty("top_k").GetInt32(),
                 expected));
         }
-
-        return results;
     }
+
+    private static IReadOnlyList<ScoredCandidate> ToCandidates(IReadOnlyList<OracleScored> scores) =>
+        scores.Select(static score => new ScoredCandidate(score.DocumentId, score.Score)).ToList();
 
     // Same length.
     //
@@ -93,11 +101,7 @@ public sealed class RankFusionDistributionBasedTests
 
         foreach (var query in oracle)
         {
-            var lists = query.Lists
-                .Select(l => (IReadOnlyList<ScoredCandidate>)l
-                    .Select(o => new ScoredCandidate(o.DocumentId, o.Score))
-                    .ToList())
-                .ToList();
+            var lists = query.Lists.Select(ToCandidates).ToList();
 
             var actual = RankFusion.DistributionBased(
                 lists,

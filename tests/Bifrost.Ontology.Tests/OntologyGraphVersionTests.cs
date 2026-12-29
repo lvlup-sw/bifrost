@@ -1108,6 +1108,197 @@ public class OntologyGraphVersionTests
         using var ms = new MemoryStream();
         using (var writer = new BinaryWriter(ms, Encoding.UTF8, leaveOpen: true))
         {
+            HandleWrite(graph, writer);
+        }
+
+        return Convert.ToHexStringLower(SHA256.HashData(ms.ToArray()));
+
+        static void WriteLegacyString(BinaryWriter writer, string value)
+        {
+            var bytes = Encoding.UTF8.GetBytes(value);
+            writer.Write(bytes.Length);
+            writer.Write(bytes);
+        }
+
+        static void ProcessOt(BinaryWriter writer, ObjectTypeDescriptor ot)
+        {
+            writer.Write("OT|");
+            WriteLegacyString(writer, ot.DomainName);
+            WriteLegacyString(writer, ot.Name);
+            WriteLegacyString(writer, ot.ParentTypeName ?? string.Empty);
+            writer.Write((byte)ot.Kind);
+            WriteLegacyString(writer, ot.KeyProperty?.Name ?? string.Empty);
+
+            writer.Write("|PROPS|");
+            foreach (var p in ot.Properties.OrderBy(p => p.Name, StringComparer.Ordinal))
+            {
+                writer.Write("P|");
+                WriteLegacyString(writer, p.Name);
+                WriteLegacyString(writer, p.Kind.ToString());
+                WriteLegacyString(writer, p.PropertyType.FullName ?? string.Empty);
+                writer.Write(p.IsRequired);
+                writer.Write(p.VectorDimensions ?? 0);
+            }
+
+            writer.Write("|ACTIONS|");
+            foreach (var a in ot.Actions.OrderBy(a => a.Name, StringComparer.Ordinal))
+            {
+                writer.Write("A|");
+                WriteLegacyString(writer, a.Subject.DomainName);
+                WriteLegacyString(writer, a.Subject.ObjectTypeName);
+                WriteLegacyString(writer, a.Name);
+                WriteLegacyString(writer, a.AcceptsType?.FullName ?? string.Empty);
+                WriteLegacyString(writer, a.ReturnsType?.FullName ?? string.Empty);
+                WriteLegacyString(writer, a.BindingType.ToString());
+                WriteLegacyString(writer, a.BoundWorkflow?.WorkflowId ?? string.Empty);
+                WriteLegacyString(writer, a.BoundToolName ?? string.Empty);
+                WriteLegacyString(writer, a.BoundToolMethod ?? string.Empty);
+                writer.Write(a.IsReadOnly);
+                writer.Write(a.Idempotent);
+                writer.Write(a.RequiresConfirmation);
+                WriteLegacyString(writer, a.RequiredAuthority ?? string.Empty);
+                WriteLegacyString(writer, a.CompensatingActionName ?? string.Empty);
+
+                writer.Write("|CLIENTS|");
+                var clients = a.AllowedClients.Order(StringComparer.Ordinal).ToArray();
+                writer.Write(clients.Length);
+                foreach (var client in clients)
+                {
+                    WriteLegacyString(writer, client);
+                }
+
+                writer.Write("|TOUCHES|");
+                var touchedResources = a.TouchedResources.OrderBy(resource => resource.Kind).ThenBy(resource => resource.Name, StringComparer.Ordinal).ToArray();
+                writer.Write(touchedResources.Length);
+                foreach (var resource in touchedResources)
+                {
+                    WriteLegacyString(writer, resource.Kind.ToString());
+                    WriteLegacyString(writer, resource.Name);
+                }
+
+                writer.Write("|PRE|");
+                var preconditions = a.Preconditions.OrderBy(precondition => precondition.Strength).ThenBy(precondition => precondition.Predicate.CanonicalToken, StringComparer.Ordinal).ToArray();
+                writer.Write(preconditions.Length);
+                foreach (var precondition in preconditions)
+                {
+                    WriteLegacyString(writer, precondition.Predicate.CanonicalToken);
+                    WriteLegacyString(writer, precondition.Strength.ToString());
+                }
+
+                writer.Write("|ENSURES|");
+                var guarantees = a.Ensures.OrderBy(guarantee => guarantee.Predicate.CanonicalToken, StringComparer.Ordinal).ToArray();
+                writer.Write(guarantees.Length);
+                foreach (var guarantee in guarantees)
+                {
+                    WriteLegacyString(writer, guarantee.Predicate.CanonicalToken);
+                }
+
+                writer.Write("|POST|");
+                var postconditions = a.Postconditions
+                    .OrderBy(x => x.Kind.ToString(), StringComparer.Ordinal)
+                    .ThenBy(x => x.PropertyName ?? string.Empty, StringComparer.Ordinal)
+                    .ThenBy(x => x.LinkName ?? string.Empty, StringComparer.Ordinal)
+                    .ThenBy(x => x.EventTypeName ?? string.Empty, StringComparer.Ordinal)
+                    .ThenBy(x => x.TargetTypeName ?? string.Empty, StringComparer.Ordinal)
+                    .ToArray();
+                writer.Write(postconditions.Length);
+                foreach (var pc in postconditions)
+                {
+                    WriteLegacyString(writer, pc.Kind.ToString());
+                    WriteLegacyString(writer, pc.PropertyName ?? string.Empty);
+                    WriteLegacyString(writer, pc.LinkName ?? string.Empty);
+                    WriteLegacyString(writer, pc.EventTypeName ?? string.Empty);
+                    WriteLegacyString(writer, pc.TargetTypeName ?? string.Empty);
+                }
+            }
+
+            writer.Write("|LINKS|");
+            foreach (var l in ot.Links.OrderBy(l => l.Name, StringComparer.Ordinal))
+            {
+                writer.Write("L|");
+                WriteLegacyString(writer, l.Name);
+                WriteLegacyString(writer, l.TargetTypeName);
+                WriteLegacyString(writer, l.Cardinality.ToString());
+            }
+
+            writer.Write("|EVENTS|");
+            foreach (var e in ot.Events.OrderBy(e => e.EventType.FullName ?? string.Empty, StringComparer.Ordinal))
+            {
+                writer.Write("E|");
+                WriteLegacyString(writer, e.EventType.FullName ?? string.Empty);
+                WriteLegacyString(writer, e.Severity.ToString());
+                writer.Write("|ML|");
+                foreach (var ml in e.MaterializedLinks.OrderBy(x => x, StringComparer.Ordinal))
+                {
+                    WriteLegacyString(writer, ml);
+                }
+
+                writer.Write("|UP|");
+                foreach (var up in e.UpdatedProperties.OrderBy(x => x, StringComparer.Ordinal))
+                {
+                    WriteLegacyString(writer, up);
+                }
+            }
+
+            writer.Write("|LIFECYCLE|");
+            if (ot.Lifecycle is { } lc)
+            {
+                writer.Write("LC|");
+                WriteLegacyString(writer, lc.PropertyName);
+                WriteLegacyString(writer, lc.StateEnumTypeName);
+                writer.Write("|STATES|");
+                foreach (var s in lc.States.OrderBy(s => s.Name, StringComparer.Ordinal))
+                {
+                    WriteLegacyString(writer, s.Name);
+                    writer.Write(s.IsInitial);
+                    writer.Write(s.IsTerminal);
+                }
+
+                writer.Write("|TRANS|");
+                foreach (var t in lc.Transitions
+                                      .OrderBy(t => t.FromState, StringComparer.Ordinal)
+                                      .ThenBy(t => t.ToState, StringComparer.Ordinal)
+                                      .ThenBy(t => t.TriggerActionName ?? string.Empty, StringComparer.Ordinal)
+                                      .ThenBy(t => t.TriggerEventTypeName ?? string.Empty, StringComparer.Ordinal))
+                {
+                    WriteLegacyString(writer, t.FromState);
+                    WriteLegacyString(writer, t.ToState);
+                    WriteLegacyString(writer, t.TriggerActionName ?? string.Empty);
+                    WriteLegacyString(writer, t.TriggerEventTypeName ?? string.Empty);
+                }
+            }
+
+            writer.Write("|IFACES|");
+            foreach (var i in ot.ImplementedInterfaces.OrderBy(i => i.Name, StringComparer.Ordinal))
+            {
+                WriteLegacyString(writer, i.Name);
+            }
+
+            writer.Write("|IPM|");
+            foreach (var m in ot.InterfacePropertyMappings
+                                  .OrderBy(m => m.InterfaceName, StringComparer.Ordinal)
+                                  .ThenBy(m => m.TargetPropertyName, StringComparer.Ordinal)
+                                  .ThenBy(m => m.SourcePropertyName, StringComparer.Ordinal))
+            {
+                WriteLegacyString(writer, m.InterfaceName);
+                WriteLegacyString(writer, m.TargetPropertyName);
+                WriteLegacyString(writer, m.SourcePropertyName);
+            }
+
+            writer.Write("|IAM|");
+            foreach (var m in ot.InterfaceActionMappings
+                                  .OrderBy(m => m.InterfaceActionName, StringComparer.Ordinal)
+                                  .ThenBy(m => m.ConcreteActionName, StringComparer.Ordinal))
+            {
+                WriteLegacyString(writer, m.InterfaceActionName);
+                WriteLegacyString(writer, m.ConcreteActionName);
+            }
+
+            writer.Write("|END_OT");
+        }
+
+        static void HandleWrite(OntologyGraph graph, BinaryWriter writer)
+        {
             writer.Write("DOMAINS|");
             foreach (var name in graph.Domains.Select(d => d.DomainName).OrderBy(n => n, StringComparer.Ordinal))
             {
@@ -1121,39 +1312,7 @@ public class OntologyGraphVersionTests
             writer.Write(domains.Length);
             foreach (var domain in domains)
             {
-                WriteLegacyString(writer, domain.DomainName);
-                var axes = domain.AuthorityAxes.OrderBy(axis => axis.Name, StringComparer.Ordinal).ToArray();
-                writer.Write(axes.Length);
-                foreach (var axis in axes)
-                {
-                    WriteLegacyString(writer, axis.Name);
-                    writer.Write(axis.Levels.Length);
-                    foreach (var level in axis.Levels)
-                    {
-                        WriteLegacyString(writer, level);
-                    }
-                }
-
-                var authorities = domain.Authorities.OrderBy(authority => authority.Name, StringComparer.Ordinal).ToArray();
-                writer.Write(authorities.Length);
-                foreach (var authority in authorities)
-                {
-                    WriteLegacyString(writer, authority.Name);
-                    var coordinates = authority.Coordinates.OrderBy(coordinate => coordinate.Key, StringComparer.Ordinal).ToArray();
-                    writer.Write(coordinates.Length);
-                    foreach (var coordinate in coordinates)
-                    {
-                        WriteLegacyString(writer, coordinate.Key);
-                        WriteLegacyString(writer, coordinate.Value);
-                    }
-
-                    var implications = authority.ExplicitImplications.Order(StringComparer.Ordinal).ToArray();
-                    writer.Write(implications.Length);
-                    foreach (var implied in implications)
-                    {
-                        WriteLegacyString(writer, implied);
-                    }
-                }
+                ProcessDomain(writer, domain);
             }
 
             writer.Write("|END_AUTHORITIES");
@@ -1161,179 +1320,7 @@ public class OntologyGraphVersionTests
             writer.Write("OBJECT_TYPES|");
             foreach (var ot in graph.ObjectTypes.OrderBy(ot => ot.DomainName, StringComparer.Ordinal).ThenBy(ot => ot.Name, StringComparer.Ordinal))
             {
-                writer.Write("OT|");
-                WriteLegacyString(writer, ot.DomainName);
-                WriteLegacyString(writer, ot.Name);
-                WriteLegacyString(writer, ot.ParentTypeName ?? string.Empty);
-                writer.Write((byte)ot.Kind);
-                WriteLegacyString(writer, ot.KeyProperty?.Name ?? string.Empty);
-
-                writer.Write("|PROPS|");
-                foreach (var p in ot.Properties.OrderBy(p => p.Name, StringComparer.Ordinal))
-                {
-                    writer.Write("P|");
-                    WriteLegacyString(writer, p.Name);
-                    WriteLegacyString(writer, p.Kind.ToString());
-                    WriteLegacyString(writer, p.PropertyType.FullName ?? string.Empty);
-                    writer.Write(p.IsRequired);
-                    writer.Write(p.VectorDimensions ?? 0);
-                }
-
-                writer.Write("|ACTIONS|");
-                foreach (var a in ot.Actions.OrderBy(a => a.Name, StringComparer.Ordinal))
-                {
-                    writer.Write("A|");
-                    WriteLegacyString(writer, a.Subject.DomainName);
-                    WriteLegacyString(writer, a.Subject.ObjectTypeName);
-                    WriteLegacyString(writer, a.Name);
-                    WriteLegacyString(writer, a.AcceptsType?.FullName ?? string.Empty);
-                    WriteLegacyString(writer, a.ReturnsType?.FullName ?? string.Empty);
-                    WriteLegacyString(writer, a.BindingType.ToString());
-                    WriteLegacyString(writer, a.BoundWorkflow?.WorkflowId ?? string.Empty);
-                    WriteLegacyString(writer, a.BoundToolName ?? string.Empty);
-                    WriteLegacyString(writer, a.BoundToolMethod ?? string.Empty);
-                    writer.Write(a.IsReadOnly);
-                    writer.Write(a.Idempotent);
-                    writer.Write(a.RequiresConfirmation);
-                    WriteLegacyString(writer, a.RequiredAuthority ?? string.Empty);
-                    WriteLegacyString(writer, a.CompensatingActionName ?? string.Empty);
-
-                    writer.Write("|CLIENTS|");
-                    var clients = a.AllowedClients.Order(StringComparer.Ordinal).ToArray();
-                    writer.Write(clients.Length);
-                    foreach (var client in clients)
-                    {
-                        WriteLegacyString(writer, client);
-                    }
-
-                    writer.Write("|TOUCHES|");
-                    var touchedResources = a.TouchedResources.OrderBy(resource => resource.Kind).ThenBy(resource => resource.Name, StringComparer.Ordinal).ToArray();
-                    writer.Write(touchedResources.Length);
-                    foreach (var resource in touchedResources)
-                    {
-                        WriteLegacyString(writer, resource.Kind.ToString());
-                        WriteLegacyString(writer, resource.Name);
-                    }
-
-                    writer.Write("|PRE|");
-                    var preconditions = a.Preconditions.OrderBy(precondition => precondition.Strength).ThenBy(precondition => precondition.Predicate.CanonicalToken, StringComparer.Ordinal).ToArray();
-                    writer.Write(preconditions.Length);
-                    foreach (var precondition in preconditions)
-                    {
-                        WriteLegacyString(writer, precondition.Predicate.CanonicalToken);
-                        WriteLegacyString(writer, precondition.Strength.ToString());
-                    }
-
-                    writer.Write("|ENSURES|");
-                    var guarantees = a.Ensures.OrderBy(guarantee => guarantee.Predicate.CanonicalToken, StringComparer.Ordinal).ToArray();
-                    writer.Write(guarantees.Length);
-                    foreach (var guarantee in guarantees)
-                    {
-                        WriteLegacyString(writer, guarantee.Predicate.CanonicalToken);
-                    }
-
-                    writer.Write("|POST|");
-                    var postconditions = a.Postconditions
-                        .OrderBy(x => x.Kind.ToString(), StringComparer.Ordinal)
-                        .ThenBy(x => x.PropertyName ?? string.Empty, StringComparer.Ordinal)
-                        .ThenBy(x => x.LinkName ?? string.Empty, StringComparer.Ordinal)
-                        .ThenBy(x => x.EventTypeName ?? string.Empty, StringComparer.Ordinal)
-                        .ThenBy(x => x.TargetTypeName ?? string.Empty, StringComparer.Ordinal)
-                        .ToArray();
-                    writer.Write(postconditions.Length);
-                    foreach (var pc in postconditions)
-                    {
-                        WriteLegacyString(writer, pc.Kind.ToString());
-                        WriteLegacyString(writer, pc.PropertyName ?? string.Empty);
-                        WriteLegacyString(writer, pc.LinkName ?? string.Empty);
-                        WriteLegacyString(writer, pc.EventTypeName ?? string.Empty);
-                        WriteLegacyString(writer, pc.TargetTypeName ?? string.Empty);
-                    }
-                }
-
-                writer.Write("|LINKS|");
-                foreach (var l in ot.Links.OrderBy(l => l.Name, StringComparer.Ordinal))
-                {
-                    writer.Write("L|");
-                    WriteLegacyString(writer, l.Name);
-                    WriteLegacyString(writer, l.TargetTypeName);
-                    WriteLegacyString(writer, l.Cardinality.ToString());
-                }
-
-                writer.Write("|EVENTS|");
-                foreach (var e in ot.Events.OrderBy(e => e.EventType.FullName ?? string.Empty, StringComparer.Ordinal))
-                {
-                    writer.Write("E|");
-                    WriteLegacyString(writer, e.EventType.FullName ?? string.Empty);
-                    WriteLegacyString(writer, e.Severity.ToString());
-                    writer.Write("|ML|");
-                    foreach (var ml in e.MaterializedLinks.OrderBy(x => x, StringComparer.Ordinal))
-                    {
-                        WriteLegacyString(writer, ml);
-                    }
-
-                    writer.Write("|UP|");
-                    foreach (var up in e.UpdatedProperties.OrderBy(x => x, StringComparer.Ordinal))
-                    {
-                        WriteLegacyString(writer, up);
-                    }
-                }
-
-                writer.Write("|LIFECYCLE|");
-                if (ot.Lifecycle is { } lc)
-                {
-                    writer.Write("LC|");
-                    WriteLegacyString(writer, lc.PropertyName);
-                    WriteLegacyString(writer, lc.StateEnumTypeName);
-                    writer.Write("|STATES|");
-                    foreach (var s in lc.States.OrderBy(s => s.Name, StringComparer.Ordinal))
-                    {
-                        WriteLegacyString(writer, s.Name);
-                        writer.Write(s.IsInitial);
-                        writer.Write(s.IsTerminal);
-                    }
-
-                    writer.Write("|TRANS|");
-                    foreach (var t in lc.Transitions
-                                          .OrderBy(t => t.FromState, StringComparer.Ordinal)
-                                          .ThenBy(t => t.ToState, StringComparer.Ordinal)
-                                          .ThenBy(t => t.TriggerActionName ?? string.Empty, StringComparer.Ordinal)
-                                          .ThenBy(t => t.TriggerEventTypeName ?? string.Empty, StringComparer.Ordinal))
-                    {
-                        WriteLegacyString(writer, t.FromState);
-                        WriteLegacyString(writer, t.ToState);
-                        WriteLegacyString(writer, t.TriggerActionName ?? string.Empty);
-                        WriteLegacyString(writer, t.TriggerEventTypeName ?? string.Empty);
-                    }
-                }
-
-                writer.Write("|IFACES|");
-                foreach (var i in ot.ImplementedInterfaces.OrderBy(i => i.Name, StringComparer.Ordinal))
-                {
-                    WriteLegacyString(writer, i.Name);
-                }
-
-                writer.Write("|IPM|");
-                foreach (var m in ot.InterfacePropertyMappings
-                                      .OrderBy(m => m.InterfaceName, StringComparer.Ordinal)
-                                      .ThenBy(m => m.TargetPropertyName, StringComparer.Ordinal)
-                                      .ThenBy(m => m.SourcePropertyName, StringComparer.Ordinal))
-                {
-                    WriteLegacyString(writer, m.InterfaceName);
-                    WriteLegacyString(writer, m.TargetPropertyName);
-                    WriteLegacyString(writer, m.SourcePropertyName);
-                }
-
-                writer.Write("|IAM|");
-                foreach (var m in ot.InterfaceActionMappings
-                                      .OrderBy(m => m.InterfaceActionName, StringComparer.Ordinal)
-                                      .ThenBy(m => m.ConcreteActionName, StringComparer.Ordinal))
-                {
-                    WriteLegacyString(writer, m.InterfaceActionName);
-                    WriteLegacyString(writer, m.ConcreteActionName);
-                }
-
-                writer.Write("|END_OT");
+                ProcessOt(writer, ot);
             }
 
             writer.Write("|END_OBJECT_TYPES");
@@ -1395,15 +1382,43 @@ public class OntologyGraphVersionTests
             }
 
             writer.Write("|END_WF");
-        }
 
-        return Convert.ToHexStringLower(SHA256.HashData(ms.ToArray()));
+            static void ProcessDomain(BinaryWriter writer, DomainDescriptor domain)
+            {
+                WriteLegacyString(writer, domain.DomainName);
+                var axes = domain.AuthorityAxes.OrderBy(axis => axis.Name, StringComparer.Ordinal).ToArray();
+                writer.Write(axes.Length);
+                foreach (var axis in axes)
+                {
+                    WriteLegacyString(writer, axis.Name);
+                    writer.Write(axis.Levels.Length);
+                    foreach (var level in axis.Levels)
+                    {
+                        WriteLegacyString(writer, level);
+                    }
+                }
 
-        static void WriteLegacyString(BinaryWriter writer, string value)
-        {
-            var bytes = Encoding.UTF8.GetBytes(value);
-            writer.Write(bytes.Length);
-            writer.Write(bytes);
+                var authorities = domain.Authorities.OrderBy(authority => authority.Name, StringComparer.Ordinal).ToArray();
+                writer.Write(authorities.Length);
+                foreach (var authority in authorities)
+                {
+                    WriteLegacyString(writer, authority.Name);
+                    var coordinates = authority.Coordinates.OrderBy(coordinate => coordinate.Key, StringComparer.Ordinal).ToArray();
+                    writer.Write(coordinates.Length);
+                    foreach (var coordinate in coordinates)
+                    {
+                        WriteLegacyString(writer, coordinate.Key);
+                        WriteLegacyString(writer, coordinate.Value);
+                    }
+
+                    var implications = authority.ExplicitImplications.Order(StringComparer.Ordinal).ToArray();
+                    writer.Write(implications.Length);
+                    foreach (var implied in implications)
+                    {
+                        WriteLegacyString(writer, implied);
+                    }
+                }
+            }
         }
     }
 

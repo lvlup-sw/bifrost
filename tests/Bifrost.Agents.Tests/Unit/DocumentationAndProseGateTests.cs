@@ -146,11 +146,13 @@ public sealed class DocumentationAndProseGateTests
                 }
 
                 var text = await File.ReadAllTextAsync(file);
-                if (text.Contains("IMcpToolSource", StringComparison.Ordinal)
-                    || text.Contains("WithMcpToolSource", StringComparison.Ordinal))
+                if (!(text.Contains("IMcpToolSource", StringComparison.Ordinal)
+                    || text.Contains("WithMcpToolSource", StringComparison.Ordinal)))
                 {
-                    offenders.Add(file);
+                    continue;
                 }
+
+                offenders.Add(file);
             }
         }
 
