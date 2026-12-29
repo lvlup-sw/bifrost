@@ -732,6 +732,11 @@ public sealed class UniversalLifecycleAndRetryCeremonyRuleTests
     [Arguments("bool pending = true; do { try { Attempt(); pending = false; } catch (Exception) { Attempt(); } } while (pending && !token.IsCancellationRequested);")]
     [Arguments("bool done = false; for (int n = 0; n < 3 && !done; n++) { try { Attempt(); done = true; } catch (Exception) { } }")]
     [Arguments("while (!this.stopped) { try { Attempt(); this.stopped = true; } catch (Exception) { } }")]
+    [Arguments("while (!this.Done) { try { Attempt(); this.Done = true; } catch (Exception) { } }")]
+    [Arguments("bool done = false; while (!done) { try { Attempt(out done); } catch (Exception) { } }")]
+    [Arguments("bool done = false; while (!done) { try { Update(ref done); } catch (Exception) { } }")]
+    [Arguments("bool done = false; int count = 0; while (!done) { try { (done, count) = (true, count + 1); } catch (Exception) { } }")]
+    [Arguments("bool done = false; int count = 0; while (!done) { try { (count, (this.stopped, done)) = (1, (false, true)); } catch (Exception) { } }")]
     public async Task UngatedCatchThatRunsTheAttemptAgainFails(string loop)
     {
         var result = await RetryAsync(loop);
@@ -755,6 +760,8 @@ public sealed class UniversalLifecycleAndRetryCeremonyRuleTests
     [Arguments("while (!token.IsCancellationRequested) { try { if (allow) return; await Task.Delay(1, token); } catch (Exception) { Attempt(); } }")]
     [Arguments("bool done = false; while (!done) { try { Action finish = () => done = true; finish(); } catch (Exception) { } }")]
     [Arguments("for (int n = 0; n < 3; n++) { try { Attempt(); } catch (Exception) { BackoffFailedItem(n); } }")]
+    [Arguments("while (!this.Done) { try { Read(this.Done); } catch (Exception) { } }")]
+    [Arguments("while (!this.Done) { try { Attempt(out allow); (allow, _) = (this.Done, 1); } catch (Exception) { } }")]
     [Arguments("while (true) { try { if (allow) return; } catch (Exception) { return; } await Task.Delay(1, token); }")]
     public async Task TerminalCatchesIsolatedItemsAndCanonicalFiltersAreAllowed(string loop)
     {
@@ -866,7 +873,15 @@ public sealed class UniversalLifecycleAndRetryCeremonyRuleTests
             {
                 private bool stopped;
 
+                private bool Done { get; set; }
+
                 private static void Attempt() { }
+
+                private static void Attempt(out bool done) => done = true;
+
+                private static void Update(ref bool done) => done = true;
+
+                private static void Read(bool done) { }
 
                 private static void BackoffFailedItem(int item) { }
 

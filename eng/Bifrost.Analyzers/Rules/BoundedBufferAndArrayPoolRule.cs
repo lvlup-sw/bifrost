@@ -66,8 +66,10 @@ namespace Bifrost.Analyzers.Rules;
 /// <item><description>
 /// HTTP body (<c>httpBodyOwners</c>, reported as BFI012). In a project that <c>httpBodyProjects</c> lists, a read of
 /// <c>HttpRequest.BodyReader</c> and a call or a method group of <c>HttpContent.ReadAsStream</c>,
-/// <c>ReadAsStreamAsync</c>, <c>ReadAsByteArrayAsync</c>, <c>ReadAsStringAsync</c> or <c>ReadFromJsonAsync</c>, or of
-/// <c>HttpClient.GetStringAsync</c>, <c>GetByteArrayAsync</c>, <c>GetStreamAsync</c> or <c>GetFromJsonAsync</c>.
+/// <c>ReadAsStreamAsync</c>, <c>ReadAsByteArrayAsync</c>, <c>ReadAsStringAsync</c>,
+/// <c>ReadFromJsonAsync</c> or <c>ReadFromJsonAsAsyncEnumerable</c>, or of <c>HttpClient.GetStringAsync</c>,
+/// <c>GetByteArrayAsync</c>, <c>GetStreamAsync</c>, <c>GetFromJsonAsync</c>, <c>GetFromJsonAsAsyncEnumerable</c> or
+/// <c>DeleteFromJsonAsync</c>.
 /// </description></item>
 /// </list>
 /// <para>

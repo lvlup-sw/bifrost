@@ -123,10 +123,13 @@ internal sealed class BoundedBufferChecks
                 this.CheckHttpContent(context, method);
                 return;
             case "ReadFromJsonAsync":
+            case "ReadFromJsonAsAsyncEnumerable":
             case "GetStringAsync":
             case "GetByteArrayAsync":
             case "GetStreamAsync":
             case "GetFromJsonAsync":
+            case "GetFromJsonAsAsyncEnumerable":
+            case "DeleteFromJsonAsync":
                 this.CheckHttpShortcut(context, method);
                 return;
         }
@@ -157,10 +160,13 @@ internal sealed class BoundedBufferChecks
                 this.CheckHttpContent(context, method);
                 return;
             case "ReadFromJsonAsync":
+            case "ReadFromJsonAsAsyncEnumerable":
             case "GetStringAsync":
             case "GetByteArrayAsync":
             case "GetStreamAsync":
             case "GetFromJsonAsync":
+            case "GetFromJsonAsAsyncEnumerable":
+            case "DeleteFromJsonAsync":
                 this.CheckHttpShortcut(context, method);
                 return;
         }
@@ -452,7 +458,7 @@ internal sealed class BoundedBufferChecks
             return;
         }
 
-        this.ReportHttpBody(context, (method.Name == "ReadFromJsonAsync" ? "HttpContent." : "HttpClient.") + method.Name);
+        this.ReportHttpBody(context, (method.ContainingType.Name == "HttpContentJsonExtensions" ? "HttpContent." : "HttpClient.") + method.Name);
     }
 
     private void ReportBuffer(OperationAnalysisContext context, Location location, string symbol, string dropIn) =>

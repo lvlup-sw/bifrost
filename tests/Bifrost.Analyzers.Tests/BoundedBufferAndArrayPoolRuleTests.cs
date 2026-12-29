@@ -939,6 +939,7 @@ public sealed class BoundedBufferAndArrayPoolRuleTests
 
     private const string HttpShortcuts = """
         using System;
+        using System.Collections.Generic;
         using System.IO;
         using System.Net.Http;
         using System.Net.Http.Json;
@@ -959,6 +960,14 @@ public sealed class BoundedBufferAndArrayPoolRuleTests
             public static Task<T?> StaticJsonAsync<T>(HttpContent content) => HttpContentJsonExtensions.ReadFromJsonAsync<T>(content);
 
             public static Task<T?> FetchJsonAsync<T>(HttpClient client) => client.GetFromJsonAsync<T>("x");
+
+            public static IAsyncEnumerable<T?> ItemsAsync<T>(HttpContent content) => content.ReadFromJsonAsAsyncEnumerable<T>();
+
+            public static IAsyncEnumerable<T?> FetchItemsAsync<T>(HttpClient client) => client.GetFromJsonAsAsyncEnumerable<T>("x");
+
+            public static Task<T?> RemoveAsync<T>(HttpClient client) => client.DeleteFromJsonAsync<T>("x");
+
+            public static Func<string, CancellationToken, Task<int>> RemoveGroup(HttpClient client) => client.DeleteFromJsonAsync<int>;
 
             public static Task<string> TextAsync(HttpClient client) => client.GetStringAsync("x");
 
@@ -1657,10 +1666,14 @@ public sealed class BoundedBufferAndArrayPoolRuleTests
             new Expected(Http, " JsonAsync<T>(", "'HttpContent.ReadFromJsonAsync' bypasses the HTTP/2 boundary in Shortcuts", HttpDropIn),
             new Expected(Http, "StaticJsonAsync<T>(", "'HttpContent.ReadFromJsonAsync'", HttpDropIn),
             new Expected(Http, "FetchJsonAsync<T>(", "'HttpClient.GetFromJsonAsync'", HttpDropIn),
+            new Expected(Http, " ItemsAsync<T>(", "'HttpContent.ReadFromJsonAsAsyncEnumerable'", HttpDropIn),
+            new Expected(Http, "FetchItemsAsync<T>(", "'HttpClient.GetFromJsonAsAsyncEnumerable'", HttpDropIn),
+            new Expected(Http, "RemoveAsync<T>(", "'HttpClient.DeleteFromJsonAsync'", HttpDropIn),
+            new Expected(Http, "RemoveGroup(HttpClient", "'HttpClient.DeleteFromJsonAsync'", HttpDropIn),
             new Expected(Http, "TextAsync(HttpClient", "'HttpClient.GetStringAsync'", HttpDropIn),
             new Expected(Http, "BytesAsync(RunnerClient", "'HttpClient.GetByteArrayAsync'", HttpDropIn),
             new Expected(Http, "StreamAsync(HttpClient", "'HttpClient.GetStreamAsync'", HttpDropIn),
-            new Expected(Http, "Group(HttpClient", "'HttpClient.GetStringAsync'", HttpDropIn));
+            new Expected(Http, " Group(HttpClient", "'HttpClient.GetStringAsync'", HttpDropIn));
     }
 
     [Test]

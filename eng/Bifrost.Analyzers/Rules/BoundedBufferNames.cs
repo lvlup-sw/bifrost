@@ -89,8 +89,8 @@ internal static class BoundedBufferNames
     /// <returns><see langword="true"/> for a shortcut that takes no byte limit.</returns>
     public static bool IsHttpBodyShortcut(IMethodSymbol method) => method.Name switch
     {
-        "ReadFromJsonAsync" => Is(method.ContainingType, "HttpContentJsonExtensions", SystemNetHttpJson),
-        "GetFromJsonAsync" => Is(method.ContainingType, "HttpClientJsonExtensions", SystemNetHttpJson),
+        "ReadFromJsonAsync" or "ReadFromJsonAsAsyncEnumerable" => Is(method.ContainingType, "HttpContentJsonExtensions", SystemNetHttpJson),
+        "GetFromJsonAsync" or "GetFromJsonAsAsyncEnumerable" or "DeleteFromJsonAsync" => Is(method.ContainingType, "HttpClientJsonExtensions", SystemNetHttpJson),
         "GetStringAsync" or "GetByteArrayAsync" or "GetStreamAsync" => DerivesFrom(method.ContainingType, "HttpClient", SystemNetHttp),
         _ => false,
     };

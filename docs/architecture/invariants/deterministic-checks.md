@@ -540,7 +540,7 @@ Expected: zero `BFI019` and `BFT005` diagnostics. The rule tests hold a valid an
 | `BFI020` | Every project that references Npgsql | A retry loop over `PostgresException` or `NpgsqlException`, `NpgsqlTransaction.CommitAsync`, `NpgsqlDataSourceBuilder` and `NpgsqlDataSource.Create`, `new NpgsqlCommandBuilder()`, `NpgsqlDbType.Array`, `IsDBNull` and `IsDBNullAsync`, every `AddWithValue`, and an interpolated command text with a hole that is not a `QuotedPgIdentifier` or a `QualifiedPgObject` | `PostgresTransientRetry`, `FencedCommit`, `BifrostNpgsqlDataSourceDefaults`, `PgParamBuilder`, `PooledUnnestColumn<T>`, `PgRowReader`, `PgIdentifier` |
 | `BFI021` | Every Ring 1 and Ring 3 project | `ArrayPool<T>.Shared.Rent` and `Return`, a custom `IBufferWriter<byte>`, a `Stream.ReadAsync` loop that doubles its buffer without a limit, a `PipeReader` newline-framing loop, `SHA256.HashData` or `SHA256.Create` over converted UTF-8 text, and a wrapper of `TensorPrimitives.CosineSimilarity` | `PooledArrayLease<T>`, `ValueByteBuffer`, `PooledByteBufferWriter`, `BoundedStreamReader`, `BoundedNdjsonFrameReader`, `NdjsonPipeReader`, `Utf8Sha256`, `VectorMath` |
 | `BFI022` | Every Ring 1 project | A `[ThreadStatic]` field of `Utf8JsonWriter` or `ArrayBufferWriter<byte>`, `new Utf8JsonWriter(...)`, a sort of `JsonElement.EnumerateObject()`, and `JsonDocument.Parse(...).RootElement.Clone()` | `PooledJsonWriterScope`, `CanonicalJsonDigest`, `DetachedJson` |
-| `BFI023` | Every Ring 1 project | `CancellationTokenSource.CreateLinkedTokenSource`, `CancelAfter`, `new CancellationTokenSource(TimeSpan)`, `DeadlineScope.Cutoff.Arm`, a read of a deadline token that no `catch (OperationCanceledException)` with `Translate` covers, and an unfiltered `catch (OperationCanceledException) { throw; }` beside a translating `catch (Exception)` or a `TrySetCanceled` | `DeadlineScope`, `TrackedLoopOwner` |
+| `BFI023` | Every Ring 1 project | `CancellationTokenSource.CreateLinkedTokenSource`, `CancelAfter`, `new CancellationTokenSource(TimeSpan)`, `DeadlineScope.Cutoff.Arm`, a read of a deadline token that no `catch (OperationCanceledException)` with `Translate` covers, and an unfiltered `catch (OperationCanceledException) { throw; }` beside a translating `catch (Exception)` or a `TrySetCanceled` | `DeadlineScope`, `TrackedLoopOwner`. The `cutoffArmers` list also lets `DurableWorkerDrain` and `InProcessWorkerLauncher` call `Cutoff.Arm`, and nothing else |
 | `BFI024` | Every Ring 1 project | A `while (... != 0)` loop that calls `BitOperations.TrailingZeroCount`, except an `Interlocked` compare-and-swap loop, and a `Queue` or `Stack` with a `HashSet`, or a recursive visited set, over a model type (`NodeDefinition`, `ServiceDefinition`, `WorkflowDefinition`, `ObjectTypeDescriptor`, `OntologyNodeRef`, `ITypeSymbol`, `JsonTypeInfo`) | `BitMask64`, `BoundedGraphWalk<TNode>`, `DirectedCycleDetector` |
 | `BFI025` | `Bifrost.Generators`, `Bifrost.Ontology.Generators` | `symbol.Locations[0]`, an inline `SpecialType.System_Nullable_T` unwrap, a `while` loop over `ParenthesizedExpressionSyntax` or `IConversionOperation`, and an unchecked `AttributeData.ConstructorArguments[i]` | `RoslynUnwrap`, `RoslynSymbols` |
 
@@ -553,7 +553,7 @@ Five existing rules are tightened for the same owners:
 | `BFI001` | `NpgsqlConnection.Notification` and `NpgsqlConnection.WaitAsync` | `PostgresNotificationSession` |
 | `BFI008` | In every Ring 1 project, an unawaited `Task` stored in a field or a collection | `TrackedLoopOwner` |
 | `BFI011` | `OpenConnectionAsync`, `OpenConnection`, `CreateConnection` and `new NpgsqlConnection` | `WorkflowConnectionScope` |
-| `BFI012` | In every Ring 1 project, `HttpRequest.BodyReader`, `HttpContent.ReadAsStreamAsync`, `HttpContent.ReadAsByteArrayAsync`, `HttpContent.ReadFromJsonAsync`, and `HttpClient.GetStringAsync`, `GetByteArrayAsync`, `GetStreamAsync` and `GetFromJsonAsync` | `BoundedIngress`, `Http2RelayClient`, `BoundedStreamReader` |
+| `BFI012` | In every Ring 1 project, `HttpRequest.BodyReader`, `HttpContent.ReadAsStreamAsync`, `HttpContent.ReadAsByteArrayAsync`, `HttpContent.ReadFromJsonAsync` and `ReadFromJsonAsAsyncEnumerable`, and `HttpClient.GetStringAsync`, `GetByteArrayAsync`, `GetStreamAsync`, `GetFromJsonAsync`, `GetFromJsonAsAsyncEnumerable` and `DeleteFromJsonAsync` | `BoundedIngress`, `Http2RelayClient`, `BoundedStreamReader` |
 | `BFI018` | In every Ring 1 project, `new SemaphoreSlim(0, ...)`, `new SemaphoreSlim(1, 1)`, `SemaphoreSlim.WaitAsync` and a `ConcurrentDictionary` whose values are `SemaphoreSlim` | `AsyncMonotonicWakeSignal`, `AsyncMutex`, `KeyedAsyncMutex<TKey>` |
 
 Expected: zero diagnostics. An owner is one exact type in `scopes.json`; a class name, a directory or a file name grants nothing. The in-memory APIs (`Span<T>`, `System.Buffers`, `SearchValues<T>`, `SequenceReader<T>`, `MemoryMarshal`, `BitOperations`, `TensorPrimitives`, `System.IO.Pipelines`) are not restricted.
@@ -572,11 +572,13 @@ In every Ring 1 project, `BFI026` and the generalized `BFI011` reject three shap
 - the `catch` reaches its end, and the `try` block cannot (`return` or `break` on success);
 - the `catch` reaches its end after a backoff call: a method whose name starts with `Delay`, `TryDelay` or `Sleep`, or is `Backoff` or `BackoffAsync`;
 - the `catch` reaches its end, the `try` block has a conditional `return` or `break`, and a backoff call is in the loop outside the `try` block;
-- the `catch` reaches its end, and the `try` block assigns a Boolean flag that the loop condition reads.
+- the `catch` reaches its end, and the `try` block writes a Boolean flag that the loop condition reads. The flag is a local, a parameter, a field or a property of the type `bool`. A write is an assignment, an element on the left side of a tuple assignment, or an `out` or `ref` argument.
+
+The flag case does not cover a condition on another type, such as `while (result is null)`, or a write inside a lambda, a local function or a called method. Review covers these loops.
 
 These loops are valid: a `foreach` over isolated items, an indexed loop whose `catch` stores a later due time for one item, a `catch` that always leaves the loop, and a poll or drain loop whose `catch` only logs and whose `try` block does not end the loop. A loop that waits between passes and also returns from its `try` block needs a driver, because the compiler cannot tell it from a retry.
 
-The marker applies to a type and never to a method. `RetryPolicyInventoryTests` pins the exact set of marked types:
+The marker applies to a type and never to a method. `RetryPolicyInventoryTests` pins the exact set of marked types and rejects a using alias of the marker:
 
 | Driver | Retries |
 |---|---|

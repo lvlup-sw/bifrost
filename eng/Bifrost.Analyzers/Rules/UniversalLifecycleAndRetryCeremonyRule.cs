@@ -226,7 +226,7 @@ internal static class UniversalLifecycleAndRetryCeremonyRule
     /// catch or a backoff before reaching its endpoint is also a retry. Exits of a nested loop are not exits
     /// of the catch, and a catch which always throws, returns or breaks cannot repeat the attempt.
     /// A catch that falls through also retries when the attempt can end the loop: with a conditional return or
-    /// break while the loop backs off outside the attempt, or with an assignment to a flag of the loop condition.
+    /// break while the loop backs off outside the attempt, or with a write to a Boolean flag of the loop condition.
     /// A loop that polls or drains has neither, so its logging catch isolates one pass and stays valid.
     /// </summary>
     private static bool Retries(
@@ -311,6 +311,7 @@ internal static class UniversalLifecycleAndRetryCeremonyRule
         ILocalSymbol local => local.Type.SpecialType == SpecialType.System_Boolean,
         IParameterSymbol parameter => parameter.Type.SpecialType == SpecialType.System_Boolean,
         IFieldSymbol field => field.Type.SpecialType == SpecialType.System_Boolean,
+        IPropertySymbol property => property.Type.SpecialType == SpecialType.System_Boolean,
         _ => false,
     };
 
@@ -321,8 +322,7 @@ internal static class UniversalLifecycleAndRetryCeremonyRule
             return false;
         }
 
-        if (node is AssignmentExpressionSyntax assignment && SymbolEqualityComparer.Default.Equals(
-            context.SemanticModel.GetSymbolInfo(assignment.Left, context.CancellationToken).Symbol, flag))
+        if (AssignedTarget(node) is { } target && Names(context, target, flag))
         {
             return true;
         }
@@ -330,6 +330,35 @@ internal static class UniversalLifecycleAndRetryCeremonyRule
         foreach (var child in node.ChildNodes())
         {
             if (Assigns(context, child, flag))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>The left side of an assignment, or the variable that a call receives with out or ref.</summary>
+    private static ExpressionSyntax? AssignedTarget(SyntaxNode node) => node switch
+    {
+        AssignmentExpressionSyntax assignment => assignment.Left,
+        ArgumentSyntax argument when argument.RefKindKeyword.IsKind(SyntaxKind.OutKeyword)
+            || argument.RefKindKeyword.IsKind(SyntaxKind.RefKeyword) => argument.Expression,
+        _ => null,
+    };
+
+    /// <summary>A deconstruction assigns each element of its tuple.</summary>
+    private static bool Names(SyntaxNodeAnalysisContext context, ExpressionSyntax target, ISymbol flag)
+    {
+        if (target is not TupleExpressionSyntax tuple)
+        {
+            return SymbolEqualityComparer.Default.Equals(
+                context.SemanticModel.GetSymbolInfo(target, context.CancellationToken).Symbol, flag);
+        }
+
+        foreach (var element in tuple.Arguments)
+        {
+            if (Names(context, element.Expression, flag))
             {
                 return true;
             }
