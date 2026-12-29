@@ -9,6 +9,8 @@ Each release candidate has its own section. `[Unreleased]` holds the changes on 
 
 ## [Unreleased]
 
+## [4.2.0-rc.1] - 2026-12-29
+
 ### Breaking changes
 
 - **LevelUp.Bifrost.Durable** now stores workflow runs exclusively in the `bifrost_server` kernel tables and stores standalone visit and result records in `VisitAndResultStore` (`bifrost_allocation.visit_record` and `bifrost_allocation.work_result`) without Marten or `coordinator_record`.
@@ -2137,7 +2139,8 @@ First stable release of the Bifrost library for building production-grade agenti
 - Transactional outbox pattern
 - Time-travel debugging via event replay
 
-[Unreleased]: https://github.com/lvlup-sw/bifrost/compare/v4.1.0...HEAD
+[Unreleased]: https://github.com/lvlup-sw/bifrost/compare/v4.2.0-rc.1...HEAD
+[4.2.0-rc.1]: https://github.com/lvlup-sw/bifrost/releases/tag/v4.2.0-rc.1
 [4.1.0]: https://github.com/lvlup-sw/bifrost/releases/tag/v4.1.0
 [4.1.0-rc.8]: https://github.com/lvlup-sw/bifrost/releases/tag/v4.1.0-rc.8
 [4.1.0-rc.7]: https://github.com/lvlup-sw/bifrost/releases/tag/v4.1.0-rc.7

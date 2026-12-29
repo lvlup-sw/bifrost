@@ -1,7 +1,7 @@
 # Package dependencies of 4.2.0: consumer-upgrade notice
 
 **Date:** 2026-12-29
-**Status:** Ships in 4.2.0.
+**Status:** Shipped in 4.2.0-rc.1.
 **For:** basileus, valkyrie and dynatoi. exarchos uses only the schemas, and they do not change.
 
 Two package dependencies leave product packages, and five ledger types of `LevelUp.Bifrost` lose their MemoryPack serializer. No code search of the consumer repositories was done for this notice, so check each row.

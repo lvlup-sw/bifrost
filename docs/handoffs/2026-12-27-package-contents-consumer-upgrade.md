@@ -1,7 +1,7 @@
 # Package contents of 4.2.0: consumer-upgrade notice
 
 **Date:** 2026-12-27
-**Status:** Ships in 4.2.0 and in `LevelUp.Bifrost.Contracts` 0.32.0.
+**Status:** Shipped in 4.2.0-rc.1 and in `LevelUp.Bifrost.Contracts` 0.32.0.
 **For:** basileus, valkyrie and dynatoi. exarchos uses only the schemas, and they do not change.
 
 **Update both packages in one change.** `LevelUp.Bifrost.Contracts` 0.32.0 needs `LevelUp.Bifrost` 4.2.0 or later. NuGet also accepts it with 4.1.0 and the build succeeds, but the local pool of 4.1.0 then fails at run time with `TypeLoadException`, because it looks for the queue in the contracts assembly. Contracts 0.32.0 is published first, so wait for 4.2.0.
