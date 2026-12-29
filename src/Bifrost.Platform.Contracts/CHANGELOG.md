@@ -15,6 +15,12 @@ every breaking change must also be named in
 [`schemas/breaking-changes.allowlist.json`](schemas/breaking-changes.allowlist.json)
 and carry a line here.
 
+## [0.32.1]
+
+### Changed
+
+- Schema descriptions and the invariant fixture use the product name Remit. The shape of every schema is unchanged.
+
 ## [0.32.0]
 
 This release defines the format 4 contract of portable workflows (DR-1 to DR-3, DR-11, DR-13). Every schema change is additive: each new type is in a new schema file, and the one changed field becomes looser.
