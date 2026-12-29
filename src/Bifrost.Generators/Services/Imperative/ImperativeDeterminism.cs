@@ -26,23 +26,7 @@ internal sealed partial class DeclarationInterpreter
             {
                 if (parent is IAnonymousFunctionOperation lambda)
                 {
-                    if (lambda.Symbol.Parameters.Length != 2 ||
-                        !AuthoringSymbols.Is(lambda.Symbol.Parameters[0].Type, contextType))
-                    {
-                        return null;
-                    }
-
-                    for (var owner = lambda.Parent; owner is not null; owner = owner.Parent)
-                    {
-                        if (owner is IInvocationOperation call)
-                        {
-                            return AuthoringSymbols.Is(call.TargetMethod.ContainingType, contextType) &&
-                                call.TargetMethod.Name is "ParallelAsync" or "Arm" or "ScopeAsync"
-                                ? lambda.Symbol.Parameters[1] : null;
-                        }
-                    }
-
-                    return null;
+                    return ResolveAssignmentLambdaState(lambda, contextType);
                 }
             }
 
@@ -231,5 +215,29 @@ internal sealed partial class DeclarationInterpreter
             or "System.Diagnostics.Stopwatch"
             or "System.Diagnostics.Process"
             or "System.Security.Cryptography.RandomNumberGenerator";
+    }
+
+    private static IParameterSymbol? ResolveAssignmentLambdaState(
+        IAnonymousFunctionOperation lambda,
+        ITypeSymbol contextType)
+    {
+        if (lambda.Symbol.Parameters.Length != 2 ||
+            !AuthoringSymbols.Is(lambda.Symbol.Parameters[0].Type, contextType))
+        {
+            return null;
+        }
+
+        for (var owner = lambda.Parent; owner is not null; owner = owner.Parent)
+        {
+            if (owner is IInvocationOperation call)
+            {
+                return AuthoringSymbols.Is(call.TargetMethod.ContainingType, contextType) &&
+                    call.TargetMethod.Name is "ParallelAsync" or "Arm" or "ScopeAsync"
+                    ? lambda.Symbol.Parameters[1]
+                    : null;
+            }
+        }
+
+        return null;
     }
 }

@@ -199,9 +199,7 @@ public sealed class GateDeclarationSchemaTests
                 var setter = prop.SetMethod;
                 await Assert.That(setter).IsNotNull()
                     .Because($"{type.Name}.{prop.Name} must be settable via init.");
-                var isInitOnly = setter!.ReturnParameter
-                    .GetRequiredCustomModifiers()
-                    .Any(m => m == typeof(IsExternalInit));
+                var isInitOnly = ProcessProp(setter);
                 await Assert.That(isInitOnly).IsTrue()
                     .Because($"{type.Name}.{prop.Name} must be init-only, not a mutable set (INV-7).");
             }
@@ -219,6 +217,15 @@ public sealed class GateDeclarationSchemaTests
         var nullability = new NullabilityInfoContext().Create(relProp);
         await Assert.That(nullability.ReadState).IsEqualTo(NullabilityState.Nullable)
             .Because("GateDeclaration.Reliability must be optional (nullable) — DR-2.");
+
+        static bool ProcessProp(MethodInfo setter)
+        {
+            var isInitOnly = setter!.ReturnParameter
+                .GetRequiredCustomModifiers()
+                .Any(m => m == typeof(IsExternalInit));
+
+            return isInitOnly;
+        }
     }
 
     /// <summary>

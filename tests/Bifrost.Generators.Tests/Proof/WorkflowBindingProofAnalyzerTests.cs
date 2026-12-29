@@ -21,6 +21,22 @@ public sealed class WorkflowBindingProofAnalyzerTests
     private static readonly string[] ProofIds = ["AGWF039", "AGWF040", "AGWF041", "AGWF042", "AGWF044", "AGWF045", "AGWF050"];
 
     [Test]
+    public async Task RecursiveWorkflowBindingNamesTheActionThatClosesTheCycle()
+    {
+        var source = LinearSource(
+            boundWorkflowName: "fulfill-order",
+            firstAction: Action("receive", 0, 1),
+            secondAction: Action("complete", 1, 2),
+            firstPolicy: ActionPolicy("fulfill"),
+            secondPolicy: ActionPolicy("complete"));
+
+        var diagnostic = SingleBindingDiagnostic(source);
+        await Assert.That(diagnostic.Id).IsEqualTo("AGWF042");
+        await Assert.That(diagnostic.GetMessage()).Contains(
+            "recursive workflow binding cycle: orders/Order/fulfill -> orders/Order/fulfill");
+    }
+
+    [Test]
     public async Task ValidLinearWorkflow_WithStringBinding_CompilesAndReportsNoBindingDiagnostic()
     {
         var source = LinearSource(

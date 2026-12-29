@@ -387,6 +387,29 @@ function predicateToken(predicate) {
   }
 }
 
+function normalizeJunction(predicate) {
+  const all = predicate.kind === "all";
+  const flattened = [];
+  for (const item of predicate.predicates.map(normalizePredicate)) {
+    if ((all && item.kind === "false") || (!all && item.kind === "true")) {
+      return { kind: all ? "false" : "true" };
+    }
+    if ((all && item.kind === "true") || (!all && item.kind === "false")) {
+      continue;
+    }
+    if (item.kind === predicate.kind) flattened.push(...item.predicates);
+    else flattened.push(item);
+  }
+
+  const unique = new Map(flattened.map((item) => [predicateToken(item), item]));
+  const operands = [...unique.entries()]
+    .sort(([left], [right]) => compareOrdinal(left, right))
+    .map(([, item]) => item);
+  if (operands.length === 0) return { kind: all ? "true" : "false" };
+  if (operands.length === 1) return operands[0];
+  return { kind: predicate.kind, predicates: operands };
+}
+
 function normalizePredicate(predicate) {
   if (predicate.kind === "not") {
     const operand = normalizePredicate(predicate.predicate);
@@ -397,26 +420,7 @@ function normalizePredicate(predicate) {
   }
 
   if (predicate.kind === "all" || predicate.kind === "any") {
-    const all = predicate.kind === "all";
-    const flattened = [];
-    for (const item of predicate.predicates.map(normalizePredicate)) {
-      if ((all && item.kind === "false") || (!all && item.kind === "true")) {
-        return { kind: all ? "false" : "true" };
-      }
-      if ((all && item.kind === "true") || (!all && item.kind === "false")) {
-        continue;
-      }
-      if (item.kind === predicate.kind) flattened.push(...item.predicates);
-      else flattened.push(item);
-    }
-
-    const unique = new Map(flattened.map((item) => [predicateToken(item), item]));
-    const operands = [...unique.entries()]
-      .sort(([left], [right]) => compareOrdinal(left, right))
-      .map(([, item]) => item);
-    if (operands.length === 0) return { kind: all ? "true" : "false" };
-    if (operands.length === 1) return operands[0];
-    return { kind: predicate.kind, predicates: operands };
+    return normalizeJunction(predicate);
   }
 
   if (predicate.kind === "custom") {
@@ -539,49 +543,52 @@ function validatePredicateSemanticNames(context, operation, predicate) {
       );
     case "not":
       return validatePredicateSemanticNames(context, operation, predicate.predicate);
-    case "custom": {
-      let valid = validateSemanticName(
-        context,
-        operation,
-        "custom evaluator key",
-        predicate.evaluatorKey,
-      );
-      for (const resource of predicate.readSet) {
-        valid = validateSemanticName(
-          context,
-          operation,
-          `${resource.kind} resource name`,
-          resource.name,
-        ) && valid;
-      }
-      for (const argument of predicate.arguments) {
-        if (argument.kind === "enum") {
-          valid = validateSemanticName(
-            context,
-            operation,
-            "enum argument type name",
-            argument.typeName,
-          ) && valid;
-          valid = validateSemanticName(
-            context,
-            operation,
-            "enum argument member name",
-            argument.memberName,
-          ) && valid;
-        } else if (argument.kind === "symbol") {
-          valid = validateSemanticName(
-            context,
-            operation,
-            "symbol argument",
-            argument.value,
-          ) && valid;
-        }
-      }
-      return valid;
-    }
+    case "custom":
+      return validateCustomPredicateNames(context, operation, predicate);
     default:
       return true;
   }
+}
+
+function validateCustomPredicateNames(context, operation, predicate) {
+  let valid = validateSemanticName(
+    context,
+    operation,
+    "custom evaluator key",
+    predicate.evaluatorKey,
+  );
+  for (const resource of predicate.readSet) {
+    valid = validateSemanticName(
+      context,
+      operation,
+      `${resource.kind} resource name`,
+      resource.name,
+    ) && valid;
+  }
+  for (const argument of predicate.arguments) {
+    if (argument.kind === "enum") {
+      valid = validateSemanticName(
+        context,
+        operation,
+        "enum argument type name",
+        argument.typeName,
+      ) && valid;
+      valid = validateSemanticName(
+        context,
+        operation,
+        "enum argument member name",
+        argument.memberName,
+      ) && valid;
+    } else if (argument.kind === "symbol") {
+      valid = validateSemanticName(
+        context,
+        operation,
+        "symbol argument",
+        argument.value,
+      ) && valid;
+    }
+  }
+  return valid;
 }
 
 function validateRelationPathSegments(context, operation, predicate) {
@@ -838,9 +845,8 @@ function familyDecorator(context, namespace, name, options) {
 function familyMembers(namespace, into = []) {
   for (const collection of [namespace.models, namespace.unions, namespace.enums, namespace.scalars]) {
     for (const type of collection.values()) {
-      if (type.name !== "" && !isTemplateDeclaration(type)) {
-        into.push(type);
-      }
+      if (type.name === "" || isTemplateDeclaration(type)) continue;
+      into.push(type);
     }
   }
   for (const child of namespace.namespaces.values()) {

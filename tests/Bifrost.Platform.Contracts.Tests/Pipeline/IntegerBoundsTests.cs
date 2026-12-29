@@ -80,35 +80,42 @@ public sealed class IntegerBoundsTests
         {
             foreach (var (member, property) in schema["properties"]?.AsObject() ?? [])
             {
-                var integer = (string?)property!["type"] == "integer" ? property
-                    : (string?)property["type"] == "array" && (string?)property["items"]?["type"] == "integer" ? property["items"]
-                    : null;
-                if (integer is null)
-                {
-                    continue;
-                }
-
-                integers++;
-                var at = $"{model}.{member}";
-                foreach (var bound in new[] { "minimum", "maximum" })
-                {
-                    if (integer[bound] is not JsonValue value || Math.Abs(value.GetValue<decimal>()) > SafeLimit)
-                    {
-                        faults.Add($"{at}: the integer has no {bound} within plus or minus 2^53 - 1");
-                    }
-                }
-
-                var wide = integer["minimum"] is JsonValue min && min.GetValue<decimal>() < int.MinValue
-                    || integer["maximum"] is JsonValue max && max.GetValue<decimal>() > int.MaxValue;
-                var clr = Generated.GetValueOrDefault(model)?.GetProperty(member, BindingFlags.Public | BindingFlags.Instance | BindingFlags.IgnoreCase)?.PropertyType;
-                var element = clr is null ? null : Nullable.GetUnderlyingType(clr) ?? (clr.IsGenericType ? clr.GetGenericArguments()[0] : clr);
-                if (wide && element is not null && element != typeof(long))
-                {
-                    faults.Add($"{at}: the bounds need a long, and the generated member is {element.Name}");
-                }
+                CheckIntegerBounds(faults, ref integers, model, member, property);
             }
         }
 
         return integers;
+
+        static void CheckIntegerBounds(List<string> faults, ref int integers, string model, string member, JsonNode? property)
+        {
+            var integer = (string?)property!["type"] == "integer" ? property
+                : (string?)property["type"] == "array" && (string?)property["items"]?["type"] == "integer" ? property["items"]
+                : null;
+            if (integer is null)
+            {
+                return;
+            }
+
+            integers++;
+            var at = $"{model}.{member}";
+            foreach (var bound in new[] { "minimum", "maximum" })
+            {
+                if (integer[bound] is not JsonValue value || Math.Abs(value.GetValue<decimal>()) > SafeLimit)
+                {
+                    faults.Add($"{at}: the integer has no {bound} within plus or minus 2^53 - 1");
+                }
+            }
+
+            var wide = integer["minimum"] is JsonValue min && min.GetValue<decimal>() < int.MinValue
+                || integer["maximum"] is JsonValue max && max.GetValue<decimal>() > int.MaxValue;
+            var clr = Generated.GetValueOrDefault(model)?.GetProperty(member, BindingFlags.Public | BindingFlags.Instance | BindingFlags.IgnoreCase)?.PropertyType;
+            var element = clr is null ? null : Nullable.GetUnderlyingType(clr) ?? (clr.IsGenericType ? clr.GetGenericArguments()[0] : clr);
+            if (!wide || element is null || element == typeof(long))
+            {
+                return;
+            }
+
+            faults.Add($"{at}: the bounds need a long, and the generated member is {element.Name}");
+        }
     }
 }

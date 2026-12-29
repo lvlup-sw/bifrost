@@ -90,8 +90,7 @@ public sealed partial class ServiceDeclarationTests
         {
             foreach (var node in (flow ?? throw new InvalidOperationException("Expected non-null value."))["nodes"]!.AsArray().Where(n => (n ?? throw new InvalidOperationException("Expected non-null value."))["kind"]!.GetValue<string>() == "Dispatch"))
             {
-                var success = (node ?? throw new InvalidOperationException("Expected non-null value."))["edges"]!.AsArray().Single(e => (e ?? throw new InvalidOperationException("Expected non-null value."))["kind"]!.GetValue<string>() == "Success") ?? throw new InvalidOperationException("Expected non-null value.");
-                node["edges"] = new JsonArray(success.DeepClone());
+                ProcessNode(node);
             }
         }
 
@@ -106,5 +105,11 @@ public sealed partial class ServiceDeclarationTests
         await Assert.That(result.Diagnostics.ExceptReviewReducers()).IsEmpty();
         await Assert.That(PortableJson(result)).IsEqualTo(expected.PortableJson);
         await Assert.That(RoleArtifact(result)).IsEqualTo(RoleArtifact(imported));
+
+        static void ProcessNode(JsonNode? node)
+        {
+            var success = (node ?? throw new InvalidOperationException("Expected non-null value."))["edges"]!.AsArray().Single(e => (e ?? throw new InvalidOperationException("Expected non-null value."))["kind"]!.GetValue<string>() == "Success") ?? throw new InvalidOperationException("Expected non-null value.");
+            node["edges"] = new JsonArray(success.DeepClone());
+        }
     }
 }

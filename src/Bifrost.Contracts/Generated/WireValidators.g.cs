@@ -449,885 +449,401 @@ internal static partial class WireValidators
             Validate_ArchivedWorkActionV1(Unsafe.As<T, ArchivedWorkActionV1>(ref value), root);
             return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.ArchivedWorkActionV1);
         }
-        else if (typeof(T) == typeof(ArchivedWorkEventV1))
+        if (typeof(T) == typeof(ArchivedWorkEventV1))
         {
             Validate_ArchivedWorkEventV1(Unsafe.As<T, ArchivedWorkEventV1>(ref value), root);
             return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.ArchivedWorkEventV1);
         }
-        else if (typeof(T) == typeof(ArchivedWorkHistoryV1))
+        if (typeof(T) == typeof(ArchivedWorkHistoryV1))
         {
             Validate_ArchivedWorkHistoryV1(Unsafe.As<T, ArchivedWorkHistoryV1>(ref value), root);
             return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.ArchivedWorkHistoryV1);
         }
-        else if (typeof(T) == typeof(ArchivedWorkPageV1))
+        if (typeof(T) == typeof(ArchivedWorkPageV1))
         {
             Validate_ArchivedWorkPageV1(Unsafe.As<T, ArchivedWorkPageV1>(ref value), root);
             return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.ArchivedWorkPageV1);
         }
-        else if (typeof(T) == typeof(ArchivedWorkSearchV1))
+        if (typeof(T) == typeof(ArchivedWorkSearchV1))
         {
             Validate_ArchivedWorkSearchV1(Unsafe.As<T, ArchivedWorkSearchV1>(ref value), root);
             return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.ArchivedWorkSearchV1);
         }
-        else if (typeof(T) == typeof(ArchivedWorkSummaryV1))
+        if (typeof(T) == typeof(ArchivedWorkSummaryV1))
         {
             Validate_ArchivedWorkSummaryV1(Unsafe.As<T, ArchivedWorkSummaryV1>(ref value), root);
             return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.ArchivedWorkSummaryV1);
         }
-        else if (typeof(T) == typeof(ArchivedWorkWaitV1))
+        if (typeof(T) == typeof(ArchivedWorkWaitV1))
         {
             Validate_ArchivedWorkWaitV1(Unsafe.As<T, ArchivedWorkWaitV1>(ref value), root);
             return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.ArchivedWorkWaitV1);
         }
-        else if (typeof(T) == typeof(ArtifactRefV1))
+        if (typeof(T) == typeof(ArtifactRefV1))
         {
             Validate_ArtifactRefV1(Unsafe.As<T, ArtifactRefV1>(ref value), root);
             return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.ArtifactRefV1);
         }
-        else if (typeof(T) == typeof(BatchItemStatusV1))
+        if (typeof(T) == typeof(BatchItemStatusV1))
         {
             Validate_BatchItemStatusV1(Unsafe.As<T, BatchItemStatusV1>(ref value), root);
             return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.BatchItemStatusV1);
         }
-        else if (typeof(T) == typeof(DispatchConflictV2))
+        if (typeof(T) == typeof(DispatchConflictV2))
         {
             Validate_DispatchConflictV2(Unsafe.As<T, DispatchConflictV2>(ref value), root);
             return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.DispatchConflictV2);
         }
-        else if (typeof(T) == typeof(EffectObservationKindV1))
+        if (typeof(T) == typeof(EffectObservationKindV1))
         {
             Validate_EffectObservationKindV1(Unsafe.As<T, EffectObservationKindV1>(ref value), root);
             return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.EffectObservationKindV1);
         }
-        else if (typeof(T) == typeof(EffectObservationV1))
+        if (typeof(T) == typeof(EffectObservationV1))
         {
             Validate_EffectObservationV1(Unsafe.As<T, EffectObservationV1>(ref value), root);
             return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.EffectObservationV1);
         }
-        else if (typeof(T) == typeof(EffectReviewAuditV1))
+        if (typeof(T) == typeof(EffectReviewAuditV1))
         {
             Validate_EffectReviewAuditV1(Unsafe.As<T, EffectReviewAuditV1>(ref value), root);
             return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.EffectReviewAuditV1);
         }
-        else if (typeof(T) == typeof(EffectReviewCommandV1))
+        if (typeof(T) == typeof(EffectReviewCommandV1))
         {
             Validate_EffectReviewCommandV1(Unsafe.As<T, EffectReviewCommandV1>(ref value), root);
             return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.EffectReviewCommandV1);
         }
-        else if (typeof(T) == typeof(EffectReviewCompletionV1))
+        if (typeof(T) == typeof(EffectReviewCompletionV1))
         {
             Validate_EffectReviewCompletionV1(Unsafe.As<T, EffectReviewCompletionV1>(ref value), root);
             return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.EffectReviewCompletionV1);
         }
-        else if (typeof(T) == typeof(EffectReviewReceiptV1))
+        if (typeof(T) == typeof(EffectReviewReceiptV1))
         {
             Validate_EffectReviewReceiptV1(Unsafe.As<T, EffectReviewReceiptV1>(ref value), root);
             return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.EffectReviewReceiptV1);
         }
-        else if (typeof(T) == typeof(EffectReviewResolutionV1))
+        if (typeof(T) == typeof(EffectReviewResolutionV1))
         {
             Validate_EffectReviewResolutionV1(Unsafe.As<T, EffectReviewResolutionV1>(ref value), root);
             return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.EffectReviewResolutionV1);
         }
-        else if (typeof(T) == typeof(HostRoleV1))
+        if (typeof(T) == typeof(HostRoleV1))
         {
             Validate_HostRoleV1(Unsafe.As<T, HostRoleV1>(ref value), root);
             return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.HostRoleV1);
         }
-        else if (typeof(T) == typeof(ImportedWorkStopReceiptV1))
+        if (typeof(T) == typeof(ImportedWorkStopReceiptV1))
         {
             Validate_ImportedWorkStopReceiptV1(Unsafe.As<T, ImportedWorkStopReceiptV1>(ref value), root);
             return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.ImportedWorkStopReceiptV1);
         }
-        else if (typeof(T) == typeof(JobActionAuditV1))
+        if (typeof(T) == typeof(JobActionAuditV1))
         {
             Validate_JobActionAuditV1(Unsafe.As<T, JobActionAuditV1>(ref value), root);
             return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.JobActionAuditV1);
         }
-        else if (typeof(T) == typeof(JobAttemptEventKindV1))
+        if (typeof(T) == typeof(JobAttemptEventKindV1))
         {
             Validate_JobAttemptEventKindV1(Unsafe.As<T, JobAttemptEventKindV1>(ref value), root);
             return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.JobAttemptEventKindV1);
         }
-        else if (typeof(T) == typeof(JobAttemptEventKindV2))
+        if (typeof(T) == typeof(JobAttemptEventKindV2))
         {
             Validate_JobAttemptEventKindV2(Unsafe.As<T, JobAttemptEventKindV2>(ref value), root);
             return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.JobAttemptEventKindV2);
         }
-        else if (typeof(T) == typeof(JobAttemptEventV1))
+        if (typeof(T) == typeof(JobAttemptEventV1))
         {
             Validate_JobAttemptEventV1(Unsafe.As<T, JobAttemptEventV1>(ref value), root);
             return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.JobAttemptEventV1);
         }
-        else if (typeof(T) == typeof(JobAttemptEventV2))
+        if (typeof(T) == typeof(JobAttemptEventV2))
         {
             Validate_JobAttemptEventV2(Unsafe.As<T, JobAttemptEventV2>(ref value), root);
             return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.JobAttemptEventV2);
         }
-        else if (typeof(T) == typeof(JobAttemptHistoryV1))
+        if (typeof(T) == typeof(JobAttemptHistoryV1))
         {
             Validate_JobAttemptHistoryV1(Unsafe.As<T, JobAttemptHistoryV1>(ref value), root);
             return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.JobAttemptHistoryV1);
         }
-        else if (typeof(T) == typeof(JobAttemptHistoryV2))
+        if (typeof(T) == typeof(JobAttemptHistoryV2))
         {
             Validate_JobAttemptHistoryV2(Unsafe.As<T, JobAttemptHistoryV2>(ref value), root);
             return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.JobAttemptHistoryV2);
         }
-        else if (typeof(T) == typeof(JobCapabilitiesV1))
+        if (typeof(T) == typeof(JobCapabilitiesV1))
         {
             Validate_JobCapabilitiesV1(Unsafe.As<T, JobCapabilitiesV1>(ref value), root);
             return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.JobCapabilitiesV1);
         }
-        else if (typeof(T) == typeof(JobDependencyHistoryV1))
+        if (typeof(T) == typeof(JobDependencyHistoryV1))
         {
             Validate_JobDependencyHistoryV1(Unsafe.As<T, JobDependencyHistoryV1>(ref value), root);
             return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.JobDependencyHistoryV1);
         }
-        else if (typeof(T) == typeof(JobDependencyTransitionV1))
+        if (typeof(T) == typeof(JobDependencyTransitionV1))
         {
             Validate_JobDependencyTransitionV1(Unsafe.As<T, JobDependencyTransitionV1>(ref value), root);
             return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.JobDependencyTransitionV1);
         }
-        else if (typeof(T) == typeof(JobEffectFreeRerunReceiptWireV1))
+        if (typeof(T) == typeof(JobEffectFreeRerunReceiptWireV1))
         {
             Validate_JobEffectFreeRerunReceiptWireV1(Unsafe.As<T, JobEffectFreeRerunReceiptWireV1>(ref value), root);
             return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.JobEffectFreeRerunReceiptWireV1);
         }
-        else if (typeof(T) == typeof(JobEffectFreeRerunRequestWireV1))
+        if (typeof(T) == typeof(JobEffectFreeRerunRequestWireV1))
         {
             Validate_JobEffectFreeRerunRequestWireV1(Unsafe.As<T, JobEffectFreeRerunRequestWireV1>(ref value), root);
             return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.JobEffectFreeRerunRequestWireV1);
         }
-        else if (typeof(T) == typeof(JobExternalWaitHistoryV1))
+        if (typeof(T) == typeof(JobExternalWaitHistoryV1))
         {
             Validate_JobExternalWaitHistoryV1(Unsafe.As<T, JobExternalWaitHistoryV1>(ref value), root);
             return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.JobExternalWaitHistoryV1);
         }
-        else if (typeof(T) == typeof(JobExternalWaitV1))
+        if (typeof(T) == typeof(JobExternalWaitV1))
         {
             Validate_JobExternalWaitV1(Unsafe.As<T, JobExternalWaitV1>(ref value), root);
             return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.JobExternalWaitV1);
         }
-        else if (typeof(T) == typeof(JobKeyV1))
+        if (typeof(T) == typeof(JobKeyV1))
         {
             Validate_JobKeyV1(Unsafe.As<T, JobKeyV1>(ref value), root);
             return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.JobKeyV1);
         }
-        else if (typeof(T) == typeof(JobOutcomeHistoryEntryV1))
+        if (typeof(T) == typeof(JobOutcomeHistoryEntryV1))
         {
             Validate_JobOutcomeHistoryEntryV1(Unsafe.As<T, JobOutcomeHistoryEntryV1>(ref value), root);
             return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.JobOutcomeHistoryEntryV1);
         }
-        else if (typeof(T) == typeof(JobOutcomeHistoryV1))
+        if (typeof(T) == typeof(JobOutcomeHistoryV1))
         {
             Validate_JobOutcomeHistoryV1(Unsafe.As<T, JobOutcomeHistoryV1>(ref value), root);
             return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.JobOutcomeHistoryV1);
         }
-        else if (typeof(T) == typeof(JobPoolSearchPageV1))
+        if (typeof(T) == typeof(JobPoolSearchPageV1))
         {
             Validate_JobPoolSearchPageV1(Unsafe.As<T, JobPoolSearchPageV1>(ref value), root);
             return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.JobPoolSearchPageV1);
         }
-        else if (typeof(T) == typeof(JobPoolSearchV1))
+        if (typeof(T) == typeof(JobPoolSearchV1))
         {
             Validate_JobPoolSearchV1(Unsafe.As<T, JobPoolSearchV1>(ref value), root);
             return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.JobPoolSearchV1);
         }
-        else if (typeof(T) == typeof(JobRequestV1))
+        if (typeof(T) == typeof(JobRequestV1))
         {
             Validate_JobRequestV1(Unsafe.As<T, JobRequestV1>(ref value), root);
             return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.JobRequestV1);
         }
-        else if (typeof(T) == typeof(JobRerunLineageWireV1))
+        if (typeof(T) == typeof(JobRerunLineageWireV1))
         {
             Validate_JobRerunLineageWireV1(Unsafe.As<T, JobRerunLineageWireV1>(ref value), root);
             return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.JobRerunLineageWireV1);
         }
-        else if (typeof(T) == typeof(JobResultV1))
+        if (typeof(T) == typeof(JobResultV1))
         {
             Validate_JobResultV1(Unsafe.As<T, JobResultV1>(ref value), root);
             return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.JobResultV1);
         }
-        else if (typeof(T) == typeof(JobScopeSearchPageV1))
+        if (typeof(T) == typeof(JobScopeSearchPageV1))
         {
             Validate_JobScopeSearchPageV1(Unsafe.As<T, JobScopeSearchPageV1>(ref value), root);
             return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.JobScopeSearchPageV1);
         }
-        else if (typeof(T) == typeof(JobScopeSearchV1))
+        if (typeof(T) == typeof(JobScopeSearchV1))
         {
             Validate_JobScopeSearchV1(Unsafe.As<T, JobScopeSearchV1>(ref value), root);
             return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.JobScopeSearchV1);
         }
-        else if (typeof(T) == typeof(JobStartKeyV1))
+        if (typeof(T) == typeof(JobStartKeyV1))
         {
             Validate_JobStartKeyV1(Unsafe.As<T, JobStartKeyV1>(ref value), root);
             return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.JobStartKeyV1);
         }
-        else if (typeof(T) == typeof(JobStartV1))
+        if (typeof(T) == typeof(JobStartV1))
         {
             Validate_JobStartV1(Unsafe.As<T, JobStartV1>(ref value), root);
             return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.JobStartV1);
         }
-        else if (typeof(T) == typeof(JobStateV1))
+        if (typeof(T) == typeof(JobStateV1))
         {
             Validate_JobStateV1(Unsafe.As<T, JobStateV1>(ref value), root);
             return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.JobStateV1);
         }
-        else if (typeof(T) == typeof(JobStatusV1))
+        if (typeof(T) == typeof(JobStatusV1))
         {
             Validate_JobStatusV1(Unsafe.As<T, JobStatusV1>(ref value), root);
             return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.JobStatusV1);
         }
-        else if (typeof(T) == typeof(JobTenantCountsV1))
+        if (typeof(T) == typeof(JobTenantCountsV1))
         {
             Validate_JobTenantCountsV1(Unsafe.As<T, JobTenantCountsV1>(ref value), root);
             return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.JobTenantCountsV1);
         }
-        else if (typeof(T) == typeof(JobWorkHistoryEntryV1))
+        if (typeof(T) == typeof(JobWorkHistoryEntryV1))
         {
             Validate_JobWorkHistoryEntryV1(Unsafe.As<T, JobWorkHistoryEntryV1>(ref value), root);
             return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.JobWorkHistoryEntryV1);
         }
-        else if (typeof(T) == typeof(JobWorkHistoryV1))
+        if (typeof(T) == typeof(JobWorkHistoryV1))
         {
             Validate_JobWorkHistoryV1(Unsafe.As<T, JobWorkHistoryV1>(ref value), root);
             return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.JobWorkHistoryV1);
         }
-        else if (typeof(T) == typeof(JobWorkerLaunchHistoryV1))
+        if (typeof(T) == typeof(JobWorkerLaunchHistoryV1))
         {
             Validate_JobWorkerLaunchHistoryV1(Unsafe.As<T, JobWorkerLaunchHistoryV1>(ref value), root);
             return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.JobWorkerLaunchHistoryV1);
         }
-        else if (typeof(T) == typeof(JobWorkerLaunchStateV1))
+        if (typeof(T) == typeof(JobWorkerLaunchStateV1))
         {
             Validate_JobWorkerLaunchStateV1(Unsafe.As<T, JobWorkerLaunchStateV1>(ref value), root);
             return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.JobWorkerLaunchStateV1);
         }
-        else if (typeof(T) == typeof(JobWorkerLaunchV1))
+        if (typeof(T) == typeof(JobWorkerLaunchV1))
         {
             Validate_JobWorkerLaunchV1(Unsafe.As<T, JobWorkerLaunchV1>(ref value), root);
             return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.JobWorkerLaunchV1);
         }
-        else if (typeof(T) == typeof(LegacyWorkRerunAction))
+        if (typeof(T) == typeof(LegacyWorkRerunAction))
         {
             Validate_LegacyWorkRerunAction(Unsafe.As<T, LegacyWorkRerunAction>(ref value), root);
             return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.LegacyWorkRerunAction);
         }
-        else if (typeof(T) == typeof(LegacyWorkRerunAudit))
+        if (typeof(T) == typeof(LegacyWorkRerunAudit))
         {
             Validate_LegacyWorkRerunAudit(Unsafe.As<T, LegacyWorkRerunAudit>(ref value), root);
             return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.LegacyWorkRerunAudit);
         }
-        else if (typeof(T) == typeof(LegacyWorkRerunReceipt))
+        if (typeof(T) == typeof(LegacyWorkRerunReceipt))
         {
             Validate_LegacyWorkRerunReceipt(Unsafe.As<T, LegacyWorkRerunReceipt>(ref value), root);
             return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.LegacyWorkRerunReceipt);
         }
-        else if (typeof(T) == typeof(LegacyWorkState))
+        if (typeof(T) == typeof(LegacyWorkState))
         {
             Validate_LegacyWorkState(Unsafe.As<T, LegacyWorkState>(ref value), root);
             return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.LegacyWorkState);
         }
-        else if (typeof(T) == typeof(LegacyWorkStatusV2))
+        if (typeof(T) == typeof(LegacyWorkStatusV2))
         {
             Validate_LegacyWorkStatusV2(Unsafe.As<T, LegacyWorkStatusV2>(ref value), root);
             return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.LegacyWorkStatusV2);
         }
-        else if (typeof(T) == typeof(LegacyWorkStopAction))
+        if (typeof(T) == typeof(LegacyWorkStopAction))
         {
             Validate_LegacyWorkStopAction(Unsafe.As<T, LegacyWorkStopAction>(ref value), root);
             return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.LegacyWorkStopAction);
         }
-        else if (typeof(T) == typeof(LegacyWorkStopAudit))
+        if (typeof(T) == typeof(LegacyWorkStopAudit))
         {
             Validate_LegacyWorkStopAudit(Unsafe.As<T, LegacyWorkStopAudit>(ref value), root);
             return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.LegacyWorkStopAudit);
         }
-        else if (typeof(T) == typeof(LegacyWorkStopReceipt))
+        if (typeof(T) == typeof(LegacyWorkStopReceipt))
         {
             Validate_LegacyWorkStopReceipt(Unsafe.As<T, LegacyWorkStopReceipt>(ref value), root);
             return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.LegacyWorkStopReceipt);
         }
-        else if (typeof(T) == typeof(LegacyWorkStopState))
+        if (typeof(T) == typeof(LegacyWorkStopState))
         {
             Validate_LegacyWorkStopState(Unsafe.As<T, LegacyWorkStopState>(ref value), root);
             return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.LegacyWorkStopState);
         }
-        else if (typeof(T) == typeof(OutcomeKindV1))
+        if (typeof(T) == typeof(OutcomeKindV1))
         {
             Validate_OutcomeKindV1(Unsafe.As<T, OutcomeKindV1>(ref value), root);
             return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.OutcomeKindV1);
         }
-        else if (typeof(T) == typeof(PoolTenantCountsV1))
+        if (typeof(T) == typeof(PoolTenantCountsV1))
         {
             Validate_PoolTenantCountsV1(Unsafe.As<T, PoolTenantCountsV1>(ref value), root);
             return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.PoolTenantCountsV1);
         }
-        else if (typeof(T) == typeof(ReceiptV1))
+        if (typeof(T) == typeof(ReceiptV1))
         {
             Validate_ReceiptV1(Unsafe.As<T, ReceiptV1>(ref value), root);
             return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.ReceiptV1);
         }
-        else if (typeof(T) == typeof(RoleBindingV1))
+        if (typeof(T) == typeof(RoleBindingV1))
         {
             Validate_RoleBindingV1(Unsafe.As<T, RoleBindingV1>(ref value), root);
             return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.RoleBindingV1);
         }
-        else if (typeof(T) == typeof(ScheduleCadenceV1))
+        if (typeof(T) == typeof(ScheduleCadenceV1))
         {
             Validate_ScheduleCadenceV1(Unsafe.As<T, ScheduleCadenceV1>(ref value), root);
             return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.ScheduleCadenceV1);
         }
-        else if (typeof(T) == typeof(ScheduleChangeV1))
+        if (typeof(T) == typeof(ScheduleChangeV1))
         {
             Validate_ScheduleChangeV1(Unsafe.As<T, ScheduleChangeV1>(ref value), root);
             return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.ScheduleChangeV1);
         }
-        else if (typeof(T) == typeof(ScheduleDescriptorV1))
+        if (typeof(T) == typeof(ScheduleDescriptorV1))
         {
             Validate_ScheduleDescriptorV1(Unsafe.As<T, ScheduleDescriptorV1>(ref value), root);
             return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.ScheduleDescriptorV1);
         }
-        else if (typeof(T) == typeof(ScheduleDiscoveryPageV1))
+        if (typeof(T) == typeof(ScheduleDiscoveryPageV1))
         {
             Validate_ScheduleDiscoveryPageV1(Unsafe.As<T, ScheduleDiscoveryPageV1>(ref value), root);
             return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.ScheduleDiscoveryPageV1);
         }
-        else if (typeof(T) == typeof(ScheduleDiscoveryQueryV1))
+        if (typeof(T) == typeof(ScheduleDiscoveryQueryV1))
         {
             Validate_ScheduleDiscoveryQueryV1(Unsafe.As<T, ScheduleDiscoveryQueryV1>(ref value), root);
             return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.ScheduleDiscoveryQueryV1);
         }
-        else if (typeof(T) == typeof(ScheduleOccurrenceStatusV1))
+        if (typeof(T) == typeof(ScheduleOccurrenceStatusV1))
         {
             Validate_ScheduleOccurrenceStatusV1(Unsafe.As<T, ScheduleOccurrenceStatusV1>(ref value), root);
             return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.ScheduleOccurrenceStatusV1);
         }
-        else if (typeof(T) == typeof(ScheduleOccurrenceV1))
+        if (typeof(T) == typeof(ScheduleOccurrenceV1))
         {
             Validate_ScheduleOccurrenceV1(Unsafe.As<T, ScheduleOccurrenceV1>(ref value), root);
             return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.ScheduleOccurrenceV1);
         }
-        else if (typeof(T) == typeof(ScheduleOperatorActionV1))
+        if (typeof(T) == typeof(ScheduleOperatorActionV1))
         {
             Validate_ScheduleOperatorActionV1(Unsafe.As<T, ScheduleOperatorActionV1>(ref value), root);
             return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.ScheduleOperatorActionV1);
         }
-        else if (typeof(T) == typeof(ScheduleOperatorReceiptV1))
+        if (typeof(T) == typeof(ScheduleOperatorReceiptV1))
         {
             Validate_ScheduleOperatorReceiptV1(Unsafe.As<T, ScheduleOperatorReceiptV1>(ref value), root);
             return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.ScheduleOperatorReceiptV1);
         }
-        else if (typeof(T) == typeof(ScheduleOperatorRequestV1))
+        if (typeof(T) == typeof(ScheduleOperatorRequestV1))
         {
             Validate_ScheduleOperatorRequestV1(Unsafe.As<T, ScheduleOperatorRequestV1>(ref value), root);
             return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.ScheduleOperatorRequestV1);
         }
-        else if (typeof(T) == typeof(WorkflowActivationStandingV1))
+        if (typeof(T) == typeof(WorkflowActivationStandingV1))
         {
             Validate_WorkflowActivationStandingV1(Unsafe.As<T, WorkflowActivationStandingV1>(ref value), root);
             return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.WorkflowActivationStandingV1);
         }
-        else if (typeof(T) == typeof(WorkflowRunCensusEntryV1))
+        if (typeof(T) == typeof(WorkflowRunCensusEntryV1))
         {
             Validate_WorkflowRunCensusEntryV1(Unsafe.As<T, WorkflowRunCensusEntryV1>(ref value), root);
             return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.WorkflowRunCensusEntryV1);
         }
-        else if (typeof(T) == typeof(WorkflowRunCensusV1))
+        if (typeof(T) == typeof(WorkflowRunCensusV1))
         {
             Validate_WorkflowRunCensusV1(Unsafe.As<T, WorkflowRunCensusV1>(ref value), root);
             return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.WorkflowRunCensusV1);
         }
-        else
-        {
-            throw new NotSupportedException($"No Bifrost wire contract exists for {typeof(T).FullName}.");
-        }
+        throw new NotSupportedException($"No Bifrost wire contract exists for {typeof(T).FullName}.");
     }
 
-    internal static byte[] Serialize<T>(T value)
-    {
-        WirePathBuffer buffer = default;
-        var root = new WirePath(buffer);
-        if (typeof(T) == typeof(ArchivedWorkActionV1))
-        {
-            var typed = Unsafe.As<T, ArchivedWorkActionV1>(ref value);
-            Validate_ArchivedWorkActionV1(typed, root);
-            return JsonSerializer.SerializeToUtf8Bytes(typed, WireJsonContext.Default.ArchivedWorkActionV1);
-        }
-        else if (typeof(T) == typeof(ArchivedWorkEventV1))
-        {
-            var typed = Unsafe.As<T, ArchivedWorkEventV1>(ref value);
-            Validate_ArchivedWorkEventV1(typed, root);
-            return JsonSerializer.SerializeToUtf8Bytes(typed, WireJsonContext.Default.ArchivedWorkEventV1);
-        }
-        else if (typeof(T) == typeof(ArchivedWorkHistoryV1))
-        {
-            var typed = Unsafe.As<T, ArchivedWorkHistoryV1>(ref value);
-            Validate_ArchivedWorkHistoryV1(typed, root);
-            return JsonSerializer.SerializeToUtf8Bytes(typed, WireJsonContext.Default.ArchivedWorkHistoryV1);
-        }
-        else if (typeof(T) == typeof(ArchivedWorkPageV1))
-        {
-            var typed = Unsafe.As<T, ArchivedWorkPageV1>(ref value);
-            Validate_ArchivedWorkPageV1(typed, root);
-            return JsonSerializer.SerializeToUtf8Bytes(typed, WireJsonContext.Default.ArchivedWorkPageV1);
-        }
-        else if (typeof(T) == typeof(ArchivedWorkSearchV1))
-        {
-            var typed = Unsafe.As<T, ArchivedWorkSearchV1>(ref value);
-            Validate_ArchivedWorkSearchV1(typed, root);
-            return JsonSerializer.SerializeToUtf8Bytes(typed, WireJsonContext.Default.ArchivedWorkSearchV1);
-        }
-        else if (typeof(T) == typeof(ArchivedWorkSummaryV1))
-        {
-            var typed = Unsafe.As<T, ArchivedWorkSummaryV1>(ref value);
-            Validate_ArchivedWorkSummaryV1(typed, root);
-            return JsonSerializer.SerializeToUtf8Bytes(typed, WireJsonContext.Default.ArchivedWorkSummaryV1);
-        }
-        else if (typeof(T) == typeof(ArchivedWorkWaitV1))
-        {
-            var typed = Unsafe.As<T, ArchivedWorkWaitV1>(ref value);
-            Validate_ArchivedWorkWaitV1(typed, root);
-            return JsonSerializer.SerializeToUtf8Bytes(typed, WireJsonContext.Default.ArchivedWorkWaitV1);
-        }
-        else if (typeof(T) == typeof(ArtifactRefV1))
-        {
-            var typed = Unsafe.As<T, ArtifactRefV1>(ref value);
-            Validate_ArtifactRefV1(typed, root);
-            return JsonSerializer.SerializeToUtf8Bytes(typed, WireJsonContext.Default.ArtifactRefV1);
-        }
-        else if (typeof(T) == typeof(BatchItemStatusV1))
-        {
-            var typed = Unsafe.As<T, BatchItemStatusV1>(ref value);
-            Validate_BatchItemStatusV1(typed, root);
-            return JsonSerializer.SerializeToUtf8Bytes(typed, WireJsonContext.Default.BatchItemStatusV1);
-        }
-        else if (typeof(T) == typeof(DispatchConflictV2))
-        {
-            var typed = Unsafe.As<T, DispatchConflictV2>(ref value);
-            Validate_DispatchConflictV2(typed, root);
-            return JsonSerializer.SerializeToUtf8Bytes(typed, WireJsonContext.Default.DispatchConflictV2);
-        }
-        else if (typeof(T) == typeof(EffectObservationKindV1))
-        {
-            var typed = Unsafe.As<T, EffectObservationKindV1>(ref value);
-            Validate_EffectObservationKindV1(typed, root);
-            return JsonSerializer.SerializeToUtf8Bytes(typed, WireJsonContext.Default.EffectObservationKindV1);
-        }
-        else if (typeof(T) == typeof(EffectObservationV1))
-        {
-            var typed = Unsafe.As<T, EffectObservationV1>(ref value);
-            Validate_EffectObservationV1(typed, root);
-            return JsonSerializer.SerializeToUtf8Bytes(typed, WireJsonContext.Default.EffectObservationV1);
-        }
-        else if (typeof(T) == typeof(EffectReviewAuditV1))
-        {
-            var typed = Unsafe.As<T, EffectReviewAuditV1>(ref value);
-            Validate_EffectReviewAuditV1(typed, root);
-            return JsonSerializer.SerializeToUtf8Bytes(typed, WireJsonContext.Default.EffectReviewAuditV1);
-        }
-        else if (typeof(T) == typeof(EffectReviewCommandV1))
-        {
-            var typed = Unsafe.As<T, EffectReviewCommandV1>(ref value);
-            Validate_EffectReviewCommandV1(typed, root);
-            return JsonSerializer.SerializeToUtf8Bytes(typed, WireJsonContext.Default.EffectReviewCommandV1);
-        }
-        else if (typeof(T) == typeof(EffectReviewCompletionV1))
-        {
-            var typed = Unsafe.As<T, EffectReviewCompletionV1>(ref value);
-            Validate_EffectReviewCompletionV1(typed, root);
-            return JsonSerializer.SerializeToUtf8Bytes(typed, WireJsonContext.Default.EffectReviewCompletionV1);
-        }
-        else if (typeof(T) == typeof(EffectReviewReceiptV1))
-        {
-            var typed = Unsafe.As<T, EffectReviewReceiptV1>(ref value);
-            Validate_EffectReviewReceiptV1(typed, root);
-            return JsonSerializer.SerializeToUtf8Bytes(typed, WireJsonContext.Default.EffectReviewReceiptV1);
-        }
-        else if (typeof(T) == typeof(EffectReviewResolutionV1))
-        {
-            var typed = Unsafe.As<T, EffectReviewResolutionV1>(ref value);
-            Validate_EffectReviewResolutionV1(typed, root);
-            return JsonSerializer.SerializeToUtf8Bytes(typed, WireJsonContext.Default.EffectReviewResolutionV1);
-        }
-        else if (typeof(T) == typeof(HostRoleV1))
-        {
-            var typed = Unsafe.As<T, HostRoleV1>(ref value);
-            Validate_HostRoleV1(typed, root);
-            return JsonSerializer.SerializeToUtf8Bytes(typed, WireJsonContext.Default.HostRoleV1);
-        }
-        else if (typeof(T) == typeof(ImportedWorkStopReceiptV1))
-        {
-            var typed = Unsafe.As<T, ImportedWorkStopReceiptV1>(ref value);
-            Validate_ImportedWorkStopReceiptV1(typed, root);
-            return JsonSerializer.SerializeToUtf8Bytes(typed, WireJsonContext.Default.ImportedWorkStopReceiptV1);
-        }
-        else if (typeof(T) == typeof(JobActionAuditV1))
-        {
-            var typed = Unsafe.As<T, JobActionAuditV1>(ref value);
-            Validate_JobActionAuditV1(typed, root);
-            return JsonSerializer.SerializeToUtf8Bytes(typed, WireJsonContext.Default.JobActionAuditV1);
-        }
-        else if (typeof(T) == typeof(JobAttemptEventKindV1))
-        {
-            var typed = Unsafe.As<T, JobAttemptEventKindV1>(ref value);
-            Validate_JobAttemptEventKindV1(typed, root);
-            return JsonSerializer.SerializeToUtf8Bytes(typed, WireJsonContext.Default.JobAttemptEventKindV1);
-        }
-        else if (typeof(T) == typeof(JobAttemptEventKindV2))
-        {
-            var typed = Unsafe.As<T, JobAttemptEventKindV2>(ref value);
-            Validate_JobAttemptEventKindV2(typed, root);
-            return JsonSerializer.SerializeToUtf8Bytes(typed, WireJsonContext.Default.JobAttemptEventKindV2);
-        }
-        else if (typeof(T) == typeof(JobAttemptEventV1))
-        {
-            var typed = Unsafe.As<T, JobAttemptEventV1>(ref value);
-            Validate_JobAttemptEventV1(typed, root);
-            return JsonSerializer.SerializeToUtf8Bytes(typed, WireJsonContext.Default.JobAttemptEventV1);
-        }
-        else if (typeof(T) == typeof(JobAttemptEventV2))
-        {
-            var typed = Unsafe.As<T, JobAttemptEventV2>(ref value);
-            Validate_JobAttemptEventV2(typed, root);
-            return JsonSerializer.SerializeToUtf8Bytes(typed, WireJsonContext.Default.JobAttemptEventV2);
-        }
-        else if (typeof(T) == typeof(JobAttemptHistoryV1))
-        {
-            var typed = Unsafe.As<T, JobAttemptHistoryV1>(ref value);
-            Validate_JobAttemptHistoryV1(typed, root);
-            return JsonSerializer.SerializeToUtf8Bytes(typed, WireJsonContext.Default.JobAttemptHistoryV1);
-        }
-        else if (typeof(T) == typeof(JobAttemptHistoryV2))
-        {
-            var typed = Unsafe.As<T, JobAttemptHistoryV2>(ref value);
-            Validate_JobAttemptHistoryV2(typed, root);
-            return JsonSerializer.SerializeToUtf8Bytes(typed, WireJsonContext.Default.JobAttemptHistoryV2);
-        }
-        else if (typeof(T) == typeof(JobCapabilitiesV1))
-        {
-            var typed = Unsafe.As<T, JobCapabilitiesV1>(ref value);
-            Validate_JobCapabilitiesV1(typed, root);
-            return JsonSerializer.SerializeToUtf8Bytes(typed, WireJsonContext.Default.JobCapabilitiesV1);
-        }
-        else if (typeof(T) == typeof(JobDependencyHistoryV1))
-        {
-            var typed = Unsafe.As<T, JobDependencyHistoryV1>(ref value);
-            Validate_JobDependencyHistoryV1(typed, root);
-            return JsonSerializer.SerializeToUtf8Bytes(typed, WireJsonContext.Default.JobDependencyHistoryV1);
-        }
-        else if (typeof(T) == typeof(JobDependencyTransitionV1))
-        {
-            var typed = Unsafe.As<T, JobDependencyTransitionV1>(ref value);
-            Validate_JobDependencyTransitionV1(typed, root);
-            return JsonSerializer.SerializeToUtf8Bytes(typed, WireJsonContext.Default.JobDependencyTransitionV1);
-        }
-        else if (typeof(T) == typeof(JobEffectFreeRerunReceiptWireV1))
-        {
-            var typed = Unsafe.As<T, JobEffectFreeRerunReceiptWireV1>(ref value);
-            Validate_JobEffectFreeRerunReceiptWireV1(typed, root);
-            return JsonSerializer.SerializeToUtf8Bytes(typed, WireJsonContext.Default.JobEffectFreeRerunReceiptWireV1);
-        }
-        else if (typeof(T) == typeof(JobEffectFreeRerunRequestWireV1))
-        {
-            var typed = Unsafe.As<T, JobEffectFreeRerunRequestWireV1>(ref value);
-            Validate_JobEffectFreeRerunRequestWireV1(typed, root);
-            return JsonSerializer.SerializeToUtf8Bytes(typed, WireJsonContext.Default.JobEffectFreeRerunRequestWireV1);
-        }
-        else if (typeof(T) == typeof(JobExternalWaitHistoryV1))
-        {
-            var typed = Unsafe.As<T, JobExternalWaitHistoryV1>(ref value);
-            Validate_JobExternalWaitHistoryV1(typed, root);
-            return JsonSerializer.SerializeToUtf8Bytes(typed, WireJsonContext.Default.JobExternalWaitHistoryV1);
-        }
-        else if (typeof(T) == typeof(JobExternalWaitV1))
-        {
-            var typed = Unsafe.As<T, JobExternalWaitV1>(ref value);
-            Validate_JobExternalWaitV1(typed, root);
-            return JsonSerializer.SerializeToUtf8Bytes(typed, WireJsonContext.Default.JobExternalWaitV1);
-        }
-        else if (typeof(T) == typeof(JobKeyV1))
-        {
-            var typed = Unsafe.As<T, JobKeyV1>(ref value);
-            Validate_JobKeyV1(typed, root);
-            return JsonSerializer.SerializeToUtf8Bytes(typed, WireJsonContext.Default.JobKeyV1);
-        }
-        else if (typeof(T) == typeof(JobOutcomeHistoryEntryV1))
-        {
-            var typed = Unsafe.As<T, JobOutcomeHistoryEntryV1>(ref value);
-            Validate_JobOutcomeHistoryEntryV1(typed, root);
-            return JsonSerializer.SerializeToUtf8Bytes(typed, WireJsonContext.Default.JobOutcomeHistoryEntryV1);
-        }
-        else if (typeof(T) == typeof(JobOutcomeHistoryV1))
-        {
-            var typed = Unsafe.As<T, JobOutcomeHistoryV1>(ref value);
-            Validate_JobOutcomeHistoryV1(typed, root);
-            return JsonSerializer.SerializeToUtf8Bytes(typed, WireJsonContext.Default.JobOutcomeHistoryV1);
-        }
-        else if (typeof(T) == typeof(JobPoolSearchPageV1))
-        {
-            var typed = Unsafe.As<T, JobPoolSearchPageV1>(ref value);
-            Validate_JobPoolSearchPageV1(typed, root);
-            return JsonSerializer.SerializeToUtf8Bytes(typed, WireJsonContext.Default.JobPoolSearchPageV1);
-        }
-        else if (typeof(T) == typeof(JobPoolSearchV1))
-        {
-            var typed = Unsafe.As<T, JobPoolSearchV1>(ref value);
-            Validate_JobPoolSearchV1(typed, root);
-            return JsonSerializer.SerializeToUtf8Bytes(typed, WireJsonContext.Default.JobPoolSearchV1);
-        }
-        else if (typeof(T) == typeof(JobRequestV1))
-        {
-            var typed = Unsafe.As<T, JobRequestV1>(ref value);
-            Validate_JobRequestV1(typed, root);
-            return JsonSerializer.SerializeToUtf8Bytes(typed, WireJsonContext.Default.JobRequestV1);
-        }
-        else if (typeof(T) == typeof(JobRerunLineageWireV1))
-        {
-            var typed = Unsafe.As<T, JobRerunLineageWireV1>(ref value);
-            Validate_JobRerunLineageWireV1(typed, root);
-            return JsonSerializer.SerializeToUtf8Bytes(typed, WireJsonContext.Default.JobRerunLineageWireV1);
-        }
-        else if (typeof(T) == typeof(JobResultV1))
-        {
-            var typed = Unsafe.As<T, JobResultV1>(ref value);
-            Validate_JobResultV1(typed, root);
-            return JsonSerializer.SerializeToUtf8Bytes(typed, WireJsonContext.Default.JobResultV1);
-        }
-        else if (typeof(T) == typeof(JobScopeSearchPageV1))
-        {
-            var typed = Unsafe.As<T, JobScopeSearchPageV1>(ref value);
-            Validate_JobScopeSearchPageV1(typed, root);
-            return JsonSerializer.SerializeToUtf8Bytes(typed, WireJsonContext.Default.JobScopeSearchPageV1);
-        }
-        else if (typeof(T) == typeof(JobScopeSearchV1))
-        {
-            var typed = Unsafe.As<T, JobScopeSearchV1>(ref value);
-            Validate_JobScopeSearchV1(typed, root);
-            return JsonSerializer.SerializeToUtf8Bytes(typed, WireJsonContext.Default.JobScopeSearchV1);
-        }
-        else if (typeof(T) == typeof(JobStartKeyV1))
-        {
-            var typed = Unsafe.As<T, JobStartKeyV1>(ref value);
-            Validate_JobStartKeyV1(typed, root);
-            return JsonSerializer.SerializeToUtf8Bytes(typed, WireJsonContext.Default.JobStartKeyV1);
-        }
-        else if (typeof(T) == typeof(JobStartV1))
-        {
-            var typed = Unsafe.As<T, JobStartV1>(ref value);
-            Validate_JobStartV1(typed, root);
-            return JsonSerializer.SerializeToUtf8Bytes(typed, WireJsonContext.Default.JobStartV1);
-        }
-        else if (typeof(T) == typeof(JobStateV1))
-        {
-            var typed = Unsafe.As<T, JobStateV1>(ref value);
-            Validate_JobStateV1(typed, root);
-            return JsonSerializer.SerializeToUtf8Bytes(typed, WireJsonContext.Default.JobStateV1);
-        }
-        else if (typeof(T) == typeof(JobStatusV1))
-        {
-            var typed = Unsafe.As<T, JobStatusV1>(ref value);
-            Validate_JobStatusV1(typed, root);
-            return JsonSerializer.SerializeToUtf8Bytes(typed, WireJsonContext.Default.JobStatusV1);
-        }
-        else if (typeof(T) == typeof(JobTenantCountsV1))
-        {
-            var typed = Unsafe.As<T, JobTenantCountsV1>(ref value);
-            Validate_JobTenantCountsV1(typed, root);
-            return JsonSerializer.SerializeToUtf8Bytes(typed, WireJsonContext.Default.JobTenantCountsV1);
-        }
-        else if (typeof(T) == typeof(JobWorkHistoryEntryV1))
-        {
-            var typed = Unsafe.As<T, JobWorkHistoryEntryV1>(ref value);
-            Validate_JobWorkHistoryEntryV1(typed, root);
-            return JsonSerializer.SerializeToUtf8Bytes(typed, WireJsonContext.Default.JobWorkHistoryEntryV1);
-        }
-        else if (typeof(T) == typeof(JobWorkHistoryV1))
-        {
-            var typed = Unsafe.As<T, JobWorkHistoryV1>(ref value);
-            Validate_JobWorkHistoryV1(typed, root);
-            return JsonSerializer.SerializeToUtf8Bytes(typed, WireJsonContext.Default.JobWorkHistoryV1);
-        }
-        else if (typeof(T) == typeof(JobWorkerLaunchHistoryV1))
-        {
-            var typed = Unsafe.As<T, JobWorkerLaunchHistoryV1>(ref value);
-            Validate_JobWorkerLaunchHistoryV1(typed, root);
-            return JsonSerializer.SerializeToUtf8Bytes(typed, WireJsonContext.Default.JobWorkerLaunchHistoryV1);
-        }
-        else if (typeof(T) == typeof(JobWorkerLaunchStateV1))
-        {
-            var typed = Unsafe.As<T, JobWorkerLaunchStateV1>(ref value);
-            Validate_JobWorkerLaunchStateV1(typed, root);
-            return JsonSerializer.SerializeToUtf8Bytes(typed, WireJsonContext.Default.JobWorkerLaunchStateV1);
-        }
-        else if (typeof(T) == typeof(JobWorkerLaunchV1))
-        {
-            var typed = Unsafe.As<T, JobWorkerLaunchV1>(ref value);
-            Validate_JobWorkerLaunchV1(typed, root);
-            return JsonSerializer.SerializeToUtf8Bytes(typed, WireJsonContext.Default.JobWorkerLaunchV1);
-        }
-        else if (typeof(T) == typeof(LegacyWorkRerunAction))
-        {
-            var typed = Unsafe.As<T, LegacyWorkRerunAction>(ref value);
-            Validate_LegacyWorkRerunAction(typed, root);
-            return JsonSerializer.SerializeToUtf8Bytes(typed, WireJsonContext.Default.LegacyWorkRerunAction);
-        }
-        else if (typeof(T) == typeof(LegacyWorkRerunAudit))
-        {
-            var typed = Unsafe.As<T, LegacyWorkRerunAudit>(ref value);
-            Validate_LegacyWorkRerunAudit(typed, root);
-            return JsonSerializer.SerializeToUtf8Bytes(typed, WireJsonContext.Default.LegacyWorkRerunAudit);
-        }
-        else if (typeof(T) == typeof(LegacyWorkRerunReceipt))
-        {
-            var typed = Unsafe.As<T, LegacyWorkRerunReceipt>(ref value);
-            Validate_LegacyWorkRerunReceipt(typed, root);
-            return JsonSerializer.SerializeToUtf8Bytes(typed, WireJsonContext.Default.LegacyWorkRerunReceipt);
-        }
-        else if (typeof(T) == typeof(LegacyWorkState))
-        {
-            var typed = Unsafe.As<T, LegacyWorkState>(ref value);
-            Validate_LegacyWorkState(typed, root);
-            return JsonSerializer.SerializeToUtf8Bytes(typed, WireJsonContext.Default.LegacyWorkState);
-        }
-        else if (typeof(T) == typeof(LegacyWorkStatusV2))
-        {
-            var typed = Unsafe.As<T, LegacyWorkStatusV2>(ref value);
-            Validate_LegacyWorkStatusV2(typed, root);
-            return JsonSerializer.SerializeToUtf8Bytes(typed, WireJsonContext.Default.LegacyWorkStatusV2);
-        }
-        else if (typeof(T) == typeof(LegacyWorkStopAction))
-        {
-            var typed = Unsafe.As<T, LegacyWorkStopAction>(ref value);
-            Validate_LegacyWorkStopAction(typed, root);
-            return JsonSerializer.SerializeToUtf8Bytes(typed, WireJsonContext.Default.LegacyWorkStopAction);
-        }
-        else if (typeof(T) == typeof(LegacyWorkStopAudit))
-        {
-            var typed = Unsafe.As<T, LegacyWorkStopAudit>(ref value);
-            Validate_LegacyWorkStopAudit(typed, root);
-            return JsonSerializer.SerializeToUtf8Bytes(typed, WireJsonContext.Default.LegacyWorkStopAudit);
-        }
-        else if (typeof(T) == typeof(LegacyWorkStopReceipt))
-        {
-            var typed = Unsafe.As<T, LegacyWorkStopReceipt>(ref value);
-            Validate_LegacyWorkStopReceipt(typed, root);
-            return JsonSerializer.SerializeToUtf8Bytes(typed, WireJsonContext.Default.LegacyWorkStopReceipt);
-        }
-        else if (typeof(T) == typeof(LegacyWorkStopState))
-        {
-            var typed = Unsafe.As<T, LegacyWorkStopState>(ref value);
-            Validate_LegacyWorkStopState(typed, root);
-            return JsonSerializer.SerializeToUtf8Bytes(typed, WireJsonContext.Default.LegacyWorkStopState);
-        }
-        else if (typeof(T) == typeof(OutcomeKindV1))
-        {
-            var typed = Unsafe.As<T, OutcomeKindV1>(ref value);
-            Validate_OutcomeKindV1(typed, root);
-            return JsonSerializer.SerializeToUtf8Bytes(typed, WireJsonContext.Default.OutcomeKindV1);
-        }
-        else if (typeof(T) == typeof(PoolTenantCountsV1))
-        {
-            var typed = Unsafe.As<T, PoolTenantCountsV1>(ref value);
-            Validate_PoolTenantCountsV1(typed, root);
-            return JsonSerializer.SerializeToUtf8Bytes(typed, WireJsonContext.Default.PoolTenantCountsV1);
-        }
-        else if (typeof(T) == typeof(ReceiptV1))
-        {
-            var typed = Unsafe.As<T, ReceiptV1>(ref value);
-            Validate_ReceiptV1(typed, root);
-            return JsonSerializer.SerializeToUtf8Bytes(typed, WireJsonContext.Default.ReceiptV1);
-        }
-        else if (typeof(T) == typeof(RoleBindingV1))
-        {
-            var typed = Unsafe.As<T, RoleBindingV1>(ref value);
-            Validate_RoleBindingV1(typed, root);
-            return JsonSerializer.SerializeToUtf8Bytes(typed, WireJsonContext.Default.RoleBindingV1);
-        }
-        else if (typeof(T) == typeof(ScheduleCadenceV1))
-        {
-            var typed = Unsafe.As<T, ScheduleCadenceV1>(ref value);
-            Validate_ScheduleCadenceV1(typed, root);
-            return JsonSerializer.SerializeToUtf8Bytes(typed, WireJsonContext.Default.ScheduleCadenceV1);
-        }
-        else if (typeof(T) == typeof(ScheduleChangeV1))
-        {
-            var typed = Unsafe.As<T, ScheduleChangeV1>(ref value);
-            Validate_ScheduleChangeV1(typed, root);
-            return JsonSerializer.SerializeToUtf8Bytes(typed, WireJsonContext.Default.ScheduleChangeV1);
-        }
-        else if (typeof(T) == typeof(ScheduleDescriptorV1))
-        {
-            var typed = Unsafe.As<T, ScheduleDescriptorV1>(ref value);
-            Validate_ScheduleDescriptorV1(typed, root);
-            return JsonSerializer.SerializeToUtf8Bytes(typed, WireJsonContext.Default.ScheduleDescriptorV1);
-        }
-        else if (typeof(T) == typeof(ScheduleDiscoveryPageV1))
-        {
-            var typed = Unsafe.As<T, ScheduleDiscoveryPageV1>(ref value);
-            Validate_ScheduleDiscoveryPageV1(typed, root);
-            return JsonSerializer.SerializeToUtf8Bytes(typed, WireJsonContext.Default.ScheduleDiscoveryPageV1);
-        }
-        else if (typeof(T) == typeof(ScheduleDiscoveryQueryV1))
-        {
-            var typed = Unsafe.As<T, ScheduleDiscoveryQueryV1>(ref value);
-            Validate_ScheduleDiscoveryQueryV1(typed, root);
-            return JsonSerializer.SerializeToUtf8Bytes(typed, WireJsonContext.Default.ScheduleDiscoveryQueryV1);
-        }
-        else if (typeof(T) == typeof(ScheduleOccurrenceStatusV1))
-        {
-            var typed = Unsafe.As<T, ScheduleOccurrenceStatusV1>(ref value);
-            Validate_ScheduleOccurrenceStatusV1(typed, root);
-            return JsonSerializer.SerializeToUtf8Bytes(typed, WireJsonContext.Default.ScheduleOccurrenceStatusV1);
-        }
-        else if (typeof(T) == typeof(ScheduleOccurrenceV1))
-        {
-            var typed = Unsafe.As<T, ScheduleOccurrenceV1>(ref value);
-            Validate_ScheduleOccurrenceV1(typed, root);
-            return JsonSerializer.SerializeToUtf8Bytes(typed, WireJsonContext.Default.ScheduleOccurrenceV1);
-        }
-        else if (typeof(T) == typeof(ScheduleOperatorActionV1))
-        {
-            var typed = Unsafe.As<T, ScheduleOperatorActionV1>(ref value);
-            Validate_ScheduleOperatorActionV1(typed, root);
-            return JsonSerializer.SerializeToUtf8Bytes(typed, WireJsonContext.Default.ScheduleOperatorActionV1);
-        }
-        else if (typeof(T) == typeof(ScheduleOperatorReceiptV1))
-        {
-            var typed = Unsafe.As<T, ScheduleOperatorReceiptV1>(ref value);
-            Validate_ScheduleOperatorReceiptV1(typed, root);
-            return JsonSerializer.SerializeToUtf8Bytes(typed, WireJsonContext.Default.ScheduleOperatorReceiptV1);
-        }
-        else if (typeof(T) == typeof(ScheduleOperatorRequestV1))
-        {
-            var typed = Unsafe.As<T, ScheduleOperatorRequestV1>(ref value);
-            Validate_ScheduleOperatorRequestV1(typed, root);
-            return JsonSerializer.SerializeToUtf8Bytes(typed, WireJsonContext.Default.ScheduleOperatorRequestV1);
-        }
-        else if (typeof(T) == typeof(WorkflowActivationStandingV1))
-        {
-            var typed = Unsafe.As<T, WorkflowActivationStandingV1>(ref value);
-            Validate_WorkflowActivationStandingV1(typed, root);
-            return JsonSerializer.SerializeToUtf8Bytes(typed, WireJsonContext.Default.WorkflowActivationStandingV1);
-        }
-        else if (typeof(T) == typeof(WorkflowRunCensusEntryV1))
-        {
-            var typed = Unsafe.As<T, WorkflowRunCensusEntryV1>(ref value);
-            Validate_WorkflowRunCensusEntryV1(typed, root);
-            return JsonSerializer.SerializeToUtf8Bytes(typed, WireJsonContext.Default.WorkflowRunCensusEntryV1);
-        }
-        else if (typeof(T) == typeof(WorkflowRunCensusV1))
-        {
-            var typed = Unsafe.As<T, WorkflowRunCensusV1>(ref value);
-            Validate_WorkflowRunCensusV1(typed, root);
-            return JsonSerializer.SerializeToUtf8Bytes(typed, WireJsonContext.Default.WorkflowRunCensusV1);
-        }
-        else
-        {
-            throw new NotSupportedException($"No Bifrost wire contract exists for {typeof(T).FullName}.");
-        }
-    }
+    internal static byte[] Serialize<T>(T value) =>
+        JsonSerializer.SerializeToUtf8Bytes(value, ValidateAndGetTypeInfo(value));
 
     private static string ReadPlainString(ref Utf8JsonReader reader, scoped WirePath path)
     {
@@ -1750,7 +1266,11 @@ internal static partial class WireValidators
             ValidateScalar_NonnegativeInteger(value.State, childPath);
         }
 
-        if (value.ChildWorkId is { } v_childWorkId)
+        if (value.ChildWorkId is not { } v_childWorkId)
+        {
+            return;
+        }
+
         {
             var childPath = new WirePath(path, "childWorkId");
             ValidateScalar_DashedUuid(v_childWorkId, childPath);
@@ -2124,7 +1644,11 @@ internal static partial class WireValidators
             ValidateScalar_DashedUuid(v_actionId, childPath);
         }
 
-        if (value.External is { } v_external)
+        if (value.External is not { } v_external)
+        {
+            return;
+        }
+
         {
             var childPath = new WirePath(path, "external");
             Validate_ArchivedWorkWaitV1(v_external, childPath);
@@ -2557,7 +2081,7 @@ internal static partial class WireValidators
                 }
 
                 var childPath = new WirePath(path, "events");
-                p_events = ReadArray(ref reader, childPath, 200, static (ref Utf8JsonReader reader, scoped WirePath itemPath) => Read_ArchivedWorkEventV1(ref reader, itemPath));
+                p_events = ReadArray<ArchivedWorkEventV1>(ref reader, childPath, 200, Read_ArchivedWorkEventV1);
             }
             else if (reader.ValueTextEquals("rerunUnavailableReason"u8))
             {
@@ -2677,7 +2201,11 @@ internal static partial class WireValidators
             }
         }
 
-        if (value.Cursor is { } v_cursor)
+        if (value.Cursor is not { } v_cursor)
+        {
+            return;
+        }
+
         {
             var childPath = new WirePath(path, "cursor");
             ValidateScalar_WorkSearchCursor(v_cursor, childPath);
@@ -2784,7 +2312,7 @@ internal static partial class WireValidators
                 }
 
                 var childPath = new WirePath(path, "items");
-                p_items = ReadArray(ref reader, childPath, 100, static (ref Utf8JsonReader reader, scoped WirePath itemPath) => Read_ArchivedWorkSummaryV1(ref reader, itemPath));
+                p_items = ReadArray<ArchivedWorkSummaryV1>(ref reader, childPath, 100, Read_ArchivedWorkSummaryV1);
             }
             else if (reader.ValueTextEquals("cursor"u8))
             {
@@ -2893,7 +2421,11 @@ internal static partial class WireValidators
             ValidateScalar_NonnegativeInteger(v_workClass, childPath);
         }
 
-        if (value.Cursor is { } v_cursor)
+        if (value.Cursor is not { } v_cursor)
+        {
+            return;
+        }
+
         {
             var childPath = new WirePath(path, "cursor");
             ValidateScalar_WorkSearchCursor(v_cursor, childPath);
@@ -3762,7 +3294,11 @@ internal static partial class WireValidators
             ValidateScalar_Identifier(v_flushReason, childPath);
         }
 
-        if (value.Reason is { } v_reason)
+        if (value.Reason is not { } v_reason)
+        {
+            return;
+        }
+
         {
             var childPath = new WirePath(path, "reason");
             int length_childPath = WireJson.CountRunes(v_reason);
@@ -4231,11 +3767,11 @@ internal static partial class WireValidators
         {
             return EffectObservationKindV1.Applied;
         }
-        else if (reader.ValueTextEquals("provenNotApplied"u8))
+        if (reader.ValueTextEquals("provenNotApplied"u8))
         {
             return EffectObservationKindV1.ProvenNotApplied;
         }
-        else if (reader.ValueTextEquals("unknown"u8))
+        if (reader.ValueTextEquals("unknown"u8))
         {
             return EffectObservationKindV1.Unknown;
         }
@@ -4269,7 +3805,11 @@ internal static partial class WireValidators
             }
         }
 
-        if (value.SendRevision is { } v_sendRevision)
+        if (value.SendRevision is not { } v_sendRevision)
+        {
+            return;
+        }
+
         {
             var childPath = new WirePath(path, "sendRevision");
             ValidateScalar_NonnegativeInteger(v_sendRevision, childPath);
@@ -4617,7 +4157,11 @@ internal static partial class WireValidators
             Validate_EffectObservationV1(value.Observation, childPath);
         }
 
-        if (value.Completion is { } v_completion)
+        if (value.Completion is not { } v_completion)
+        {
+            return;
+        }
+
         {
             var childPath = new WirePath(path, "completion");
             Validate_EffectReviewCompletionV1(v_completion, childPath);
@@ -4982,7 +4526,11 @@ internal static partial class WireValidators
             ValidateScalar_SequenceNumber(value.CaseRevision, childPath);
         }
 
-        if (value.WorkRevision is { } v_workRevision)
+        if (value.WorkRevision is not { } v_workRevision)
+        {
+            return;
+        }
+
         {
             var childPath = new WirePath(path, "workRevision");
             ValidateScalar_SequenceNumber(v_workRevision, childPath);
@@ -5201,7 +4749,7 @@ internal static partial class WireValidators
         {
             return EffectReviewResolutionV1.ConfirmResult;
         }
-        else if (reader.ValueTextEquals("confirmNotApplied"u8))
+        if (reader.ValueTextEquals("confirmNotApplied"u8))
         {
             return EffectReviewResolutionV1.ConfirmNotApplied;
         }
@@ -5228,11 +4776,11 @@ internal static partial class WireValidators
         {
             return HostRoleV1.Coordinator;
         }
-        else if (reader.ValueTextEquals("dispatcher"u8))
+        if (reader.ValueTextEquals("dispatcher"u8))
         {
             return HostRoleV1.Dispatcher;
         }
-        else if (reader.ValueTextEquals("worker"u8))
+        if (reader.ValueTextEquals("worker"u8))
         {
             return HostRoleV1.Worker;
         }
@@ -5788,7 +5336,7 @@ internal static partial class WireValidators
         {
             return JobAttemptEventKindV1.Claimed;
         }
-        else if (reader.ValueTextEquals("expired"u8))
+        if (reader.ValueTextEquals("expired"u8))
         {
             return JobAttemptEventKindV1.Expired;
         }
@@ -5815,11 +5363,11 @@ internal static partial class WireValidators
         {
             return JobAttemptEventKindV2.Claimed;
         }
-        else if (reader.ValueTextEquals("expired"u8))
+        if (reader.ValueTextEquals("expired"u8))
         {
             return JobAttemptEventKindV2.Expired;
         }
-        else if (reader.ValueTextEquals("finished"u8))
+        if (reader.ValueTextEquals("finished"u8))
         {
             return JobAttemptEventKindV2.Finished;
         }
@@ -5985,7 +5533,11 @@ internal static partial class WireValidators
             Validate_JobAttemptEventKindV2(value.Kind, childPath);
         }
 
-        if (value.OutcomeRevision is { } v_outcomeRevision)
+        if (value.OutcomeRevision is not { } v_outcomeRevision)
+        {
+            return;
+        }
+
         {
             var childPath = new WirePath(path, "outcomeRevision");
             ValidateScalar_SequenceNumber(v_outcomeRevision, childPath);
@@ -6174,7 +5726,11 @@ internal static partial class WireValidators
             }
         }
 
-        if (value.NextAfter is { } v_nextAfter)
+        if (value.NextAfter is not { } v_nextAfter)
+        {
+            return;
+        }
+
         {
             var childPath = new WirePath(path, "nextAfter");
             ValidateScalar_SequenceNumber(v_nextAfter, childPath);
@@ -6247,7 +5803,7 @@ internal static partial class WireValidators
                 }
 
                 var childPath = new WirePath(path, "entries");
-                p_entries = ReadArray(ref reader, childPath, 200, static (ref Utf8JsonReader reader, scoped WirePath itemPath) => Read_JobAttemptEventV1(ref reader, itemPath));
+                p_entries = ReadArray<JobAttemptEventV1>(ref reader, childPath, 200, Read_JobAttemptEventV1);
             }
             else if (reader.ValueTextEquals("nextAfter"u8))
             {
@@ -6342,7 +5898,11 @@ internal static partial class WireValidators
             }
         }
 
-        if (value.NextAfter is { } v_nextAfter)
+        if (value.NextAfter is not { } v_nextAfter)
+        {
+            return;
+        }
+
         {
             var childPath = new WirePath(path, "nextAfter");
             ValidateScalar_SequenceNumber(v_nextAfter, childPath);
@@ -6415,7 +5975,7 @@ internal static partial class WireValidators
                 }
 
                 var childPath = new WirePath(path, "entries");
-                p_entries = ReadArray(ref reader, childPath, 200, static (ref Utf8JsonReader reader, scoped WirePath itemPath) => Read_JobAttemptEventV2(ref reader, itemPath));
+                p_entries = ReadArray<JobAttemptEventV2>(ref reader, childPath, 200, Read_JobAttemptEventV2);
             }
             else if (reader.ValueTextEquals("nextAfter"u8))
             {
@@ -6755,7 +6315,11 @@ internal static partial class WireValidators
             }
         }
 
-        if (value.NextAfter is { } v_nextAfter)
+        if (value.NextAfter is not { } v_nextAfter)
+        {
+            return;
+        }
+
         {
             var childPath = new WirePath(path, "nextAfter");
             ValidateScalar_SequenceNumber(v_nextAfter, childPath);
@@ -6862,7 +6426,7 @@ internal static partial class WireValidators
                 }
 
                 var childPath = new WirePath(path, "entries");
-                p_entries = ReadArray(ref reader, childPath, 200, static (ref Utf8JsonReader reader, scoped WirePath itemPath) => Read_JobDependencyTransitionV1(ref reader, itemPath));
+                p_entries = ReadArray<JobDependencyTransitionV1>(ref reader, childPath, 200, Read_JobDependencyTransitionV1);
             }
             else if (reader.ValueTextEquals("nextAfter"u8))
             {
@@ -7473,7 +7037,11 @@ internal static partial class WireValidators
             }
         }
 
-        if (value.NextAfter is { } v_nextAfter)
+        if (value.NextAfter is not { } v_nextAfter)
+        {
+            return;
+        }
+
         {
             var childPath = new WirePath(path, "nextAfter");
             ValidateScalar_SequenceNumber(v_nextAfter, childPath);
@@ -7546,7 +7114,7 @@ internal static partial class WireValidators
                 }
 
                 var childPath = new WirePath(path, "entries");
-                p_entries = ReadArray(ref reader, childPath, 200, static (ref Utf8JsonReader reader, scoped WirePath itemPath) => Read_JobExternalWaitV1(ref reader, itemPath));
+                p_entries = ReadArray<JobExternalWaitV1>(ref reader, childPath, 200, Read_JobExternalWaitV1);
             }
             else if (reader.ValueTextEquals("nextAfter"u8))
             {
@@ -8090,7 +7658,11 @@ internal static partial class WireValidators
             }
         }
 
-        if (value.NextAfter is { } v_nextAfter)
+        if (value.NextAfter is not { } v_nextAfter)
+        {
+            return;
+        }
+
         {
             var childPath = new WirePath(path, "nextAfter");
             ValidateScalar_SequenceNumber(v_nextAfter, childPath);
@@ -8163,7 +7735,7 @@ internal static partial class WireValidators
                 }
 
                 var childPath = new WirePath(path, "entries");
-                p_entries = ReadArray(ref reader, childPath, 200, static (ref Utf8JsonReader reader, scoped WirePath itemPath) => Read_JobOutcomeHistoryEntryV1(ref reader, itemPath));
+                p_entries = ReadArray<JobOutcomeHistoryEntryV1>(ref reader, childPath, 200, Read_JobOutcomeHistoryEntryV1);
             }
             else if (reader.ValueTextEquals("nextAfter"u8))
             {
@@ -8258,7 +7830,11 @@ internal static partial class WireValidators
             }
         }
 
-        if (value.Cursor is { } v_cursor)
+        if (value.Cursor is not { } v_cursor)
+        {
+            return;
+        }
+
         {
             var childPath = new WirePath(path, "cursor");
             ValidateScalar_WorkSearchCursor(v_cursor, childPath);
@@ -8331,7 +7907,7 @@ internal static partial class WireValidators
                 }
 
                 var childPath = new WirePath(path, "items");
-                p_items = ReadArray(ref reader, childPath, 100, static (ref Utf8JsonReader reader, scoped WirePath itemPath) => Read_JobStatusV1(ref reader, itemPath));
+                p_items = ReadArray<JobStatusV1>(ref reader, childPath, 100, Read_JobStatusV1);
             }
             else if (reader.ValueTextEquals("cursor"u8))
             {
@@ -8441,7 +8017,11 @@ internal static partial class WireValidators
             Validate_JobStateV1(v_state, childPath);
         }
 
-        if (value.Cursor is { } v_cursor)
+        if (value.Cursor is not { } v_cursor)
+        {
+            return;
+        }
+
         {
             var childPath = new WirePath(path, "cursor");
             ValidateScalar_WorkSearchCursor(v_cursor, childPath);
@@ -9616,7 +9196,11 @@ internal static partial class WireValidators
             }
         }
 
-        if (value.Cursor is { } v_cursor)
+        if (value.Cursor is not { } v_cursor)
+        {
+            return;
+        }
+
         {
             var childPath = new WirePath(path, "cursor");
             ValidateScalar_WorkSearchCursor(v_cursor, childPath);
@@ -9672,7 +9256,7 @@ internal static partial class WireValidators
                 }
 
                 var childPath = new WirePath(path, "items");
-                p_items = ReadArray(ref reader, childPath, 100, static (ref Utf8JsonReader reader, scoped WirePath itemPath) => Read_JobStatusV1(ref reader, itemPath));
+                p_items = ReadArray<JobStatusV1>(ref reader, childPath, 100, Read_JobStatusV1);
             }
             else if (reader.ValueTextEquals("cursor"u8))
             {
@@ -9787,7 +9371,11 @@ internal static partial class WireValidators
             Validate_JobStateV1(v_state, childPath);
         }
 
-        if (value.Cursor is { } v_cursor)
+        if (value.Cursor is not { } v_cursor)
+        {
+            return;
+        }
+
         {
             var childPath = new WirePath(path, "cursor");
             ValidateScalar_WorkSearchCursor(v_cursor, childPath);
@@ -10383,43 +9971,43 @@ internal static partial class WireValidators
         {
             return JobStateV1.Pending;
         }
-        else if (reader.ValueTextEquals("running"u8))
+        if (reader.ValueTextEquals("running"u8))
         {
             return JobStateV1.Running;
         }
-        else if (reader.ValueTextEquals("succeeded"u8))
+        if (reader.ValueTextEquals("succeeded"u8))
         {
             return JobStateV1.Succeeded;
         }
-        else if (reader.ValueTextEquals("failed"u8))
+        if (reader.ValueTextEquals("failed"u8))
         {
             return JobStateV1.Failed;
         }
-        else if (reader.ValueTextEquals("cancelled"u8))
+        if (reader.ValueTextEquals("cancelled"u8))
         {
             return JobStateV1.Cancelled;
         }
-        else if (reader.ValueTextEquals("superseded"u8))
+        if (reader.ValueTextEquals("superseded"u8))
         {
             return JobStateV1.Superseded;
         }
-        else if (reader.ValueTextEquals("reviewRequired"u8))
+        if (reader.ValueTextEquals("reviewRequired"u8))
         {
             return JobStateV1.ReviewRequired;
         }
-        else if (reader.ValueTextEquals("waiting"u8))
+        if (reader.ValueTextEquals("waiting"u8))
         {
             return JobStateV1.Waiting;
         }
-        else if (reader.ValueTextEquals("retryScheduled"u8))
+        if (reader.ValueTextEquals("retryScheduled"u8))
         {
             return JobStateV1.RetryScheduled;
         }
-        else if (reader.ValueTextEquals("retryDue"u8))
+        if (reader.ValueTextEquals("retryDue"u8))
         {
             return JobStateV1.RetryDue;
         }
-        else if (reader.ValueTextEquals("unclassified"u8))
+        if (reader.ValueTextEquals("unclassified"u8))
         {
             return JobStateV1.Unclassified;
         }
@@ -10687,7 +10275,11 @@ internal static partial class WireValidators
             ValidateScalar_NonnegativeInteger(v_retryDue, childPath);
         }
 
-        if (value.Unclassified is { } v_unclassified)
+        if (value.Unclassified is not { } v_unclassified)
+        {
+            return;
+        }
+
         {
             var childPath = new WirePath(path, "unclassified");
             ValidateScalar_NonnegativeInteger(v_unclassified, childPath);
@@ -11078,7 +10670,11 @@ internal static partial class WireValidators
             ValidateScalar_NonnegativeInteger(v_waitCount, childPath);
         }
 
-        if (value.DecisionId is { } v_decisionId)
+        if (value.DecisionId is not { } v_decisionId)
+        {
+            return;
+        }
+
         {
             var childPath = new WirePath(path, "decisionId");
             ValidateScalar_DashedUuid(v_decisionId, childPath);
@@ -11433,7 +11029,11 @@ internal static partial class WireValidators
             }
         }
 
-        if (value.NextAfter is { } v_nextAfter)
+        if (value.NextAfter is not { } v_nextAfter)
+        {
+            return;
+        }
+
         {
             var childPath = new WirePath(path, "nextAfter");
             ValidateScalar_SequenceNumber(v_nextAfter, childPath);
@@ -11523,7 +11123,7 @@ internal static partial class WireValidators
                 }
 
                 var childPath = new WirePath(path, "entries");
-                p_entries = ReadArray(ref reader, childPath, 200, static (ref Utf8JsonReader reader, scoped WirePath itemPath) => Read_JobWorkHistoryEntryV1(ref reader, itemPath));
+                p_entries = ReadArray<JobWorkHistoryEntryV1>(ref reader, childPath, 200, Read_JobWorkHistoryEntryV1);
             }
             else if (reader.ValueTextEquals("nextAfter"u8))
             {
@@ -11622,7 +11222,11 @@ internal static partial class WireValidators
             }
         }
 
-        if (value.NextAfter is { } v_nextAfter)
+        if (value.NextAfter is not { } v_nextAfter)
+        {
+            return;
+        }
+
         {
             var childPath = new WirePath(path, "nextAfter");
             ValidateScalar_SequenceNumber(v_nextAfter, childPath);
@@ -11695,7 +11299,7 @@ internal static partial class WireValidators
                 }
 
                 var childPath = new WirePath(path, "entries");
-                p_entries = ReadArray(ref reader, childPath, 200, static (ref Utf8JsonReader reader, scoped WirePath itemPath) => Read_JobWorkerLaunchV1(ref reader, itemPath));
+                p_entries = ReadArray<JobWorkerLaunchV1>(ref reader, childPath, 200, Read_JobWorkerLaunchV1);
             }
             else if (reader.ValueTextEquals("nextAfter"u8))
             {
@@ -11757,15 +11361,15 @@ internal static partial class WireValidators
         {
             return JobWorkerLaunchStateV1.Reserved;
         }
-        else if (reader.ValueTextEquals("externalWait"u8))
+        if (reader.ValueTextEquals("externalWait"u8))
         {
             return JobWorkerLaunchStateV1.ExternalWait;
         }
-        else if (reader.ValueTextEquals("closed"u8))
+        if (reader.ValueTextEquals("closed"u8))
         {
             return JobWorkerLaunchStateV1.Closed;
         }
-        else if (reader.ValueTextEquals("retired"u8))
+        if (reader.ValueTextEquals("retired"u8))
         {
             return JobWorkerLaunchStateV1.Retired;
         }
@@ -11800,7 +11404,11 @@ internal static partial class WireValidators
             Validate_JobWorkerLaunchStateV1(value.State, childPath);
         }
 
-        if (value.Outcome is { } v_outcome)
+        if (value.Outcome is not { } v_outcome)
+        {
+            return;
+        }
+
         {
             var childPath = new WirePath(path, "outcome");
             Validate_OutcomeKindV1(v_outcome, childPath);
@@ -12445,23 +12053,23 @@ internal static partial class WireValidators
         {
             return LegacyWorkState.Pending;
         }
-        else if (reader.ValueTextEquals("Running"u8))
+        if (reader.ValueTextEquals("Running"u8))
         {
             return LegacyWorkState.Running;
         }
-        else if (reader.ValueTextEquals("Succeeded"u8))
+        if (reader.ValueTextEquals("Succeeded"u8))
         {
             return LegacyWorkState.Succeeded;
         }
-        else if (reader.ValueTextEquals("Failed"u8))
+        if (reader.ValueTextEquals("Failed"u8))
         {
             return LegacyWorkState.Failed;
         }
-        else if (reader.ValueTextEquals("NeedsReview"u8))
+        if (reader.ValueTextEquals("NeedsReview"u8))
         {
             return LegacyWorkState.NeedsReview;
         }
-        else if (reader.ValueTextEquals("Cancelled"u8))
+        if (reader.ValueTextEquals("Cancelled"u8))
         {
             return LegacyWorkState.Cancelled;
         }
@@ -12517,7 +12125,11 @@ internal static partial class WireValidators
             ValidateScalar_DashedUuid(v_parentWorkId, childPath);
         }
 
-        if (value.RootWorkId is { } v_rootWorkId)
+        if (value.RootWorkId is not { } v_rootWorkId)
+        {
+            return;
+        }
+
         {
             var childPath = new WirePath(path, "rootWorkId");
             ValidateScalar_DashedUuid(v_rootWorkId, childPath);
@@ -13147,7 +12759,7 @@ internal static partial class WireValidators
         {
             return LegacyWorkStopState.Cancelled;
         }
-        else if (reader.ValueTextEquals("NeedsReview"u8))
+        if (reader.ValueTextEquals("NeedsReview"u8))
         {
             return LegacyWorkStopState.NeedsReview;
         }
@@ -13174,19 +12786,19 @@ internal static partial class WireValidators
         {
             return OutcomeKindV1.Succeeded;
         }
-        else if (reader.ValueTextEquals("failed"u8))
+        if (reader.ValueTextEquals("failed"u8))
         {
             return OutcomeKindV1.Failed;
         }
-        else if (reader.ValueTextEquals("cancelled"u8))
+        if (reader.ValueTextEquals("cancelled"u8))
         {
             return OutcomeKindV1.Cancelled;
         }
-        else if (reader.ValueTextEquals("superseded"u8))
+        if (reader.ValueTextEquals("superseded"u8))
         {
             return OutcomeKindV1.Superseded;
         }
-        else if (reader.ValueTextEquals("reviewRequired"u8))
+        if (reader.ValueTextEquals("reviewRequired"u8))
         {
             return OutcomeKindV1.ReviewRequired;
         }
@@ -14191,7 +13803,11 @@ internal static partial class WireValidators
             throw WireJson.Invalid(path, "timeZone", "is required");
         }
 
-        if (value.RegistrationVersion is { } v_registrationVersion)
+        if (value.RegistrationVersion is not { } v_registrationVersion)
+        {
+            return;
+        }
+
         {
             var childPath = new WirePath(path, "registrationVersion");
             ValidateScalar_SequenceNumber(v_registrationVersion, childPath);
@@ -14438,7 +14054,11 @@ internal static partial class WireValidators
             ValidateScalar_DashedUuid(v_workId, childPath);
         }
 
-        if (value.MissedCount is { } v_missedCount)
+        if (value.MissedCount is not { } v_missedCount)
+        {
+            return;
+        }
+
         {
             var childPath = new WirePath(path, "missedCount");
             ValidateScalar_NonnegativeInteger(v_missedCount, childPath);
@@ -15044,7 +14664,7 @@ internal static partial class WireValidators
                 }
 
                 var childPath = new WirePath(path, "items");
-                p_items = ReadArray(ref reader, childPath, 100, static (ref Utf8JsonReader reader, scoped WirePath itemPath) => Read_ScheduleDescriptorV1(ref reader, itemPath));
+                p_items = ReadArray<ScheduleDescriptorV1>(ref reader, childPath, 100, Read_ScheduleDescriptorV1);
             }
             else if (reader.ValueTextEquals("cursor"u8))
             {
@@ -15120,7 +14740,11 @@ internal static partial class WireValidators
             throw WireJson.Invalid(path, "tenant", "is required");
         }
 
-        if (value.Limit is { } v_limit)
+        if (value.Limit is not { } v_limit)
+        {
+            return;
+        }
+
         {
             var childPath = new WirePath(path, "limit");
             ValidateScalar_SequenceNumber(v_limit, childPath);
@@ -15306,23 +14930,23 @@ internal static partial class WireValidators
         {
             return ScheduleOccurrenceStatusV1.Pending;
         }
-        else if (reader.ValueTextEquals("delivered"u8))
+        if (reader.ValueTextEquals("delivered"u8))
         {
             return ScheduleOccurrenceStatusV1.Delivered;
         }
-        else if (reader.ValueTextEquals("needsReview"u8))
+        if (reader.ValueTextEquals("needsReview"u8))
         {
             return ScheduleOccurrenceStatusV1.NeedsReview;
         }
-        else if (reader.ValueTextEquals("superseded"u8))
+        if (reader.ValueTextEquals("superseded"u8))
         {
             return ScheduleOccurrenceStatusV1.Superseded;
         }
-        else if (reader.ValueTextEquals("rejected"u8))
+        if (reader.ValueTextEquals("rejected"u8))
         {
             return ScheduleOccurrenceStatusV1.Rejected;
         }
-        else if (reader.ValueTextEquals("throttled"u8))
+        if (reader.ValueTextEquals("throttled"u8))
         {
             return ScheduleOccurrenceStatusV1.Throttled;
         }
@@ -15352,7 +14976,11 @@ internal static partial class WireValidators
             Validate_ScheduleOccurrenceStatusV1(value.Status, childPath);
         }
 
-        if (value.WorkId is { } v_workId)
+        if (value.WorkId is not { } v_workId)
+        {
+            return;
+        }
+
         {
             var childPath = new WirePath(path, "workId");
             ValidateScalar_DashedUuid(v_workId, childPath);
@@ -15525,39 +15153,39 @@ internal static partial class WireValidators
         {
             return ScheduleOperatorActionV1.Register;
         }
-        else if (reader.ValueTextEquals("replace"u8))
+        if (reader.ValueTextEquals("replace"u8))
         {
             return ScheduleOperatorActionV1.Replace;
         }
-        else if (reader.ValueTextEquals("pause"u8))
+        if (reader.ValueTextEquals("pause"u8))
         {
             return ScheduleOperatorActionV1.Pause;
         }
-        else if (reader.ValueTextEquals("resume"u8))
+        if (reader.ValueTextEquals("resume"u8))
         {
             return ScheduleOperatorActionV1.Resume;
         }
-        else if (reader.ValueTextEquals("remove"u8))
+        if (reader.ValueTextEquals("remove"u8))
         {
             return ScheduleOperatorActionV1.Remove;
         }
-        else if (reader.ValueTextEquals("trigger"u8))
+        if (reader.ValueTextEquals("trigger"u8))
         {
             return ScheduleOperatorActionV1.Trigger;
         }
-        else if (reader.ValueTextEquals("state"u8))
+        if (reader.ValueTextEquals("state"u8))
         {
             return ScheduleOperatorActionV1.State;
         }
-        else if (reader.ValueTextEquals("occurrence"u8))
+        if (reader.ValueTextEquals("occurrence"u8))
         {
             return ScheduleOperatorActionV1.Occurrence;
         }
-        else if (reader.ValueTextEquals("history"u8))
+        if (reader.ValueTextEquals("history"u8))
         {
             return ScheduleOperatorActionV1.History;
         }
-        else if (reader.ValueTextEquals("occurrences"u8))
+        if (reader.ValueTextEquals("occurrences"u8))
         {
             return ScheduleOperatorActionV1.Occurrences;
         }
@@ -15658,7 +15286,11 @@ internal static partial class WireValidators
             }
         }
 
-        if (value.Occurrences is { } v_occurrences)
+        if (value.Occurrences is not { } v_occurrences)
+        {
+            return;
+        }
+
         {
             var childPath = new WirePath(path, "occurrences");
             if (v_occurrences.Length > 100)
@@ -15983,7 +15615,7 @@ internal static partial class WireValidators
                 }
 
                 var childPath = new WirePath(path, "changes");
-                p_changes = ReadArray(ref reader, childPath, 100, static (ref Utf8JsonReader reader, scoped WirePath itemPath) => Read_ScheduleChangeV1(ref reader, itemPath));
+                p_changes = ReadArray<ScheduleChangeV1>(ref reader, childPath, 100, Read_ScheduleChangeV1);
             }
             else if (reader.ValueTextEquals("occurrences"u8))
             {
@@ -15999,7 +15631,7 @@ internal static partial class WireValidators
                 }
 
                 var childPath = new WirePath(path, "occurrences");
-                p_occurrences = ReadArray(ref reader, childPath, 100, static (ref Utf8JsonReader reader, scoped WirePath itemPath) => Read_ScheduleOccurrenceV1(ref reader, itemPath));
+                p_occurrences = ReadArray<ScheduleOccurrenceV1>(ref reader, childPath, 100, Read_ScheduleOccurrenceV1);
             }
             else if (reader.ValueTextEquals("nextCursor"u8))
             {
@@ -16129,7 +15761,11 @@ internal static partial class WireValidators
             ValidateScalar_DashedUuid(v_historyId, childPath);
         }
 
-        if (value.Status is { } v_status)
+        if (value.Status is not { } v_status)
+        {
+            return;
+        }
+
         {
             var childPath = new WirePath(path, "status");
             Validate_ScheduleOccurrenceStatusV1(v_status, childPath);
@@ -16459,11 +16095,11 @@ internal static partial class WireValidators
         {
             return WorkflowActivationStandingV1.Current;
         }
-        else if (reader.ValueTextEquals("retained"u8))
+        if (reader.ValueTextEquals("retained"u8))
         {
             return WorkflowActivationStandingV1.Retained;
         }
-        else if (reader.ValueTextEquals("notServed"u8))
+        if (reader.ValueTextEquals("notServed"u8))
         {
             return WorkflowActivationStandingV1.NotServed;
         }
@@ -16913,7 +16549,7 @@ internal static partial class WireValidators
                 }
 
                 var childPath = new WirePath(path, "entries");
-                p_entries = ReadArray(ref reader, childPath, 1000, static (ref Utf8JsonReader reader, scoped WirePath itemPath) => Read_WorkflowRunCensusEntryV1(ref reader, itemPath));
+                p_entries = ReadArray<WorkflowRunCensusEntryV1>(ref reader, childPath, 1000, Read_WorkflowRunCensusEntryV1);
             }
             else
             {

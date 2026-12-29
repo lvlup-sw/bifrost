@@ -5,8 +5,9 @@
 // =============================================================================
 
 using System.Globalization;
-using System.IO;
 using System.Text.Json;
+using Bifrost.Analyzers.Shared;
+using Bifrost.Generators.Helpers;
 using Bifrost.Generators.ServiceModel.Compilation;
 using Microsoft.CodeAnalysis.Operations;
 
@@ -218,29 +219,24 @@ internal sealed partial class DeclarationInterpreter
 
             internal static string Canonical(object expression)
             {
-                using var stream = new MemoryStream();
-                using (var writer = new Utf8JsonWriter(stream))
-                {
-                    Write(writer, expression);
-                }
-
-                return CanonicalGraphJson.TryCanonicalize(stream.ToArray(), out var canonical, out _)
+                using var jsonScope = PooledJsonWriterScope.Rent();
+                Write(jsonScope.Writer, expression);
+                return CanonicalGraphJson.TryCanonicalize(jsonScope.WrittenSpan, out var canonical, out _)
                     ? Encoding.UTF8.GetString(canonical)
                     : throw new InvalidOperationException("The portable expression is not valid JSON.");
             }
 
             internal object Lower(Node node, SpecialType checkedWidth = SpecialType.None)
             {
-                var previous = this.at;
+                using var restore = new LocationScope(this, this.at);
                 this.at = node.Location ?? this.at;
-                try
-                {
-                    return this.LowerNode(node, checkedWidth);
-                }
-                finally
-                {
-                    this.at = previous;
-                }
+                return this.LowerNode(node, checkedWidth);
+            }
+
+            [Bifrost.Generators.Conventions.ResourcePrimitive]
+            private readonly struct LocationScope(PortableWriter writer, Location? previous) : IDisposable
+            {
+                public void Dispose() => writer.at = previous;
             }
 
             internal bool TryFoldRouteSwitch(Node root, object route, out object? folded)
@@ -269,15 +265,17 @@ internal sealed partial class DeclarationInterpreter
                         return false;
                     }
 
-                    if (armRoute == targetRoute)
+                    if (armRoute != targetRoute)
                     {
-                        if (matchingArmIndex >= 0)
-                        {
-                            return false;
-                        }
-
-                        matchingArmIndex = armIndex;
+                        continue;
                     }
+
+                    if (matchingArmIndex >= 0)
+                    {
+                        return false;
+                    }
+
+                    matchingArmIndex = armIndex;
                 }
 
                 if (matchingArmIndex < 0)
@@ -440,7 +438,7 @@ internal sealed partial class DeclarationInterpreter
                 or SpecialType.System_UInt16 or SpecialType.System_UInt32 or SpecialType.System_UInt64;
 
             private static ITypeSymbol? Underlying(ITypeSymbol? type) =>
-                type is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T } nullable ? nullable.TypeArguments[0] : type;
+                RoslynSymbols.NullableValueType(type) ?? type;
 
             private static string Duration(long milliseconds)
             {
@@ -668,17 +666,19 @@ internal sealed partial class DeclarationInterpreter
                     throw this.Refuse("arithmetic on a value that can be null");
                 }
 
-                if (IsIntegral(node.Type))
+                if (!IsIntegral(node.Type))
                 {
-                    if (!node.Checked)
-                    {
-                        throw new PortableRefusal("arithmetic", this.at, true);
-                    }
+                    return;
+                }
 
-                    if (IntegralWidth(node.Type) != checkedWidth)
-                    {
-                        throw this.Refuse("checked integer arithmetic outside a member or result of the same integer type");
-                    }
+                if (!node.Checked)
+                {
+                    throw new PortableRefusal("arithmetic", this.at, true);
+                }
+
+                if (IntegralWidth(node.Type) != checkedWidth)
+                {
+                    throw this.Refuse("checked integer arithmetic outside a member or result of the same integer type");
                 }
             }
 
@@ -849,106 +849,17 @@ internal sealed partial class DeclarationInterpreter
                     return this.Lower(node.Children.First());
                 }
 
-                var serialized = new List<(string Name, string JsonName, ITypeSymbol Type, ISymbol Symbol)>();
-                var overridden = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
-                var seenJsonNames = new HashSet<string>(StringComparer.Ordinal);
-                for (var current = type; current is not null && current.SpecialType != SpecialType.System_Object; current = current.BaseType)
-                {
-                    foreach (var member in current.GetMembers())
-                    {
-                        if (member.IsStatic || member.IsImplicitlyDeclared)
-                        {
-                            continue;
-                        }
-
-                        if (member is IPropertySymbol { OverriddenProperty: { } overriddenBase })
-                        {
-                            for (var ancestor = overriddenBase; ancestor is not null; ancestor = ancestor.OverriddenProperty)
-                            {
-                                overridden.Add(ancestor);
-                            }
-                        }
-
-                        if (overridden.Contains(member))
-                        {
-                            continue;
-                        }
-
-                        var attributes = member.GetAttributes();
-                        var included = attributes.Any(static a =>
-                            a.AttributeClass?.ToDisplayString() == "System.Text.Json.Serialization.JsonIncludeAttribute");
-                        ITypeSymbol? memberType = member switch
-                        {
-                            IFieldSymbol field when included => field.Type,
-                            IPropertySymbol { IsIndexer: false } property when included ||
-                                property.GetMethod?.DeclaredAccessibility == Accessibility.Public => property.Type,
-                            _ => null,
-                        };
-                        if (memberType is null)
-                        {
-                            continue;
-                        }
-
-                        var ignore = attributes.FirstOrDefault(static a =>
-                            a.AttributeClass?.ToDisplayString() == "System.Text.Json.Serialization.JsonIgnoreAttribute");
-                        if (ignore is not null)
-                        {
-                            var conditionArg = ignore.NamedArguments.FirstOrDefault(static pair => pair.Key == "Condition");
-                            if (conditionArg.Key is null || conditionArg.Value.Value is 1)
-                            {
-                                continue;
-                            }
-
-                            if (conditionArg.Value.Value is not 0)
-                            {
-                                throw this.Refuse("a member that the serializer writes only under a condition");
-                            }
-                        }
-
-                        var jsonName = SerializedContractWalker.JsonName(member);
-                        if (!seenJsonNames.Add(jsonName))
-                        {
-                            throw this.Refuse("duplicate serialized member names");
-                        }
-
-                        serialized.Add((member.Name, jsonName, memberType, member));
-                    }
-                }
-
+                var serialized = this.CollectSerializedConstructMembers(type);
                 var members = new Dictionary<string, object?>(StringComparer.Ordinal);
                 foreach (var part in node.Children)
                 {
                     if (part.Kind == OperationKind.Argument)
                     {
-                        var parameterName = part.Symbol?.Name;
-                        var matched = serialized.FirstOrDefault(p => p.Name == parameterName);
-                        if (matched.Symbol is null)
-                        {
-                            throw this.Refuse("a constructor argument that is not a serialized member");
-                        }
-
-                        members[matched.JsonName] = this.Lower(part, IntegralWidth(matched.Type));
+                        this.ApplyConstructArgument(part, serialized, members);
                         continue;
                     }
 
-                    foreach (var assignment in part.Children)
-                    {
-                        if (assignment.Children[0].Symbol is not IPropertySymbol assignedProperty)
-                        {
-                            throw this.Refuse("a member assignment that is not a property");
-                        }
-
-                        var property = this.RequireSerializedProperty(assignedProperty);
-                        var matched = serialized.FirstOrDefault(p =>
-                            SymbolEqualityComparer.Default.Equals(p.Symbol, property)
-                            || (p.Symbol is IPropertySymbol candidate && OverridesOrMatches(candidate, property)));
-                        if (matched.Symbol is null)
-                        {
-                            throw this.Refuse("an initializer assignment that is not a serialized member");
-                        }
-
-                        members[matched.JsonName] = this.Lower(assignment.Children[1], IntegralWidth(matched.Type));
-                    }
+                    this.ApplyConstructInitializer(part, serialized, members);
                 }
 
                 foreach (var item in serialized)
@@ -961,6 +872,143 @@ internal sealed partial class DeclarationInterpreter
 
                 return Expression("object", ("members", members));
             }
+
+            private List<(string Name, string JsonName, ITypeSymbol Type, ISymbol Symbol)> CollectSerializedConstructMembers(
+                INamedTypeSymbol type)
+            {
+                var serialized = new List<(string Name, string JsonName, ITypeSymbol Type, ISymbol Symbol)>();
+                var overridden = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
+                var seenJsonNames = new HashSet<string>(StringComparer.Ordinal);
+                for (var current = type; current is not null && current.SpecialType != SpecialType.System_Object; current = current.BaseType)
+                {
+                    foreach (var member in current.GetMembers())
+                    {
+                        this.CollectSingleConstructMember(member, overridden, seenJsonNames, serialized);
+                    }
+                }
+
+                return serialized;
+            }
+
+            private void CollectSingleConstructMember(
+                ISymbol member,
+                HashSet<ISymbol> overridden,
+                HashSet<string> seenJsonNames,
+                List<(string Name, string JsonName, ITypeSymbol Type, ISymbol Symbol)> serialized)
+            {
+                if (member.IsStatic || member.IsImplicitlyDeclared)
+                {
+                    return;
+                }
+
+                if (member is IPropertySymbol { OverriddenProperty: { } overriddenBase })
+                {
+                    RecordOverriddenAncestors(overriddenBase, overridden);
+                }
+
+                if (overridden.Contains(member))
+                {
+                    return;
+                }
+
+                var attributes = member.GetAttributes();
+                var included = attributes.Any(static a =>
+                    a.AttributeClass?.ToDisplayString() == "System.Text.Json.Serialization.JsonIncludeAttribute");
+                ITypeSymbol? memberType = member switch
+                {
+                    IFieldSymbol field when included => field.Type,
+                    IPropertySymbol { IsIndexer: false } property when included ||
+                        property.GetMethod?.DeclaredAccessibility == Accessibility.Public => property.Type,
+                    _ => null,
+                };
+                if (memberType is null || this.IsIgnoredConstructMember(attributes))
+                {
+                    return;
+                }
+
+                var jsonName = SerializedContractWalker.JsonName(member);
+                if (!seenJsonNames.Add(jsonName))
+                {
+                    throw this.Refuse("duplicate serialized member names");
+                }
+
+                serialized.Add((member.Name, jsonName, memberType, member));
+            }
+
+            private static void RecordOverriddenAncestors(IPropertySymbol overriddenBase, HashSet<ISymbol> overridden)
+            {
+                for (var ancestor = overriddenBase; ancestor is not null; ancestor = ancestor.OverriddenProperty)
+                {
+                    overridden.Add(ancestor);
+                }
+            }
+
+            private bool IsIgnoredConstructMember(ImmutableArray<AttributeData> attributes)
+            {
+                var ignore = attributes.FirstOrDefault(static a =>
+                    a.AttributeClass?.ToDisplayString() == "System.Text.Json.Serialization.JsonIgnoreAttribute");
+                if (ignore is null)
+                {
+                    return false;
+                }
+
+                if (!RoslynSymbols.TryGetNamedArg(ignore, "Condition", out var condition) || condition.Value is 1)
+                {
+                    return true;
+                }
+
+                if (condition.Value is not 0)
+                {
+                    throw this.Refuse("a member that the serializer writes only under a condition");
+                }
+
+                return false;
+            }
+
+            private void ApplyConstructArgument(
+                Node part,
+                List<(string Name, string JsonName, ITypeSymbol Type, ISymbol Symbol)> serialized,
+                Dictionary<string, object?> members)
+            {
+                var parameterName = part.Symbol?.Name;
+                var matched = serialized.FirstOrDefault(p => p.Name == parameterName);
+                if (matched.Symbol is null)
+                {
+                    throw this.Refuse("a constructor argument that is not a serialized member");
+                }
+
+                members[matched.JsonName] = this.Lower(part, IntegralWidth(matched.Type));
+            }
+
+            private void ApplyConstructInitializer(
+                Node part,
+                List<(string Name, string JsonName, ITypeSymbol Type, ISymbol Symbol)> serialized,
+                Dictionary<string, object?> members)
+            {
+                foreach (var assignment in part.Children)
+                {
+                    if (assignment.Children[0].Symbol is not IPropertySymbol assignedProperty)
+                    {
+                        throw this.Refuse("a member assignment that is not a property");
+                    }
+
+                    var property = this.RequireSerializedProperty(assignedProperty);
+                    var matched = FindSerializedPropertyMatch(serialized, property);
+                    if (matched.Symbol is null)
+                    {
+                        throw this.Refuse("an initializer assignment that is not a serialized member");
+                    }
+
+                    members[matched.JsonName] = this.Lower(assignment.Children[1], IntegralWidth(matched.Type));
+                }
+            }
+
+            private static (string Name, string JsonName, ITypeSymbol Type, ISymbol Symbol) FindSerializedPropertyMatch(
+                List<(string Name, string JsonName, ITypeSymbol Type, ISymbol Symbol)> serialized,
+                IPropertySymbol property) =>
+                serialized.FirstOrDefault(p =>
+                    SymbolEqualityComparer.Default.Equals(p.Symbol, property)
+                    || (p.Symbol is IPropertySymbol candidate && OverridesOrMatches(candidate, property)));
 
             private static bool OverridesOrMatches(IPropertySymbol derived, IPropertySymbol target)
             {
@@ -1016,16 +1064,13 @@ internal sealed partial class DeclarationInterpreter
             return value;
         }
 
-        var parent = operation.Syntax.Parent;
-        while (parent is ParenthesizedExpressionSyntax)
-        {
-            parent = parent.Parent;
-        }
-
-        return parent.IsKind(SyntaxKind.SuppressNullableWarningExpression)
+        return IsNullSuppressedSyntax(operation.Syntax)
             ? value with { SuppressNullableWarning = true }
             : value;
     }
+
+    private static bool IsNullSuppressedSyntax(SyntaxNode syntax) =>
+        RoslynUnwrap.OutwardParens(syntax).Parent.IsKind(SyntaxKind.SuppressNullableWarningExpression);
 
     private CheckedInlineExpression.Node LowerValue(
         IOperation operation,
@@ -1069,7 +1114,7 @@ internal sealed partial class DeclarationInterpreter
             case IObjectCreationOperation { Constructor: { } ctor } creation when this.IsDataRecord(ctor.ContainingType)
                 && this.compilation.IsSymbolAccessibleWithin(ctor, this.compilation.Assembly)
                 && (this.IsFrameworkValueRecord(ctor.ContainingType)
-                    || ctor.DeclaringSyntaxReferences.SingleOrDefault()?.GetSyntax() is RecordDeclarationSyntax):
+                    || RoslynSymbols.SingleDeclaration(ctor) is RecordDeclarationSyntax):
                 return new(kind, result, [.. creation.ChildOperations.Select(Lower)], ctor);
             case IArgumentOperation argument when argument.Parameter is not null
                 && BuiltIn(argument.InConversion) && BuiltIn(argument.OutConversion):

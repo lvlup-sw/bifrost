@@ -43,22 +43,26 @@ internal static class Cli
         var output = new StringBuilder();
         process.OutputDataReceived += (_, e) =>
         {
-            if (e.Data is not null)
+            if (e.Data is null)
             {
-                lock (output)
-                {
-                    output.AppendLine(e.Data);
-                }
+                return;
+            }
+
+            lock (output)
+            {
+                output.AppendLine(e.Data);
             }
         };
         process.ErrorDataReceived += (_, e) =>
         {
-            if (e.Data is not null)
+            if (e.Data is null)
             {
-                lock (output)
-                {
-                    output.AppendLine(e.Data);
-                }
+                return;
+            }
+
+            lock (output)
+            {
+                output.AppendLine(e.Data);
             }
         };
 

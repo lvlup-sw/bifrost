@@ -4,6 +4,7 @@
 // </copyright>
 // =============================================================================
 
+using Bifrost.Analyzers.Shared;
 using Bifrost.Generators.ServiceModel;
 
 namespace Bifrost.Generators.Services;
@@ -29,26 +30,39 @@ internal static partial class ServiceDeclarationPipeline
         var walker = new SerializedContractWalker(compilation);
         foreach (var type in walker.Walk(types.Values.SelectMany(items => items), union))
         {
-            if (!type.GetAttributes().Any(a => AuthoringSymbols.Is(a.AttributeClass, converter) &&
-                a.ConstructorArguments.Length == 1 && a.ConstructorArguments[0].Value is INamedTypeSymbol codec &&
-                IsUnionConverter(codec, type, contract)))
+            if (HasValidUnionConverterAttribute(type, converter, contract))
             {
-                Report(diagnostics, type.Locations.FirstOrDefault(l => l.IsInSource) ?? location,
-                    new("BF119", "union", $"Declare [JsonConverter(typeof(...))] on '{type.Name}' with versioned case tags and schemas. " +
-                        $"Derive the converter from WorkflowUnionConverter<{type.Name}> and supply a public parameterless constructor."));
-                valid = false;
+                continue;
             }
+
+            var typeLocation = RoslynSymbols.SourceLocationOrNone(type);
+            Report(diagnostics, typeLocation != Location.None ? typeLocation : location,
+                new("BF119", "union", $"Declare [JsonConverter(typeof(...))] on '{type.Name}' with versioned case tags and schemas. " +
+                    $"Derive the converter from WorkflowUnionConverter<{type.Name}> and supply a public parameterless constructor."));
+            valid = false;
         }
 
         if (walker.Unsupported is { } shape)
         {
-            Report(diagnostics, shape.Locations.FirstOrDefault(l => l.IsInSource) ?? location,
+            var shapeLocation = RoslynSymbols.SourceLocationOrNone(shape);
+            Report(diagnostics, shapeLocation != Location.None ? shapeLocation : location,
                 new("BF119", "union", $"Cannot prove the serialized contract of '{shape.Name}'. Use a bounded, concrete payload shape."));
             return false;
         }
 
         return valid;
     }
+
+    private static bool HasValidUnionConverterAttribute(
+        INamedTypeSymbol type,
+        INamedTypeSymbol? converter,
+        INamedTypeSymbol? contract) =>
+        type.GetAttributes().Any(a =>
+            AuthoringSymbols.Is(a.AttributeClass, converter) &&
+            a.ConstructorArguments.Length == 1 &&
+            RoslynSymbols.TryGetConstructorArg(a, 0, out var arg) &&
+            arg.Value is INamedTypeSymbol codec &&
+            IsUnionConverter(codec, type, contract));
 
     private static bool IsUnionConverter(INamedTypeSymbol codec, INamedTypeSymbol union, INamedTypeSymbol? contract)
     {

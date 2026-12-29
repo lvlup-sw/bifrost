@@ -6,6 +6,7 @@
 
 using System.Globalization;
 using Bifrost.Analyzers.Proof;
+using Bifrost.Collections;
 using Bifrost.Generators.Diagnostics;
 using Bifrost.Generators.Models;
 using Bifrost.Generators.ServiceModel;
@@ -47,11 +48,7 @@ internal static class WorkflowBindingProofAnalyzer
                 workflows,
                 requireLocalBindings);
         }
-        catch (OperationCanceledException)
-        {
-            throw;
-        }
-        catch (Exception exception)
+        catch (Exception exception) when (exception is not OperationCanceledException)
         {
             if (!HasSomethingToProveFromSnapshot(proofInputs, workflows))
             {
@@ -78,11 +75,7 @@ internal static class WorkflowBindingProofAnalyzer
             ProofFaultInjection?.Invoke(compilation);
             Analyze(context, compilation, workflows, requireLocalBindings);
         }
-        catch (OperationCanceledException)
-        {
-            throw;
-        }
-        catch (Exception exception)
+        catch (Exception exception) when (exception is not OperationCanceledException)
         {
             if (!HasSomethingToProve(compilation, workflows, context.CancellationToken))
             {
@@ -129,16 +122,9 @@ internal static class WorkflowBindingProofAnalyzer
 
         try
         {
-            return workflows.Any(static workflow =>
-                workflow.Nodes.AsImmutableArray().Any(DeclaresTypedOrDynamicCompensation)
-                || (!workflow.Forks.IsEmpty
-                    && workflow.Nodes.AsImmutableArray().Any(static n => n.ActionResolution == WorkflowActionReferenceResolution.Resolved)));
+            return workflows.Any(WorkflowRequiresProof);
         }
-        catch (OperationCanceledException)
-        {
-            throw;
-        }
-        catch (Exception)
+        catch (Exception exception) when (exception is not OperationCanceledException)
         {
             return true;
         }
@@ -156,20 +142,18 @@ internal static class WorkflowBindingProofAnalyzer
 
         try
         {
-            return workflows.Any(static workflow =>
-                workflow.Nodes.AsImmutableArray().Any(DeclaresTypedOrDynamicCompensation)
-                || (!workflow.Forks.IsEmpty
-                    && workflow.Nodes.AsImmutableArray().Any(static n => n.ActionResolution == WorkflowActionReferenceResolution.Resolved)));
+            return workflows.Any(WorkflowRequiresProof);
         }
-        catch (OperationCanceledException)
-        {
-            throw;
-        }
-        catch (Exception)
+        catch (Exception exception) when (exception is not OperationCanceledException)
         {
             return true;
         }
     }
+
+    private static bool WorkflowRequiresProof(WorkflowProofModel workflow) =>
+        workflow.Nodes.AsImmutableArray().Any(DeclaresTypedOrDynamicCompensation)
+        || (!workflow.Forks.IsEmpty
+            && workflow.Nodes.AsImmutableArray().Any(static n => n.ActionResolution == WorkflowActionReferenceResolution.Resolved));
 
     private static bool DeclaresTypedOrDynamicCompensation(WorkflowProofNode node) =>
         node.Compensation is { } compensation
@@ -182,13 +166,9 @@ internal static class WorkflowBindingProofAnalyzer
         try
         {
             return compilation.SyntaxTrees.Any(tree =>
-                tree.GetText(cancellationToken).ToString().Contains(BindingMethodName, StringComparison.Ordinal));
+                tree.GetText(cancellationToken).ToString().IndexOf(BindingMethodName, StringComparison.Ordinal) >= 0);
         }
-        catch (OperationCanceledException)
-        {
-            throw;
-        }
-        catch (Exception)
+        catch (Exception exception) when (exception is not OperationCanceledException)
         {
             return true;
         }
@@ -241,7 +221,7 @@ internal static class WorkflowBindingProofAnalyzer
             .ToImmutableHashSet(StringComparer.Ordinal);
 
         var compensationProofResults = new Dictionary<string, bool>(StringComparer.Ordinal);
-        var cycleReasons = FindRecursiveBindings(catalog, workflowGroups, context.CancellationToken);
+        var bindingCycles = FindRecursiveBindings(catalog, workflowGroups, context.CancellationToken);
 
         foreach (var boundAction in catalog.Actions
             .Where(static action => action.HasWorkflowBinding)
@@ -267,14 +247,14 @@ internal static class WorkflowBindingProofAnalyzer
                 continue;
             }
 
-            if (cycleReasons.TryGetValue(boundAction, out var cycleReason))
+            if (bindingCycles.TryGetValue(boundAction, out var cycle))
             {
                 context.ReportDiagnostic(Diagnostic.Create(
                     WorkflowDiagnostics.WorkflowContractUnprovable,
                     boundAction.Location,
                     workflowName,
                     boundAction.Identity.ToString(),
-                    cycleReason));
+                    FormatBindingCycle(cycle)));
                 continue;
             }
 
@@ -431,37 +411,46 @@ internal static class WorkflowBindingProofAnalyzer
 
             var document = result.Document!;
             lattices.AddRange(document.AuthorityLattices);
-
-            foreach (var action in document.Actions)
-            {
-                if (owners.TryGetValue(action.Identity, out var owner))
-                {
-                    context.ReportDiagnostic(Diagnostic.Create(
-                        WorkflowDiagnostics.ProofCatalogDuplicateIdentity,
-                        Location.None,
-                        action.Identity.ToString(),
-                        owner,
-                        document.CatalogId));
-                    continue;
-                }
-
-                owners[action.Identity] = document.CatalogId;
-                identities.Add(action.Identity);
-                actions.Add(OntologyActionContract.FromImported(
-                    action.Identity,
-                    action.BoundWorkflowName,
-                    action.Requirement,
-                    action.Guarantee,
-                    action.Frame,
-                    action.RequiredAuthority,
-                    action.CompensatingActionName));
-            }
+            ImportDocumentActions(context, document, owners, identities, actions);
         }
 
         return new ImportedCatalogs(
             actions.ToImmutable(),
             lattices.ToImmutable(),
             identities.ToImmutable());
+    }
+
+    private static void ImportDocumentActions(
+        SourceProductionContext context,
+        ProofCatalogDocument document,
+        Dictionary<ActionIdentity, string> owners,
+        ImmutableHashSet<ActionIdentity>.Builder identities,
+        ImmutableArray<OntologyActionContract>.Builder actions)
+    {
+        foreach (var action in document.Actions)
+        {
+            if (owners.TryGetValue(action.Identity, out var owner))
+            {
+                context.ReportDiagnostic(Diagnostic.Create(
+                    WorkflowDiagnostics.ProofCatalogDuplicateIdentity,
+                    Location.None,
+                    action.Identity.ToString(),
+                    owner,
+                    document.CatalogId));
+                continue;
+            }
+
+            owners[action.Identity] = document.CatalogId;
+            identities.Add(action.Identity);
+            actions.Add(OntologyActionContract.FromImported(
+                action.Identity,
+                action.BoundWorkflowName,
+                action.Requirement,
+                action.Guarantee,
+                action.Frame,
+                action.RequiredAuthority,
+                action.CompensatingActionName));
+        }
     }
 
     private static ImmutableHashSet<string> ReportTypedCompensationBindingBoundaries(
@@ -504,38 +493,11 @@ internal static class WorkflowBindingProofAnalyzer
                 .OrderBy(static failure => failure, StringComparer.Ordinal)
                 .ToImmutableArray();
 
-            string? reason = !closureFailures.IsEmpty
-                ? "the authored workflow topology is not statically closed: " + string.Join("; ", closureFailures)
-                : null;
-
-            if (reason is null && boundMatches.IsEmpty)
-            {
-                reason = "typed compensation requires at least one closed BoundToWorkflow action, but no declaration binds this workflow";
-            }
-            else if (reason is null)
-            {
-                foreach (var boundMatch in boundMatches)
-                {
-                    if (!TryProveContractMemoized(boundMatch, proofCache, context.CancellationToken, out _, out var proofFailure))
-                    {
-                        reason = $"BoundToWorkflow action '{boundMatch.Identity}' is not a closed, provable contract: "
-                            + (proofFailure ?? "unknown proof failure");
-                        break;
-                    }
-                }
-
-                var subjects = boundMatches
-                    .Select(static match => Subject(match.Identity))
-                    .Distinct(StringComparer.Ordinal)
-                    .OrderBy(static subject => subject, StringComparer.Ordinal)
-                    .ToImmutableArray();
-                if (reason is null && subjects.Length != 1)
-                {
-                    reason = "BoundToWorkflow actions do not share one ontology subject: "
-                        + string.Join(", ", subjects.Select(static subject => $"'{subject}'"));
-                }
-            }
-
+            var reason = ResolveTypedCompensationBoundaryReason(
+                closureFailures,
+                boundMatches,
+                proofCache,
+                context.CancellationToken);
             if (reason is null)
             {
                 continue;
@@ -555,7 +517,46 @@ internal static class WorkflowBindingProofAnalyzer
         return failures.ToImmutable();
     }
 
-    private static Dictionary<OntologyActionContract, string> FindRecursiveBindings(
+    private static string? ResolveTypedCompensationBoundaryReason(
+        ImmutableArray<string> closureFailures,
+        ImmutableArray<OntologyActionContract> boundMatches,
+        Dictionary<OntologyActionContract, (bool Success, ProvenContract? Proof, string? Failure)> proofCache,
+        CancellationToken cancellationToken)
+    {
+        if (!closureFailures.IsEmpty)
+        {
+            return "the authored workflow topology is not statically closed: " + string.Join("; ", closureFailures);
+        }
+
+        if (boundMatches.IsEmpty)
+        {
+            return "typed compensation requires at least one closed BoundToWorkflow action, but no declaration binds this workflow";
+        }
+
+        foreach (var boundMatch in boundMatches)
+        {
+            if (!TryProveContractMemoized(boundMatch, proofCache, cancellationToken, out _, out var proofFailure))
+            {
+                return $"BoundToWorkflow action '{boundMatch.Identity}' is not a closed, provable contract: "
+                    + (proofFailure ?? "unknown proof failure");
+            }
+        }
+
+        var subjects = boundMatches
+            .Select(static match => Subject(match.Identity))
+            .Distinct(StringComparer.Ordinal)
+            .OrderBy(static subject => subject, StringComparer.Ordinal)
+            .ToImmutableArray();
+        if (subjects.Length != 1)
+        {
+            return "BoundToWorkflow actions do not share one ontology subject: "
+                + string.Join(", ", subjects.Select(static subject => $"'{subject}'"));
+        }
+
+        return null;
+    }
+
+    private static Dictionary<OntologyActionContract, IReadOnlyList<OntologyActionContract>> FindRecursiveBindings(
         OntologyActionCatalog catalog,
         IReadOnlyDictionary<string, ImmutableArray<WorkflowProofModel>> workflowGroups,
         CancellationToken cancellationToken)
@@ -589,62 +590,13 @@ internal static class WorkflowBindingProofAnalyzer
             dependencies.Add(action, targets);
         }
 
-        var result = new Dictionary<OntologyActionContract, string>();
-        foreach (var start in boundActions)
-        {
-            var path = new List<OntologyActionContract> { start };
-            if (TryFindBindingCycle(start, start, dependencies, path, cancellationToken, out var cycle))
-            {
-                result.Add(
-                    start,
-                    "recursive workflow binding cycle: "
-                        + string.Join(" -> ", cycle.Select(static action => action.Identity.ToString())));
-            }
-        }
-
-        return result;
+        return DirectedCycleDetector.FindCyclesByNode(
+            boundActions, action => dependencies[action].AsSpan(), cancellationToken);
     }
 
-    private static bool TryFindBindingCycle(
-        OntologyActionContract start,
-        OntologyActionContract current,
-        IReadOnlyDictionary<OntologyActionContract, ImmutableArray<OntologyActionContract>> dependencies,
-        List<OntologyActionContract> path,
-        CancellationToken cancellationToken,
-        out ImmutableArray<OntologyActionContract> cycle)
-    {
-        cancellationToken.ThrowIfCancellationRequested();
-        if (!dependencies.TryGetValue(current, out var nextActions))
-        {
-            cycle = default;
-            return false;
-        }
-
-        foreach (var next in nextActions)
-        {
-            if (ReferenceEquals(next, start))
-            {
-                cycle = path.Append(start).ToImmutableArray();
-                return true;
-            }
-
-            if (path.Contains(next))
-            {
-                continue;
-            }
-
-            path.Add(next);
-            if (TryFindBindingCycle(start, next, dependencies, path, cancellationToken, out cycle))
-            {
-                return true;
-            }
-
-            path.RemoveAt(path.Count - 1);
-        }
-
-        cycle = default;
-        return false;
-    }
+    private static string FormatBindingCycle(IReadOnlyList<OntologyActionContract> cycle) =>
+        "recursive workflow binding cycle: "
+        + string.Join(" -> ", cycle.Select(static action => action.Identity.ToString()));
 
     private static void AnalyzeBinding(
         SourceProductionContext context,
@@ -785,11 +737,7 @@ internal static class WorkflowBindingProofAnalyzer
 
         foreach (var (target, _) in ExpandNormalTargets(workflow.EntryNodeKey!, nodesByKey, resolved))
         {
-            var consequent = target == CompletedTarget
-                ? boundAction.Guarantee.Formula
-                : resolved.TryGetValue(target, out var entry)
-                    ? entry.Proof.Requirement
-                    : null;
+            var consequent = ResolveTargetConsequent(target, boundAction, resolved);
             if (consequent is null)
             {
                 ReportUnprovable(context, workflow, boundAction, $"entry topology target '{target}' has no action contract");
@@ -808,6 +756,21 @@ internal static class WorkflowBindingProofAnalyzer
         return true;
     }
 
+    private static LogicFormula? ResolveTargetConsequent(
+        string target,
+        OntologyActionContract boundAction,
+        IReadOnlyDictionary<string, ProvenOccurrence> resolved)
+    {
+        if (target == CompletedTarget)
+        {
+            return boundAction.Guarantee.Formula;
+        }
+
+        return resolved.TryGetValue(target, out var downstream)
+            ? downstream.Proof.Requirement
+            : null;
+    }
+
     private static bool ProveGraphSeams(
         SourceProductionContext context,
         WorkflowProofModel workflow,
@@ -821,83 +784,18 @@ internal static class WorkflowBindingProofAnalyzer
             var node = source.Value.Node;
             foreach (var edge in node.Edges.AsImmutableArray())
             {
-                if (edge.Kind is EdgeKind.Failure or EdgeKind.Cancelled or EdgeKind.Superseded)
+                if (!ProveSourceEdgeSeam(
+                    context,
+                    workflow,
+                    boundAction,
+                    source.Key,
+                    source.Value,
+                    edge,
+                    forkTailEdges,
+                    nodesByKey,
+                    resolved))
                 {
-                    if (edge.Target is null)
-                    {
-                        continue;
-                    }
-
-                    foreach (var recoveryTarget in ExpandFailureTargets(edge.Target, nodesByKey, resolved))
-                    {
-                        if (!resolved.TryGetValue(recoveryTarget, out var recovery))
-                        {
-                            continue;
-                        }
-
-                        if (!CheckImplication(
-                            context,
-                            workflow,
-                            boundAction,
-                            source.Value.Proof.FailureGuarantee,
-                            recovery.Proof.Requirement,
-                            $"failure ingress from '{source.Key}' to '{recoveryTarget}' is not composable"))
-                        {
-                            return false;
-                        }
-                    }
-
-                    continue;
-                }
-
-                if (edge.Kind == EdgeKind.ReviewRequired)
-                {
-                    continue;
-                }
-
-                if (edge.Target is { } immediateTarget
-                    && forkTailEdges.Contains(source.Key + "\u001f" + immediateTarget))
-                {
-                    continue;
-                }
-
-                var targets = edge.Target is null
-                    ? [(Target: CompletedTarget, ViaApprovalRejection: (string?)null)]
-                    : ExpandNormalTargets(edge.Target, nodesByKey, resolved).ToArray();
-
-                foreach (var (target, viaApprovalRejection) in targets)
-                {
-                    var consequent = target == CompletedTarget
-                        ? boundAction.Guarantee.Formula
-                        : resolved.TryGetValue(target, out var downstream)
-                            ? downstream.Proof.Requirement
-                            : null;
-                    if (consequent is null)
-                    {
-                        ReportUnprovable(
-                            context,
-                            workflow,
-                            boundAction,
-                            $"transition from '{source.Key}' to '{target}' has no downstream action contract");
-                        return false;
-                    }
-
-                    var obligation = target == CompletedTarget
-                        ? $"successful completion after '{source.Key}' does not establish the bound guarantee"
-                        : viaApprovalRejection is not null
-                            ? $"approval '{viaApprovalRejection}' rejection ingress to '{target}' is not composable"
-                            : $"internal seam '{source.Key}' -> '{target}' is not composable";
-
-                    if (!CheckImplication(
-                        context,
-                        workflow,
-                        boundAction,
-                        source.Value.Proof.EffectiveGuarantee,
-                        consequent,
-                        obligation))
-                    {
-                        return false;
-                    }
+                    return false;
                 }
             }
         }
@@ -905,24 +803,140 @@ internal static class WorkflowBindingProofAnalyzer
         return ProveForkJoins(context, workflow, boundAction, boundAction.Requirement.Formula, nodesByKey, resolved);
     }
 
+    private static bool ProveSourceEdgeSeam(
+        SourceProductionContext context,
+        WorkflowProofModel workflow,
+        OntologyActionContract boundAction,
+        string sourceKey,
+        ProvenOccurrence sourceOccurrence,
+        WorkflowProofEdge edge,
+        HashSet<string> forkTailEdges,
+        IReadOnlyDictionary<string, WorkflowProofNode> nodesByKey,
+        IReadOnlyDictionary<string, ProvenOccurrence> resolved)
+    {
+        if (edge.Kind is EdgeKind.Failure or EdgeKind.Cancelled or EdgeKind.Superseded)
+        {
+            return ProveFailureEdgeSeam(context, workflow, boundAction, sourceKey, sourceOccurrence, edge, nodesByKey, resolved);
+        }
+
+        if (edge.Kind == EdgeKind.ReviewRequired)
+        {
+            return true;
+        }
+
+        if (edge.Target is { } immediateTarget
+            && forkTailEdges.Contains(sourceKey + "\u001f" + immediateTarget))
+        {
+            return true;
+        }
+
+        return ProveNormalEdgeSeam(context, workflow, boundAction, sourceKey, sourceOccurrence, edge, nodesByKey, resolved);
+    }
+
+    private static bool ProveFailureEdgeSeam(
+        SourceProductionContext context,
+        WorkflowProofModel workflow,
+        OntologyActionContract boundAction,
+        string sourceKey,
+        ProvenOccurrence sourceOccurrence,
+        WorkflowProofEdge edge,
+        IReadOnlyDictionary<string, WorkflowProofNode> nodesByKey,
+        IReadOnlyDictionary<string, ProvenOccurrence> resolved)
+    {
+        if (edge.Target is null)
+        {
+            return true;
+        }
+
+        foreach (var recoveryTarget in ExpandFailureTargets(edge.Target, nodesByKey, resolved))
+        {
+            if (!resolved.TryGetValue(recoveryTarget, out var recovery))
+            {
+                continue;
+            }
+
+            if (!CheckImplication(
+                context,
+                workflow,
+                boundAction,
+                sourceOccurrence.Proof.FailureGuarantee,
+                recovery.Proof.Requirement,
+                $"failure ingress from '{sourceKey}' to '{recoveryTarget}' is not composable"))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static bool ProveNormalEdgeSeam(
+        SourceProductionContext context,
+        WorkflowProofModel workflow,
+        OntologyActionContract boundAction,
+        string sourceKey,
+        ProvenOccurrence sourceOccurrence,
+        WorkflowProofEdge edge,
+        IReadOnlyDictionary<string, WorkflowProofNode> nodesByKey,
+        IReadOnlyDictionary<string, ProvenOccurrence> resolved)
+    {
+        var targets = edge.Target is null
+            ? [(Target: CompletedTarget, ViaApprovalRejection: (string?)null)]
+            : ExpandNormalTargets(edge.Target, nodesByKey, resolved).ToArray();
+
+        foreach (var (target, viaApprovalRejection) in targets)
+        {
+            var consequent = ResolveTargetConsequent(target, boundAction, resolved);
+            if (consequent is null)
+            {
+                ReportUnprovable(
+                    context,
+                    workflow,
+                    boundAction,
+                    $"transition from '{sourceKey}' to '{target}' has no downstream action contract");
+                return false;
+            }
+
+            var obligation = FormatNormalSeamObligation(sourceKey, target, viaApprovalRejection);
+            if (!CheckImplication(
+                context,
+                workflow,
+                boundAction,
+                sourceOccurrence.Proof.EffectiveGuarantee,
+                consequent,
+                obligation))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static string FormatNormalSeamObligation(string sourceKey, string target, string? viaApprovalRejection)
+    {
+        if (target == CompletedTarget)
+        {
+            return $"successful completion after '{sourceKey}' does not establish the bound guarantee";
+        }
+
+        return viaApprovalRejection is not null
+            ? $"approval '{viaApprovalRejection}' rejection ingress to '{target}' is not composable"
+            : $"internal seam '{sourceKey}' -> '{target}' is not composable";
+    }
+
     private static IEnumerable<(string Target, string? ViaApprovalRejection)> ExpandNormalTargets(
         string startTarget,
         IReadOnlyDictionary<string, WorkflowProofNode> nodesByKey,
         IReadOnlyDictionary<string, ProvenOccurrence> resolved)
     {
-        var pending = new Queue<(string Key, string? RejectionApproval)>();
-        var visited = new HashSet<(string Key, string? RejectionApproval)>();
+        using var pending = BoundedGraphWalk<(string Key, string? RejectionApproval)>.Create();
         var results = new List<(string Target, string? ViaApprovalRejection)>();
-        pending.Enqueue((startTarget, null));
+        pending.TryEnqueue((startTarget, null));
 
-        while (pending.Count > 0)
+        while (pending.TryDequeueBfs(out var visit))
         {
-            var (current, rejectionApproval) = pending.Dequeue();
-            if (!visited.Add((current, rejectionApproval)))
-            {
-                continue;
-            }
-
+            var (current, rejectionApproval) = visit;
             if (resolved.ContainsKey(current))
             {
                 results.Add((current, rejectionApproval));
@@ -934,55 +948,7 @@ internal static class WorkflowBindingProofAnalyzer
                 continue;
             }
 
-            if (node.Kind == NodeKind.End)
-            {
-                if (rejectionApproval is null)
-                {
-                    results.Add((CompletedTarget, null));
-                }
-
-                continue;
-            }
-
-            foreach (var edge in node.Edges.AsImmutableArray())
-            {
-                if (edge.Kind is EdgeKind.Failure or EdgeKind.Cancelled or EdgeKind.Superseded or EdgeKind.ReviewRequired)
-                {
-                    continue;
-                }
-
-                if (node.Kind == NodeKind.Signal && edge.Kind == EdgeKind.TimedOut)
-                {
-                    if (edge.Target is not null)
-                    {
-                        pending.Enqueue((edge.Target, rejectionApproval));
-                    }
-
-                    continue;
-                }
-
-                if (node.Kind == NodeKind.Approval && edge.Kind == EdgeKind.Rejected)
-                {
-                    if (edge.Target is not null)
-                    {
-                        pending.Enqueue((edge.Target, node.Key));
-                    }
-
-                    continue;
-                }
-
-                if (edge.Target is null)
-                {
-                    if (rejectionApproval is null)
-                    {
-                        results.Add((CompletedTarget, null));
-                    }
-                }
-                else
-                {
-                    pending.Enqueue((edge.Target, rejectionApproval));
-                }
-            }
+            EnqueueExpandedNormalNode(pending, results, node, rejectionApproval);
         }
 
         return results
@@ -991,24 +957,84 @@ internal static class WorkflowBindingProofAnalyzer
             .ThenBy(static item => item.ViaApprovalRejection, StringComparer.Ordinal);
     }
 
+    private static void EnqueueExpandedNormalNode(
+        BoundedGraphWalk<(string Key, string? RejectionApproval)> pending,
+        List<(string Target, string? ViaApprovalRejection)> results,
+        WorkflowProofNode node,
+        string? rejectionApproval)
+    {
+        if (node.Kind == NodeKind.End)
+        {
+            if (rejectionApproval is null)
+            {
+                results.Add((CompletedTarget, null));
+            }
+
+            return;
+        }
+
+        foreach (var edge in node.Edges.AsImmutableArray())
+        {
+            EnqueueExpandedNormalEdge(pending, results, node, edge, rejectionApproval);
+        }
+    }
+
+    private static void EnqueueExpandedNormalEdge(
+        BoundedGraphWalk<(string Key, string? RejectionApproval)> pending,
+        List<(string Target, string? ViaApprovalRejection)> results,
+        WorkflowProofNode node,
+        WorkflowProofEdge edge,
+        string? rejectionApproval)
+    {
+        if (edge.Kind is EdgeKind.Failure or EdgeKind.Cancelled or EdgeKind.Superseded or EdgeKind.ReviewRequired)
+        {
+            return;
+        }
+
+        if (node.Kind == NodeKind.Signal && edge.Kind == EdgeKind.TimedOut)
+        {
+            if (edge.Target is not null)
+            {
+                pending.TryEnqueue((edge.Target, rejectionApproval));
+            }
+
+            return;
+        }
+
+        if (node.Kind == NodeKind.Approval && edge.Kind == EdgeKind.Rejected)
+        {
+            if (edge.Target is not null)
+            {
+                pending.TryEnqueue((edge.Target, node.Key));
+            }
+
+            return;
+        }
+
+        if (edge.Target is null)
+        {
+            if (rejectionApproval is null)
+            {
+                results.Add((CompletedTarget, null));
+            }
+
+            return;
+        }
+
+        pending.TryEnqueue((edge.Target, rejectionApproval));
+    }
+
     private static IEnumerable<string> ExpandFailureTargets(
         string startTarget,
         IReadOnlyDictionary<string, WorkflowProofNode> nodesByKey,
         IReadOnlyDictionary<string, ProvenOccurrence> resolved)
     {
-        var pending = new Queue<string>();
-        var visited = new HashSet<string>(StringComparer.Ordinal);
+        using var pending = BoundedGraphWalk<string>.Create(StringComparer.Ordinal);
         var results = new SortedSet<string>(StringComparer.Ordinal);
-        pending.Enqueue(startTarget);
+        pending.TryEnqueue(startTarget);
 
-        while (pending.Count > 0)
+        while (pending.TryDequeueBfs(out var current))
         {
-            var current = pending.Dequeue();
-            if (!visited.Add(current))
-            {
-                continue;
-            }
-
             if (resolved.ContainsKey(current))
             {
                 results.Add(current);
@@ -1020,17 +1046,22 @@ internal static class WorkflowBindingProofAnalyzer
                 continue;
             }
 
-            foreach (var edge in node.Edges.AsImmutableArray())
-            {
-                if (edge.Target is not null
-                    && edge.Kind is not (EdgeKind.Failure or EdgeKind.Cancelled or EdgeKind.Superseded or EdgeKind.ReviewRequired))
-                {
-                    pending.Enqueue(edge.Target);
-                }
-            }
+            EnqueueExpandedFailureEdges(pending, node);
         }
 
         return results;
+    }
+
+    private static void EnqueueExpandedFailureEdges(BoundedGraphWalk<string> pending, WorkflowProofNode node)
+    {
+        foreach (var edge in node.Edges.AsImmutableArray())
+        {
+            if (edge.Target is not null
+                && edge.Kind is not (EdgeKind.Failure or EdgeKind.Cancelled or EdgeKind.Superseded or EdgeKind.ReviewRequired))
+            {
+                pending.TryEnqueue(edge.Target);
+            }
+        }
     }
 
     private static HashSet<string> ForkTailEdges(WorkflowProofModel workflow)
@@ -1040,10 +1071,12 @@ internal static class WorkflowBindingProofAnalyzer
         {
             foreach (var arm in fork.Arms.AsImmutableArray())
             {
-                if (arm.TailActionKey is { } tail)
+                if (arm.TailActionKey is not { } tail)
                 {
-                    result.Add(tail + "\u001f" + fork.JoinKey);
+                    continue;
                 }
+
+                result.Add(tail + "\u001f" + fork.JoinKey);
             }
         }
 
@@ -1060,21 +1093,7 @@ internal static class WorkflowBindingProofAnalyzer
     {
         foreach (var fork in workflow.Forks.AsImmutableArray().OrderBy(static item => item.ForkKey, StringComparer.Ordinal))
         {
-            var arms = fork.Arms.AsImmutableArray();
-            var tailGuarantees = new List<LogicFormula>(arms.Length);
-            foreach (var arm in arms)
-            {
-                if (arm.TailActionKey is null || !resolved.TryGetValue(arm.TailActionKey, out var tail))
-                {
-                    tailGuarantees.Add(entryFormula);
-                }
-                else
-                {
-                    tailGuarantees.Add(tail.Proof.EffectiveGuarantee);
-                }
-            }
-
-            var jointGuarantee = LogicFormula.All(tailGuarantees);
+            var jointGuarantee = LogicFormula.All(CollectForkTailGuarantees(fork.Arms.AsImmutableArray(), entryFormula, resolved));
             if (resolved.TryGetValue(fork.JoinKey, out var joinAction))
             {
                 if (!CheckImplication(
@@ -1091,30 +1110,60 @@ internal static class WorkflowBindingProofAnalyzer
                 continue;
             }
 
-            foreach (var (target, _) in ExpandNormalTargets(fork.JoinKey, nodesByKey, resolved))
+            if (!ProveForkJoinDownstreamTargets(context, workflow, boundAction, fork, jointGuarantee, nodesByKey, resolved))
             {
-                var consequent = target == CompletedTarget
-                    ? boundAction.Guarantee.Formula
-                    : resolved.TryGetValue(target, out var downstream)
-                        ? downstream.Proof.Requirement
-                        : null;
-                if (consequent is null)
-                {
-                    ReportUnprovable(
-                        context,
-                        workflow,
-                        boundAction,
-                        $"fork '{fork.ForkKey}' join '{fork.JoinKey}' transition to '{target}' has no downstream action contract");
-                    return false;
-                }
+                return false;
+            }
+        }
 
-                var obligation = target == CompletedTarget
-                    ? $"parallel join for fork '{fork.ForkKey}' does not establish the bound guarantee"
-                    : $"parallel join for fork '{fork.ForkKey}' does not establish '{target}' requirement";
-                if (!CheckImplication(context, workflow, boundAction, jointGuarantee, consequent, obligation))
-                {
-                    return false;
-                }
+        return true;
+    }
+
+    private static List<LogicFormula> CollectForkTailGuarantees(
+        ImmutableArray<WorkflowProofForkArm> arms,
+        LogicFormula entryFormula,
+        IReadOnlyDictionary<string, ProvenOccurrence> resolved)
+    {
+        var tailGuarantees = new List<LogicFormula>(arms.Length);
+        foreach (var arm in arms)
+        {
+            var guarantee = arm.TailActionKey is not null && resolved.TryGetValue(arm.TailActionKey, out var tail)
+                ? tail.Proof.EffectiveGuarantee
+                : entryFormula;
+            tailGuarantees.Add(guarantee);
+        }
+
+        return tailGuarantees;
+    }
+
+    private static bool ProveForkJoinDownstreamTargets(
+        SourceProductionContext context,
+        WorkflowProofModel workflow,
+        OntologyActionContract boundAction,
+        WorkflowProofFork fork,
+        LogicFormula jointGuarantee,
+        IReadOnlyDictionary<string, WorkflowProofNode> nodesByKey,
+        IReadOnlyDictionary<string, ProvenOccurrence> resolved)
+    {
+        foreach (var (target, _) in ExpandNormalTargets(fork.JoinKey, nodesByKey, resolved))
+        {
+            var consequent = ResolveTargetConsequent(target, boundAction, resolved);
+            if (consequent is null)
+            {
+                ReportUnprovable(
+                    context,
+                    workflow,
+                    boundAction,
+                    $"fork '{fork.ForkKey}' join '{fork.JoinKey}' transition to '{target}' has no downstream action contract");
+                return false;
+            }
+
+            var obligation = target == CompletedTarget
+                ? $"parallel join for fork '{fork.ForkKey}' does not establish the bound guarantee"
+                : $"parallel join for fork '{fork.ForkKey}' does not establish '{target}' requirement";
+            if (!CheckImplication(context, workflow, boundAction, jointGuarantee, consequent, obligation))
+            {
+                return false;
             }
         }
 
@@ -1193,17 +1242,19 @@ internal static class WorkflowBindingProofAnalyzer
                 inverse,
                 inverseProof,
                 cancellationToken);
-            if (disagreement is not null)
+            if (disagreement is null)
             {
-                ReportInverseDisagreement(
-                    context,
-                    workflow,
-                    occurrence.Action,
-                    pair.Key,
-                    inverseIdentity.ToString(),
-                    disagreement);
-                return false;
+                continue;
             }
+
+            ReportInverseDisagreement(
+                context,
+                workflow,
+                occurrence.Action,
+                pair.Key,
+                inverseIdentity.ToString(),
+                disagreement);
+            return false;
         }
 
         var hasRollbackClaim = hasBoundRollbackClaim
@@ -1564,22 +1615,32 @@ internal static class WorkflowBindingProofAnalyzer
             foreach (var fork in workflow.Forks.AsImmutableArray())
             {
                 context.CancellationToken.ThrowIfCancellationRequested();
-                var paths = fork.Arms.AsImmutableArray()
-                    .OrderBy(static arm => arm.ArmIndex)
-                    .Select(arm => BuildDeclaredForkFootprint(catalog, arm, nodesByKey))
-                    .ToImmutableArray();
-                foreach (var (left, right, conflicts) in FindForkConflicts(paths))
-                {
-                    context.ReportDiagnostic(Diagnostic.Create(
-                        WorkflowDiagnostics.ForkFrameConflict,
-                        fork.Location.ToLocation(),
-                        workflow.WorkflowName,
-                        fork.ForkKey,
-                        left.PathIndex,
-                        right.PathIndex,
-                        FormatForkConflicts(left, right, conflicts)));
-                }
+                ReportSingleForkFrameConflicts(context, catalog, workflow, fork, nodesByKey);
             }
+        }
+    }
+
+    private static void ReportSingleForkFrameConflicts(
+        SourceProductionContext context,
+        OntologyActionCatalog catalog,
+        WorkflowProofModel workflow,
+        WorkflowProofFork fork,
+        IReadOnlyDictionary<string, WorkflowProofNode> nodesByKey)
+    {
+        var paths = fork.Arms.AsImmutableArray()
+            .OrderBy(static arm => arm.ArmIndex)
+            .Select(arm => BuildDeclaredForkFootprint(catalog, arm, nodesByKey))
+            .ToImmutableArray();
+        foreach (var (left, right, conflicts) in FindForkConflicts(paths))
+        {
+            context.ReportDiagnostic(Diagnostic.Create(
+                WorkflowDiagnostics.ForkFrameConflict,
+                fork.Location.ToLocation(),
+                workflow.WorkflowName,
+                fork.ForkKey,
+                left.PathIndex,
+                right.PathIndex,
+                FormatForkConflicts(left, right, conflicts)));
         }
     }
 
@@ -1600,12 +1661,14 @@ internal static class WorkflowBindingProofAnalyzer
             }
 
             var matches = catalog.Resolve(new ActionIdentity(reference.DomainName, reference.ObjectTypeName, reference.ActionName));
-            if (matches.Length == 1)
+            if (matches.Length != 1)
             {
-                var action = matches[0];
-                writes.UnionWith(action.Frame.Select(resource => ScopeForkResource(action.Identity, resource)));
-                reads.UnionWith(EnumerateStateReads(action).Select(resource => ScopeForkResource(action.Identity, resource)));
+                continue;
             }
+
+            var action = matches[0];
+            writes.UnionWith(action.Frame.Select(resource => ScopeForkResource(action.Identity, resource)));
+            reads.UnionWith(EnumerateStateReads(action).Select(resource => ScopeForkResource(action.Identity, resource)));
         }
 
         return new ForkFootprint(arm.ArmIndex, writes.ToImmutable(), reads.ToImmutable());
@@ -1654,30 +1717,54 @@ internal static class WorkflowBindingProofAnalyzer
         var seen = new HashSet<string>(StringComparer.Ordinal);
         foreach (var nodeKey in arm.NodeKeys.AsImmutableArray())
         {
-            if (resolved.TryGetValue(nodeKey, out var occ) && seen.Add(nodeKey))
+            if (!resolved.TryGetValue(nodeKey, out var occ) || !seen.Add(nodeKey))
             {
-                occurrences.Add(occ);
-                foreach (var edge in occ.Node.Edges.AsImmutableArray())
-                {
-                    if (edge.Target is not null
-                        && edge.Kind is EdgeKind.Failure or EdgeKind.Cancelled or EdgeKind.Superseded)
-                    {
-                        foreach (var recoveryKey in ExpandFailureTargets(edge.Target, nodesByKey, resolved))
-                        {
-                            if (resolved.TryGetValue(recoveryKey, out var rec) && seen.Add(recoveryKey))
-                            {
-                                occurrences.Add(rec);
-                            }
-                        }
-                    }
-                }
+                continue;
             }
+
+            occurrences.Add(occ);
+            AppendFailureRecoveryOccurrences(occurrences, seen, occ, nodesByKey, resolved);
         }
 
         return new ForkFootprint(
             arm.ArmIndex,
             occurrences.SelectMany(static o => o.Proof.Frame).Select(static r => new ForkResource(r)).ToImmutableHashSet(),
             occurrences.SelectMany(static o => o.Proof.Reads).Select(static r => new ForkResource(r)).ToImmutableHashSet());
+    }
+
+    private static void AppendFailureRecoveryOccurrences(
+        List<ProvenOccurrence> occurrences,
+        HashSet<string> seen,
+        ProvenOccurrence occ,
+        IReadOnlyDictionary<string, WorkflowProofNode> nodesByKey,
+        IReadOnlyDictionary<string, ProvenOccurrence> resolved)
+    {
+        foreach (var edge in occ.Node.Edges.AsImmutableArray())
+        {
+            if (edge.Target is null
+                || edge.Kind is not (EdgeKind.Failure or EdgeKind.Cancelled or EdgeKind.Superseded))
+            {
+                continue;
+            }
+
+            AppendExpandedRecoveryTargets(occurrences, seen, edge.Target, nodesByKey, resolved);
+        }
+    }
+
+    private static void AppendExpandedRecoveryTargets(
+        List<ProvenOccurrence> occurrences,
+        HashSet<string> seen,
+        string startTarget,
+        IReadOnlyDictionary<string, WorkflowProofNode> nodesByKey,
+        IReadOnlyDictionary<string, ProvenOccurrence> resolved)
+    {
+        foreach (var recoveryKey in ExpandFailureTargets(startTarget, nodesByKey, resolved))
+        {
+            if (resolved.TryGetValue(recoveryKey, out var rec) && seen.Add(recoveryKey))
+            {
+                occurrences.Add(rec);
+            }
+        }
     }
 
     private static ForkResource ScopeForkResource(ActionIdentity action, string resource) =>
@@ -1702,18 +1789,25 @@ internal static class WorkflowBindingProofAnalyzer
             for (var rightIndex = leftIndex + 1; rightIndex < paths.Length; rightIndex++)
             {
                 var right = paths[rightIndex];
-                var conflicts = ActionFrameConflicts.Find(left.Writes, left.Reads, right.Writes, right.Reads)
-                    .OrderBy(static conflict => conflict.Resource.Name, StringComparer.Ordinal)
-                    .ThenBy(static conflict => conflict.Resource.Domain, StringComparer.Ordinal)
-                    .ThenBy(static conflict => conflict.Resource.ObjectType, StringComparer.Ordinal)
-                    .ToImmutableArray();
-                if (!conflicts.IsEmpty)
+                var conflicts = FindOrderedPairConflicts(left, right);
+                if (conflicts.IsEmpty)
                 {
-                    yield return (left, right, conflicts);
+                    continue;
                 }
+
+                yield return (left, right, conflicts);
             }
         }
     }
+
+    private static ImmutableArray<(ForkResource Resource, bool IsWriteWrite, bool LeftIsWriter)> FindOrderedPairConflicts(
+        ForkFootprint left,
+        ForkFootprint right) =>
+        ActionFrameConflicts.Find(left.Writes, left.Reads, right.Writes, right.Reads)
+            .OrderBy(static conflict => conflict.Resource.Name, StringComparer.Ordinal)
+            .ThenBy(static conflict => conflict.Resource.Domain, StringComparer.Ordinal)
+            .ThenBy(static conflict => conflict.Resource.ObjectType, StringComparer.Ordinal)
+            .ToImmutableArray();
 
     private static string FormatForkConflicts(
         ForkFootprint left,

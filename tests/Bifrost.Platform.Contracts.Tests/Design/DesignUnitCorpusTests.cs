@@ -86,14 +86,7 @@ public class DesignUnitCorpusTests
 
                 object? value = null;
                 JsonException? rejection = null;
-                try
-                {
-                    value = JsonSerializer.Deserialize(json, type, ContractsJson.Options);
-                }
-                catch (JsonException ex)
-                {
-                    rejection = ex;
-                }
+                ProcessTest(type, json, ref value, ref rejection);
 
                 await Assert.That(rejection is null).IsEqualTo(csharpValid).Because($"{name}: {rejection}");
                 if (!csharpValid)
@@ -107,19 +100,18 @@ public class DesignUnitCorpusTests
                 await Assert.That(JsonNode.DeepEquals(JsonNode.Parse(expected), JsonNode.Parse(output))).IsTrue()
                     .Because($"{name}: the C# arm changed a value. Expected {expected}; got {output}");
 
-                if (valid)
+                if (!valid)
                 {
-                    acceptedArms.Add(value!.GetType());
-                    var zodData = zodResult.GetProperty("data").GetRawText();
-                    await Assert.That(JsonNode.DeepEquals(JsonNode.Parse(zodData), JsonNode.Parse(output))).IsTrue()
-                        .Because($"{name}: the Zod and C# arms read different values. Zod {zodData}; C# {output}");
+                    continue;
                 }
+
+                acceptedArms.Add(value!.GetType());
+                var zodData = zodResult.GetProperty("data").GetRawText();
+                await Assert.That(JsonNode.DeepEquals(JsonNode.Parse(zodData), JsonNode.Parse(output))).IsTrue()
+                    .Because($"{name}: the Zod and C# arms read different values. Zod {zodData}; C# {output}");
             }
 
-            var arms = typeof(DesignUnitV1).Assembly.GetTypes()
-                .Where(type => type is { IsSealed: true, IsClass: true }
-                    && Roots.Any(root => root.IsAssignableFrom(type)))
-                .ToArray();
+            var arms = typeof(DesignUnitV1).Assembly.GetTypes().Where(IsConcreteArm).ToArray();
             await Assert.That(arms.Length).IsEqualTo(16);
             foreach (var arm in arms)
             {
@@ -129,6 +121,21 @@ public class DesignUnitCorpusTests
         finally
         {
             Directory.Delete(Path.GetDirectoryName(zodOutput)!, recursive: true);
+        }
+
+        static bool IsConcreteArm(Type type) =>
+            type is { IsSealed: true, IsClass: true } && Roots.Any(root => root.IsAssignableFrom(type));
+
+        static void ProcessTest(Type type, string json, ref object? value, ref JsonException? rejection)
+        {
+            try
+            {
+                value = JsonSerializer.Deserialize(json, type, ContractsJson.Options);
+            }
+            catch (JsonException ex)
+            {
+                rejection = ex;
+            }
         }
     }
 

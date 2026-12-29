@@ -244,7 +244,7 @@ public sealed partial class ServiceDeclarationTests
                 var receipt = JsonSerializer.SerializeToElement(new { code });
                 var committed = adapter.Invoke(success.Function ?? throw new InvalidOperationException("Expected non-null value."), [state, receipt]);
                 await Assert.That(committed.GetProperty("code").GetString()).IsEqualTo(code);
-                var selected = table.SelectBranch("payment", guard => adapter.Invoke(guard, [committed]).GetBoolean());
+                var selected = SelectPaymentBranch(adapter, table, committed);
                 await Assert.That(selected.Target).IsEqualTo(expected);
             }
 
@@ -252,6 +252,14 @@ public sealed partial class ServiceDeclarationTests
             {
                 await Assert.That(Artifacts(RunForRole(role, source))).IsEqualTo(Artifacts(RunForRole(role, expanded)));
             }
+        }
+
+        static EdgeDefinition SelectPaymentBranch(
+            Execution.Continuation.IContinuationBindings adapter,
+            WorkflowTransitionTable table,
+            JsonElement committed)
+        {
+            return table.SelectBranch("payment", guard => adapter.Invoke(guard, [committed]).GetBoolean());
         }
     }
 

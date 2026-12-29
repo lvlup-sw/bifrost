@@ -64,7 +64,7 @@ internal static partial class LifecycleGuardEvaluator
                 }
 
                 order = fact => fact is bool value
-                    ? (value == boolean.Value ? 0 : 1)
+                    ? Convert.ToInt32(value != boolean.Value)
                     : throw new InvalidOperationException($"{name} is compared with a boolean, but its value is {fact.GetType().Name}.");
                 break;
             case ActionIntegerLiteralV1 integer:

@@ -9,6 +9,7 @@ using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Diagnostics;
 using Microsoft.CodeAnalysis.Operations;
+using Bifrost.Analyzers.Shared;
 using Bifrost.Ontology.ActionLogic;
 using Bifrost.Ontology.Generators.Diagnostics;
 
@@ -98,6 +99,56 @@ internal static partial class ActionCompositionAnalyzer
         internal void ReportDiagnostic(Diagnostic diagnostic) => reportDiagnostic(diagnostic);
     }
 
+    private static void ValidateRequiredAuthorities(
+        NodeAnalysisContext context,
+        InvocationExpressionSyntax invocation,
+        string[] requiredAuthorities)
+    {
+        var invocationOperation = context.SemanticModel.GetOperation(
+            invocation,
+            context.CancellationToken) as IInvocationOperation;
+        var latticeExpression = FindArgumentExpression(
+            invocation,
+            invocationOperation,
+            "authorityLattice");
+        HashSet<string>? authorityNames = null;
+        string? latticeFailure = null;
+        var latticeStatus = latticeExpression is null
+            ? StaticParseKind.Dynamic
+            : TryParseAuthorityNames(
+                latticeExpression,
+                context.SemanticModel,
+                context.CancellationToken,
+                new HashSet<ISymbol>(SymbolEqualityComparer.Default),
+                out authorityNames,
+                out latticeFailure);
+        if (latticeStatus == StaticParseKind.Dynamic)
+        {
+            context.ReportDiagnostic(Diagnostic.Create(
+                OntologyDiagnostics.DynamicActionSequence,
+                invocation.GetLocation(),
+                "the authority lattice is not statically constructible"));
+            return;
+        }
+
+        if (latticeStatus == StaticParseKind.Invalid)
+        {
+            context.ReportDiagnostic(Diagnostic.Create(
+                OntologyDiagnostics.InvalidActionContract,
+                invocation.GetLocation(),
+                latticeFailure ?? "the authority lattice is invalid"));
+            return;
+        }
+
+        foreach (var missing in requiredAuthorities.Where(authority => !authorityNames!.Contains(authority)))
+        {
+            context.ReportDiagnostic(Diagnostic.Create(
+                OntologyDiagnostics.InvalidActionContract,
+                invocation.GetLocation(),
+                $"required authority '{missing}' is absent from the authority lattice"));
+        }
+    }
+
     private static void AnalyzeSequence(
         NodeAnalysisContext context,
         InvocationExpressionSyntax invocation)
@@ -155,48 +206,7 @@ internal static partial class ActionCompositionAnalyzer
             .ToArray();
         if (requiredAuthorities.Length != 0)
         {
-            var invocationOperation = context.SemanticModel.GetOperation(
-                invocation,
-                context.CancellationToken) as IInvocationOperation;
-            var latticeExpression = FindArgumentExpression(
-                invocation,
-                invocationOperation,
-                "authorityLattice");
-            HashSet<string>? authorityNames = null;
-            string? latticeFailure = null;
-            var latticeStatus = latticeExpression is null
-                ? StaticParseKind.Dynamic
-                : TryParseAuthorityNames(
-                    latticeExpression,
-                    context.SemanticModel,
-                    context.CancellationToken,
-                    new HashSet<ISymbol>(SymbolEqualityComparer.Default),
-                    out authorityNames,
-                    out latticeFailure);
-            if (latticeStatus == StaticParseKind.Dynamic)
-            {
-                context.ReportDiagnostic(Diagnostic.Create(
-                    OntologyDiagnostics.DynamicActionSequence,
-                    invocation.GetLocation(),
-                    "the authority lattice is not statically constructible"));
-            }
-            else if (latticeStatus == StaticParseKind.Invalid)
-            {
-                context.ReportDiagnostic(Diagnostic.Create(
-                    OntologyDiagnostics.InvalidActionContract,
-                    invocation.GetLocation(),
-                    latticeFailure ?? "the authority lattice is invalid"));
-            }
-            else
-            {
-                foreach (var missing in requiredAuthorities.Where(authority => !authorityNames!.Contains(authority)))
-                {
-                    context.ReportDiagnostic(Diagnostic.Create(
-                        OntologyDiagnostics.InvalidActionContract,
-                        invocation.GetLocation(),
-                        $"required authority '{missing}' is absent from the authority lattice"));
-                }
-            }
+            ValidateRequiredAuthorities(context, invocation, requiredAuthorities);
         }
 
         var composable = 0;
@@ -572,52 +582,17 @@ internal static partial class ActionCompositionAnalyzer
                 out unresolvedReason);
         }
 
-        if (expression is InvocationExpressionSyntax invocation)
+        if (expression is InvocationExpressionSyntax invocation
+            && TryResolveInvocationOperand(
+                invocation,
+                semanticModel,
+                cancellationToken,
+                resolving,
+                out var handled,
+                out sequence,
+                out unresolvedReason))
         {
-            var method = semanticModel.GetSymbolInfo(invocation, cancellationToken).Symbol as IMethodSymbol;
-            if (method is not null && IsActionCalculusSequential(method))
-            {
-                return TryResolveSequence(
-                    invocation,
-                    semanticModel,
-                    cancellationToken,
-                    resolving,
-                    out sequence,
-                    out unresolvedReason);
-            }
-
-            if (IsType(method?.ContainingType, DescriptorNamespace + ".ActionCalculus")
-                && method!.Name == "Identity")
-            {
-                var argument = invocation.ArgumentList.Arguments.FirstOrDefault()?.Expression;
-                if (argument is not null
-                    && TryParseSubject(argument, semanticModel, cancellationToken, resolving, out var subject))
-                {
-                    var validation = subject.InvalidReason is null
-                        ? new List<string>()
-                        : new List<string> { subject.InvalidReason };
-                    sequence = new StaticSequence(
-                        subject.DomainName,
-                        subject.ObjectTypeName,
-                        new List<StaticAction>(),
-                        validation);
-                    unresolvedReason = null;
-                    return true;
-                }
-            }
-
-            if (IsType(method?.ContainingType, DescriptorNamespace + ".ActionCompositionOperand")
-                && method!.Name == "From"
-                && invocation.ArgumentList.Arguments.Count == 1)
-            {
-                return TryResolveOperand(
-                    invocation.ArgumentList.Arguments[0].Expression,
-                    semanticModel,
-                    cancellationToken,
-                    resolving,
-                    out sequence,
-                    out unresolvedReason);
-            }
+            return handled;
         }
 
         if (TryParseAction(
@@ -639,46 +614,133 @@ internal static partial class ActionCompositionAnalyzer
 
         if (TryResolveItems(expression, semanticModel, cancellationToken, resolving, out var items))
         {
-            var actions = new List<StaticAction>();
-            var identitySubjectMismatches = new List<string>();
-            string? domainName = null;
-            string? objectTypeName = null;
-            foreach (var item in items)
+            return TryResolveItemSequence(
+                items,
+                actionFailure,
+                semanticModel,
+                cancellationToken,
+                resolving,
+                out sequence,
+                out unresolvedReason);
+        }
+
+        sequence = null!;
+        unresolvedReason = actionFailure
+            ?? "an operand comes from a helper, mutable local, or non-static collection";
+        return false;
+    }
+
+    private static bool TryResolveInvocationOperand(
+        InvocationExpressionSyntax invocation,
+        SemanticModel semanticModel,
+        System.Threading.CancellationToken cancellationToken,
+        HashSet<ISymbol> resolving,
+        out bool result,
+        out StaticSequence sequence,
+        out string? unresolvedReason)
+    {
+        var method = semanticModel.GetSymbolInfo(invocation, cancellationToken).Symbol as IMethodSymbol;
+        if (method is not null && IsActionCalculusSequential(method))
+        {
+            result = TryResolveSequence(
+                invocation,
+                semanticModel,
+                cancellationToken,
+                resolving,
+                out sequence,
+                out unresolvedReason);
+            return true;
+        }
+
+        if (IsType(method?.ContainingType, DescriptorNamespace + ".ActionCalculus")
+            && method!.Name == "Identity")
+        {
+            var argument = invocation.ArgumentList.Arguments.FirstOrDefault()?.Expression;
+            if (argument is not null
+                && TryParseSubject(argument, semanticModel, cancellationToken, resolving, out var subject))
             {
-                if (!TryResolveOperand(
-                        item,
-                        semanticModel,
-                        cancellationToken,
-                        resolving,
-                        out var resolved,
-                        out unresolvedReason))
-                {
-                    sequence = null!;
-                    return false;
-                }
-
-                identitySubjectMismatches.AddRange(resolved.IdentitySubjectMismatches);
-                if (!MergeSubject(resolved, ref domainName, ref objectTypeName)
-                    && resolved.Actions.Count == 0)
-                {
-                    identitySubjectMismatches.Add(
-                        $"identity subject '{resolved.DomainName}/{resolved.ObjectTypeName}' does not match "
-                        + $"'{domainName}/{objectTypeName}'");
-                }
-
-                actions.AddRange(resolved.Actions);
-            }
-
-            if (domainName is not null && objectTypeName is not null)
-            {
+                var validation = subject.InvalidReason is null
+                    ? new List<string>()
+                    : new List<string> { subject.InvalidReason };
                 sequence = new StaticSequence(
-                    domainName,
-                    objectTypeName,
-                    actions,
-                    identitySubjectMismatches);
+                    subject.DomainName,
+                    subject.ObjectTypeName,
+                    new List<StaticAction>(),
+                    validation);
                 unresolvedReason = null;
+                result = true;
                 return true;
             }
+        }
+
+        if (IsType(method?.ContainingType, DescriptorNamespace + ".ActionCompositionOperand")
+            && method!.Name == "From"
+            && invocation.ArgumentList.Arguments.Count == 1)
+        {
+            result = TryResolveOperand(
+                invocation.ArgumentList.Arguments[0].Expression,
+                semanticModel,
+                cancellationToken,
+                resolving,
+                out sequence,
+                out unresolvedReason);
+            return true;
+        }
+
+        result = false;
+        sequence = null!;
+        unresolvedReason = null;
+        return false;
+    }
+
+    private static bool TryResolveItemSequence(
+        List<ExpressionSyntax> items,
+        string? actionFailure,
+        SemanticModel semanticModel,
+        System.Threading.CancellationToken cancellationToken,
+        HashSet<ISymbol> resolving,
+        out StaticSequence sequence,
+        out string? unresolvedReason)
+    {
+        var actions = new List<StaticAction>();
+        var identitySubjectMismatches = new List<string>();
+        string? domainName = null;
+        string? objectTypeName = null;
+        foreach (var item in items)
+        {
+            if (!TryResolveOperand(
+                    item,
+                    semanticModel,
+                    cancellationToken,
+                    resolving,
+                    out var resolved,
+                    out unresolvedReason))
+            {
+                sequence = null!;
+                return false;
+            }
+
+            identitySubjectMismatches.AddRange(resolved.IdentitySubjectMismatches);
+            if (!MergeSubject(resolved, ref domainName, ref objectTypeName)
+                && resolved.Actions.Count == 0)
+            {
+                identitySubjectMismatches.Add(
+                    $"identity subject '{resolved.DomainName}/{resolved.ObjectTypeName}' does not match "
+                    + $"'{domainName}/{objectTypeName}'");
+            }
+
+            actions.AddRange(resolved.Actions);
+        }
+
+        if (domainName is not null && objectTypeName is not null)
+        {
+            sequence = new StaticSequence(
+                domainName,
+                objectTypeName,
+                actions,
+                identitySubjectMismatches);
+            unresolvedReason = null;
+            return true;
         }
 
         sequence = null!;
@@ -828,29 +890,16 @@ internal static partial class ActionCompositionAnalyzer
                 return false;
             }
 
-            var requiredAuthorityExpression = FindInitializerValue(
+            if (!TryParseRequiredAuthorityInitializer(
                 creation.Initializer,
-                "RequiredAuthority");
-            if (requiredAuthorityExpression is not null
-                && !Unwrap(requiredAuthorityExpression).IsKind(SyntaxKind.NullLiteralExpression))
+                semanticModel,
+                cancellationToken,
+                out requiredAuthority,
+                ref identityFailure,
+                out unresolvedReason))
             {
-                var authorityStatus = TryParseRequiredString(
-                    requiredAuthorityExpression,
-                    semanticModel,
-                    cancellationToken,
-                    out requiredAuthority);
-                if (authorityStatus == StaticParseKind.Dynamic)
-                {
-                    action = null!;
-                    unresolvedReason = "an action required authority is dynamic";
-                    return false;
-                }
-
-                if (authorityStatus == StaticParseKind.Invalid)
-                {
-                    requiredAuthority = null;
-                    identityFailure ??= "the required authority name cannot be empty";
-                }
+                action = null!;
+                return false;
             }
         }
 
@@ -872,6 +921,44 @@ internal static partial class ActionCompositionAnalyzer
             identityFailure ?? requirement.InvalidReason ?? guarantee.InvalidReason,
             creation.GetLocation());
         unresolvedReason = null;
+        return true;
+    }
+
+    private static bool TryParseRequiredAuthorityInitializer(
+        InitializerExpressionSyntax initializer,
+        SemanticModel semanticModel,
+        System.Threading.CancellationToken cancellationToken,
+        out string? requiredAuthority,
+        ref string? identityFailure,
+        out string? unresolvedReason)
+    {
+        requiredAuthority = null;
+        unresolvedReason = null;
+        var requiredAuthorityExpression = FindInitializerValue(initializer, "RequiredAuthority");
+        if (requiredAuthorityExpression is null
+            || Unwrap(requiredAuthorityExpression).IsKind(SyntaxKind.NullLiteralExpression))
+        {
+            return true;
+        }
+
+        var authorityStatus = TryParseRequiredString(
+            requiredAuthorityExpression,
+            semanticModel,
+            cancellationToken,
+            out requiredAuthority);
+        if (authorityStatus == StaticParseKind.Dynamic)
+        {
+            unresolvedReason = "an action required authority is dynamic";
+            return false;
+        }
+
+        if (authorityStatus != StaticParseKind.Invalid)
+        {
+            return true;
+        }
+
+        requiredAuthority = null;
+        identityFailure ??= "the required authority name cannot be empty";
         return true;
     }
 
@@ -1167,6 +1254,166 @@ internal static partial class ActionCompositionAnalyzer
         return true;
     }
 
+    private static bool TryParseJunctionOperands(
+        SeparatedSyntaxList<ArgumentSyntax> arguments,
+        bool all,
+        SemanticModel semanticModel,
+        System.Threading.CancellationToken cancellationToken,
+        HashSet<ISymbol> resolving,
+        out StaticPredicate predicate)
+    {
+        var operands = new List<StaticPredicate>();
+        foreach (var argument in arguments)
+        {
+            if (TryAppendJunctionArgument(
+                argument.Expression,
+                semanticModel,
+                cancellationToken,
+                resolving,
+                operands))
+            {
+                continue;
+            }
+
+            predicate = null!;
+            return false;
+        }
+
+        predicate = all
+            ? StaticPredicate.All(operands)
+            : StaticPredicate.Any(operands);
+        return true;
+    }
+
+    private static bool TryAppendJunctionArgument(
+        ExpressionSyntax argumentExpression,
+        SemanticModel semanticModel,
+        System.Threading.CancellationToken cancellationToken,
+        HashSet<ISymbol> resolving,
+        List<StaticPredicate> operands)
+    {
+        if (TryResolveItems(argumentExpression, semanticModel, cancellationToken, resolving, out var items))
+        {
+            foreach (var item in items)
+            {
+                if (!TryParsePredicate(item, semanticModel, cancellationToken, resolving, out var itemOperand))
+                {
+                    return false;
+                }
+
+                operands.Add(itemOperand);
+            }
+
+            return true;
+        }
+
+        if (!TryParsePredicate(argumentExpression, semanticModel, cancellationToken, resolving, out var operand))
+        {
+            return false;
+        }
+
+        operands.Add(operand);
+        return true;
+    }
+
+    private static bool TryParseRelationHoldsPredicate(
+        InvocationExpressionSyntax invocation,
+        ExpressionSyntax relationExpression,
+        SemanticModel semanticModel,
+        System.Threading.CancellationToken cancellationToken,
+        HashSet<ISymbol> resolving,
+        out StaticPredicate predicate)
+    {
+        var relationStatus = TryParseRequiredString(
+            relationExpression,
+            semanticModel,
+            cancellationToken,
+            out var relationName);
+        if (relationStatus == StaticParseKind.Invalid)
+        {
+            predicate = StaticPredicate.Invalid("a relation predicate requires a non-empty relation name");
+            return true;
+        }
+
+        if (relationStatus != StaticParseKind.Success)
+        {
+            predicate = null!;
+            return false;
+        }
+
+        var pathNames = new List<string>();
+        foreach (var pathExpression in FindArgumentExpressions(invocation, "linkPath"))
+        {
+            var pathStatus = TryAppendRelationHoldsPath(
+                pathExpression,
+                semanticModel,
+                cancellationToken,
+                resolving,
+                pathNames);
+            if (pathStatus == StaticParseKind.Dynamic)
+            {
+                predicate = null!;
+                return false;
+            }
+
+            if (pathStatus != StaticParseKind.Invalid)
+            {
+                continue;
+            }
+
+            predicate = StaticPredicate.Invalid("a relation path cannot contain an empty link name");
+            return true;
+        }
+
+        var token = "relation|relation:" + Segment(relationName) + ":"
+            + string.Concat(pathNames.Select(Segment));
+        predicate = StaticPredicate.BooleanAtom(
+            token,
+            "link|" + (pathNames.Count == 0 ? relationName : pathNames[0]));
+        return true;
+    }
+
+    private static StaticParseKind TryAppendRelationHoldsPath(
+        ExpressionSyntax pathExpression,
+        SemanticModel semanticModel,
+        System.Threading.CancellationToken cancellationToken,
+        HashSet<ISymbol> resolving,
+        List<string> pathNames)
+    {
+        if (TryResolveItems(pathExpression, semanticModel, cancellationToken, resolving, out var pathItems))
+        {
+            foreach (var pathItem in pathItems)
+            {
+                var itemStatus = TryParseRequiredString(
+                    pathItem,
+                    semanticModel,
+                    cancellationToken,
+                    out var itemPath);
+                if (itemStatus != StaticParseKind.Success)
+                {
+                    return itemStatus;
+                }
+
+                pathNames.Add(itemPath);
+            }
+
+            return StaticParseKind.Success;
+        }
+
+        var pathStatus = TryParseRequiredString(
+            pathExpression,
+            semanticModel,
+            cancellationToken,
+            out var path);
+        if (pathStatus != StaticParseKind.Success)
+        {
+            return pathStatus;
+        }
+
+        pathNames.Add(path);
+        return StaticParseKind.Success;
+    }
+
     private static bool TryParsePredicate(
         ExpressionSyntax expression,
         SemanticModel semanticModel,
@@ -1211,44 +1458,13 @@ internal static partial class ActionCompositionAnalyzer
         {
             case "All":
             case "Any":
-            {
-                var operands = new List<StaticPredicate>();
-                foreach (var argument in arguments)
-                {
-                    if (TryResolveItems(argument.Expression, semanticModel, cancellationToken, resolving, out var items))
-                    {
-                        foreach (var item in items)
-                        {
-                            if (!TryParsePredicate(item, semanticModel, cancellationToken, resolving, out var operand))
-                            {
-                                predicate = null!;
-                                return false;
-                            }
-
-                            operands.Add(operand);
-                        }
-                    }
-                    else if (TryParsePredicate(
-                        argument.Expression,
-                        semanticModel,
-                        cancellationToken,
-                        resolving,
-                        out var operand))
-                    {
-                        operands.Add(operand);
-                    }
-                    else
-                    {
-                        predicate = null!;
-                        return false;
-                    }
-                }
-
-                predicate = method.Name == "All"
-                    ? StaticPredicate.All(operands)
-                    : StaticPredicate.Any(operands);
-                return true;
-            }
+                return TryParseJunctionOperands(
+                    arguments,
+                    method.Name == "All",
+                    semanticModel,
+                    cancellationToken,
+                    resolving,
+                    out predicate);
 
             case "Not" when FindArgumentExpression(invocation, operation, "operand") is ExpressionSyntax operandExpression:
                 if (TryParsePredicate(
@@ -1289,89 +1505,18 @@ internal static partial class ActionCompositionAnalyzer
                 invocation,
                 operation,
                 "relationName") is ExpressionSyntax relationExpression:
-            {
-                var relationStatus = TryParseRequiredString(
+                if (TryParseRelationHoldsPredicate(
+                    invocation,
                     relationExpression,
                     semanticModel,
                     cancellationToken,
-                    out var relationName);
-                if (relationStatus == StaticParseKind.Invalid)
+                    resolving,
+                    out predicate))
                 {
-                    predicate = StaticPredicate.Invalid("a relation predicate requires a non-empty relation name");
                     return true;
                 }
 
-                if (relationStatus != StaticParseKind.Success)
-                {
-                    break;
-                }
-
-                var pathNames = new List<string>();
-                foreach (var pathExpression in FindArgumentExpressions(
-                    invocation,
-                    "linkPath"))
-                {
-                    if (TryResolveItems(
-                            pathExpression,
-                            semanticModel,
-                            cancellationToken,
-                            resolving,
-                            out var pathItems))
-                    {
-                        foreach (var pathItem in pathItems)
-                        {
-                            var pathStatus = TryParseRequiredString(
-                                pathItem,
-                                semanticModel,
-                                cancellationToken,
-                                out var path);
-                            if (pathStatus == StaticParseKind.Dynamic)
-                            {
-                                predicate = null!;
-                                return false;
-                            }
-
-                            if (pathStatus == StaticParseKind.Invalid)
-                            {
-                                predicate = StaticPredicate.Invalid(
-                                    "a relation path cannot contain an empty link name");
-                                return true;
-                            }
-
-                            pathNames.Add(path);
-                        }
-                    }
-                    else
-                    {
-                        var pathStatus = TryParseRequiredString(
-                            pathExpression,
-                            semanticModel,
-                            cancellationToken,
-                            out var path);
-                        if (pathStatus == StaticParseKind.Dynamic)
-                        {
-                            predicate = null!;
-                            return false;
-                        }
-
-                        if (pathStatus == StaticParseKind.Invalid)
-                        {
-                            predicate = StaticPredicate.Invalid(
-                                "a relation path cannot contain an empty link name");
-                            return true;
-                        }
-
-                        pathNames.Add(path);
-                    }
-                }
-
-                var token = "relation|relation:" + Segment(relationName) + ":"
-                    + string.Concat(pathNames.Select(Segment));
-                predicate = StaticPredicate.BooleanAtom(
-                    token,
-                    "link|" + (pathNames.Count == 0 ? relationName : pathNames[0]));
-                return true;
-            }
+                break;
 
             case "Custom" when arguments.Count >= 1:
                 var customStatus = TryParseCustomPredicate(
@@ -1867,83 +2012,34 @@ internal static partial class ActionCompositionAnalyzer
 
         var literalTokens = new List<string>();
         var argumentsExpression = FindArgumentExpression(invocation, operation, "arguments");
-        if (!IsExplicitNull(argumentsExpression, semanticModel, cancellationToken))
+        var argumentsStatus = TryCollectCustomLiteralTokens(
+            argumentsExpression,
+            semanticModel,
+            cancellationToken,
+            resolving,
+            literalTokens,
+            out failureReason);
+        if (argumentsStatus != StaticParseKind.Success)
         {
-            var argumentItems = new List<ExpressionSyntax>();
-            if (argumentsExpression is not null
-                && !TryResolveItems(
-                    argumentsExpression,
-                    semanticModel,
-                    cancellationToken,
-                    resolving,
-                    out argumentItems))
-            {
-                canonicalToken = null!;
-                evaluatorKey = null!;
-                failureReason = null;
-                return StaticParseKind.Dynamic;
-            }
-
-            foreach (var item in argumentItems)
-            {
-                var status = TryParseLiteral(
-                    item,
-                    semanticModel,
-                    cancellationToken,
-                    resolving,
-                    out var literal,
-                    out failureReason);
-                if (status != StaticParseKind.Success)
-                {
-                    canonicalToken = null!;
-                    evaluatorKey = null!;
-                    return status;
-                }
-
-                literalTokens.Add(LogicLiteralCanonicalToken(literal));
-            }
+            canonicalToken = null!;
+            evaluatorKey = null!;
+            return argumentsStatus;
         }
 
         var resources = new SortedDictionary<string, string>(StringComparer.Ordinal);
         var readSetExpression = FindArgumentExpression(invocation, operation, "readSet");
-        if (!IsExplicitNull(readSetExpression, semanticModel, cancellationToken))
+        var readSetStatus = TryCollectCustomResourceTokens(
+            readSetExpression,
+            semanticModel,
+            cancellationToken,
+            resolving,
+            resources,
+            out failureReason);
+        if (readSetStatus != StaticParseKind.Success)
         {
-            var resourceItems = new List<ExpressionSyntax>();
-            if (readSetExpression is not null
-                && !TryResolveItems(
-                    readSetExpression,
-                    semanticModel,
-                    cancellationToken,
-                    resolving,
-                    out resourceItems))
-            {
-                canonicalToken = null!;
-                evaluatorKey = null!;
-                failureReason = null;
-                return StaticParseKind.Dynamic;
-            }
-
-            foreach (var item in resourceItems)
-            {
-                var status = TryParseActionResource(
-                    item,
-                    semanticModel,
-                    cancellationToken,
-                    resolving,
-                    out var kind,
-                    out var name,
-                    out failureReason);
-                if (status != StaticParseKind.Success)
-                {
-                    canonicalToken = null!;
-                    evaluatorKey = null!;
-                    return status;
-                }
-
-                var resourceToken = ((int)kind).ToString(CultureInfo.InvariantCulture)
-                    + ":" + Segment(name);
-                resources[resourceToken] = resourceToken;
-            }
+            canonicalToken = null!;
+            evaluatorKey = null!;
+            return readSetStatus;
         }
 
         evaluatorKey = key;
@@ -1951,6 +2047,101 @@ internal static partial class ActionCompositionAnalyzer
             + string.Concat(literalTokens.Select(Segment)) + ":"
             + string.Concat(resources.Values);
         failureReason = null;
+        return StaticParseKind.Success;
+    }
+
+    private static StaticParseKind TryCollectCustomLiteralTokens(
+        ExpressionSyntax? argumentsExpression,
+        SemanticModel semanticModel,
+        System.Threading.CancellationToken cancellationToken,
+        HashSet<ISymbol> resolving,
+        List<string> literalTokens,
+        out string? failureReason)
+    {
+        failureReason = null;
+        if (IsExplicitNull(argumentsExpression, semanticModel, cancellationToken))
+        {
+            return StaticParseKind.Success;
+        }
+
+        var argumentItems = new List<ExpressionSyntax>();
+        if (argumentsExpression is not null
+            && !TryResolveItems(
+                argumentsExpression,
+                semanticModel,
+                cancellationToken,
+                resolving,
+                out argumentItems))
+        {
+            return StaticParseKind.Dynamic;
+        }
+
+        foreach (var item in argumentItems)
+        {
+            var status = TryParseLiteral(
+                item,
+                semanticModel,
+                cancellationToken,
+                resolving,
+                out var literal,
+                out failureReason);
+            if (status != StaticParseKind.Success)
+            {
+                return status;
+            }
+
+            literalTokens.Add(LogicLiteralCanonicalToken(literal));
+        }
+
+        return StaticParseKind.Success;
+    }
+
+    private static StaticParseKind TryCollectCustomResourceTokens(
+        ExpressionSyntax? readSetExpression,
+        SemanticModel semanticModel,
+        System.Threading.CancellationToken cancellationToken,
+        HashSet<ISymbol> resolving,
+        SortedDictionary<string, string> resources,
+        out string? failureReason)
+    {
+        failureReason = null;
+        if (IsExplicitNull(readSetExpression, semanticModel, cancellationToken))
+        {
+            return StaticParseKind.Success;
+        }
+
+        var resourceItems = new List<ExpressionSyntax>();
+        if (readSetExpression is not null
+            && !TryResolveItems(
+                readSetExpression,
+                semanticModel,
+                cancellationToken,
+                resolving,
+                out resourceItems))
+        {
+            return StaticParseKind.Dynamic;
+        }
+
+        foreach (var item in resourceItems)
+        {
+            var status = TryParseActionResource(
+                item,
+                semanticModel,
+                cancellationToken,
+                resolving,
+                out var kind,
+                out var name,
+                out failureReason);
+            if (status != StaticParseKind.Success)
+            {
+                return status;
+            }
+
+            var resourceToken = ((int)kind).ToString(CultureInfo.InvariantCulture)
+                + ":" + Segment(name);
+            resources[resourceToken] = resourceToken;
+        }
+
         return StaticParseKind.Success;
     }
 
@@ -1977,35 +2168,27 @@ internal static partial class ActionCompositionAnalyzer
                 out failureReason);
         }
 
-        if (expression is InvocationExpressionSyntax invocation)
+        if (expression is InvocationExpressionSyntax invocation
+            && semanticModel.GetSymbolInfo(invocation, cancellationToken).Symbol is IMethodSymbol method
+            && IsType(method.ContainingType, DescriptorNamespace + ".ActionResource")
+            && invocation.ArgumentList.Arguments.Count == 1)
         {
-            var method = semanticModel.GetSymbolInfo(invocation, cancellationToken).Symbol as IMethodSymbol;
-            if (IsType(method?.ContainingType, DescriptorNamespace + ".ActionResource")
-                && invocation.ArgumentList.Arguments.Count == 1)
+            if (!TryMapResourceKind(method.Name, out kind))
             {
-                switch (method!.Name)
-                {
-                    case "Property": kind = StaticResourceKind.Property; break;
-                    case "Link": kind = StaticResourceKind.Link; break;
-                    case "Event": kind = StaticResourceKind.Event; break;
-                    case "External": kind = StaticResourceKind.External; break;
-                    default:
-                        kind = default;
-                        name = null!;
-                        failureReason = null;
-                        return StaticParseKind.Dynamic;
-                }
-
-                var nameStatus = TryParseRequiredString(
-                    invocation.ArgumentList.Arguments[0].Expression,
-                    semanticModel,
-                    cancellationToken,
-                    out name);
-                failureReason = nameStatus == StaticParseKind.Invalid
-                    ? "an action resource must have a non-empty name"
-                    : null;
-                return nameStatus;
+                name = null!;
+                failureReason = null;
+                return StaticParseKind.Dynamic;
             }
+
+            var nameStatus = TryParseRequiredString(
+                invocation.ArgumentList.Arguments[0].Expression,
+                semanticModel,
+                cancellationToken,
+                out name);
+            failureReason = nameStatus == StaticParseKind.Invalid
+                ? "an action resource must have a non-empty name"
+                : null;
+            return nameStatus;
         }
 
         if (expression is BaseObjectCreationExpressionSyntax creation
@@ -2144,15 +2327,13 @@ internal static partial class ActionCompositionAnalyzer
             return true;
         }
 
-        if (expression is InvocationExpressionSyntax invocation)
+        if (expression is InvocationExpressionSyntax invocation
+            && semanticModel.GetSymbolInfo(invocation, cancellationToken).Symbol is IMethodSymbol method
+            && IsType(method.ContainingType, "System.Collections.Immutable.ImmutableArray")
+            && method.Name == "Create")
         {
-            var method = semanticModel.GetSymbolInfo(invocation, cancellationToken).Symbol as IMethodSymbol;
-            if (IsType(method?.ContainingType, "System.Collections.Immutable.ImmutableArray")
-                && method.Name == "Create")
-            {
-                items = invocation.ArgumentList.Arguments.Select(argument => argument.Expression).ToList();
-                return true;
-            }
+            items = invocation.ArgumentList.Arguments.Select(argument => argument.Expression).ToList();
+            return true;
         }
 
         items = null!;
@@ -2211,11 +2392,7 @@ internal static partial class ActionCompositionAnalyzer
                 return false;
             }
 
-            var invalidReason = domainStatus == StaticParseKind.Invalid
-                ? "an action subject domain name cannot be empty"
-                : objectTypeStatus == StaticParseKind.Invalid
-                    ? "an action subject object type name cannot be empty"
-                    : null;
+            var invalidReason = ResolveSubjectInvalidReason(domainStatus, objectTypeStatus);
             subject = new StaticSubject(
                 domainStatus == StaticParseKind.Success ? domainName : "<invalid-domain>",
                 objectTypeStatus == StaticParseKind.Success ? objectTypeName : "<invalid-object-type>",
@@ -2225,6 +2402,20 @@ internal static partial class ActionCompositionAnalyzer
 
         subject = null!;
         return false;
+    }
+
+    private static string? ResolveSubjectInvalidReason(
+        StaticParseKind domainStatus,
+        StaticParseKind objectTypeStatus)
+    {
+        if (domainStatus == StaticParseKind.Invalid)
+        {
+            return "an action subject domain name cannot be empty";
+        }
+
+        return objectTypeStatus == StaticParseKind.Invalid
+            ? "an action subject object type name cannot be empty"
+            : null;
     }
 
     private static StaticParseKind TryParseAuthorityNames(
@@ -2359,8 +2550,7 @@ internal static partial class ActionCompositionAnalyzer
             return false;
         }
 
-        var declaration = local.DeclaringSyntaxReferences[0].GetSyntax(cancellationToken)
-            as VariableDeclaratorSyntax;
+        var declaration = RoslynSymbols.SingleDeclaration(local, cancellationToken) as VariableDeclaratorSyntax;
         if (declaration?.Initializer?.Value is not ExpressionSyntax value
             || IsWrittenAfterDeclaration(local, declaration, semanticModel, cancellationToken)
             || value.DescendantNodesAndSelf()
@@ -2707,20 +2897,9 @@ internal static partial class ActionCompositionAnalyzer
         out IPropertySymbol property,
         out bool conversionIsInvalid)
     {
-        expression = UnwrapParentheses(expression);
+        expression = RoslynUnwrap.ScalarExpression(expression, out var cast);
         conversionIsInvalid = false;
-        if (expression is CheckedExpressionSyntax checkedExpression)
-        {
-            return TryGetDirectProperty(
-                checkedExpression.Expression,
-                parameter,
-                semanticModel,
-                cancellationToken,
-                out property,
-                out conversionIsInvalid);
-        }
-
-        if (expression is CastExpressionSyntax cast)
+        if (cast is not null)
         {
             var conversion = semanticModel.GetOperation(cast, cancellationToken)
                 as IConversionOperation;
@@ -2769,21 +2948,21 @@ internal static partial class ActionCompositionAnalyzer
         IOperation? operation,
         ITypeSymbol propertyType)
     {
-        while (operation is IConversionOperation conversion)
+        if (operation is not IConversionOperation conversion)
         {
-            if (!conversion.Conversion.IsIdentity
-                && !IsRepresentationPreservingPropertyConversion(
-                    propertyType,
-                    conversion.Type,
-                    conversion.IsChecked))
-            {
-                return true;
-            }
-
-            operation = conversion.Operand;
+            return false;
         }
 
-        return false;
+        if (!conversion.Conversion.IsIdentity
+            && !IsRepresentationPreservingPropertyConversion(
+                propertyType,
+                conversion.Type,
+                conversion.IsChecked))
+        {
+            return true;
+        }
+
+        return HasNonIdentityConversion(conversion.Operand, propertyType);
     }
 
     private static bool IsEnumUnderlyingConversion(
@@ -2938,16 +3117,9 @@ internal static partial class ActionCompositionAnalyzer
 
     private static ITypeSymbol UnwrapNullable(ITypeSymbol type, out bool nullable)
     {
-        if (type is INamedTypeSymbol named
-            && named.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T
-            && named.TypeArguments.Length == 1)
-        {
-            nullable = true;
-            return named.TypeArguments[0];
-        }
-
-        nullable = false;
-        return type;
+        var underlying = RoslynSymbols.NullableValueType(type);
+        nullable = underlying is not null;
+        return underlying ?? type;
     }
 
     private static bool IsCompatibleNullableConversion(bool sourceNullable, bool targetNullable) =>
@@ -2958,16 +3130,8 @@ internal static partial class ActionCompositionAnalyzer
         out LogicScalarKind scalarKind,
         out bool nullable)
     {
-        nullable = false;
-        var type = propertyType;
-        if (type is INamedTypeSymbol named
-            && named.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T
-            && named.TypeArguments.Length == 1)
-        {
-            nullable = true;
-            type = named.TypeArguments[0];
-        }
-        else if (type.IsReferenceType)
+        var type = UnwrapNullable(propertyType, out nullable);
+        if (type.IsReferenceType)
         {
             nullable = type.NullableAnnotation != NullableAnnotation.NotAnnotated;
         }
@@ -3040,21 +3204,8 @@ internal static partial class ActionCompositionAnalyzer
         System.Threading.CancellationToken cancellationToken,
         out string? failureReason)
     {
-        expression = UnwrapParentheses(expression);
-        if (expression is CheckedExpressionSyntax checkedExpression)
-        {
-            return IsCompatibleExpressionLiteral(
-                checkedExpression.Expression,
-                propertyType,
-                scalarKind,
-                nullable,
-                comparisonKind,
-                semanticModel,
-                cancellationToken,
-                out failureReason);
-        }
-
-        if (expression is CastExpressionSyntax cast)
+        expression = RoslynUnwrap.ScalarExpression(expression, out var cast);
+        if (cast is not null)
         {
             var conversion = semanticModel.GetOperation(cast, cancellationToken) as IConversionOperation;
             if (conversion is not null
@@ -3106,13 +3257,15 @@ internal static partial class ActionCompositionAnalyzer
 
         if (constant.Value is null)
         {
+            if (!nullable)
+            {
+                failureReason = "a non-nullable property cannot be compared with null";
+                return false;
+            }
+
             var equality = comparisonKind is SyntaxKind.EqualsExpression or SyntaxKind.NotEqualsExpression;
-            failureReason = !nullable
-                ? "a non-nullable property cannot be compared with null"
-                : !equality
-                    ? "null supports equality and inequality only"
-                    : null;
-            return nullable && equality;
+            failureReason = equality ? null : "null supports equality and inequality only";
+            return equality;
         }
 
         var valid = scalarKind switch
@@ -3200,11 +3353,7 @@ internal static partial class ActionCompositionAnalyzer
             return false;
         }
 
-        var expected = propertyType is INamedTypeSymbol named
-            && named.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T
-            && named.TypeArguments.Length == 1
-                ? named.TypeArguments[0]
-                : propertyType;
+        var expected = RoslynSymbols.NullableValueType(propertyType) ?? propertyType;
         var field = semanticModel.GetSymbolInfo(expression, cancellationToken).Symbol as IFieldSymbol;
         return field is { HasConstantValue: true }
             && field.ContainingType.TypeKind == TypeKind.Enum
@@ -3217,11 +3366,7 @@ internal static partial class ActionCompositionAnalyzer
         SemanticModel semanticModel,
         System.Threading.CancellationToken cancellationToken)
     {
-        var expected = propertyType is INamedTypeSymbol named
-            && named.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T
-            && named.TypeArguments.Length == 1
-                ? named.TypeArguments[0]
-                : propertyType;
+        var expected = RoslynSymbols.NullableValueType(propertyType) ?? propertyType;
         if (expected is not INamedTypeSymbol { TypeKind: TypeKind.Enum } enumType)
         {
             return false;
@@ -3257,14 +3402,16 @@ internal static partial class ActionCompositionAnalyzer
     {
         for (var ancestor = invocation.Parent; ancestor is not null; ancestor = ancestor.Parent)
         {
-            if (ancestor is InvocationExpressionSyntax parentInvocation
-                && string.Equals(GetInvokedIdentifierName(parentInvocation.Expression), "Sequential", StringComparison.Ordinal))
+            if (ancestor is not InvocationExpressionSyntax parentInvocation
+                || !string.Equals(GetInvokedIdentifierName(parentInvocation.Expression), "Sequential", StringComparison.Ordinal))
             {
-                var method = semanticModel.GetSymbolInfo(parentInvocation, cancellationToken).Symbol as IMethodSymbol;
-                if (method is not null && IsActionCalculusSequential(method))
-                {
-                    return true;
-                }
+                continue;
+            }
+
+            var method = semanticModel.GetSymbolInfo(parentInvocation, cancellationToken).Symbol as IMethodSymbol;
+            if (method is not null && IsActionCalculusSequential(method))
+            {
+                return true;
             }
         }
 
@@ -3560,23 +3707,22 @@ internal static partial class ActionCompositionAnalyzer
         System.Threading.CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        if (!antecedent.ContainsOpaque && !consequent.ContainsOpaque)
-        {
-            if (consequent.Kind == LogicFormulaKind.True
+        if (!antecedent.ContainsOpaque
+            && !consequent.ContainsOpaque
+            && (consequent.Kind == LogicFormulaKind.True
                 || antecedent.Kind == LogicFormulaKind.False
-                || antecedent.Equals(consequent))
+                || antecedent.Equals(consequent)))
+        {
+            if (!validateDomains
+                || FiniteDomainSolver.TryValidateResourceDomains(
+                    [antecedent, consequent],
+                    out var domainFailure,
+                    cancellationToken))
             {
-                if (!validateDomains
-                    || FiniteDomainSolver.TryValidateResourceDomains(
-                        [antecedent, consequent],
-                        out var domainFailure,
-                        cancellationToken))
-                {
-                    return CachedUnsatisfiable;
-                }
-
-                return new LogicDecision(LogicDecisionKind.Invalid, reason: domainFailure);
+                return CachedUnsatisfiable;
             }
+
+            return new LogicDecision(LogicDecisionKind.Invalid, reason: domainFailure);
         }
 
         return FiniteDomainSolver.Implies(antecedent, consequent, cancellationToken);
@@ -3842,6 +3988,18 @@ internal static partial class ActionCompositionAnalyzer
         }
     }
 
+    private static INamedTypeSymbol? ResolveExpectedEnumType(TypeInfo typeInfo, string expectedTypeName)
+    {
+        if (IsType(typeInfo.Type, expectedTypeName))
+        {
+            return typeInfo.Type as INamedTypeSymbol;
+        }
+
+        return IsType(typeInfo.ConvertedType, expectedTypeName)
+            ? typeInfo.ConvertedType as INamedTypeSymbol
+            : null;
+    }
+
     private static StaticParseKind TryResolveEnumMemberName(
         ExpressionSyntax expression,
         SemanticModel semanticModel,
@@ -3851,11 +4009,7 @@ internal static partial class ActionCompositionAnalyzer
     {
         expression = UnwrapParentheses(expression);
         var typeInfo = semanticModel.GetTypeInfo(expression, cancellationToken);
-        var enumType = IsType(typeInfo.Type, expectedTypeName)
-            ? typeInfo.Type as INamedTypeSymbol
-            : IsType(typeInfo.ConvertedType, expectedTypeName)
-                ? typeInfo.ConvertedType as INamedTypeSymbol
-                : null;
+        var enumType = ResolveExpectedEnumType(typeInfo, expectedTypeName);
         if (enumType is null)
         {
             name = null!;
@@ -4049,37 +4203,11 @@ internal static partial class ActionCompositionAnalyzer
         return true;
     }
 
-    private static ExpressionSyntax UnwrapParentheses(ExpressionSyntax expression)
-    {
-        while (expression is ParenthesizedExpressionSyntax parenthesized)
-        {
-            expression = parenthesized.Expression;
-        }
+    private static ExpressionSyntax UnwrapParentheses(ExpressionSyntax expression) =>
+        RoslynUnwrap.Parens(expression) ?? expression;
 
-        return expression;
-    }
-
-    private static ExpressionSyntax Unwrap(ExpressionSyntax expression)
-    {
-        while (true)
-        {
-            switch (expression)
-            {
-                case ParenthesizedExpressionSyntax parenthesized:
-                    expression = parenthesized.Expression;
-                    continue;
-                case CastExpressionSyntax cast:
-                    expression = cast.Expression;
-                    continue;
-                case PostfixUnaryExpressionSyntax suppression
-                    when suppression.IsKind(SyntaxKind.SuppressNullableWarningExpression):
-                    expression = suppression.Operand;
-                    continue;
-                default:
-                    return expression;
-            }
-        }
-    }
+    private static ExpressionSyntax Unwrap(ExpressionSyntax expression) =>
+        RoslynUnwrap.TransparentSyntax(expression) ?? expression;
 
     private static bool MergeSubject(
         StaticSequence sequence,
@@ -4283,16 +4411,7 @@ internal static partial class ActionCompositionAnalyzer
             var reads = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
             foreach (var operand in array)
             {
-                foreach (var pair in operand.AtomReads)
-                {
-                    if (!reads.TryGetValue(pair.Key, out var existing))
-                    {
-                        existing = new HashSet<string>(StringComparer.Ordinal);
-                        reads.Add(pair.Key, existing);
-                    }
-
-                    existing.UnionWith(pair.Value);
-                }
+                MergeOperandReads(reads, operand.AtomReads);
             }
 
             var formula = all
@@ -4309,6 +4428,22 @@ internal static partial class ActionCompositionAnalyzer
                     : new List<string>(),
                 array.Select(operand => operand.InvalidReason)
                     .FirstOrDefault(reason => reason is not null));
+        }
+
+        private static void MergeOperandReads(
+            Dictionary<string, HashSet<string>> reads,
+            Dictionary<string, HashSet<string>> operandReads)
+        {
+            foreach (var pair in operandReads)
+            {
+                if (!reads.TryGetValue(pair.Key, out var existing))
+                {
+                    existing = new HashSet<string>(StringComparer.Ordinal);
+                    reads.Add(pair.Key, existing);
+                }
+
+                existing.UnionWith(pair.Value);
+            }
         }
 
         private static Dictionary<string, HashSet<string>> CloneReads(

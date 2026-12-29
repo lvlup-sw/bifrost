@@ -7,6 +7,7 @@
 using System.Collections.Immutable;
 using System.Globalization;
 using System.Text;
+using Bifrost.Analyzers.Shared;
 using Bifrost.Generators.Helpers;
 using Bifrost.Generators.Models;
 using Bifrost.Generators.ServiceModel;
@@ -155,107 +156,19 @@ internal static partial class ServiceDeclarationPipeline
 
         if (!declarations.IsEmpty)
         {
-            var includesAttribute = AuthoringSymbols.GetAuthoringType(compilation, "Bifrost.Services.Routes.IncludesWorkflowAttribute");
-            var genericIncludesAttribute = AuthoringSymbols.GetAuthoringType(compilation, "Bifrost.Services.IncludesWorkflowAttribute`1");
-            var bindingsFromAttribute = AuthoringSymbols.GetAuthoringType(compilation, "Bifrost.Services.Routes.BindingsFromAttribute");
-            var hasJobHandleType = compilation.GetTypeByMetadataName("Bifrost.Contracts.JobHandle`2") is not null;
-            Dictionary<SyntaxTree, SemanticModel>? semanticModels = null;
-            foreach (var candidate in declarations)
-            {
-                ct.ThrowIfCancellationRequested();
-                var resolvedLocation = candidate.Location.ToLocation();
-                if (resolvedLocation.SourceTree is not { } candidateTree)
-                {
-                    continue;
-                }
-
-                semanticModels ??= new Dictionary<SyntaxTree, SemanticModel>();
-                if (!semanticModels.TryGetValue(candidateTree, out var semanticModel))
-                {
-                    semanticModel = compilation.GetSemanticModel(candidateTree);
-                    semanticModels.Add(candidateTree, semanticModel);
-                }
-
-                var node = candidateTree.GetRoot(ct).FindNode(candidate.Location.SourceSpan, getInnermostNodeForTie: true);
-                if (semanticModel.GetDeclaredSymbol(node, ct) is not INamedTypeSymbol catalog)
-                {
-                    continue;
-                }
-
-                foreach (var syntaxRef in catalog.DeclaringSyntaxReferences)
-                {
-                    declaringTreeList ??= new List<SyntaxTree>();
-                    if (!declaringTreeList.Contains(syntaxRef.SyntaxTree))
-                    {
-                        declaringTreeList.Add(syntaxRef.SyntaxTree);
-                    }
-                }
-
-                var location = catalog.Locations.FirstOrDefault() ?? Location.None;
-                var includes = catalog.GetAttributes().Where(attribute =>
-                    AuthoringSymbols.Is(attribute.AttributeClass, includesAttribute)
-                    || (attribute.AttributeClass is { IsGenericType: true } genericAttr
-                        && AuthoringSymbols.Is(genericAttr.OriginalDefinition, genericIncludesAttribute))).ToArray();
-                foreach (var include in includes)
-                {
-                    var includedType = include.AttributeClass is { IsGenericType: true, TypeArguments.Length: 1 } genericInclude
-                        ? genericInclude.TypeArguments[0] as INamedTypeSymbol
-                        : include.ConstructorArguments.FirstOrDefault().Value as INamedTypeSymbol;
-                    if (includedType is not null)
-                    {
-                        foreach (var syntaxRef in includedType.DeclaringSyntaxReferences)
-                        {
-                            declaringTreeList ??= new List<SyntaxTree>();
-                            if (!declaringTreeList.Contains(syntaxRef.SyntaxTree))
-                            {
-                                declaringTreeList.Add(syntaxRef.SyntaxTree);
-                            }
-                        }
-                    }
-                }
-
-                var bindingSources = BindingSources(catalog, bindingsFromAttribute);
-                var service = CompileRoutes(
-                    diagnostics,
-                    workflowProofs,
-                    compilation,
-                    catalog,
-                    includes,
-                    bindingSources,
-                    modules,
-                    ct,
-                    out var handleTypes,
-                    out var contractTypes,
-                    out var offsets,
-                    out var reviews,
-                    out var bindings,
-                    out var routeGuards,
-                    out var outcomeCases,
-                    out var scheduleTargets,
-                    out var portable,
-                    out var portableDocument);
-
-                if (service is not null && ValidateUnionContracts(compilation, contractTypes, diagnostics, location) &&
-                    EmitCompiled(sources, diagnostics, emitted, declaredKeys, service, role, schema, location, offsets.Count > 0))
-                {
-                    if (hasJobHandleType)
-                    {
-                        EmitTypedHandles(sources, catalog, service, handleTypes, offsets, reviews);
-                    }
-
-                    EmitContinuationBindings(sources, diagnostics, compilation, catalog, service,
-                        WithBindingSources(compilation, bindings, bindingSources), routeGuards, outcomeCases);
-                    if (compilation.GetTypeByMetadataName("Bifrost.Execution.Scheduling.LocalScheduleBinding") is not null)
-                    {
-                        EmitScheduleBindings(sources, catalog, service, scheduleTargets);
-                    }
-
-                    if (!portable.IsDefault)
-                    {
-                        EmitPortableExpressions(sources, catalog, portable, portableDocument!);
-                    }
-                }
-            }
+            ProcessSourceDeclarations(
+                compilation,
+                declarations,
+                modules,
+                role,
+                schema,
+                diagnostics,
+                sources,
+                workflowProofs,
+                emitted,
+                declaredKeys,
+                ref declaringTreeList,
+                ct);
         }
 
         foreach (var file in additionalFiles.Where(static f => f.ModuleVersion is null && IsRootService(f.Path)).OrderBy(static file => file.Path, StringComparer.Ordinal))
@@ -275,20 +188,13 @@ internal static partial class ServiceDeclarationPipeline
                 Report(diagnostics, FileLocation(file.Path, content, diagnostic.Source), diagnostic);
             }
 
-            if (result.Service is { } service)
+            if (result.Service is not { } service)
             {
-                var eqLoc = EquatableLocation.FromLocation(location);
-                foreach (var wf in service.Graph.Workflows)
-                {
-                    workflowProofs.Add(WorkflowProofModel.FromDefinition(
-                        service.Graph.ServiceKey,
-                        wf,
-                        eqLoc,
-                        isImportedPortableJson: true));
-                }
-
-                EmitCompiled(sources, diagnostics, emitted, declaredKeys, service, role, schema, location);
+                continue;
             }
+
+            RecordImportedWorkflowProofs(workflowProofs, service, location);
+            EmitCompiled(sources, diagnostics, emitted, declaredKeys, service, role, schema, location);
         }
 
         if (emitted.Count > 0)
@@ -305,28 +211,244 @@ internal static partial class ServiceDeclarationPipeline
 
         if (output.Diagnostics.IsEmpty)
         {
-            var declaringTrees = declaringTreeList is null
-                ? ImmutableArray<SyntaxTree>.Empty
-                : declaringTreeList.ToImmutableArray();
-            lock (OutputMemoSync)
-            {
-                if (s_outputMemoByAssembly.Count >= MaxAssemblyMemoEntries
-                    && !s_outputMemoByAssembly.ContainsKey(assemblyKey))
-                {
-                    s_outputMemoByAssembly.Clear();
-                }
-
-                s_outputMemoByAssembly[assemblyKey] = new ServiceOutputMemoEntry(
-                    stamp,
-                    declarations,
-                    additionalFiles,
-                    options,
-                    declaringTrees,
-                    output);
-            }
+            MemoizePipelineOutput(assemblyKey, stamp, declarations, additionalFiles, options, declaringTreeList, output);
         }
 
         return output;
+    }
+
+    private static void ProcessSourceDeclarations(
+        Compilation compilation,
+        ImmutableArray<ServiceCatalogCandidate> declarations,
+        IReadOnlyDictionary<VersionedKey, ServiceDefinition> modules,
+        ServiceRole? role,
+        string? schema,
+        List<Diagnostic> diagnostics,
+        List<(string HintName, string Source)> sources,
+        List<WorkflowProofModel> workflowProofs,
+        SortedDictionary<string, string> emitted,
+        HashSet<string> declaredKeys,
+        ref List<SyntaxTree>? declaringTreeList,
+        CancellationToken ct)
+    {
+        var includesAttribute = AuthoringSymbols.GetAuthoringType(compilation, "Bifrost.Services.Routes.IncludesWorkflowAttribute");
+        var genericIncludesAttribute = AuthoringSymbols.GetAuthoringType(compilation, "Bifrost.Services.IncludesWorkflowAttribute`1");
+        var bindingsFromAttribute = AuthoringSymbols.GetAuthoringType(compilation, "Bifrost.Services.Routes.BindingsFromAttribute");
+        var hasJobHandleType = compilation.GetTypeByMetadataName("Bifrost.Contracts.JobHandle`2") is not null;
+        var hasLocalScheduleBindingType = compilation.GetTypeByMetadataName("Bifrost.Execution.Scheduling.LocalScheduleBinding") is not null;
+        Dictionary<SyntaxTree, SemanticModel>? semanticModels = null;
+
+        foreach (var candidate in declarations)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (!TryResolveCandidateCatalog(compilation, candidate, ref semanticModels, ct, out var catalog) || catalog is null)
+            {
+                continue;
+            }
+
+            AddDeclaringTrees(catalog, ref declaringTreeList);
+            var location = RoslynSymbols.SourceLocationOrNone(catalog);
+            var includes = FindCatalogIncludes(catalog, includesAttribute, genericIncludesAttribute);
+            AddIncludedDeclaringTrees(includes, ref declaringTreeList);
+
+            var bindingSources = BindingSources(catalog, bindingsFromAttribute);
+            var service = CompileRoutes(
+                diagnostics,
+                workflowProofs,
+                compilation,
+                catalog,
+                includes,
+                bindingSources,
+                modules,
+                ct,
+                out var handleTypes,
+                out var contractTypes,
+                out var offsets,
+                out var reviews,
+                out var bindings,
+                out var routeGuards,
+                out var outcomeCases,
+                out var scheduleTargets,
+                out var portable,
+                out var portableDocument);
+
+            if (service is null ||
+                !ValidateUnionContracts(compilation, contractTypes, diagnostics, location) ||
+                !EmitCompiled(sources, diagnostics, emitted, declaredKeys, service, role, schema, location, offsets.Count > 0))
+            {
+                continue;
+            }
+
+            EmitCompiledCatalogBindings(
+                sources,
+                diagnostics,
+                compilation,
+                catalog,
+                service,
+                bindingSources,
+                handleTypes,
+                offsets,
+                reviews,
+                bindings,
+                routeGuards,
+                outcomeCases,
+                scheduleTargets,
+                portable,
+                portableDocument,
+                hasJobHandleType,
+                hasLocalScheduleBindingType);
+        }
+    }
+
+    private static bool TryResolveCandidateCatalog(
+        Compilation compilation,
+        ServiceCatalogCandidate candidate,
+        ref Dictionary<SyntaxTree, SemanticModel>? semanticModels,
+        CancellationToken ct,
+        out INamedTypeSymbol? catalog)
+    {
+        catalog = null;
+        var resolvedLocation = candidate.Location.ToLocation();
+        if (resolvedLocation.SourceTree is not { } candidateTree)
+        {
+            return false;
+        }
+
+        semanticModels ??= new Dictionary<SyntaxTree, SemanticModel>();
+        if (!semanticModels.TryGetValue(candidateTree, out var semanticModel))
+        {
+            semanticModel = compilation.GetSemanticModel(candidateTree);
+            semanticModels.Add(candidateTree, semanticModel);
+        }
+
+        var node = candidateTree.GetRoot(ct).FindNode(candidate.Location.SourceSpan, getInnermostNodeForTie: true);
+        if (semanticModel.GetDeclaredSymbol(node, ct) is not INamedTypeSymbol resolved)
+        {
+            return false;
+        }
+
+        catalog = resolved;
+        return true;
+    }
+
+    private static void AddDeclaringTrees(ISymbol symbol, ref List<SyntaxTree>? declaringTreeList)
+    {
+        foreach (var syntaxRef in symbol.DeclaringSyntaxReferences)
+        {
+            declaringTreeList ??= new List<SyntaxTree>();
+            if (!declaringTreeList.Contains(syntaxRef.SyntaxTree))
+            {
+                declaringTreeList.Add(syntaxRef.SyntaxTree);
+            }
+        }
+    }
+
+    private static AttributeData[] FindCatalogIncludes(
+        INamedTypeSymbol catalog,
+        INamedTypeSymbol? includesAttribute,
+        INamedTypeSymbol? genericIncludesAttribute) =>
+        catalog.GetAttributes().Where(attribute =>
+            AuthoringSymbols.Is(attribute.AttributeClass, includesAttribute)
+            || (attribute.AttributeClass is { IsGenericType: true } genericAttr
+                && AuthoringSymbols.Is(genericAttr.OriginalDefinition, genericIncludesAttribute))).ToArray();
+
+    private static void AddIncludedDeclaringTrees(
+        AttributeData[] includes,
+        ref List<SyntaxTree>? declaringTreeList)
+    {
+        foreach (var include in includes)
+        {
+            var includedType = include.AttributeClass is { IsGenericType: true, TypeArguments.Length: 1 } genericInclude
+                ? genericInclude.TypeArguments[0] as INamedTypeSymbol
+                : RoslynSymbols.ConstructorValue(include, 0) as INamedTypeSymbol;
+            if (includedType is not null)
+            {
+                AddDeclaringTrees(includedType, ref declaringTreeList);
+            }
+        }
+    }
+
+    private static void EmitCompiledCatalogBindings(
+        List<(string HintName, string Source)> sources,
+        List<Diagnostic> diagnostics,
+        Compilation compilation,
+        INamedTypeSymbol catalog,
+        CompiledService service,
+        IReadOnlyList<INamedTypeSymbol> bindingSources,
+        Dictionary<(string Kind, VersionedKey Key), ImmutableArray<ITypeSymbol>> handleTypes,
+        Dictionary<(string Key, long Generation), TimeSpan> offsets,
+        IReadOnlyList<ApprovalReviewContract> reviews,
+        IReadOnlyDictionary<(ServiceRole Role, string Id), BindingImplementation> bindings,
+        IReadOnlyDictionary<string, IFieldSymbol> routeGuards,
+        IReadOnlyDictionary<string, INamedTypeSymbol> outcomeCases,
+        IReadOnlyList<ScheduleTargetEmission> scheduleTargets,
+        ImmutableArray<(string Id, string Expression)> portable,
+        string? portableDocument,
+        bool hasJobHandleType,
+        bool hasLocalScheduleBindingType)
+    {
+        if (hasJobHandleType)
+        {
+            EmitTypedHandles(sources, catalog, service, handleTypes, offsets, reviews);
+        }
+
+        EmitContinuationBindings(sources, diagnostics, compilation, catalog, service,
+            WithBindingSources(compilation, bindings, bindingSources), routeGuards, outcomeCases);
+        if (hasLocalScheduleBindingType)
+        {
+            EmitScheduleBindings(sources, catalog, service, scheduleTargets);
+        }
+
+        if (!portable.IsDefault && portableDocument is not null)
+        {
+            EmitPortableExpressions(sources, catalog, portable, portableDocument);
+        }
+    }
+
+    private static void RecordImportedWorkflowProofs(
+        List<WorkflowProofModel> workflowProofs,
+        CompiledService service,
+        Location location)
+    {
+        var eqLoc = EquatableLocation.FromLocation(location);
+        foreach (var wf in service.Graph.Workflows)
+        {
+            workflowProofs.Add(WorkflowProofModel.FromDefinition(
+                service.Graph.ServiceKey,
+                wf,
+                eqLoc,
+                isImportedPortableJson: true));
+        }
+    }
+
+    private static void MemoizePipelineOutput(
+        string assemblyKey,
+        CompilationDeclarationStamp stamp,
+        ImmutableArray<ServiceCatalogCandidate> declarations,
+        ImmutableArray<ServiceAdditionalFile> additionalFiles,
+        ServiceGlobalOptions options,
+        List<SyntaxTree>? declaringTreeList,
+        ServicePipelineOutput output)
+    {
+        var declaringTrees = declaringTreeList is null
+            ? ImmutableArray<SyntaxTree>.Empty
+            : declaringTreeList.ToImmutableArray();
+        lock (OutputMemoSync)
+        {
+            if (s_outputMemoByAssembly.Count >= MaxAssemblyMemoEntries
+                && !s_outputMemoByAssembly.ContainsKey(assemblyKey))
+            {
+                s_outputMemoByAssembly.Clear();
+            }
+
+            s_outputMemoByAssembly[assemblyKey] = new ServiceOutputMemoEntry(
+                stamp,
+                declarations,
+                additionalFiles,
+                options,
+                declaringTrees,
+                output);
+        }
     }
 
     private static bool CandidatesEqual(
@@ -400,7 +522,7 @@ internal static partial class ServiceDeclarationPipeline
         contractTypes = binder.ContractTypes;
         reviews = binder.ApprovalReviews;
         offsets = binder.InstallationOffsets;
-        var location = catalog.Locations[0];
+        var location = RoslynSymbols.SourceLocationOrNone(catalog);
         string? failureReason = null;
         try
         {
@@ -419,50 +541,8 @@ internal static partial class ServiceDeclarationPipeline
 
             if (result.Service is { } compiled)
             {
-                var portablePref = binder.GetPortablePreference(catalog);
-                if (result.Diagnostics.IsEmpty && portablePref != false)
-                {
-                    var targetDiagnostics = portablePref == true ? diagnostics : new List<Diagnostic>();
-                    var refused = targetDiagnostics.Count;
-                    var lowered = binder.LowerPortable(compiled, targetDiagnostics, location);
-                    portable = targetDiagnostics.Count == refused ? lowered : default;
-                    if (!portable.IsDefault)
-                    {
-                        portableDocument = binder.WritePortableDocument(compiled, portable, targetDiagnostics, location);
-                        if (portableDocument is not null && targetDiagnostics.Count == refused)
-                        {
-                            var validation = ServiceCompiler.CompileJson(portableDocument, modules);
-                            foreach (var diagnostic in validation.Diagnostics)
-                            {
-                                Report(targetDiagnostics, binder.Locate(diagnostic.Path) ?? location, diagnostic);
-                            }
-                        }
-
-                        if (portableDocument is null || targetDiagnostics.Count != refused)
-                        {
-                            portable = default;
-                            portableDocument = null;
-                        }
-                    }
-                }
-
-                foreach (var wf in compiled.Graph.Workflows)
-                {
-                    binder.WorkflowLocations.TryGetValue(wf.Key, out var wfLoc);
-                    binder.WorkflowNodeActions.TryGetValue(wf.Key, out var nodeActions);
-                    binder.WorkflowNodeLocations.TryGetValue(wf.Key, out var nodeLocs);
-                    workflowProofs.Add(WorkflowProofModel.FromDefinition(
-                        compiled.Graph.ServiceKey,
-                        wf,
-                        wfLoc,
-                        nodeActions,
-                        nodeLocs));
-                    if (binder.WorkflowLocations.ContainsKey(wf.Key))
-                    {
-                        ReportSilentReviews(diagnostics, wf, wfLoc, nodeLocs, location);
-                    }
-                }
-
+                TryLowerPortableCatalog(binder, catalog, compiled, result.Diagnostics.IsEmpty, modules, diagnostics, location, out portable, out portableDocument);
+                RecordCompiledWorkflowProofs(binder, compiled, workflowProofs, diagnostics, location);
                 return compiled;
             }
         }
@@ -490,6 +570,82 @@ internal static partial class ServiceDeclarationPipeline
         return null;
     }
 
+    private static void TryLowerPortableCatalog(
+        DeclarationInterpreter binder,
+        INamedTypeSymbol catalog,
+        CompiledService compiled,
+        bool hasNoRouteDiagnostics,
+        IReadOnlyDictionary<VersionedKey, ServiceDefinition> modules,
+        List<Diagnostic> diagnostics,
+        Location location,
+        out ImmutableArray<(string Id, string Expression)> portable,
+        out string? portableDocument)
+    {
+        portable = default;
+        portableDocument = null;
+        if (!hasNoRouteDiagnostics)
+        {
+            return;
+        }
+
+        var portablePref = binder.GetPortablePreference(catalog);
+        if (portablePref == false)
+        {
+            return;
+        }
+
+        var targetDiagnostics = portablePref == true ? diagnostics : new List<Diagnostic>();
+        var refused = targetDiagnostics.Count;
+        var lowered = binder.LowerPortable(compiled, targetDiagnostics, location);
+        if (targetDiagnostics.Count != refused)
+        {
+            return;
+        }
+
+        var document = binder.WritePortableDocument(compiled, lowered, targetDiagnostics, location);
+        if (document is not null && targetDiagnostics.Count == refused)
+        {
+            var validation = ServiceCompiler.CompileJson(document, modules);
+            foreach (var diagnostic in validation.Diagnostics)
+            {
+                Report(targetDiagnostics, binder.Locate(diagnostic.Path) ?? location, diagnostic);
+            }
+        }
+
+        if (document is null || targetDiagnostics.Count != refused)
+        {
+            return;
+        }
+
+        portable = lowered;
+        portableDocument = document;
+    }
+
+    private static void RecordCompiledWorkflowProofs(
+        DeclarationInterpreter binder,
+        CompiledService compiled,
+        List<WorkflowProofModel> workflowProofs,
+        List<Diagnostic> diagnostics,
+        Location location)
+    {
+        foreach (var wf in compiled.Graph.Workflows)
+        {
+            binder.WorkflowLocations.TryGetValue(wf.Key, out var wfLoc);
+            binder.WorkflowNodeActions.TryGetValue(wf.Key, out var nodeActions);
+            binder.WorkflowNodeLocations.TryGetValue(wf.Key, out var nodeLocs);
+            workflowProofs.Add(WorkflowProofModel.FromDefinition(
+                compiled.Graph.ServiceKey,
+                wf,
+                wfLoc,
+                nodeActions,
+                nodeLocs));
+            if (binder.WorkflowLocations.ContainsKey(wf.Key))
+            {
+                ReportSilentReviews(diagnostics, wf, wfLoc, nodeLocs, location);
+            }
+        }
+    }
+
     // BF113: a review-required outcome with no target suspends the run, and without a reducer the run state does not change, so the
     // application cannot tell that the step waits for review. Only workflows declared in C# in this compilation are checked.
     private static void ReportSilentReviews(
@@ -507,13 +663,30 @@ internal static partial class ServiceDeclarationPipeline
                 continue;
             }
 
-            var at = nodeLocations is not null && nodeLocations.TryGetValue(node.Key, out var nodeLocation) && nodeLocation.ToLocation() != Location.None
-                ? nodeLocation.ToLocation()
-                : workflowLocation.ToLocation() is { } declared && declared != Location.None ? declared : catalogLocation;
+            var at = ResolveSilentReviewLocation(node.Key, workflowLocation, nodeLocations, catalogLocation);
             Report(diagnostics, at, new("BF113", $"workflows/{workflow.Key.Name}/{workflow.Key.Version}/nodes/{node.Key}",
                 $"Dispatch '{node.Key}' suspends its run for review without an onReviewRequired reducer, so the run state does not show that the step waits for review. " +
                 "Add an onReviewRequired reducer, or route review to an approval."), DiagnosticSeverity.Warning);
         }
+    }
+
+    private static Location ResolveSilentReviewLocation(
+        string nodeKey,
+        EquatableLocation workflowLocation,
+        IReadOnlyDictionary<string, EquatableLocation>? nodeLocations,
+        Location catalogLocation)
+    {
+        if (nodeLocations is not null
+            && nodeLocations.TryGetValue(nodeKey, out var nodeLocation)
+            && nodeLocation.ToLocation() is { } resolvedNodeLoc
+            && resolvedNodeLoc != Location.None)
+        {
+            return resolvedNodeLoc;
+        }
+
+        return workflowLocation.ToLocation() is { } declared && declared != Location.None
+            ? declared
+            : catalogLocation;
     }
 
     private static void RecordUnclosedIncludedWorkflows(
@@ -525,36 +698,56 @@ internal static partial class ServiceDeclarationPipeline
     {
         var serviceAttr = catalog.GetAttributes().FirstOrDefault(static a =>
             a.AttributeClass?.Name == "ServiceAttribute" && a.ConstructorArguments.Length == 1);
-        var serviceKey = serviceAttr?.ConstructorArguments[0].Value as string ?? catalog.Name;
+        var serviceKey = (RoslynSymbols.TryGetConstructorArg(serviceAttr, 0, out var serviceKeyArg)
+            ? serviceKeyArg.Value as string
+            : null) ?? catalog.Name;
         var wfAttrType = AuthoringSymbols.GetAuthoringType(compilation, "Bifrost.Services.WorkflowAttribute");
         var durableBodyAttrType = AuthoringSymbols.GetAuthoringType(compilation, "Bifrost.Services.DurableBodyAttribute");
         foreach (var include in includes)
         {
             var includedSymbol = include.AttributeClass is { IsGenericType: true, TypeArguments.Length: 1 } genericInclude
                 ? genericInclude.TypeArguments[0] as INamedTypeSymbol
-                : include.ConstructorArguments.FirstOrDefault().Value as INamedTypeSymbol;
+                : RoslynSymbols.ConstructorValue(include, 0) as INamedTypeSymbol;
             if (includedSymbol is null)
             {
                 continue;
             }
 
-            AttributeData? wfAttr = null;
-            if (durableBodyAttrType is not null)
+            var wfAttr = FindIncludedWorkflowAttribute(includedSymbol, durableBodyAttrType, wfAttrType);
+            if (!RoslynSymbols.TryGetConstructorArg(wfAttr, 0, out var wfNameArg)
+                || wfNameArg.Value is not string wfName
+                || string.IsNullOrWhiteSpace(wfName))
             {
-                wfAttr = includedSymbol.GetMembers()
-                    .OfType<IMethodSymbol>()
-                    .SelectMany(static m => m.GetAttributes())
-                    .FirstOrDefault(a => AuthoringSymbols.Is(a.AttributeClass, durableBodyAttrType) && a.ConstructorArguments.Length == 3);
+                continue;
             }
-            wfAttr ??= includedSymbol.GetAttributes().FirstOrDefault(a =>
-                AuthoringSymbols.Is(a.AttributeClass, wfAttrType) && a.ConstructorArguments.Length == 3);
-            if (wfAttr?.ConstructorArguments[0].Value is string wfName && !string.IsNullOrWhiteSpace(wfName))
+
+            var version = RoslynSymbols.TryGetConstructorArg(wfAttr, 1, out var versionArg) && versionArg.Value is int v
+                ? v
+                : 1;
+            var loc = EquatableLocation.FromLocation(RoslynSymbols.SourceLocationOrNone(includedSymbol));
+            workflowProofs.Add(WorkflowProofModel.Unclosed(serviceKey, wfName, version, loc, failureReason));
+        }
+    }
+
+    private static AttributeData? FindIncludedWorkflowAttribute(
+        INamedTypeSymbol includedSymbol,
+        INamedTypeSymbol? durableBodyAttrType,
+        INamedTypeSymbol? wfAttrType)
+    {
+        if (durableBodyAttrType is not null)
+        {
+            var durableAttr = includedSymbol.GetMembers()
+                .OfType<IMethodSymbol>()
+                .SelectMany(static m => m.GetAttributes())
+                .FirstOrDefault(a => AuthoringSymbols.Is(a.AttributeClass, durableBodyAttrType) && a.ConstructorArguments.Length == 3);
+            if (durableAttr is not null)
             {
-                var version = wfAttr.ConstructorArguments[1].Value is int v ? v : 1;
-                var loc = EquatableLocation.FromLocation(includedSymbol.Locations.FirstOrDefault() ?? Location.None);
-                workflowProofs.Add(WorkflowProofModel.Unclosed(serviceKey, wfName, version, loc, failureReason));
+                return durableAttr;
             }
         }
+
+        return includedSymbol.GetAttributes().FirstOrDefault(a =>
+            AuthoringSymbols.Is(a.AttributeClass, wfAttrType) && a.ConstructorArguments.Length == 3);
     }
 
     private static bool IsRootService(string path) =>
@@ -590,7 +783,7 @@ internal static partial class ServiceDeclarationPipeline
             return true;
         }
 
-        var identifier = PortablePlatform.Sha256Hex(Encoding.UTF8.GetBytes(serviceKey));
+        var identifier = Bifrost.Buffers.Utf8Sha256.HexLower(serviceKey);
         emitted.Add(serviceKey, identifier);
         sources.Add(($"BifrostService_{identifier}.g.cs", Emit(identifier, service, role)));
         return true;
@@ -633,25 +826,35 @@ internal static partial class ServiceDeclarationPipeline
                 continue;
             }
 
-            try
-            {
-                var key = new VersionedKey(name, moduleVersion);
-                if (modules.ContainsKey(key))
-                {
-                    Report(diagnostics, Location.None, new("BF101", Path.GetFileName(file.Path), "The supplied module key and version are duplicated."));
-                }
-                else
-                {
-                    modules.Add(key, graph);
-                }
-            }
-            catch (ArgumentException)
-            {
-                Report(diagnostics, Location.None, new("BF110", Path.GetFileName(file.Path), "The module has an invalid portable key."));
-            }
+            RegisterLoadedModule(modules, diagnostics, file.Path, name, moduleVersion, graph);
         }
 
         return modules;
+    }
+
+    private static void RegisterLoadedModule(
+        Dictionary<VersionedKey, ServiceDefinition> modules,
+        List<Diagnostic> diagnostics,
+        string filePath,
+        string name,
+        int moduleVersion,
+        ServiceDefinition graph)
+    {
+        try
+        {
+            var key = new VersionedKey(name, moduleVersion);
+            if (modules.ContainsKey(key))
+            {
+                Report(diagnostics, Location.None, new("BF101", Path.GetFileName(filePath), "The supplied module key and version are duplicated."));
+                return;
+            }
+
+            modules.Add(key, graph);
+        }
+        catch (ArgumentException)
+        {
+            Report(diagnostics, Location.None, new("BF110", Path.GetFileName(filePath), "The module has an invalid portable key."));
+        }
     }
 
     private static ServiceRole? RequestedRole(string? role) =>

@@ -5,7 +5,7 @@
 // =============================================================================
 
 using System.Globalization;
-using System.Text;
+using Bifrost.Analyzers.Shared;
 using Bifrost.Generators.ServiceModel;
 using Bifrost.Generators.ServiceModel.Compilation;
 using Microsoft.CodeAnalysis;
@@ -103,9 +103,9 @@ internal sealed partial class DeclarationInterpreter
             !AuthoringSymbols.Is(retType.TypeArguments[0], stateType) ||
             candidate.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == "System.Runtime.CompilerServices.AsyncMethodBuilderAttribute") ||
             attr.ConstructorArguments.Length != 3 ||
-            attr.ConstructorArguments[0].Value is not string wfKey || string.IsNullOrWhiteSpace(wfKey) ||
-            attr.ConstructorArguments[1].Value is not int version || version <= 0 ||
-            attr.ConstructorArguments[2].Value is not string stateSchema || string.IsNullOrWhiteSpace(stateSchema))
+            !RoslynSymbols.TryGetConstructorArg(attr, 0, out var wfKeyArg) || wfKeyArg.Value is not string wfKey || string.IsNullOrWhiteSpace(wfKey) ||
+            !RoslynSymbols.TryGetConstructorArg(attr, 1, out var versionArg) || versionArg.Value is not int version || version <= 0 ||
+            !RoslynSymbols.TryGetConstructorArg(attr, 2, out var schemaArg) || schemaArg.Value is not string stateSchema || string.IsNullOrWhiteSpace(stateSchema))
         {
             throw ImperativeSignatureError(
                 candidate,
@@ -121,7 +121,7 @@ internal sealed partial class DeclarationInterpreter
         string serviceKey,
         WorkflowBuilder<object> flow)
     {
-        if (body.DeclaringSyntaxReferences.SingleOrDefault()?.GetSyntax(this.cancellationToken) is not MethodDeclarationSyntax { Body: { } block } syntax)
+        if (RoslynSymbols.SingleDeclaration(body, this.cancellationToken) is not MethodDeclarationSyntax { Body: { } block } syntax)
         {
             throw ImperativeSignatureError(body, "Provide a block body for the [DurableBody] workflow method.");
         }
@@ -352,12 +352,10 @@ internal sealed partial class DeclarationInterpreter
             return this.LowerImperativeAwaitCall(call, continuation, ictx);
         }
 
-        if (op is IInvocationOperation syncCall && this.IsWorkflowContextCall(syncCall, ictx))
+        if (op is IInvocationOperation syncCall && this.IsWorkflowContextCall(syncCall, ictx)
+            && syncCall.TargetMethod.Name == "Step")
         {
-            if (syncCall.TargetMethod.Name == "Step")
-            {
-                return this.LowerImperativeStepCall(syncCall, continuation, ictx);
-            }
+            return this.LowerImperativeStepCall(syncCall, continuation, ictx);
         }
 
         throw ImperativeUnsupported(stmt);
@@ -662,23 +660,7 @@ internal sealed partial class DeclarationInterpreter
                 throw ImperativeFlowError(switchExpr, "Switch on outcome.Received with exactly two unguarded arms (true and false).");
             }
 
-            ExpressionSyntax? trueExpr = null;
-            ExpressionSyntax? falseExpr = null;
-            foreach (var arm in switchExpr.Arms)
-            {
-                if (arm.Pattern is ConstantPatternSyntax { Expression: LiteralExpressionSyntax lit })
-                {
-                    if (lit.IsKind(SyntaxKind.TrueLiteralExpression))
-                    {
-                        trueExpr = arm.Expression;
-                    }
-                    else if (lit.IsKind(SyntaxKind.FalseLiteralExpression))
-                    {
-                        falseExpr = arm.Expression;
-                    }
-                }
-            }
-
+            ExtractBooleanSwitchArms(switchExpr, out var trueExpr, out var falseExpr);
             if (trueExpr is null || falseExpr is null)
             {
                 throw ImperativeFlowError(switchExpr, "Cover both true (received) and false (timed out) arms.");
@@ -1216,16 +1198,7 @@ internal sealed partial class DeclarationInterpreter
             var armEntry = this.LowerImperativeStatements(armStatements, continuation: joinKey, armCtx)
                 ?? throw Unsupported(armElement, "Each ParallelAsync arm must produce an entry node.");
             forkEdges.Add(new(EdgeKind.Next, explicitLabel ?? armEntry, armEntry));
-
-            for (var index = beforeCount; index < ctx.Nodes.Count; index++)
-            {
-                var emitted = ctx.Nodes[index];
-                if (emitted.Edges.Any(edge => string.Equals(edge.Target, joinKey, StringComparison.Ordinal)) &&
-                    joinSourceSet.Add(emitted.Key))
-                {
-                    joinSources.Add(emitted.Key);
-                }
-            }
+            CollectParallelJoinSources(ctx.Nodes, beforeCount, joinKey, joinSourceSet, joinSources);
         }
 
         var forkNode = new NodeDefinition(forkKey, NodeKind.Fork, [.. forkEdges]);
@@ -1242,6 +1215,31 @@ internal sealed partial class DeclarationInterpreter
         return forkKey;
     }
 
+    private static void ExtractBooleanSwitchArms(
+        SwitchExpressionSyntax switchExpr,
+        out ExpressionSyntax? trueExpr,
+        out ExpressionSyntax? falseExpr)
+    {
+        trueExpr = null;
+        falseExpr = null;
+        foreach (var arm in switchExpr.Arms)
+        {
+            if (arm.Pattern is not ConstantPatternSyntax { Expression: LiteralExpressionSyntax lit })
+            {
+                continue;
+            }
+
+            if (lit.IsKind(SyntaxKind.TrueLiteralExpression))
+            {
+                trueExpr = arm.Expression;
+            }
+            else if (lit.IsKind(SyntaxKind.FalseLiteralExpression))
+            {
+                falseExpr = arm.Expression;
+            }
+        }
+    }
+
     private BindingImplementation ResolveImperativeSelector(ImperativeContext ictx, IOperation choiceArg)
     {
         var unwrapped = Unwrap(choiceArg);
@@ -1250,20 +1248,7 @@ internal sealed partial class DeclarationInterpreter
             invoke.Arguments.Length == 1 &&
             this.IsUnmodifiedStateParameter(invoke.Arguments[0].Value, ictx))
         {
-            var syntax = method.DeclaringSyntaxReferences.SingleOrDefault()?.GetSyntax(this.cancellationToken);
-            if (syntax is MethodDeclarationSyntax)
-            {
-                var bodyOp = this.compilation.GetSemanticModel(syntax.SyntaxTree).GetOperation(syntax, this.cancellationToken) as IMethodBodyOperation;
-                if (bodyOp?.BlockBody is { } block)
-                {
-                    CheckedInlineExpression.CheckSelector(this, block);
-                }
-                else if (bodyOp?.ExpressionBody is { } exprBlock)
-                {
-                    CheckedInlineExpression.CheckSelector(this, exprBlock);
-                }
-            }
-
+            this.ValidateImperativeSelectorMethodBody(method);
             return new BindingImplementation.Named(method);
         }
 
@@ -1275,6 +1260,25 @@ internal sealed partial class DeclarationInterpreter
             unwrapped.Type ?? throw ImperativeUnsupported(unwrapped.Syntax),
             op => this.SubstituteImperativeOperation(op, ictx, signalLocal: null),
             selector: true);
+    }
+
+    private void ValidateImperativeSelectorMethodBody(IMethodSymbol method)
+    {
+        var syntax = RoslynSymbols.SingleDeclaration(method, this.cancellationToken);
+        if (syntax is not MethodDeclarationSyntax)
+        {
+            return;
+        }
+
+        var bodyOp = this.compilation.GetSemanticModel(syntax.SyntaxTree).GetOperation(syntax, this.cancellationToken) as IMethodBodyOperation;
+        if (bodyOp?.BlockBody is { } block)
+        {
+            CheckedInlineExpression.CheckSelector(this, block);
+        }
+        else if (bodyOp?.ExpressionBody is { } exprBlock)
+        {
+            CheckedInlineExpression.CheckSelector(this, exprBlock);
+        }
     }
 
     private BindingReference LowerImperativeExpressionBinding(
@@ -1296,7 +1300,7 @@ internal sealed partial class DeclarationInterpreter
         {
             var bindingAttr = method.GetAttributes().FirstOrDefault(a =>
                 a.AttributeClass is { } attrType && this.IsType(attrType, Routes + "BindingAttribute"));
-            if (bindingAttr?.ConstructorArguments.FirstOrDefault().Value is string bindingId)
+            if (RoslynSymbols.ConstructorValue(bindingAttr, 0) is string bindingId)
             {
                 return ServiceBuilder.DeclareBinding(
                     this.RegisterBinding(bindingId, new BindingImplementation.Named(method), ServiceRole.Coordinator, call),
@@ -1340,7 +1344,7 @@ internal sealed partial class DeclarationInterpreter
         {
             var bindingAttr = method.GetAttributes().FirstOrDefault(a =>
                 a.AttributeClass is { } attrType && this.IsType(attrType, Routes + "BindingAttribute"));
-            if (bindingAttr?.ConstructorArguments.FirstOrDefault().Value is string bindingId)
+            if (RoslynSymbols.ConstructorValue(bindingAttr, 0) is string bindingId)
             {
                 return ServiceBuilder.DeclareBinding(
                     this.RegisterBinding(bindingId, new BindingImplementation.Named(method), ServiceRole.Coordinator, call),
@@ -1422,23 +1426,23 @@ internal sealed partial class DeclarationInterpreter
                 Constant: ictx.ReducerParameter("payload"));
         }
 
-        if (op is ILocalReferenceOperation localRef && ictx.PersistedSlots.TryGetValue(localRef.Local, out var slotProp))
+        if (op is not ILocalReferenceOperation localRef || !ictx.PersistedSlots.TryGetValue(localRef.Local, out var slotProp))
         {
-            var stateNode = new CheckedInlineExpression.Node(
-                OperationKind.ParameterReference,
-                ictx.StateParameter.Type,
-                [],
-                Symbol: ictx.StateParameter,
-                Constant: ictx.StateParameter.Name);
-            return new CheckedInlineExpression.Node(
-                OperationKind.PropertyReference,
-                slotProp.Type,
-                [stateNode],
-                Symbol: slotProp,
-                SuppressNullableWarning: slotProp.NullableAnnotation == NullableAnnotation.Annotated);
+            return null;
         }
 
-        return null;
+        var stateNode = new CheckedInlineExpression.Node(
+            OperationKind.ParameterReference,
+            ictx.StateParameter.Type,
+            [],
+            Symbol: ictx.StateParameter,
+            Constant: ictx.StateParameter.Name);
+        return new CheckedInlineExpression.Node(
+            OperationKind.PropertyReference,
+            slotProp.Type,
+            [stateNode],
+            Symbol: slotProp,
+            SuppressNullableWarning: slotProp.NullableAnnotation == NullableAnnotation.Annotated);
     }
 
     private Dictionary<string, IOperation> TryReadOutcomeHandlers(IInvocationOperation dispatchCall)
@@ -1449,7 +1453,7 @@ internal sealed partial class DeclarationInterpreter
             return map;
         }
 
-        var creation = ResolveObjectCreation(outcomesArg);
+        var creation = this.ResolveObjectCreation(outcomesArg);
         if (creation is null)
         {
             throw Unsupported(outcomesArg, "Pass a direct `new DispatchOutcomeHandlers<TState>(...)` or static get-only property.");
@@ -1465,23 +1469,32 @@ internal sealed partial class DeclarationInterpreter
 
         if (creation.Initializer is { } init)
         {
-            foreach (var assignment in init.Initializers.OfType<ISimpleAssignmentOperation>())
-            {
-                if (assignment.Target is IPropertyReferenceOperation { Property.Name: { } name })
-                {
-                    if (IsNullConstant(assignment.Value))
-                    {
-                        map.Remove(name);
-                    }
-                    else
-                    {
-                        map[name] = assignment.Value;
-                    }
-                }
-            }
+            ApplyOutcomeHandlerInitializer(init, map);
         }
 
         return map;
+    }
+
+    private static void ApplyOutcomeHandlerInitializer(
+        IObjectOrCollectionInitializerOperation init,
+        Dictionary<string, IOperation> map)
+    {
+        foreach (var assignment in init.Initializers.OfType<ISimpleAssignmentOperation>())
+        {
+            if (assignment.Target is not IPropertyReferenceOperation { Property.Name: { } name })
+            {
+                continue;
+            }
+
+            if (IsNullConstant(assignment.Value))
+            {
+                map.Remove(name);
+            }
+            else
+            {
+                map[name] = assignment.Value;
+            }
+        }
     }
 
     private IObjectCreationOperation? ResolveObjectCreation(IOperation operation)
@@ -1492,17 +1505,16 @@ internal sealed partial class DeclarationInterpreter
             return created;
         }
 
-        if (unwrapped is IPropertyReferenceOperation { Instance: null, Property: { } prop } &&
-            prop.DeclaringSyntaxReferences.SingleOrDefault()?.GetSyntax(this.cancellationToken) is PropertyDeclarationSyntax propSyntax)
+        if (unwrapped is not IPropertyReferenceOperation { Instance: null, Property: { } prop } ||
+            RoslynSymbols.SingleDeclaration(prop, this.cancellationToken) is not PropertyDeclarationSyntax propSyntax)
         {
-            var expr = propSyntax.Initializer?.Value ?? propSyntax.ExpressionBody?.Expression;
-            if (expr is not null && Unwrap(this.Operation(expr)) is IObjectCreationOperation propCreated)
-            {
-                return propCreated;
-            }
+            return null;
         }
 
-        return null;
+        var expr = propSyntax.Initializer?.Value ?? propSyntax.ExpressionBody?.Expression;
+        return expr is not null && Unwrap(this.Operation(expr)) is IObjectCreationOperation propCreated
+            ? propCreated
+            : null;
     }
 
     private void CheckImperativeDispatchOccurrence(ServiceFlowContext ctx, IInvocationOperation call, string job, bool inferred)
@@ -1567,6 +1579,6 @@ internal sealed partial class DeclarationInterpreter
             $"wf:{workflow.Name.Length}:{workflow.Name}:{workflow.Version}:{key.Length}:{key}:{role}");
         return identity.Length <= 128
             ? identity
-            : "wf:" + PortablePlatform.Sha256Hex(Encoding.UTF8.GetBytes(identity));
+            : "wf:" + Bifrost.Buffers.Utf8Sha256.HexLower(identity);
     }
 }

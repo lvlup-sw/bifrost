@@ -1,3 +1,4 @@
+using Bifrost.Analyzers.Shared;
 using Bifrost.Generators.Models;
 using Bifrost.Generators.ServiceModel;
 using Bifrost.Generators.ServiceModel.Compilation;
@@ -96,7 +97,7 @@ internal sealed partial class DeclarationInterpreter
         {
             if (field.ConstantValue is not { } value || !seen.ContainsKey(value))
             {
-                throw RouteError(cases, $"Missing route. Add When for {routeType.Name}.{field.Name}.", field.Locations.FirstOrDefault(l => l.IsInSource));
+                throw RouteError(cases, $"Missing route. Add When for {routeType.Name}.{field.Name}.", SourceLocationOrNull(field));
             }
         }
 
@@ -124,7 +125,7 @@ internal sealed partial class DeclarationInterpreter
 
         var method = this.ReadMethod(reference);
         if (method.IsAsync || method.IsGenericMethod ||
-            method.DeclaringSyntaxReferences.SingleOrDefault()?.GetSyntax() is not MethodDeclarationSyntax { ExpressionBody: not null } declaration ||
+            RoslynSymbols.SingleDeclaration(method) is not MethodDeclarationSyntax { ExpressionBody: not null } declaration ||
             this.Operation(declaration) is not IMethodBodyOperation { ExpressionBody: { } body })
         {
             throw RouteError(selector, "Supply a static expression selector declared in this compilation.");
@@ -140,10 +141,13 @@ internal sealed partial class DeclarationInterpreter
         var workflow = ctx.Flow.Key;
         var binding = implementation.Attributes.FirstOrDefault(a =>
             a.AttributeClass is { } type && this.IsType(type, Routes + "BindingAttribute"));
-        var prefix = binding?.ConstructorArguments[0].Value as string ??
+        var explicitPrefix = RoslynSymbols.TryGetConstructorArg(binding, 0, out var prefixArg)
+            ? prefixArg.Value as string
+            : null;
+        var prefix = explicitPrefix ??
             FormattableString.Invariant($"wf:{workflow.Name.Length}:{workflow.Name}:{workflow.Version}:{key.Length}:{key}");
         var identity = prefix + ":guard:" + label;
-        var id = identity.Length <= 128 ? identity : "wf:" + PortablePlatform.Sha256Hex(Encoding.UTF8.GetBytes(identity));
+        var id = identity.Length <= 128 ? identity : "wf:" + Bifrost.Buffers.Utf8Sha256.HexLower(identity);
         if (this.RouteGuards.TryGetValue(id, out var prior) && !AuthoringSymbols.Is(prior, field))
         {
             throw RouteError(selector, "This selector identity maps the same label to different routes. Use a distinct binding ID.");
@@ -183,12 +187,11 @@ internal sealed partial class DeclarationInterpreter
         {
             if (this.FindDurableBody(type) is { } durable)
             {
-                var durableArgs = durable.Attribute.ConstructorArguments;
                 var durableFlow = service.Workflow(
-                    durableArgs[0].Value as string ?? throw Invalid(type, "Workflow name must be a string."),
-                    durableArgs[1].Value is int durableVersion ? durableVersion : throw Invalid(type, "Workflow version must be an integer."),
-                    new Schema<object>(durableArgs[2].Value as string ?? throw Invalid(type, "Workflow state schema must be a string.")));
-                this.workflowLocations[durableFlow.Key] = EquatableLocation.FromLocation(type.Locations.FirstOrDefault() ?? Location.None);
+                    RoslynSymbols.ConstructorValue(durable.Attribute, 0) as string ?? throw Invalid(type, "Workflow name must be a string."),
+                    RoslynSymbols.ConstructorValue(durable.Attribute, 1) is int durableVersion ? durableVersion : throw Invalid(type, "Workflow version must be an integer."),
+                    new Schema<object>(RoslynSymbols.ConstructorValue(durable.Attribute, 2) as string ?? throw Invalid(type, "Workflow state schema must be a string.")));
+                this.workflowLocations[durableFlow.Key] = EquatableLocation.FromLocation(RoslynSymbols.SourceLocationOrNone(type));
                 this.routeWorkflows[type] = durableFlow;
                 this.HandleTypes[("Workflow", durableFlow.Key)] = durable.WorkflowInterface.TypeArguments;
                 declarations.Add((type, durableFlow, false, durable.Body));
@@ -204,12 +207,9 @@ internal sealed partial class DeclarationInterpreter
             }
 
             RequireInitializerOnly(type);
-            var args = this.WorkflowIdentityArguments(type);
-            var flow = service.Workflow(
-                args[0].Value as string ?? throw Invalid(type, "Workflow name must be a string."),
-                args[1].Value is int flowVersion ? flowVersion : throw Invalid(type, "Workflow version must be an integer."),
-                new Schema<object>(args[2].Value as string ?? throw Invalid(type, "Workflow state schema must be a string.")));
-            this.workflowLocations[flow.Key] = EquatableLocation.FromLocation(type.Locations.FirstOrDefault() ?? Location.None);
+            var identity = this.WorkflowIdentity(type);
+            var flow = service.Workflow(identity.Name, identity.Version, new Schema<object>(identity.Schema));
+            this.workflowLocations[flow.Key] = EquatableLocation.FromLocation(RoslynSymbols.SourceLocationOrNone(type));
             this.routeWorkflows[type] = flow;
             this.HandleTypes[("Workflow", flow.Key)] = parent.TypeArguments;
             declarations.Add((type, flow, isServiceFlow, null));
@@ -232,14 +232,20 @@ internal sealed partial class DeclarationInterpreter
         }
     }
 
-    private ImmutableArray<TypedConstant> WorkflowIdentityArguments(INamedTypeSymbol type) =>
-        this.FindDurableBody(type)?.Attribute.ConstructorArguments
-            ?? this.Attribute(type, "Bifrost.Services.WorkflowAttribute", 3).ConstructorArguments;
+    private (string Name, int Version, string Schema) WorkflowIdentity(INamedTypeSymbol type)
+    {
+        var identity = this.FindDurableBody(type)?.Attribute ?? this.Attribute(type, "Bifrost.Services.WorkflowAttribute", 3);
+        return RoslynSymbols.ConstructorValue(identity, 0) is string name
+            && RoslynSymbols.ConstructorValue(identity, 1) is int version
+            && RoslynSymbols.ConstructorValue(identity, 2) is string schema
+            ? (name, version, schema)
+            : throw Invalid(type, "Declare the workflow identity as a name string, a version integer and a state schema string.");
+    }
 
     private void ReadWorkflowRoute(INamedTypeSymbol type, string serviceKey, WorkflowBuilder<object> flow)
     {
         var method = type.GetMembers("Define").OfType<IMethodSymbol>().SingleOrDefault(m => m.IsOverride);
-        if (method?.DeclaringSyntaxReferences.SingleOrDefault()?.GetSyntax() is not MethodDeclarationSyntax definition)
+        if (RoslynSymbols.SingleDeclaration(method) is not MethodDeclarationSyntax definition)
         {
             throw Invalid(type, "Override Define to declare the workflow's entry and transitions.");
         }
@@ -252,7 +258,7 @@ internal sealed partial class DeclarationInterpreter
             var nodeKind = this.GetNodeKind(property.Type);
             if (nodeKind is null)
             {
-                if (property.GetAttributes().Any(a => a.AttributeClass is { } attr && this.IsType(attr, Routes + "NodeAttribute")))
+                if (this.HasRouteNodeAttribute(property))
                 {
                     throw Invalid(property, "Use a supported workflow node descriptor.");
                 }
@@ -266,13 +272,32 @@ internal sealed partial class DeclarationInterpreter
                 throw Invalid(property, "The node's state type must match its workflow.");
             }
 
-            var key = this.Attribute(property, Routes + "NodeAttribute", 1).ConstructorArguments[0].Value as string
+            var nodeAttr = this.Attribute(property, Routes + "NodeAttribute", 1);
+            var key = (RoslynSymbols.TryGetConstructorArg(nodeAttr, 0, out var keyArg) ? keyArg.Value as string : null)
                 ?? throw Invalid(property, "NodeAttribute requires a non-null key.");
+            var propLocation = RoslynSymbols.SourceLocationOrNone(property);
             nodes.Add(property, new(key, nodeKind.Value, property, this.Initializer(property, isStatic: false)));
-            this.locations[$"workflows/{flow.Key.Name}:{flow.Key.Version}/nodes/{key}"] = property.Locations[0];
-            this.RecordNodeLocation(flow.Key, key, property.Locations[0]);
+            this.locations[$"workflows/{flow.Key.Name}:{flow.Key.Version}/nodes/{key}"] = propLocation;
+            this.RecordNodeLocation(flow.Key, key, propLocation);
         }
 
+        this.ReadRouteTransitions(method, definition, nodes, flow);
+        foreach (var node in nodes.Values)
+        {
+            var lowered = this.LowerRouteNode(node, flow.Key, type, flow.State.Id);
+            if (lowered.Kind == NodeKind.Approval && lowered.ApprovalGrant is { } approvalGrant)
+            {
+                this.ReadApprovalReview(serviceKey, flow.Key, node, approvalGrant);
+            }
+
+            flow.Add(lowered);
+        }
+    }
+
+    private void ReadRouteTransitions(
+        IMethodSymbol method, MethodDeclarationSyntax definition,
+        Dictionary<ISymbol, RouteNode> nodes, WorkflowBuilder<object> flow)
+    {
         string? entry = null;
         foreach (var expression in Expressions(definition, method))
         {
@@ -294,15 +319,17 @@ internal sealed partial class DeclarationInterpreter
             foreach (var call in calls)
             {
                 var destination = this.ReadTransition(node, call, nodes, flow.State.Id);
-                if (destination is not null)
+                if (destination is null)
                 {
-                    if (!traversed.Add(destination) && !ReferenceEquals(call, calls.Last()))
-                    {
-                        throw Unsupported(call, "Start a new From statement to declare a previously visited node's outgoing edges.");
-                    }
-
-                    node = destination;
+                    continue;
                 }
+
+                if (!traversed.Add(destination) && !ReferenceEquals(call, calls.Last()))
+                {
+                    throw Unsupported(call, "Start a new From statement to declare a previously visited node's outgoing edges.");
+                }
+
+                node = destination;
             }
         }
 
@@ -310,18 +337,10 @@ internal sealed partial class DeclarationInterpreter
         {
             throw Invalid(method, "Select the workflow entry with StartWith.");
         }
-
-        foreach (var node in nodes.Values)
-        {
-            var lowered = this.LowerRouteNode(node, flow.Key, type, flow.State.Id);
-            if (lowered.Kind == NodeKind.Approval && lowered.ApprovalGrant is { } approvalGrant)
-            {
-                this.ReadApprovalReview(serviceKey, flow.Key, node, approvalGrant);
-            }
-
-            flow.Add(lowered);
-        }
     }
+
+    private bool HasRouteNodeAttribute(IPropertySymbol property) =>
+        property.GetAttributes().Any(a => a.AttributeClass is { } attr && this.IsType(attr, Routes + "NodeAttribute"));
 
     private NodeKind? GetNodeKind(ITypeSymbol type)
     {

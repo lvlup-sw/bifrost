@@ -68,7 +68,7 @@ internal static partial class ServiceDeclarationPipeline
             .Append("    [global::System.Runtime.CompilerServices.ModuleInitializer]\n")
             .Append("    internal static void Register() =>\n        ").Append(Scheduling)
             .Append("LocalScheduleBindings.RegisterGenerated(").Append(Quoted(service.Graph.ServiceKey)).Append(", CreateLocal);\n}\n");
-        var id = PortablePlatform.Sha256Hex(Encoding.UTF8.GetBytes(service.Graph.ServiceKey));
+        var id = Bifrost.Buffers.Utf8Sha256.HexLower(service.Graph.ServiceKey);
         sources.Add(($"BifrostScheduleBindings_{id}.g.cs", source.ToString()));
     }
 }

@@ -81,32 +81,7 @@ public class SandboxGuaranteeTests
 
         foreach (var armName in armNames)
         {
-            var arm = await EventSchemas.LoadAsync(armName!);
-            var props = arm.GetProperty("properties");
-            await Assert.That(arm.GetProperty("additionalProperties").GetBoolean()).IsFalse();
-
-            foreach (var member in props.EnumerateObject())
-            {
-                var name = member.Name;
-
-                foreach (var token in ForbiddenMemberTokens)
-                {
-                    await Assert.That(name.Contains(token, StringComparison.OrdinalIgnoreCase)).IsFalse()
-                        .Because($"CheckNode arm '{armName}' member '{name}' must not admit code (token '{token}').");
-                }
-
-                var isAllowedScalar = AllowedScalarMembers.Contains(name);
-                var refsCheckNode = RefsCheckNode(member.Value);
-                await Assert.That(isAllowedScalar || refsCheckNode).IsTrue()
-                    .Because($"CheckNode arm '{armName}' member '{name}' must be an inert match field "
-                             + "or a recursive CheckNode reference — nothing free-form.");
-
-                if (isAllowedScalar && !refsCheckNode)
-                {
-                    await Assert.That(IsInertPrimitive(member.Value)).IsTrue()
-                        .Because($"CheckNode arm '{armName}' member '{name}' must be an inert primitive.");
-                }
-            }
+            await CheckInertFieldsAsync(armName);
         }
 
         var checkNodeType = typeof(ContractsMarker).Assembly
@@ -129,6 +104,38 @@ public class SandboxGuaranteeTests
         await Assert.That(thrown).IsNotNull()
             .Because("an executable-ish fixture (kind: exec, command: ...) must fail to bind — "
                      + "there is no CheckNode arm that admits a command.");
+
+        static async ValueTask CheckInertFieldsAsync(string? armName)
+        {
+            var arm = await EventSchemas.LoadAsync(armName!);
+            var props = arm.GetProperty("properties");
+            await Assert.That(arm.GetProperty("additionalProperties").GetBoolean()).IsFalse();
+
+            foreach (var member in props.EnumerateObject())
+            {
+                var name = member.Name;
+
+                foreach (var token in ForbiddenMemberTokens)
+                {
+                    await Assert.That(name.Contains(token, StringComparison.OrdinalIgnoreCase)).IsFalse()
+                        .Because($"CheckNode arm '{armName}' member '{name}' must not admit code (token '{token}').");
+                }
+
+                var isAllowedScalar = AllowedScalarMembers.Contains(name);
+                var refsCheckNode = RefsCheckNode(member.Value);
+                await Assert.That(isAllowedScalar || refsCheckNode).IsTrue()
+                    .Because($"CheckNode arm '{armName}' member '{name}' must be an inert match field "
+                             + "or a recursive CheckNode reference — nothing free-form.");
+
+                if (!isAllowedScalar || refsCheckNode)
+                {
+                    continue;
+                }
+
+                await Assert.That(IsInertPrimitive(member.Value)).IsTrue()
+                    .Because($"CheckNode arm '{armName}' member '{name}' must be an inert primitive.");
+            }
+        }
     }
 
     // Array of CheckNode (the all-of / any-of children).
@@ -159,12 +166,12 @@ public class SandboxGuaranteeTests
             return true;
         }
 
-        if (member.TryGetProperty("type", out var t) && t.ValueKind == JsonValueKind.String)
+        if (!member.TryGetProperty("type", out var t) || t.ValueKind != JsonValueKind.String)
         {
-            var type = t.GetString();
-            return type is "string" or "number" or "integer" or "boolean";
+            return false;
         }
 
-        return false;
+        var type = t.GetString();
+        return type is "string" or "number" or "integer" or "boolean";
     }
 }

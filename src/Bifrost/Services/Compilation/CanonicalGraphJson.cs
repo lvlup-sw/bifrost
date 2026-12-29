@@ -1101,15 +1101,9 @@ internal static class CanonicalGraphJson
         internal void Assemble(int start, List<Member> members)
         {
             var length = this.Length - start;
-#if !BIFROST_ANALYZER
             using var values = Bifrost.Buffers.PooledArrayLease<byte>.Rent(length);
             this.bytes.AsSpan(start, length).CopyTo(values.Span);
             this.AppendMembers(start, values.Span, members);
-#else
-            var values = new byte[length];
-            this.bytes.AsSpan(start, length).CopyTo(values);
-            this.AppendMembers(start, values.AsSpan(), members);
-#endif
         }
 
         private void AppendMembers(int start, ReadOnlySpan<byte> values, List<Member> members)

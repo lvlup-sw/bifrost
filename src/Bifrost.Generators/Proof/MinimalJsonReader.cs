@@ -409,12 +409,9 @@ internal static class MinimalJsonReader
             throw cursor.Error("expected a digit in number");
         }
 
-        if (cursor.TryConsume('.'))
+        if (cursor.TryConsume('.') && !ConsumeDigits(ref cursor))
         {
-            if (!ConsumeDigits(ref cursor))
-            {
-                throw cursor.Error("expected a digit after '.' in number");
-            }
+            throw cursor.Error("expected a digit after '.' in number");
         }
 
         if (!cursor.AtEnd && (cursor.Peek() == 'e' || cursor.Peek() == 'E'))
@@ -475,16 +472,7 @@ internal static class MinimalJsonReader
 
             if (c == '\\')
             {
-                if (sb is null)
-                {
-                    var prefixLength = cursor.Position - 1 - start;
-                    sb = new StringBuilder(prefixLength + 16);
-                    if (prefixLength > 0)
-                    {
-                        cursor.AppendSlice(sb, start, prefixLength);
-                    }
-                }
-
+                sb ??= CreatePrefixedBuilder(ref cursor, start);
                 sb.Append(ParseEscape(ref cursor));
                 continue;
             }
@@ -496,6 +484,18 @@ internal static class MinimalJsonReader
 
             sb?.Append(c);
         }
+    }
+
+    private static StringBuilder CreatePrefixedBuilder(ref Cursor cursor, int start)
+    {
+        var prefixLength = cursor.Position - 1 - start;
+        var builder = new StringBuilder(prefixLength + 16);
+        if (prefixLength > 0)
+        {
+            cursor.AppendSlice(builder, start, prefixLength);
+        }
+
+        return builder;
     }
 
     private static char ParseEscape(ref Cursor cursor)
@@ -614,13 +614,13 @@ internal static class MinimalJsonReader
 
         public bool TryConsume(char c)
         {
-            if (this._pos < this._text.Length && this._text[this._pos] == c)
+            if (this._pos >= this._text.Length || this._text[this._pos] != c)
             {
-                this._pos++;
-                return true;
+                return false;
             }
 
-            return false;
+            this._pos++;
+            return true;
         }
 
         public void Expect(string literal)
