@@ -8,6 +8,7 @@ using Bifrost.Durable.Workflow;
 using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
 
+using Bifrost.Postgres;
 using Microsoft.Extensions.DependencyInjection;
 
 using Npgsql;
@@ -60,11 +61,12 @@ public sealed partial class WorkflowCoordinatorTests
         WorkflowStartResult result;
         if (callerTransaction)
         {
-            await using var connection = await fixture.Database.OpenConnectionAsync();
+            await using var connectionScope = await WorkflowConnectionScope.OpenAsync(fixture.Database);
+            var connection = connectionScope.Connection;
             await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted);
             var staged = await client.StartWorkflowAsync(handle, 41, "over-the-limit", transaction);
             result = staged.Result;
-            await transaction.CommitAsync();
+            await FencedCommit.CommitOnceAsync(transaction);
             await staged.Commit.AfterCommitAsync();
         }
         else
@@ -121,11 +123,12 @@ public sealed partial class WorkflowCoordinatorTests
         WorkflowStartResult result;
         if (callerTransaction)
         {
-            await using var connection = await fixture.Database.OpenConnectionAsync();
+            await using var connectionScope = await WorkflowConnectionScope.OpenAsync(fixture.Database);
+            var connection = connectionScope.Connection;
             await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted);
             var staged = await client.StartWorkflowAsync(handle, 29, "head-b", transaction);
             result = staged.Result;
-            await transaction.CommitAsync();
+            await FencedCommit.CommitOnceAsync(transaction);
             await staged.Commit.AfterCommitAsync();
         }
         else
@@ -134,12 +137,14 @@ public sealed partial class WorkflowCoordinatorTests
         }
 
         await Assert.That(result).IsEqualTo(new WorkflowStartResult.Rejected(JobStartFailure.Full));
-        await using (var connection = await fixture.Database.OpenConnectionAsync())
+        await using (var connectionScope = await WorkflowConnectionScope.OpenAsync(fixture.Database))
         {
+            var connection = connectionScope.Connection;
             await using var generation = new NpgsqlCommand(
                 "SELECT generation FROM bifrost_allocation.generation WHERE tenant = $1 AND scope = $2", connection);
-            generation.Parameters.AddWithValue(tenant);
-            generation.Parameters.AddWithValue(first.Receipt.Scope);
+            PgParamBuilder.For(generation.Parameters)
+                .Text(tenant)
+                .Text(first.Receipt.Scope);
             await Assert.That((long)(await generation.ExecuteScalarAsync())!).IsEqualTo(1L);
         }
 
@@ -149,11 +154,11 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(activeRun!.Run.Generation).IsEqualTo(1L);
         var allocator = scope.ServiceProvider.GetRequiredService<PostgresAllocator>();
         OutcomeResult completed;
-        await using (var connection = await fixture.Database.OpenConnectionAsync())
-        await using (var tx = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted))
+        await using (var connectionScope = await WorkflowConnectionScope.OpenAsync(fixture.Database))
+        await using (var tx = await connectionScope.Connection.BeginTransactionAsync(IsolationLevel.ReadCommitted))
         {
             completed = await allocator.CompleteAsync(tx, tenant, workId, leaseId, new(AllocationOutcomeKind.Succeeded) { ResultReference = "result:1" });
-            await tx.CommitAsync();
+            await FencedCommit.CommitOnceAsync(tx);
         }
 
         await Assert.That(completed.Status).IsEqualTo(OutcomeStatus.Applied);

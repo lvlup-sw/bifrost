@@ -3,6 +3,7 @@ using System.Globalization;
 
 using Bifrost.Durable.RabbitMQ;
 
+using Bifrost.Postgres;
 using Npgsql;
 
 namespace Bifrost.Durable.Tests;
@@ -18,7 +19,7 @@ public sealed partial class ProducerTests
         var token = timeout.Token;
         if (Environment.GetEnvironmentVariable(variable) is { } connection)
         {
-            await using var child = NpgsqlDataSource.Create(connection);
+            await using var child = BifrostNpgsqlDataSourceDefaults.CreatePooled(connection);
             await MaterializeAsync(child, "restart", 743, token);
             await Bifrost.Tests.Shared.DeterministicLatch.WaitUntilCanceledAsync(token);
             return;
@@ -26,7 +27,7 @@ public sealed partial class ProducerTests
 
         await using var db = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(token);
         var pooled = new NpgsqlConnectionStringBuilder(db.ConnectionString) { Pooling = true }.ConnectionString;
-        await using var source = NpgsqlDataSource.Create(pooled);
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(pooled);
         await new DeliveryReceiver(source, "assets", true).InstallAsync(token);
         await using var create = source.CreateCommand("""
             CREATE TABLE graph(id int PRIMARY KEY, parent int, sibling int, delivery uuid NOT NULL);
@@ -59,7 +60,7 @@ public sealed partial class ProducerTests
             await process.WaitForExitAsync();
         }
 
-        await using var reopened = NpgsqlDataSource.Create(pooled);
+        await using var reopened = BifrostNpgsqlDataSourceDefaults.CreatePooled(pooled);
         await Assert.That(await MaterializeAsync(reopened, "restart", 1700, token)).IsEqualTo(957);
         await using var verify = reopened.CreateCommand("""
             SELECT count(*) FROM graph g
@@ -78,7 +79,7 @@ public sealed partial class ProducerTests
     {
         var receiver = new DeliveryReceiver(source, run, true);
         await using var read = source.CreateCommand("SELECT id,delivery FROM graph WHERE id <= $1 ORDER BY id");
-        read.Parameters.AddWithValue(limit);
+        PgParamBuilder.For(read.Parameters).Int(limit);
         await using var rows = await read.ExecuteReaderAsync(token);
         var applied = 0;
         while (await rows.ReadAsync(token))
@@ -96,8 +97,9 @@ public sealed partial class ProducerTests
                     LEFT JOIN assets s ON s.id=g.sibling AND s.run=$1
                     WHERE g.id=$2 AND (g.parent IS NULL OR p.id IS NOT NULL) AND (g.sibling IS NULL OR s.id IS NOT NULL)
                     """, tx.Connection, tx);
-                sql.Parameters.AddWithValue(run);
-                sql.Parameters.AddWithValue(id);
+                PgParamBuilder.For(sql.Parameters)
+                    .Text(run)
+                    .Int(id);
                 if (await sql.ExecuteNonQueryAsync(token) != 1) throw new InvalidOperationException("Missing asset dependency.");
             }, token)) applied++;
         }

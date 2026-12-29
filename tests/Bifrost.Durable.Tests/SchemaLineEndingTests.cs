@@ -1,5 +1,6 @@
 using System.Data;
 
+using Bifrost.Postgres;
 using Npgsql;
 using Bifrost.Durable.Allocation;
 using Bifrost.Schema;
@@ -16,21 +17,21 @@ public sealed class SchemaLineEndingTests
         var ct = timeout.Token;
         var server = new NpgsqlConnectionStringBuilder(Environment.GetEnvironmentVariable("BIFROST_ALLOCATION_TEST_CONN")) { Pooling = false };
         var name = "crlf_" + Guid.NewGuid().ToString("N");
-        await using (var admin = new NpgsqlConnection(server.ConnectionString))
+        await using (var adminScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(server.ConnectionString, ct))
         {
-            await admin.OpenAsync(ct);
+            var admin = adminScope.Connection;
             await using var create = new NpgsqlCommand(Bifrost.Tests.Shared.AsyncResourceStack.CreateDatabaseSql(name), admin);
             await create.ExecuteNonQueryAsync(ct);
         }
 
         try
         {
-            await using var connection = new NpgsqlConnection(new NpgsqlConnectionStringBuilder(server.ConnectionString) { Database = name }.ConnectionString);
-            await connection.OpenAsync(ct);
+            await using var connectionScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(new NpgsqlConnectionStringBuilder(server.ConnectionString) { Database = name }.ConnectionString, ct);
+            var connection = connectionScope.Connection;
             await using (var initialize = await connection.BeginTransactionAsync(ct))
             {
                 await new PostgresAllocator().InitializeAsync(initialize, ct);
-                await initialize.CommitAsync(ct);
+                await FencedCommit.CommitOnceAsync(initialize, ct);
             }
 
             await using (var rewrite = new NpgsqlCommand("""
@@ -57,9 +58,9 @@ public sealed class SchemaLineEndingTests
         finally
         {
             NpgsqlConnection.ClearAllPools();
-            await using var admin = new NpgsqlConnection(server.ConnectionString);
-            await admin.OpenAsync(CancellationToken.None);
-            await using var drop = new NpgsqlCommand($"DROP DATABASE IF EXISTS {name} WITH (FORCE)", admin);
+            await using var adminScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(server.ConnectionString, CancellationToken.None);
+            var admin = adminScope.Connection;
+            await using var drop = new NpgsqlCommand($"DROP DATABASE IF EXISTS {PgIdentifier.Quote(name)} WITH (FORCE)", admin);
             await drop.ExecuteNonQueryAsync(CancellationToken.None);
         }
     }

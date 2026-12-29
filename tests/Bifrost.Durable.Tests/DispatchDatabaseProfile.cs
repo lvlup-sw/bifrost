@@ -1,5 +1,6 @@
 using System.Globalization;
 
+using Bifrost.Postgres;
 using Npgsql;
 
 namespace Bifrost.Durable.Tests;
@@ -31,7 +32,7 @@ internal sealed class DispatchDatabaseProfile : IAsyncDisposable
     public static async Task<DispatchDatabaseProfile?> StartAsync(NpgsqlDataSource source, int round, int clients, int keys, string policy, CancellationToken ct)
     {
         if (Environment.GetEnvironmentVariable("BIFROST_PG_PROFILE_CSV") is not { Length: > 0 } file) return null;
-        var observer = await source.OpenConnectionAsync(ct);
+        var observer = await WorkflowConnectionScope.OpenRetainedAsync(source, ct);
         try
         {
             var before = await StatementsAsync(observer, ct);
@@ -79,16 +80,21 @@ internal sealed class DispatchDatabaseProfile : IAsyncDisposable
         {
             while (await timer.WaitForNextTickAsync(this.stop.Token))
             {
-                await using var rows = await command.ExecuteReaderAsync(this.ct);
-                while (await rows.ReadAsync(this.ct))
-                {
-                    var key = (rows.GetString(0), rows.GetString(1));
-                    this.samples[key] = this.samples.GetValueOrDefault(key) + rows.GetInt64(2);
-                }
+                await ExecuteCommandAsync(command);
             }
         }
         catch (OperationCanceledException) when (this.stop.IsCancellationRequested)
         {
+        }
+
+        async ValueTask ExecuteCommandAsync(NpgsqlCommand command)
+        {
+            await using var rows = await command.ExecuteReaderAsync(this.ct);
+            while (await rows.ReadAsync(this.ct))
+            {
+                var key = (rows.GetString(0), rows.GetString(1));
+                this.samples[key] = this.samples.GetValueOrDefault(key) + rows.GetInt64(2);
+            }
         }
     }
 

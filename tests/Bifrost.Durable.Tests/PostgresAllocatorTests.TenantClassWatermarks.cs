@@ -1,6 +1,7 @@
 using Bifrost.Durable.Allocation;
 using Bifrost.Execution;
 
+using Bifrost.Postgres;
 using TUnit.Core;
 
 namespace Bifrost.Durable.Tests;
@@ -43,7 +44,8 @@ public sealed partial class PostgresAllocatorTests
     public async Task RecordWorkflowIntent_TenantBatchWatermark_RejectsBatchAndAdmitsInteractiveAtTheSameDepth()
     {
         await using var database = await this.StartAsync();
-        await using var connection = await database.OpenConnectionAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(database);
+        var connection = connectionScope.Connection;
         var pending = new WorkflowPendingLimits
         {
             Pool = 64,
@@ -71,7 +73,8 @@ public sealed partial class PostgresAllocatorTests
     public async Task RecordWorkflowIntent_InvalidTenantWatermarks_Throws()
     {
         await using var database = await this.StartAsync();
-        await using var connection = await database.OpenConnectionAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(database);
+        var connection = connectionScope.Connection;
         var pending = new WorkflowPendingLimits
         {
             Pool = 64,

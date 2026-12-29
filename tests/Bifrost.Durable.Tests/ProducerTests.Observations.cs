@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using Bifrost.Client;
 using Bifrost.Durable.EntityFrameworkCore;
 using Bifrost.Durable.RabbitMQ;
+using Bifrost.Postgres;
 using Bifrost.Server;
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
@@ -20,8 +21,8 @@ public sealed partial class ProducerTests
     {
         await using var first = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(default);
         await using var second = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(default);
-        await using var red = NpgsqlDataSource.Create(first.ConnectionString);
-        await using var blue = NpgsqlDataSource.Create(second.ConnectionString);
+        await using var red = BifrostNpgsqlDataSourceDefaults.CreatePooled(first.ConnectionString);
+        await using var blue = BifrostNpgsqlDataSourceDefaults.CreatePooled(second.ConnectionString);
         var writer = await CreateStoreAsync(red);
         await CreateStoreAsync(blue);
         var queue = "drain-" + Guid.NewGuid().ToString("N");
@@ -62,7 +63,8 @@ public sealed partial class ProducerTests
         await using var sender = new ConfirmedPublisher(host.Services.GetRequiredService<IWolverineRuntime>(), [queue, missing]);
         var a = new DeliveryWorker(red, "red", sender, 1, TimeSpan.Zero, TimeSpan.FromMinutes(1));
         var b = new DeliveryWorker(blue, "blue", sender, 1, TimeSpan.Zero, TimeSpan.FromMinutes(1));
-        await using var barrier = await red.OpenConnectionAsync();
+        await using var barrierScope = await WorkflowConnectionScope.OpenAsync(red);
+        var barrier = barrierScope.Connection;
         await using var gate = await barrier.BeginTransactionAsync();
         await using var install = red.CreateCommand("""
             CREATE FUNCTION wait_for_reader() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -84,7 +86,7 @@ public sealed partial class ProducerTests
         }
         finally
         {
-            await gate.CommitAsync();
+            await FencedCommit.CommitOnceAsync(gate);
             await sending;
         }
 

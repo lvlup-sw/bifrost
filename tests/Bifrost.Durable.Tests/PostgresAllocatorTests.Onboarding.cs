@@ -4,6 +4,7 @@ using System.Diagnostics;
 using Bifrost.Durable.Allocation;
 using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
+using Bifrost.Postgres;
 using Npgsql;
 
 namespace Bifrost.Durable.Tests;
@@ -14,7 +15,8 @@ public sealed partial class PostgresAllocatorTests
     public async Task CapacityPollBeforeFirstAdmissionIsEmpty()
     {
         await using var database = await this.StartAsync();
-        await using var connection = await database.OpenConnectionAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(database);
+        var connection = connectionScope.Connection;
         var limits = new AllocationLimits
         {
             Pool = 4, PerTenant = 4, Capacity = new TenantCapacityPolicy(1, CapacityMode.Protected, 4, [new("system", 1, 1)]),
@@ -51,11 +53,12 @@ public sealed partial class PostgresAllocatorTests
         var cell = await PairedStudy.RunAsync("scheduled system ticks", async load =>
         {
             await using var db = await template.CloneAsync();
-            await using var source = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(db.ConnectionString)
+            await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(new NpgsqlConnectionStringBuilder(db.ConnectionString)
             {
                 Pooling = true, MaxPoolSize = 8,
             }.ConnectionString);
-            await using var connection = await source.OpenConnectionAsync(ct);
+            await using var connectionScope = await WorkflowConnectionScope.OpenAsync(source, ct);
+            var connection = connectionScope.Connection;
             var epoch = DateTimeOffset.UtcNow;
             var ids = new Dictionary<Guid, int>();
             var due = new long[ticks + warm];
@@ -69,7 +72,7 @@ public sealed partial class PostgresAllocatorTests
                 await this.allocator.SetGenerationAsync(tx, "system", pool, 1, ct);
                 await this.allocator.SetGenerationAsync(tx, "setup", pool, 1, ct);
                 for (int i = 0; i < flood; i++) await EnqueueAsync(tx, "setup", Guid.NewGuid());
-                await tx.CommitAsync(ct);
+                await FencedCommit.CommitOnceAsync(tx, ct);
             }
 
             for (int i = 0; i < due.Length; ++i) ids.Add(Guid.NewGuid(), i);
@@ -83,7 +86,7 @@ public sealed partial class PostgresAllocatorTests
                     await EnqueueAsync(tx, "system", id, first.AddMilliseconds(index * interval));
                 }
 
-                await tx.CommitAsync(ct);
+                await FencedCommit.CommitOnceAsync(tx, ct);
             }
 
             var before = await PairedStudy.SnapshotAsync(source, ct);
@@ -113,7 +116,8 @@ public sealed partial class PostgresAllocatorTests
 
             async Task WorkerAsync(string lane)
             {
-                await using var client = await source.OpenConnectionAsync(ct);
+                await using var clientScope = await WorkflowConnectionScope.OpenAsync(source, ct);
+                var client = clientScope.Connection;
                 AllocatedWorkGrant? successor = null;
                 while (lane == "system" ? starts.Count < due.Length : completed.Count < flood + due.Length)
                 {
@@ -121,9 +125,8 @@ public sealed partial class PostgresAllocatorTests
                     if (item is null)
                     {
                         var grants = await this.allocator.GrantBatchAsync(client, pool + lane, 1, LimitsFor(lane), TimeSpan.FromMinutes(1), ct);
-                        if (grants.Count == 0)
+                        if (await ApplyWorkerAsync(grants, ct))
                         {
-                            await Task.Delay(3, ct);
                             continue;
                         }
 
@@ -132,7 +135,7 @@ public sealed partial class PostgresAllocatorTests
 
                     if (item.Tenant == "system")
                     {
-                        if (Volatile.Read(ref busy) > 0) Interlocked.Increment(ref overlap);
+                        HandleRead(busy);
                         starts[item.InvocationId] = Stopwatch.GetElapsedTime(due[ids[item.InvocationId]]).TotalMilliseconds;
                     }
                     else
@@ -148,6 +151,22 @@ public sealed partial class PostgresAllocatorTests
                     successor = result.Granted.SingleOrDefault();
                     if (result.Completed.Count != 1 || !completed.TryAdd(item.InvocationId, 0))
                         throw new InvalidOperationException("Lost or duplicate grant.");
+                }
+
+                void HandleRead(int busy)
+                {
+                    if (Volatile.Read(ref busy) > 0) Interlocked.Increment(ref overlap);
+                }
+
+                static async ValueTask<bool> ApplyWorkerAsync(IReadOnlyList<AllocatedWorkGrant> grants, CancellationToken ct)
+                {
+                    if (grants.Count != 0)
+                    {
+                        return false;
+                    }
+
+                    await Task.Delay(3, ct);
+                    return true;
                 }
             }
         });

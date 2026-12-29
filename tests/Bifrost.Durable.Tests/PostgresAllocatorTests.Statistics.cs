@@ -1,6 +1,7 @@
 using System.Diagnostics;
 
 using Bifrost.Durable.Allocation;
+using Bifrost.Postgres;
 using Npgsql;
 
 namespace Bifrost.Durable.Tests;
@@ -19,13 +20,13 @@ public sealed partial class PostgresAllocatorTests
         await using var template = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(ct);
         const string pool = "new-store";
         List<Guid> expected;
-        await using (var setup = new NpgsqlConnection(template.ConnectionString))
+        await using (var setupScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(template.ConnectionString, ct))
         {
-            await setup.OpenAsync(ct);
+            var setup = setupScope.Connection;
             await using (var tx = await setup.BeginTransactionAsync(ct))
             {
                 await this.allocator.InitializeAsync(tx, ct);
-                await tx.CommitAsync(ct);
+                await FencedCommit.CommitOnceAsync(tx, ct);
             }
 
             await ExecuteAsync(setup, null, """
@@ -41,8 +42,9 @@ public sealed partial class PostgresAllocatorTests
         var cell = await PairedStudy.RunAsync("first-grant", async prepare =>
         {
             await using var db = await template.CloneAsync();
-            await using var source = NpgsqlDataSource.Create(db.ConnectionString);
-            await using var connection = await source.OpenConnectionAsync(ct);
+            await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(db.ConnectionString);
+            await using var connectionScope = await WorkflowConnectionScope.OpenAsync(source, ct);
+            var connection = connectionScope.Connection;
             const string stats = """
                 SELECT count(DISTINCT tablename) FROM pg_stats
                 WHERE schemaname='bifrost_allocation' AND tablename IN ('intent','workflow_pending')

@@ -1,6 +1,6 @@
 using System.Security.Cryptography;
-using System.Text;
 using System.Text.Json;
+using Bifrost.Buffers;
 using Bifrost.Durable.Workflow;
 using Bifrost.Durable.Workflow.Recovery;
 using Bifrost.Durable.Workflow.Supervisor;
@@ -25,7 +25,7 @@ public sealed class DurableP04OptimizationTests
 
         Guid actual = WorkflowEmissionReceipt.Key(run, revision, end);
         string identity = FormattableString.Invariant($"bifrost:end:v1:{WorkflowRunDocument.Key(run):N}:{run.ActivationId}:{revision}:{end}");
-        Guid expected = new(SHA256.HashData(Encoding.UTF8.GetBytes(identity)).AsSpan(0, 16));
+        Guid expected = Utf8Sha256.DeterministicGuid(identity);
 
         await Assert.That(actual).IsEqualTo(expected);
     }
@@ -134,11 +134,11 @@ public sealed class DurableP04OptimizationTests
     [Test]
     public async Task DurableCompletionBatch_ConstructsWithLockAndValidatesMaxBatchSize()
     {
-        var batch = new DurableCompletionBatch(new DurableCompletionBatchOptions { MaxBatchSize = 8 });
+        using var batch = new DurableCompletionBatch(new DurableCompletionBatchOptions { MaxBatchSize = 8 });
         await Assert.That(batch.MaxBatchSize).IsEqualTo(8);
         await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() =>
         {
-            _ = new DurableCompletionBatch(new DurableCompletionBatchOptions { MaxBatchSize = 0 });
+            using var invalidBatch = new DurableCompletionBatch(new DurableCompletionBatchOptions { MaxBatchSize = 0 });
             return Task.CompletedTask;
         });
     }

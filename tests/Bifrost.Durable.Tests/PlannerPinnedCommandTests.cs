@@ -4,6 +4,7 @@
 // </copyright>
 // =============================================================================
 
+using Bifrost.Postgres;
 using Npgsql;
 
 using Bifrost.Durable.Allocation;
@@ -28,11 +29,12 @@ public sealed class PlannerPinnedCommandTests
             NoResetOnClose = true,
             MaxPoolSize = 1,
         };
-        await using var dataSource = NpgsqlDataSource.Create(builder.ConnectionString);
+        await using var dataSource = BifrostNpgsqlDataSourceDefaults.CreatePooled(builder.ConnectionString);
 
         int backend;
-        await using (var connection = await dataSource.OpenConnectionAsync())
+        await using (var connectionScope = await WorkflowConnectionScope.OpenAsync(dataSource))
         {
+            var connection = connectionScope.Connection;
             backend = connection.ProcessID;
             await using (var baseline = new NpgsqlCommand("SET enable_seqscan = on; SET jit = on;", connection))
             {
@@ -42,8 +44,7 @@ public sealed class PlannerPinnedCommandTests
             await using var pinned = new PlannerPinnedCommand(
                 "SELECT current_setting('enable_seqscan'), current_setting('jit'), $1::int",
                 connection);
-            var value = new NpgsqlParameter<int> { TypedValue = 1 };
-            pinned.Parameters.Add(value);
+            var value = PgParamBuilder.For(pinned.Parameters).AddReusable<int>(NpgsqlTypes.NpgsqlDbType.Integer, 1);
             await pinned.PrepareAsync(CancellationToken.None);
 
             for (int i = 1; i <= 3; i++)
@@ -62,14 +63,15 @@ public sealed class PlannerPinnedCommandTests
             {
                 await using var inTx = new PlannerPinnedCommand("SELECT current_setting('enable_seqscan')", connection, transaction);
                 await Assert.That(await inTx.ExecuteScalarAsync(CancellationToken.None)).IsEqualTo("off");
-                await transaction.CommitAsync();
+                await FencedCommit.CommitOnceAsync(transaction);
             }
 
             await Assert.That(await SettingsAsync(connection)).IsEqualTo("on|on");
         }
 
-        await using (var reused = await dataSource.OpenConnectionAsync())
+        await using (var reusedScope = await WorkflowConnectionScope.OpenAsync(dataSource))
         {
+            var reused = reusedScope.Connection;
             await Assert.That(reused.ProcessID).IsEqualTo(backend);
             await Assert.That(await SettingsAsync(reused)).IsEqualTo("on|on");
         }
@@ -82,12 +84,12 @@ public sealed class PlannerPinnedCommandTests
     {
         string rawConn = Environment.GetEnvironmentVariable(DatabaseVariable)
             ?? throw new InvalidOperationException("Missing test connection string.");
-        await using (var migrateConn = new NpgsqlConnection(rawConn))
+        await using (var migrateConnScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(rawConn))
         {
-            await migrateConn.OpenAsync();
+            var migrateConn = migrateConnScope.Connection;
             await using var tx = await migrateConn.BeginTransactionAsync();
             await new PostgresAllocator().InitializeAsync(tx);
-            await tx.CommitAsync();
+            await FencedCommit.CommitOnceAsync(tx);
         }
 
         var builder = new NpgsqlConnectionStringBuilder(rawConn)
@@ -95,7 +97,7 @@ public sealed class PlannerPinnedCommandTests
             NoResetOnClose = true,
             MaxPoolSize = 1,
         };
-        await using var dataSource = NpgsqlDataSource.Create(builder.ConnectionString);
+        await using var dataSource = BifrostNpgsqlDataSourceDefaults.CreatePooled(builder.ConnectionString);
         var limits = new AllocationLimits
         {
             Pool = 8,
@@ -104,8 +106,9 @@ public sealed class PlannerPinnedCommandTests
         };
 
         int backend;
-        await using (var connection = await dataSource.OpenConnectionAsync())
+        await using (var connectionScope = await WorkflowConnectionScope.OpenAsync(dataSource))
         {
+            var connection = connectionScope.Connection;
             backend = connection.ProcessID;
             await using (var baseline = new NpgsqlCommand("SET enable_seqscan = on; SET jit = on;", connection))
             {
@@ -129,8 +132,9 @@ public sealed class PlannerPinnedCommandTests
             await Assert.That(await SettingsAsync(connection)).IsEqualTo("on|on");
         }
 
-        await using (var reused = await dataSource.OpenConnectionAsync())
+        await using (var reusedScope = await WorkflowConnectionScope.OpenAsync(dataSource))
         {
+            var reused = reusedScope.Connection;
             await Assert.That(reused.ProcessID).IsEqualTo(backend);
             await Assert.That(await SettingsAsync(reused)).IsEqualTo("on|on");
         }

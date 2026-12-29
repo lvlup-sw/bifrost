@@ -32,6 +32,11 @@ public sealed partial class WorkflowCoordinatorTests
         var cells = new List<PairedStudy.Cell<ResultCost>>();
         foreach (int size in new[] { 1024, 65536, 1048576 })
         {
+            await MeasurePayloadAsync(size);
+        }
+
+        async Task MeasurePayloadAsync(int size)
+        {
             var bytes = new byte[size];
             new Random(422).NextBytes(bytes);
             const string prefix = "{\"secret\":\"trace-private-";
@@ -41,30 +46,10 @@ public sealed partial class WorkflowCoordinatorTests
             var cell = new PairedStudy.Cell<ResultCost>(size.ToString(), []);
             for (int pair = 0; pair < 6; pair++)
             {
-                await using var reset = host.Database.CreateCommand("TRUNCATE bifrost_effects.shared_command CASCADE");
-                await reset.ExecuteNonQueryAsync(ct);
-                var start = Stopwatch.GetTimestamp();
-                var wall = DateTimeOffset.UtcNow;
-                var off = new List<ResultCost>();
-                var on = new List<ResultCost>();
-                for (int block = 0; block < 32; block++)
-                {
-                    bool first = (pair + block) % 2 != 0;
-                    (first ? on : off).Add(await MeasureAsync(first));
-                    (first ? off : on).Add(await MeasureAsync(!first));
-                }
-
-                if (Math.Abs((DateTimeOffset.UtcNow - wall - Stopwatch.GetElapsedTime(start)).TotalSeconds) > 1)
-                    throw new InvalidOperationException("Clock changed during trace measurement.");
-                cell.Pairs.Add(new(pair % 2 == 0 ? "AB" : "BA", Combine(off), Combine(on)));
+                await MeasurePairAsync(ct, host, cell, pair, MeasureAsync);
             }
 
             cells.Add(cell);
-
-            static ResultCost Combine(List<ResultCost> blocks) =>
-                new(blocks[0].Size, blocks[0].Capture, blocks.Sum(b => b.Spans), blocks.SelectMany(b => b.Samples).ToArray(),
-                    new(blocks.Sum(b => b.Cost.Sql), blocks.Sum(b => b.Cost.Wal), blocks.Sum(b => b.Cost.SqlMs),
-                        blocks.Sum(b => b.Cost.WorkerCpuMs), blocks.Max(b => b.Cost.Waiting)));
 
             async Task<ResultCost> MeasureAsync(bool capture)
             {
@@ -128,6 +113,36 @@ public sealed partial class WorkflowCoordinatorTests
             await PairedStudy.BoundAsync(cell, t => t.Cost.Sql, 1.1);
             await PairedStudy.BoundAsync(cell, t => 1 / t.Rate, 1 / .95);
             await PairedStudy.BoundAsync(cell, t => t.P95, 1.1);
+        }
+
+        static async ValueTask MeasurePairAsync(
+            CancellationToken ct,
+            Fixture host,
+            PairedStudy.Cell<ResultCost> cell,
+            int pair,
+            Func<bool, Task<ResultCost>> measureAsync)
+        {
+            static ResultCost Combine(List<ResultCost> blocks) =>
+                new(blocks[0].Size, blocks[0].Capture, blocks.Sum(b => b.Spans), blocks.SelectMany(b => b.Samples).ToArray(),
+                    new(blocks.Sum(b => b.Cost.Sql), blocks.Sum(b => b.Cost.Wal), blocks.Sum(b => b.Cost.SqlMs),
+                        blocks.Sum(b => b.Cost.WorkerCpuMs), blocks.Max(b => b.Cost.Waiting)));
+
+            await using var reset = host.Database.CreateCommand("TRUNCATE bifrost_effects.shared_command CASCADE");
+            await reset.ExecuteNonQueryAsync(ct);
+            var start = Stopwatch.GetTimestamp();
+            var wall = DateTimeOffset.UtcNow;
+            var off = new List<ResultCost>();
+            var on = new List<ResultCost>();
+            for (int block = 0; block < 32; block++)
+            {
+                bool first = (pair + block) % 2 != 0;
+                (first ? on : off).Add(await measureAsync(first));
+                (first ? off : on).Add(await measureAsync(!first));
+            }
+
+            if (Math.Abs((DateTimeOffset.UtcNow - wall - Stopwatch.GetElapsedTime(start)).TotalSeconds) > 1)
+                throw new InvalidOperationException("Clock changed during trace measurement.");
+            cell.Pairs.Add(new(pair % 2 == 0 ? "AB" : "BA", Combine(off), Combine(on)));
         }
     }
 

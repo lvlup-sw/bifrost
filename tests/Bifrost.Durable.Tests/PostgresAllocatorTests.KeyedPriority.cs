@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Globalization;
 
+using Bifrost.Postgres;
 using Npgsql;
 
 using Bifrost.Durable.Allocation;
@@ -14,7 +15,8 @@ public sealed partial class PostgresAllocatorTests
     public async Task RelaxedStripeUsesBestRankWhenHigherPriorityArrivesLater()
     {
         await using var database = await this.StartAsync();
-        await using var connection = await database.OpenConnectionAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(database);
+        var connection = connectionScope.Connection;
         var batch = NewRequest() with { FairnessKey = "shared", WorkClass = PoolWorkClass.Batch };
         var interactive = batch with { InvocationId = Guid.NewGuid(), OperationKey = "interactive", WorkClass = PoolWorkClass.Interactive };
         var limits = new AllocationLimits
@@ -48,7 +50,8 @@ public sealed partial class PostgresAllocatorTests
     public async Task KeyTurnPrecedesExactOrSampledPriority(bool relaxed)
     {
         await using var database = await this.StartAsync();
-        await using var connection = await database.OpenConnectionAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(database);
+        var connection = connectionScope.Connection;
         var pool = Guid.NewGuid().ToString("N");
         var limits = new AllocationLimits
         {
@@ -107,7 +110,8 @@ public sealed partial class PostgresAllocatorTests
     public async Task ShardedKeyedRelaxedFastTransitions_ZeroOpenWorkAndHistoryWrites_DrainsCountersToZero()
     {
         await using var dataSource = await this.StartAsync();
-        await using var connection = await dataSource.OpenConnectionAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(dataSource);
+        var connection = connectionScope.Connection;
 
         string pool = $"keyed-fast-{Guid.NewGuid():N}";
         string scope = $"scope-{pool}";
@@ -148,17 +152,18 @@ public sealed partial class PostgresAllocatorTests
 
         await using (var ensure = new NpgsqlCommand(PostgresAllocator.EnsurePoolShardsSql, connection))
         {
-            ensure.Parameters.AddWithValue(pool);
-            ensure.Parameters.AddWithValue(2);
-            ensure.Parameters.AddWithValue(limits.Pool);
-            ensure.Parameters.AddWithValue(limits.PerTenant);
-            ensure.Parameters.AddWithValue(limits.FairnessKey!.Concurrency);
-            ensure.Parameters.AddWithValue(limits.FairnessKey.Pending);
-            ensure.Parameters.AddWithValue(limits.OrderingIdentity);
-            ensure.Parameters.AddWithValue(RelaxedDispatchTopology.AlgorithmVersion);
-            ensure.Parameters.AddWithValue(4);
-            ensure.Parameters.AddWithValue(true);
-            ensure.Parameters.AddWithValue(16);
+            PgParamBuilder.For(ensure.Parameters)
+                .Text(pool)
+                .Int(2)
+                .Int(limits.Pool)
+                .Int(limits.PerTenant)
+                .Int(limits.FairnessKey!.Concurrency)
+                .Int(limits.FairnessKey.Pending)
+                .Text(limits.OrderingIdentity)
+                .Int(RelaxedDispatchTopology.AlgorithmVersion)
+                .Int(4)
+                .Bool(true)
+                .Int(16);
             int actualShards = (int)((await ensure.ExecuteScalarAsync()) ?? throw new InvalidOperationException("Expected non-null value."));
             await Assert.That(actualShards).IsEqualTo(2);
         }
@@ -174,7 +179,7 @@ public sealed partial class PostgresAllocatorTests
             shard1Leases.AddRange(await GrantKeyedShardInTxAsync(connection, txGrant, pool, shard: 1, wanted: 32, keyCap: 16));
             long xactWrites = await ReadXactOpenWorkAndHistoryWritesAsync(connection, txGrant);
             await Assert.That(xactWrites).IsEqualTo(0L);
-            await txGrant.CommitAsync();
+            await FencedCommit.CommitOnceAsync(txGrant);
         }
 
         await Assert.That(shard0Leases.Count + shard1Leases.Count).IsEqualTo(64);
@@ -185,43 +190,7 @@ public sealed partial class PostgresAllocatorTests
 
         await using (var txHandoff = await connection.BeginTransactionAsync())
         {
-            await using var cmd = new NpgsqlCommand(
-                """
-                SELECT finished, tenant, work_id, lease_id
-                FROM bifrost_allocation.handoff_relaxed_shard_batch(
-                    $1, $2, $3,
-                    array_fill(1::smallint, ARRAY[cardinality($1)]),
-                    array_fill('res'::text, ARRAY[cardinality($1)]),
-                    array_fill(''::text, ARRAY[cardinality($1)]),
-                    $4, 0, 16, false, 16, interval '0', NULL::interval, true, interval '5 minutes')
-                """,
-                connection,
-                txHandoff);
-            cmd.Parameters.AddWithValue(handoffBatch.Select(static x => x.Tenant).ToArray());
-            cmd.Parameters.AddWithValue(handoffBatch.Select(static x => x.WorkId).ToArray());
-            cmd.Parameters.AddWithValue(handoffBatch.Select(static x => x.LeaseId).ToArray());
-            cmd.Parameters.AddWithValue(pool);
-            int finishedCount = 0;
-            await using (var reader = await cmd.ExecuteReaderAsync())
-            {
-                while (await reader.ReadAsync())
-                {
-                    if (reader.GetBoolean(0))
-                    {
-                        finishedCount++;
-                    }
-                    else
-                    {
-                        handoffReplacementLeases.Add((reader.GetString(1), reader.GetGuid(2), reader.GetGuid(3)));
-                    }
-                }
-            }
-
-            await Assert.That(finishedCount).IsEqualTo(16);
-            await Assert.That(handoffReplacementLeases.Count).IsEqualTo(16);
-            long xactWrites = await ReadXactOpenWorkAndHistoryWritesAsync(connection, txHandoff);
-            await Assert.That(xactWrites).IsEqualTo(0L);
-            await txHandoff.CommitAsync();
+            await HandleProcessForAsync(connection, pool, handoffBatch, handoffReplacementLeases, txHandoff);
         }
 
         shard0Leases.AddRange(handoffReplacementLeases);
@@ -241,12 +210,7 @@ public sealed partial class PostgresAllocatorTests
                 connection,
                 txComplete))
             {
-                shardComplete.Parameters.AddWithValue(shard0Leases.Select(static x => x.Tenant).ToArray());
-                shardComplete.Parameters.AddWithValue(shard0Leases.Select(static x => x.WorkId).ToArray());
-                shardComplete.Parameters.AddWithValue(shard0Leases.Select(static x => x.LeaseId).ToArray());
-                shardComplete.Parameters.AddWithValue(pool);
-                int completedShard0 = (int)((await shardComplete.ExecuteScalarAsync()) ?? throw new InvalidOperationException("Expected non-null value."));
-                await Assert.That(completedShard0).IsEqualTo(shard0Leases.Count);
+                await ProcessForAsync(pool, shard0Leases, shardComplete);
             }
 
             var generalCompletions = shard1Leases
@@ -257,7 +221,7 @@ public sealed partial class PostgresAllocatorTests
 
             long xactWrites = await ReadXactOpenWorkAndHistoryWritesAsync(connection, txComplete);
             await Assert.That(xactWrites).IsEqualTo(0L);
-            await txComplete.CommitAsync();
+            await FencedCommit.CommitOnceAsync(txComplete);
         }
 
         var handled = new ConcurrentDictionary<Guid, int>();
@@ -296,7 +260,7 @@ public sealed partial class PostgresAllocatorTests
                  WHERE i.pool = $1 AND i.work_id IS NOT NULL)
             """,
             connection);
-        census.Parameters.AddWithValue(pool);
+        PgParamBuilder.For(census.Parameters).Text(pool);
         await using var row = await census.ExecuteReaderAsync();
         await row.ReadAsync();
         await Assert.That(row.GetInt64(0)).IsEqualTo(0L);
@@ -306,6 +270,71 @@ public sealed partial class PostgresAllocatorTests
         await Assert.That(row.GetInt64(4)).IsEqualTo(0L);
         await Assert.That(row.GetInt64(5)).IsEqualTo(0L);
         await Assert.That(row.GetInt64(6)).IsEqualTo((long)totalJobs);
+
+        static async ValueTask ProcessForAsync(
+            string pool,
+            List<(string Tenant, Guid WorkId, Guid LeaseId)> shard0Leases,
+            NpgsqlCommand shardComplete)
+        {
+            using var columns = PooledUnnestBatch.Open();
+            ShardLeaseColumns.Append(shardComplete.Parameters, columns, shard0Leases);
+            PgParamBuilder.For(shardComplete.Parameters).Text(pool);
+            int completedShard0 = (int)((await shardComplete.ExecuteScalarAsync()) ?? throw new InvalidOperationException("Expected non-null value."));
+            await Assert.That(completedShard0).IsEqualTo(shard0Leases.Count);
+        }
+
+        static async ValueTask HandleProcessForAsync(
+            NpgsqlConnection connection,
+            string pool,
+            List<(string Tenant, Guid WorkId, Guid LeaseId)> handoffBatch,
+            List<(string Tenant, Guid WorkId, Guid LeaseId)> handoffReplacementLeases,
+            NpgsqlTransaction txHandoff)
+        {
+            await using var cmd = new NpgsqlCommand(
+                """
+                SELECT finished, tenant, work_id, lease_id
+                FROM bifrost_allocation.handoff_relaxed_shard_batch(
+                    $1, $2, $3,
+                    array_fill(1::smallint, ARRAY[cardinality($1)]),
+                    array_fill('res'::text, ARRAY[cardinality($1)]),
+                    array_fill(''::text, ARRAY[cardinality($1)]),
+                    $4, 0, 16, false, 16, interval '0', NULL::interval, true, interval '5 minutes')
+                """,
+                connection,
+                txHandoff);
+            using var columns = PooledUnnestBatch.Open();
+            ShardLeaseColumns.Append(cmd.Parameters, columns, handoffBatch);
+            PgParamBuilder.For(cmd.Parameters).Text(pool);
+            int finishedCount = 0;
+            await using (var reader = await cmd.ExecuteReaderAsync())
+            {
+                while (await reader.ReadAsync())
+                {
+                    CheckGetBoolean(handoffReplacementLeases, ref finishedCount, reader);
+                }
+            }
+
+            await Assert.That(finishedCount).IsEqualTo(16);
+            await Assert.That(handoffReplacementLeases.Count).IsEqualTo(16);
+            long xactWrites = await ReadXactOpenWorkAndHistoryWritesAsync(connection, txHandoff);
+            await Assert.That(xactWrites).IsEqualTo(0L);
+            await FencedCommit.CommitOnceAsync(txHandoff);
+
+            static void CheckGetBoolean(
+                List<(string Tenant, Guid WorkId, Guid LeaseId)> handoffReplacementLeases,
+                ref int finishedCount,
+                NpgsqlDataReader reader)
+            {
+                if (reader.GetBoolean(0))
+                {
+                    finishedCount++;
+                }
+                else
+                {
+                    handoffReplacementLeases.Add((reader.GetString(1), reader.GetGuid(2), reader.GetGuid(3)));
+                }
+            }
+        }
     }
 
     private static async Task<List<(string Tenant, Guid WorkId, Guid LeaseId)>> GrantKeyedShardInTxAsync(
@@ -324,10 +353,11 @@ public sealed partial class PostgresAllocatorTests
             """,
             connection,
             transaction);
-        cmd.Parameters.AddWithValue(pool);
-        cmd.Parameters.AddWithValue(shard);
-        cmd.Parameters.AddWithValue(wanted);
-        cmd.Parameters.AddWithValue(keyCap);
+        PgParamBuilder.For(cmd.Parameters)
+            .Text(pool)
+            .Int(shard)
+            .Int(wanted)
+            .Int(keyCap);
         var list = new List<(string, Guid, Guid)>();
         await using var reader = await cmd.ExecuteReaderAsync();
         while (await reader.ReadAsync())

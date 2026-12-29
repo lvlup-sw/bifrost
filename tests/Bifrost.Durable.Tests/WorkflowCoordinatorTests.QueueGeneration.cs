@@ -26,6 +26,6 @@ public sealed partial class WorkflowCoordinatorTests
         var results = await Task.WhenAll(a.ManageQueueAsync(one), b.ManageQueueAsync(two)).WaitAsync(TimeSpan.FromMinutes(1));
         foreach (var receipt in results) await Assert.That(receipt.Succeeded).IsEqualTo(100);
         foreach (var queue in new[] { first, second })
-            await Assert.That(await CountJobsAsync(fixture, queue, "operation_key LIKE 'operator-%'")).IsEqualTo(100L);
+            await Assert.That(await CountJobsAsync(fixture, queue, JobSelection.Operator)).IsEqualTo(100L);
     }
 }

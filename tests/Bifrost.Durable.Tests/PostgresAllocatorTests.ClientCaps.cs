@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Diagnostics;
 
 using Bifrost.Durable.Allocation;
+using Bifrost.Postgres;
 using Npgsql;
 
 namespace Bifrost.Durable.Tests;
@@ -30,23 +31,16 @@ public sealed partial class PostgresAllocatorTests
         async Task<CapTrial> MeasureAsync(int? cap)
         {
             await using var db = await template.CloneAsync();
-            await using var source = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(db.ConnectionString)
+            await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(new NpgsqlConnectionStringBuilder(db.ConnectionString)
             {
                 Pooling = true, MaxPoolSize = 8,
             }.ConnectionString);
             var limits = new AllocationLimits { FirstInFirstOut = true, Pool = cap ?? 1, PerTenant = cap ?? 1 };
-            await using var setup = await source.OpenConnectionAsync(ct);
-            var clients = new List<NpgsqlConnection>();
-            try
-            {
-                for (int i = 0; i < 4; i++) clients.Add(await source.OpenConnectionAsync(ct));
-                await RunAsync("warm", 96);
-                return await RunAsync("measured", jobs);
-            }
-            finally
-            {
-                foreach (var connection in clients) await connection.DisposeAsync();
-            }
+            await using var setupScope = await WorkflowConnectionScope.OpenAsync(source, ct);
+            var setup = setupScope.Connection;
+            await using var clients = await WorkflowConnectionScope.OpenBatchAsync(source, 4, ct);
+            await RunAsync("warm", 96);
+            return await RunAsync("measured", jobs);
 
             async Task<CapTrial> RunAsync(string name, int count)
             {
@@ -61,34 +55,32 @@ public sealed partial class PostgresAllocatorTests
                 var sync = new object();
                 var saturated = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                 var start = Stopwatch.GetTimestamp();
-                await Task.WhenAll(Enumerable.Range(0, 4).Select(async i =>
+                await Task.WhenAll(Enumerable.Range(0, 4).Select(RunClientAsync));
+                var seconds = Stopwatch.GetElapsedTime(start).TotalSeconds;
+                var delta = (await PairedStudy.SnapshotAsync(source, ct)).Since(cost);
+                await Assert.That(work.SetEquals(samples.Keys)).IsTrue();
+                await Assert.That(maximum).IsEqualTo(Math.Min(cap ?? 4, 4));
+                if (count == jobs) await Assert.That(progress.All(n => n > 0)).IsTrue();
+                return new(cap, progress, maximum, seconds, count / seconds, samples.Values.Order().ToArray(), delta);
+
+                async Task RunClientAsync(int i)
                 {
                     var pool = name + (cap.HasValue ? 0 : i);
                     var connection = clients[i];
                     AllocatedWorkGrant? successor = null;
                     while (Volatile.Read(ref completed) < count && (cap.HasValue || progress[i] < count / 4))
                     {
-                        var grant = successor;
+                        var grant = successor ?? await TryGrantAsync(connection, pool);
                         successor = null;
                         if (grant is null)
                         {
-                            var grants = await this.allocator.GrantBatchAsync(connection, pool, 1, limits, TimeSpan.FromMinutes(1), ct);
-                            if (grants.Count == 0)
-                            {
-                                await Task.Delay(2, ct);
-                                continue;
-                            }
-
-                            grant = grants.Single();
+                            await Task.Delay(2, ct);
+                            continue;
                         }
 
                         if (!samples.TryAdd(grant.InvocationId, Stopwatch.GetElapsedTime(start).TotalMilliseconds))
                             throw new InvalidOperationException("Duplicate grant.");
-                        lock (sync)
-                        {
-                            maximum = Math.Max(maximum, ++active);
-                            if (active == Math.Min(cap ?? 4, 4)) saturated.TrySetResult();
-                        }
+                        RecordActiveClient();
 
                         await saturated.Task.WaitAsync(TimeSpan.FromSeconds(10), ct);
                         await Task.Delay(25, ct);
@@ -110,13 +102,22 @@ public sealed partial class PostgresAllocatorTests
                         ++progress[i];
                         Interlocked.Increment(ref completed);
                     }
-                }));
-                var seconds = Stopwatch.GetElapsedTime(start).TotalSeconds;
-                var delta = (await PairedStudy.SnapshotAsync(source, ct)).Since(cost);
-                await Assert.That(work.SetEquals(samples.Keys)).IsTrue();
-                await Assert.That(maximum).IsEqualTo(Math.Min(cap ?? 4, 4));
-                if (count == jobs) await Assert.That(progress.All(n => n > 0)).IsTrue();
-                return new(cap, progress, maximum, seconds, count / seconds, samples.Values.Order().ToArray(), delta);
+                }
+
+                async Task<AllocatedWorkGrant?> TryGrantAsync(NpgsqlConnection connection, string pool)
+                {
+                    var grants = await this.allocator.GrantBatchAsync(connection, pool, 1, limits, TimeSpan.FromMinutes(1), ct);
+                    return grants.SingleOrDefault();
+                }
+
+                void RecordActiveClient()
+                {
+                    lock (sync)
+                    {
+                        maximum = Math.Max(maximum, ++active);
+                        if (active == Math.Min(cap ?? 4, 4)) saturated.TrySetResult();
+                    }
+                }
             }
         }
     }
@@ -126,12 +127,12 @@ public sealed partial class PostgresAllocatorTests
         var db = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(ct);
         try
         {
-            await using var connection = new NpgsqlConnection(db.ConnectionString);
-            await connection.OpenAsync(ct);
+            await using var connectionScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(db.ConnectionString, ct);
+            var connection = connectionScope.Connection;
             await using var tx = await connection.BeginTransactionAsync(ct);
             await new PostgresAllocator().InitializeAsync(tx, ct);
             await ExecuteAsync(connection, tx, "CREATE EXTENSION IF NOT EXISTS pg_stat_statements");
-            await tx.CommitAsync(ct);
+            await FencedCommit.CommitOnceAsync(tx, ct);
             return db;
         }
         catch

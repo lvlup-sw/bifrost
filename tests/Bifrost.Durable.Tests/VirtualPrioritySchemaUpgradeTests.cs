@@ -1,6 +1,7 @@
 using System.Data;
 using System.Diagnostics;
 
+using Bifrost.Postgres;
 using Npgsql;
 using Bifrost.Durable.Allocation;
 using Bifrost.Schema;
@@ -20,8 +21,8 @@ public sealed class VirtualPrioritySchemaUpgradeTests
         using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(1));
         var ct = timeout.Token;
         string connectionString = Environment.GetEnvironmentVariable(Ef14Connection)!;
-        await using var connection = new NpgsqlConnection(connectionString);
-        await connection.OpenAsync(ct);
+        await using var connectionScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(connectionString, ct);
+        var connection = connectionScope.Connection;
         var allocator = new PostgresAllocator();
         var work = Guid.NewGuid();
         var invocation = Guid.NewGuid();
@@ -38,20 +39,21 @@ public sealed class VirtualPrioritySchemaUpgradeTests
                 INSERT INTO bifrost_allocation.intent(tenant,invocation_id,scope,generation,pool,operation_key,request_fingerprint,payload,deadline)
                 VALUES ('old-tenant',$1,'handover',1,'old-pool','pending',decode(repeat('aa',32),'hex'),'pending',now()+interval '1 hour')
                 """, connection, old);
-            pending.Parameters.AddWithValue(invocation);
+            PgParamBuilder.For(pending.Parameters).Uuid(invocation);
             await pending.ExecuteNonQueryAsync(ct);
             await using var queue = new NpgsqlCommand("""
                 INSERT INTO bifrost_allocation.workflow_pending(tenant,invocation_id,pool,priority)
                 VALUES ('old-tenant',$1,'old-pool',17)
                 """, connection, old);
-            queue.Parameters.AddWithValue(invocation);
+            PgParamBuilder.For(queue.Parameters).Uuid(invocation);
             await queue.ExecuteNonQueryAsync(ct);
             await using var admitted = new NpgsqlCommand("""
                 INSERT INTO bifrost_allocation.intent(tenant,invocation_id,scope,generation,pool,operation_key,request_fingerprint,payload,deadline,work_id,admitted_at)
                 VALUES ('old-tenant',$1,'handover',1,'old-pool','accepted',decode(repeat('ab',32),'hex'),'original',now()+interval '1 hour',$2,now())
                 """, connection, old);
-            admitted.Parameters.AddWithValue(Guid.NewGuid());
-            admitted.Parameters.AddWithValue(work);
+            PgParamBuilder.For(admitted.Parameters)
+                .Uuid(Guid.NewGuid())
+                .Uuid(work);
             await admitted.ExecuteNonQueryAsync(ct);
             before = (await allocator.FindReceiptAsync(old, "old-tenant", "handover", "old-pool", "accepted", ct))!;
             await using var grant = new NpgsqlCommand("""
@@ -61,10 +63,11 @@ public sealed class VirtualPrioritySchemaUpgradeTests
                 INSERT INTO bifrost_allocation.attempt_event(tenant,work_id,sequence,attempt,kind,recorded_at,lease_fingerprint)
                 SELECT 'old-tenant',$1,1,1,1,at,sha256(uuid_send($2)) FROM claimed
                 """, connection, old);
-            grant.Parameters.AddWithValue(work);
-            grant.Parameters.AddWithValue(leaseId);
+            PgParamBuilder.For(grant.Parameters)
+                .Uuid(work)
+                .Uuid(leaseId);
             await Assert.That(await grant.ExecuteNonQueryAsync(ct)).IsEqualTo(1);
-            await old.CommitAsync(ct);
+            await FencedCommit.CommitOnceAsync(old, ct);
         }
 
         await connection.CloseAsync();
@@ -83,9 +86,10 @@ public sealed class VirtualPrioritySchemaUpgradeTests
                 JOIN bifrost_allocation.intent i USING (tenant,invocation_id)
                 WHERE pending.invocation_id=$1
                 """, connection, handover);
-            verify.Parameters.AddWithValue(invocation);
-            verify.Parameters.AddWithValue(work);
-            verify.Parameters.AddWithValue(leaseId);
+            PgParamBuilder.For(verify.Parameters)
+                .Uuid(invocation)
+                .Uuid(work)
+                .Uuid(leaseId);
             await Assert.That(await verify.ExecuteScalarAsync(ct) is true).IsTrue();
             await Assert.That(await allocator.FindReceiptAsync(handover, "old-tenant", "handover", "old-pool", "accepted", ct)).IsEqualTo(before);
         }
@@ -98,8 +102,8 @@ public sealed class VirtualPrioritySchemaUpgradeTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(1));
         var ct = timeout.Token;
-        await using var connection = new NpgsqlConnection(Environment.GetEnvironmentVariable(CurrentConnection)!);
-        await connection.OpenAsync(ct);
+        await using var connectionScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(Environment.GetEnvironmentVariable(CurrentConnection)!, ct);
+        var connection = connectionScope.Connection;
         var allocator = new PostgresAllocator();
         await using var current = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
         await Assert.That((await SchemaMigrator.PlanAsync("allocator", current, ct)).State).IsEqualTo("current");
@@ -120,7 +124,7 @@ public sealed class VirtualPrioritySchemaUpgradeTests
         await Assert.That(stale.Status == OutcomeStatus.Applied).IsFalse();
         var complete = await allocator.CompleteAsync(current, "old-tenant", work, leaseId, new(AllocationOutcomeKind.Succeeded, ResultReference: "retained-result"), ct);
         await Assert.That(complete.Status).IsEqualTo(OutcomeStatus.Applied);
-        await current.CommitAsync(ct);
+        await FencedCommit.CommitOnceAsync(current, ct);
     }
 
     /// <summary>Runs the installed schema tool, which owns migration, rather than the runtime under test.</summary>

@@ -7,6 +7,7 @@ using System.Text.Json;
 
 using Bifrost.Durable.EntityFrameworkCore;
 using Bifrost.Durable.RabbitMQ;
+using Bifrost.Postgres;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.EntityFrameworkCore;
@@ -36,13 +37,13 @@ public sealed partial class ProducerTests
         }
 
         await using var db = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(token);
-        await using var source = NpgsqlDataSource.Create(db.ConnectionString);
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(db.ConnectionString);
         await CreateStoreAsync(source);
         await RecoverDeliveryAsync(db.ConnectionString, source, null, null, async (transaction, delivery) =>
         {
             await using var effect = new NpgsqlCommand("INSERT INTO entries(value) SELECT id FROM entries WHERE id = $1",
                 transaction.Connection, transaction);
-            effect.Parameters.AddWithValue(int.Parse(delivery.Payload, CultureInfo.InvariantCulture));
+            PgParamBuilder.For(effect.Parameters).Int(int.Parse(delivery.Payload, CultureInfo.InvariantCulture));
             await Assert.That(await effect.ExecuteNonQueryAsync(token)).IsEqualTo(1);
         }, token);
         await Assert.That(await CountsAsync(source)).IsEqualTo("2/1/1");
@@ -60,11 +61,7 @@ public sealed partial class ProducerTests
         {
             if (stage is null)
             {
-                var writer = Start("writer");
-                await WaitForAsync(writer, async () => await CountsAsync(source) == "1/1/1", token);
-                writer.Kill(entireProcessTree: true);
-                await writer.WaitForExitAsync(token);
-                await Assert.That(writer.ExitCode).IsNotEqualTo(0);
+                await HandleStartAsync(database, source, token, queue, children);
             }
             else
             {
@@ -98,25 +95,14 @@ public sealed partial class ProducerTests
             var inbox = new DeliveryReceiver(source, "red", true);
             for (var i = 0; i < 2; i++)
             {
-                var message = await receiver.BasicGetAsync(queue, false, token);
-                var delivery = JsonSerializer.Deserialize<ProducerDelivery>((message ?? throw new InvalidOperationException("Expected non-null value.")).Body.Span) ?? throw new InvalidOperationException("Expected non-null value.");
-                await Assert.That(delivery.DeliveryId).IsEqualTo(id);
-                var applied = await inbox.ApplyAsync(delivery, async transaction =>
-                {
-                    await apply(transaction, delivery);
-                }, token);
-                await Assert.That(applied).IsEqualTo(i == 0);
-                await receiver.BasicAckAsync(message.DeliveryTag, false, token);
+                await ProcessReceiverAsync(apply, token, queue, receiver, id, inbox, i);
             }
         }
         finally
         {
             foreach (var process in children)
             {
-                if (!process.HasExited)
-                {
-                    process.Kill(entireProcessTree: true);
-                }
+                ProcessProcess(process);
 
                 await process.WaitForExitAsync();
                 process.Dispose();
@@ -141,6 +127,48 @@ public sealed partial class ProducerTests
             children.Add(process);
             return process;
         }
+
+        static void ProcessProcess(Process process)
+        {
+            if (!process.HasExited)
+            {
+                process.Kill(entireProcessTree: true);
+            }
+        }
+
+        async ValueTask HandleStartAsync(
+            string database,
+            NpgsqlDataSource source,
+            CancellationToken token,
+            string? queue,
+            List<Process>? children)
+        {
+            var writer = Start("writer");
+            await WaitForAsync(writer, async () => await CountsAsync(source) == "1/1/1", token);
+            writer.Kill(entireProcessTree: true);
+            await writer.WaitForExitAsync(token);
+            await Assert.That(writer.ExitCode).IsNotEqualTo(0);
+        }
+
+        static async ValueTask ProcessReceiverAsync(
+            Func<NpgsqlTransaction, ProducerDelivery, Task> apply,
+            CancellationToken token,
+            string queue,
+            IChannel receiver,
+            Guid id,
+            DeliveryReceiver inbox,
+            int i)
+        {
+            var message = await receiver.BasicGetAsync(queue, false, token);
+            var delivery = JsonSerializer.Deserialize<ProducerDelivery>((message ?? throw new InvalidOperationException("Expected non-null value.")).Body.Span) ?? throw new InvalidOperationException("Expected non-null value.");
+            await Assert.That(delivery.DeliveryId).IsEqualTo(id);
+            var applied = await inbox.ApplyAsync(delivery, async transaction =>
+            {
+                await apply(transaction, delivery);
+            }, token);
+            await Assert.That(applied).IsEqualTo(i == 0);
+            await receiver.BasicAckAsync(message.DeliveryTag, false, token);
+        }
     }
 
     // Stop at the broker's AMQP basic.ack frame. No confirmation or settlement command can reach the publishing child.
@@ -153,6 +181,26 @@ public sealed partial class ProducerTests
         var broker = upstream.GetStream();
         var requests = client.CopyToAsync(broker, token);
         try
+        {
+            await ForwardUntilConfirmAsync(confirm, token, client, broker);
+            await requests;
+        }
+        catch (Exception error) when (error is IOException or OperationCanceledException)
+        {
+            if (confirm.Task.IsCompletedSuccessfully)
+            {
+                return;
+            }
+
+            confirm.TrySetException(error);
+            throw;
+        }
+
+        static async ValueTask ForwardUntilConfirmAsync(
+            TaskCompletionSource confirm,
+            CancellationToken token,
+            NetworkStream client,
+            NetworkStream broker)
         {
             var header = new byte[7];
             while (true)
@@ -170,16 +218,6 @@ public sealed partial class ProducerTests
 
                 await client.WriteAsync(header, token);
                 await client.WriteAsync(frame, token);
-            }
-
-            await requests;
-        }
-        catch (Exception error) when (error is IOException or OperationCanceledException)
-        {
-            if (!confirm.Task.IsCompletedSuccessfully)
-            {
-                confirm.TrySetException(error);
-                throw;
             }
         }
     }
@@ -199,21 +237,13 @@ public sealed partial class ProducerTests
 
     private static async Task RunChildAsync(ProducerChild child, CancellationToken token)
     {
-        await using var source = NpgsqlDataSource.Create(child.Connection);
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(child.Connection);
         if (child.Role == "writer")
         {
             var builder = WebApplication.CreateBuilder();
             builder.WebHost.UseUrls("http://127.0.0.1:0");
             await using var app = builder.Build();
-            app.MapPost("/orders", async () => await Store(source).ExecuteAsync("red", Guid.NewGuid(), async session =>
-            {
-                await using var orders = new Orders(session.Connection);
-                await session.EnlistAsync(orders, token);
-                var entity = new Entry { Value = 7 };
-                orders.Add(entity);
-                await orders.SaveChangesAsync(token);
-                await session.PublishAsync(orders, new ProducerEvent(child.Queue, "order", "api", entity.Id.ToString(CultureInfo.InvariantCulture)), token);
-            }, token));
+            app.MapPost("/orders", async () => await Store(source).ExecuteAsync("red", Guid.NewGuid(), PublishOrderAsync, token));
             await Bifrost.Tests.Shared.AsyncResourceStack.StartWebApplicationAsync(app, token);
             using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
             using var response = await client.PostAsync(new Uri("/orders", UriKind.Relative), null, token);
@@ -232,6 +262,16 @@ public sealed partial class ProducerTests
         }
 
         await Bifrost.Tests.Shared.DeterministicLatch.WaitUntilCanceledAsync(token);
+
+        async Task PublishOrderAsync(ProducerSession session)
+        {
+            await using var orders = new Orders(session.Connection);
+            await session.EnlistAsync(orders, token);
+            var entity = new Entry { Value = 7 };
+            orders.Add(entity);
+            await orders.SaveChangesAsync(token);
+            await session.PublishAsync(orders, new ProducerEvent(child.Queue, "order", "api", entity.Id.ToString(CultureInfo.InvariantCulture)), token);
+        }
     }
 
     private sealed record ProducerChild(string Role, string Connection, string Queue);

@@ -16,6 +16,7 @@ using Bifrost.Configuration;
 using Bifrost.Durable.Workflow;
 using Bifrost.Durable.Workflow.Recovery;
 
+using Bifrost.Postgres;
 using Npgsql;
 
 namespace Bifrost.Durable.Tests;
@@ -42,7 +43,7 @@ public sealed class RecoveryBlobCompressionTests
     [Test]
     public async Task PostgresRecoveryCatalog_WithCompressionDisabled_PreservesRawUntaggedJson()
     {
-        await using var dataSource = NpgsqlDataSource.Create("Host=localhost;Database=unused");
+        await using var dataSource = BifrostNpgsqlDataSourceDefaults.CreatePooled("Host=localhost;Database=unused");
         var catalog = new PostgresRecoveryCatalog(dataSource, new RecoveryInventoryVerifier(new StubArtifactReader()));
 
         var reference = CreateReference(0);
@@ -58,7 +59,7 @@ public sealed class RecoveryBlobCompressionTests
     [Test]
     public async Task PostgresRecoveryCatalog_SmallRecoveryReferenceBelow512Bytes_StaysRaw0x00()
     {
-        await using var dataSource = NpgsqlDataSource.Create("Host=localhost;Database=unused");
+        await using var dataSource = BifrostNpgsqlDataSourceDefaults.CreatePooled("Host=localhost;Database=unused");
         var catalog = CreateCompressedCatalog(dataSource, BlobCompressionCodecKind.Brotli);
 
         var reference = CreateReference(1);
@@ -80,7 +81,7 @@ public sealed class RecoveryBlobCompressionTests
     [Test]
     public async Task PostgresRecoveryCatalog_LargeSnapshotPayload_CompressesWith0x01Brotli_AndPreservesSha256()
     {
-        await using var dataSource = NpgsqlDataSource.Create("Host=localhost;Database=unused");
+        await using var dataSource = BifrostNpgsqlDataSourceDefaults.CreatePooled("Host=localhost;Database=unused");
         var catalog = CreateCompressedCatalog(dataSource, BlobCompressionCodecKind.Brotli);
 
         var payload = CreateLargeCatalogPayload(referenceCount: 24);
@@ -105,7 +106,7 @@ public sealed class RecoveryBlobCompressionTests
     [Test]
     public async Task PostgresRecoveryCatalog_DecodeCatalogBlob_ReadsLegacyUntaggedJson_AndRejectsCorrupt0x00Sentinel()
     {
-        await using var dataSource = NpgsqlDataSource.Create("Host=localhost;Database=unused");
+        await using var dataSource = BifrostNpgsqlDataSourceDefaults.CreatePooled("Host=localhost;Database=unused");
         var compressedCatalog = CreateCompressedCatalog(dataSource, BlobCompressionCodecKind.Brotli);
         var defaultCatalog = new PostgresRecoveryCatalog(dataSource, new RecoveryInventoryVerifier(new StubArtifactReader()));
 
@@ -124,7 +125,7 @@ public sealed class RecoveryBlobCompressionTests
     [Test]
     public async Task MixedVersionRollingDeploy_CatalogReadsBrotliAndRawWrittenAcrossRuntimes()
     {
-        await using var dataSource = NpgsqlDataSource.Create("Host=localhost;Database=unused");
+        await using var dataSource = BifrostNpgsqlDataSourceDefaults.CreatePooled("Host=localhost;Database=unused");
         var brotliCatalog = CreateCompressedCatalog(dataSource, BlobCompressionCodecKind.Brotli);
         var defaultCatalog = new PostgresRecoveryCatalog(dataSource, new RecoveryInventoryVerifier(new StubArtifactReader()));
 
@@ -147,7 +148,7 @@ public sealed class RecoveryBlobCompressionTests
     [Test]
     public async Task Net10_CatalogZstandardBlob_ThrowsClearNotSupportedException()
     {
-        await using var dataSource = NpgsqlDataSource.Create("Host=localhost;Database=unused");
+        await using var dataSource = BifrostNpgsqlDataSourceDefaults.CreatePooled("Host=localhost;Database=unused");
         var catalog = CreateCompressedCatalog(dataSource, BlobCompressionCodecKind.Brotli);
         byte[] zstdHeaderOnly = [(byte)BlobCompressionCodecKind.Zstandard, 0x01, 0x00, 0x00, 0x00, 0x28, 0xB5, 0x2F, 0xFD];
 
@@ -166,7 +167,7 @@ public sealed class RecoveryBlobCompressionTests
         using var dictionary = TrainRecoveryDictionary();
         const uint dictId = 0x52454301u;
 
-        await using var dataSource = NpgsqlDataSource.Create("Host=localhost;Database=unused");
+        await using var dataSource = BifrostNpgsqlDataSourceDefaults.CreatePooled("Host=localhost;Database=unused");
         var catalog = new PostgresRecoveryCatalog(
             dataSource,
             new RecoveryInventoryVerifier(new StubArtifactReader()),

@@ -87,7 +87,16 @@ public sealed class PostgresWorkDispatcherCpqTests
         int poppedTotal = 0;
         var now = DateTimeOffset.UtcNow;
 
-        var pumpTasks = Enumerable.Range(0, pumpCount).Select(pumpIdx => Task.Run(() =>
+        var pumpTasks = Enumerable.Range(0, pumpCount).Select(pumpIdx => Task.Run(() => Pump(pumpIdx))).ToArray();
+        var workerTasks = Enumerable.Range(0, workerCount).Select(_ => Task.Run(Consume)).ToArray();
+
+        await Task.WhenAll(pumpTasks.Concat(workerTasks)).WaitAsync(TimeSpan.FromSeconds(30));
+
+        await Assert.That(poppedTotal).IsEqualTo(totalItems);
+        await Assert.That(seenCounts.All(c => c == 1)).IsTrue();
+        await Assert.That(queue.IsEmpty).IsTrue();
+
+        void Pump(int pumpIdx)
         {
             var session = queue.CreateSession();
             var batchItems = new PostgresWorkDispatcher.ShardedWorkItem[batchSize];
@@ -107,9 +116,9 @@ public sealed class PostgresWorkDispatcherCpqTests
             }
 
             Interlocked.Increment(ref completedPumps);
-        })).ToArray();
+        }
 
-        var workerTasks = Enumerable.Range(0, workerCount).Select(_ => Task.Run(() =>
+        void Consume()
         {
             var session = queue.CreateSession();
             var miniBatch = new (int Element, long Priority)[4];
@@ -120,13 +129,7 @@ public sealed class PostgresWorkDispatcherCpqTests
                 if (popped > 0)
                 {
                     spinner.Reset();
-                    for (int i = 0; i < popped; i++)
-                    {
-                        var work = table.Take(miniBatch[i].Element);
-                        Interlocked.Increment(ref seenCounts[(int)work.Grant.Rank]);
-                        Interlocked.Increment(ref poppedTotal);
-                    }
-
+                    RecordBatch(miniBatch, popped);
                     continue;
                 }
 
@@ -145,13 +148,17 @@ public sealed class PostgresWorkDispatcherCpqTests
 
                 spinner.SpinOnce();
             }
-        })).ToArray();
+        }
 
-        await Task.WhenAll(pumpTasks.Concat(workerTasks)).WaitAsync(TimeSpan.FromSeconds(30));
-
-        await Assert.That(poppedTotal).IsEqualTo(totalItems);
-        await Assert.That(seenCounts.All(c => c == 1)).IsTrue();
-        await Assert.That(queue.IsEmpty).IsTrue();
+        void RecordBatch((int Element, long Priority)[] miniBatch, int popped)
+        {
+            for (int i = 0; i < popped; i++)
+            {
+                var work = table.Take(miniBatch[i].Element);
+                Interlocked.Increment(ref seenCounts[(int)work.Grant.Rank]);
+                Interlocked.Increment(ref poppedTotal);
+            }
+        }
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]

@@ -2,6 +2,7 @@ using System.Text.Json;
 
 using Bifrost.Contracts;
 using Bifrost.Durable.Allocation;
+using Bifrost.Postgres;
 using Microsoft.Extensions.Logging.Abstractions;
 using Wolverine.Runtime;
 using Bifrost.Durable.Workflow;
@@ -28,7 +29,7 @@ public sealed partial class WorkflowCoordinatorTests
             MaxPoolSize = 1,
             Timeout = 5,
         };
-        await using var pool = NpgsqlDataSource.Create(settings.ConnectionString);
+        await using var pool = BifrostNpgsqlDataSourceDefaults.CreatePooled(settings.ConnectionString);
         var transactions = new WorkflowTransactions(pool, fixture.Documents, services,
             NullLogger<WorkflowTransactions>.Instance);
         var catalog = services.GetRequiredService<WorkflowActivationCatalog>();
@@ -47,7 +48,8 @@ public sealed partial class WorkflowCoordinatorTests
         var first = (WorkflowStartResult<int>.Accepted)await client.StartAsync(handle, 42, "key");
         var replay = (WorkflowStartResult<int>.Accepted)await client.StartAsync(handle, 42, "key");
         await Assert.That(replay.Receipt).IsEqualTo(first.Receipt);
-        await using var connection = await pool.OpenConnectionAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(pool);
+        var connection = connectionScope.Connection;
         await using var transaction = await connection.BeginTransactionAsync();
         var staged = (StagedWorkflowStart<int>.Accepted)await producer.StageStartAsync(handle, 42, "key", transaction);
         await Assert.That(staged.Receipt).IsEqualTo(first.Receipt);
@@ -128,10 +130,11 @@ public sealed partial class WorkflowCoordinatorTests
 
         await Assert.That(await client.ReadDeliveryAsync(handle, "missing-key")).IsNull();
 
-        await using var connection = await fixture.Database.OpenConnectionAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(fixture.Database);
+        var connection = connectionScope.Connection;
         await using var tx = await connection.BeginTransactionAsync();
         var (stagedResult, commit) = await client.StartWorkflowAsync(handle, 42, "staged-replay", tx);
-        await tx.CommitAsync();
+        await FencedCommit.CommitOnceAsync(tx);
         await commit.AfterCommitAsync();
 
         var accepted = (WorkflowStartResult.Accepted)stagedResult;
@@ -150,7 +153,7 @@ public sealed partial class WorkflowCoordinatorTests
             await Assert.That(((WorkflowStartResult.Accepted)replaySame).Replayed).IsTrue();
             var (replayChanged, _) = await client.StartWorkflowAsync(handle, 99, "staged-replay", replayTx);
             await Assert.That(((WorkflowStartResult.Rejected)replayChanged).Reason).IsEqualTo(JobStartFailure.Conflict);
-            await replayTx.CommitAsync();
+            await FencedCommit.CommitOnceAsync(replayTx);
         }
 
         var otherTenantClient = new DurableWorkflowClient(fixture.Coordinator, new ProducerPolicy(),

@@ -1,4 +1,5 @@
 using Bifrost.Durable.Allocation;
+using Bifrost.Postgres;
 
 namespace Bifrost.Durable.Tests;
 
@@ -8,8 +9,10 @@ public sealed partial class PostgresAllocatorTests
     public async Task RecordingRechecksGenerationAfterLockWaitAndPreservesEarlierDecisions()
     {
         await using var source = await this.StartAsync();
-        await using var owner = await source.OpenConnectionAsync();
-        await using var contender = await source.OpenConnectionAsync();
+        await using var ownerScope = await WorkflowConnectionScope.OpenAsync(source);
+        var owner = ownerScope.Connection;
+        await using var contenderScope = await WorkflowConnectionScope.OpenAsync(source);
+        var contender = contenderScope.Connection;
         var original = NewRequest();
         await InTransactionAsync(owner, tx => this.RecordAsync(tx, original));
         var next = original with { InvocationId = Guid.NewGuid(), OperationKey = "new-op" };
@@ -17,7 +20,7 @@ public sealed partial class PostgresAllocatorTests
         await this.allocator.AdvanceGenerationAsync(hold, original.Tenant, original.Scope, original.Generation + 1);
         var waiting = InTransactionAsync(contender, tx => this.allocator.RecordIntentAsync(tx, next));
         await Assert.That(waiting.IsCompleted).IsFalse();
-        await hold.CommitAsync();
+        await FencedCommit.CommitOnceAsync(hold);
         await Assert.That(await waiting).IsEqualTo(IntentStatus.Superseded);
         await Assert.That(await InTransactionAsync(contender, tx => this.allocator.RecordIntentAsync(tx, original)))
             .IsEqualTo(IntentStatus.Duplicate);

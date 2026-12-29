@@ -3,6 +3,7 @@ using System.Data;
 using Bifrost.Abstractions;
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Selection;
+using Bifrost.Postgres;
 using Bifrost.Schema;
 using Bifrost.Selection;
 
@@ -36,12 +37,7 @@ public sealed class PostgresBeliefStoreTests
 
         var workers = Enumerable.Range(0, Workers).Select(worker => Task.Run(async () =>
         {
-            var store = stores[worker % stores.Length];
-            for (var i = 0; i < UpdatesPerWorker; i++)
-            {
-                var result = await store.UpdateBeliefAsync(agent, "reasoning", success: i % 4 != 0);
-                await Assert.That(result.IsSuccess).IsTrue();
-            }
+            await ProcessStoreAsync(stores, agent, worker);
         }));
         await Task.WhenAll(workers);
 
@@ -51,6 +47,16 @@ public sealed class PostgresBeliefStoreTests
         await Assert.That(belief.Alpha).IsEqualTo(AgentBelief.DefaultPriorAlpha + successes);
         await Assert.That(belief.Beta).IsEqualTo(AgentBelief.DefaultPriorBeta + failures);
         await Assert.That(belief.ObservationCount).IsEqualTo(Workers * UpdatesPerWorker);
+
+        static async ValueTask ProcessStoreAsync(PostgresBeliefStore[] stores, string agent, int worker)
+        {
+            var store = stores[worker % stores.Length];
+            for (var i = 0; i < UpdatesPerWorker; i++)
+            {
+                var result = await store.UpdateBeliefAsync(agent, "reasoning", success: i % 4 != 0);
+                await Assert.That(result.IsSuccess).IsTrue();
+            }
+        }
     }
 
     /// <remarks>The credits 0.25 and 0.75 are exact in binary, so the sums compare exactly.</remarks>
@@ -67,12 +73,7 @@ public sealed class PostgresBeliefStoreTests
 
         await Task.WhenAll(Enumerable.Range(0, Workers).Select(worker => Task.Run(async () =>
         {
-            var store = stores[worker % 2];
-            for (var i = 0; i < OutcomesPerWorker; i++)
-            {
-                var credit = (worker + i) % 2 == 0 ? 0.25 : 0.75;
-                await store.ApplyOutcomeAsync(agent, "review", new AgentOutcome { Success = true, Confidence = credit });
-            }
+            await ProcessStoreAsync(stores, agent, worker);
         })));
 
         var belief = (await stores[0].GetBeliefAsync(agent, "review")).Value;
@@ -81,6 +82,16 @@ public sealed class PostgresBeliefStoreTests
         await Assert.That(belief.ObservationCount).IsEqualTo(Outcomes);
         await Assert.That(async () => await stores[0].ApplyOutcomeAsync(agent, "review", new AgentOutcome { Success = true, Confidence = 1.5 }))
             .Throws<ArgumentOutOfRangeException>();
+
+        static async ValueTask ProcessStoreAsync(IBeliefStore[] stores, string agent, int worker)
+        {
+            var store = stores[worker % 2];
+            for (var i = 0; i < OutcomesPerWorker; i++)
+            {
+                var credit = (worker + i) % 2 == 0 ? 0.25 : 0.75;
+                await store.ApplyOutcomeAsync(agent, "review", new AgentOutcome { Success = true, Confidence = credit });
+            }
+        }
     }
 
     [Test]
@@ -151,7 +162,8 @@ public sealed class PostgresBeliefStoreTests
     public async Task TheTableBelongsToTheVersionedEffectsStore()
     {
         await using var node = await StartNodeAsync();
-        await using var connection = await node.OpenConnectionAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(node);
+        var connection = connectionScope.Connection;
         await using (var transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted))
         {
             var plan = await SchemaMigrator.PlanAsync("effects", transaction);
@@ -166,7 +178,7 @@ public sealed class PostgresBeliefStoreTests
     [Test]
     public async Task RegistrationReplacesAnEarlierBeliefStore()
     {
-        await using var node = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(DatabaseVariable)!);
+        await using var node = BifrostNpgsqlDataSourceDefaults.CreatePooled(Environment.GetEnvironmentVariable(DatabaseVariable)!);
         var services = new ServiceCollection();
         services.AddSingleton<IBeliefStore>(_ => throw new InvalidOperationException("The earlier store must be replaced."));
         services.AddPostgresBeliefStore(node);
@@ -181,12 +193,13 @@ public sealed class PostgresBeliefStoreTests
 
     private static async Task<NpgsqlDataSource> StartNodeAsync()
     {
-        var dataSource = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(DatabaseVariable)!);
-        await using var connection = await dataSource.OpenConnectionAsync();
+        var dataSource = BifrostNpgsqlDataSourceDefaults.CreatePooled(Environment.GetEnvironmentVariable(DatabaseVariable)!);
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(dataSource);
+        var connection = connectionScope.Connection;
         await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted);
         await new PostgresAllocator().InitializeAsync(transaction);
         await new PostgresBeliefStore(dataSource).InitializeAsync(transaction);
-        await transaction.CommitAsync();
+        await FencedCommit.CommitOnceAsync(transaction);
         return dataSource;
     }
 

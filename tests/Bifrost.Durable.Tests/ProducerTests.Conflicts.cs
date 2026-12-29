@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Diagnostics;
 
 using Bifrost.Durable.EntityFrameworkCore;
+using Bifrost.Postgres;
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
 
@@ -16,8 +17,8 @@ public sealed partial class ProducerTests
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         var ct = deadline.Token;
         await using var db = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(ct);
-        await using var source = NpgsqlDataSource.Create(db.ConnectionString);
-        await using var observer = NpgsqlDataSource.Create(db.ConnectionString);
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(db.ConnectionString);
+        await using var observer = BifrostNpgsqlDataSourceDefaults.CreatePooled(db.ConnectionString);
         var store = await CreateStoreAsync(source);
         await using var seed = source.CreateCommand("INSERT INTO entries(value) VALUES(100),(100)");
         await seed.ExecuteNonQueryAsync(ct);
@@ -72,12 +73,52 @@ public sealed partial class ProducerTests
 
     [Test]
     [Property("Consumer", "136")]
+    public async Task OnlySerializableProducerCommandsRetrySerializationFailures(CancellationToken ct)
+    {
+        await using var db = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(ct);
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(db.ConnectionString);
+        var store = await CreateStoreAsync(source);
+        var commandId = Guid.NewGuid();
+        int calls = 0;
+
+        var failure = await Assert.ThrowsAsync<PostgresException>(() =>
+            store.ExecuteWithRetryAsync("red", commandId, 2, WriteAsync, ct));
+        await Assert.That(failure!.SqlState).IsEqualTo(PostgresErrorCodes.SerializationFailure);
+        await Assert.That(calls).IsEqualTo(1);
+        await Assert.That(await CountsAsync(source)).IsEqualTo("0/0/0");
+
+        calls = 0;
+        var orderedFailure = await Assert.ThrowsAsync<PostgresException>(() =>
+            store.ExecuteOrderedAsync("red", commandId, ["account"], 2, WriteAsync, ct));
+        await Assert.That(orderedFailure!.SqlState).IsEqualTo(PostgresErrorCodes.SerializationFailure);
+        await Assert.That(calls).IsEqualTo(1);
+        await Assert.That(await CountsAsync(source)).IsEqualTo("0/0/0");
+
+        calls = 0;
+        await Assert.That(await store.ExecuteSerializableAsync("red", commandId, 2, WriteAsync, ct)).IsTrue();
+        await Assert.That(calls).IsEqualTo(2);
+        await Assert.That(await CountsAsync(source)).IsEqualTo("1/1/1");
+
+        async Task WriteAsync(ProducerSession session)
+        {
+            await AddRecordAsync(session);
+            if (++calls != 1) return;
+
+            await using var conflict = new NpgsqlCommand(
+                "DO $$ BEGIN RAISE EXCEPTION 'serialization conflict' USING ERRCODE = '40001'; END $$;",
+                session.Connection);
+            await conflict.ExecuteNonQueryAsync(ct);
+        }
+    }
+
+    [Test]
+    [Property("Consumer", "136")]
     public async Task OverdueScanRetriesSerialization()
     {
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         var ct = deadline.Token;
         await using var db = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(ct);
-        await using var source = NpgsqlDataSource.Create(db.ConnectionString);
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(db.ConnectionString);
         var store = await CreateStoreAsync(source);
         await using var seed = source.CreateCommand("""
             CREATE TABLE due(id int PRIMARY KEY, at timestamptz NOT NULL, started boolean NOT NULL DEFAULT false);
@@ -86,6 +127,13 @@ public sealed partial class ProducerTests
             """);
         await seed.ExecuteNonQueryAsync(ct);
         foreach (int limit in new[] { 1, 2 })
+        {
+            await ProcessLimitAsync(ct, source, store, limit);
+        }
+
+        await Assert.That(await CountsAsync(source)).IsEqualTo("1/3/2");
+
+        static async ValueTask ProcessLimitAsync(CancellationToken ct, NpgsqlDataSource source, ProducerStore store, int limit)
         {
             var scanId = Guid.NewGuid();
             int scans = 0;
@@ -97,7 +145,7 @@ public sealed partial class ProducerTests
                 await using var orders = new Orders(s.Connection);
                 await s.EnlistAsync(orders, ct);
                 await using var due = new NpgsqlCommand("SELECT id FROM due WHERE id=$1 AND at<now() AND NOT started", s.Connection);
-                due.Parameters.AddWithValue(limit);
+                PgParamBuilder.For(due.Parameters).Int(limit);
                 if (await due.ExecuteScalarAsync(ct) is null) return;
                 await orders.Database.ExecuteSqlAsync($"UPDATE entries SET value=value-1", ct);
                 await s.PublishAsync(orders, new("jobs", "scan", "charge", "{}"), ct);
@@ -130,10 +178,8 @@ public sealed partial class ProducerTests
                 SELECT (SELECT count(*) FROM due WHERE started)=$1 AND (SELECT value FROM entries)=100 AND
                     (SELECT count(*) FROM bifrost_producer.delivery WHERE origin='charge')=$1
                 """);
-            check.Parameters.AddWithValue((long)limit);
+            PgParamBuilder.For(check.Parameters).BigInt((long)limit);
             await Assert.That((bool)((await check.ExecuteScalarAsync(ct)) ?? throw new InvalidOperationException("Expected non-null value."))).IsTrue();
         }
-
-        await Assert.That(await CountsAsync(source)).IsEqualTo("1/3/2");
     }
 }

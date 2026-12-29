@@ -4,6 +4,7 @@ using System.Text.Json;
 using Bifrost.Client;
 using Bifrost.Contracts.Generated;
 using Bifrost.Durable.Allocation;
+using Bifrost.Postgres;
 using Bifrost.Server;
 
 namespace Bifrost.Durable.Tests;
@@ -15,7 +16,8 @@ public sealed partial class PostgresAllocatorTests
     public async Task PendingIsNotUnknown()
     {
         await using var source = await this.StartAsync();
-        await using var connection = await source.OpenConnectionAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(source);
+        var connection = connectionScope.Connection;
         var first = NewRequest();
         var other = NewRequest();
         await this.AdmitAsync(connection, first);
@@ -44,7 +46,8 @@ public sealed partial class PostgresAllocatorTests
     public async Task ClientCountsMatchLedger()
     {
         await using var source = await this.StartAsync();
-        await using var connection = await source.OpenConnectionAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(source);
+        var connection = connectionScope.Connection;
         var request = NewRequest() with { FairnessKey = "supplier" };
         var next = request with { InvocationId = Guid.NewGuid(), OperationKey = "second", FairnessKey = "second" };
         var policy = Limits with { FairnessKey = new() { Pending = 2, Concurrency = 1 } };
@@ -165,8 +168,9 @@ public sealed partial class PostgresAllocatorTests
         await Assert.That(await store.RetryDeferredAsync(first.Tenant, delay, ResumeAsync)).IsFalse();
         await using var due = source.CreateCommand(
             "UPDATE operations_event_v1 SET retry_at=now() WHERE tenant=$1 AND event_id=$2");
-        due.Parameters.AddWithValue(first.Tenant);
-        due.Parameters.AddWithValue(id);
+        PgParamBuilder.For(due.Parameters)
+            .Text(first.Tenant)
+            .Text(id);
         await due.ExecuteNonQueryAsync();
         async Task<TargetObservationV1> ResumeAsync(TargetObservationV1 target, Npgsql.NpgsqlTransaction tx, CancellationToken token)
         {

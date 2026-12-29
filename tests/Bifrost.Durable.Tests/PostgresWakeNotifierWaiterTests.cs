@@ -9,6 +9,7 @@ using System.Diagnostics;
 
 using Bifrost.Durable.Allocation;
 
+using Bifrost.Postgres;
 using Npgsql;
 
 namespace Bifrost.Durable.Tests;
@@ -37,7 +38,7 @@ public sealed class PostgresWakeNotifierWaiterTests
     [Test]
     public async Task APulseOrTimerOfAnEndedWaitDoesNotEndTheNextWaitOfTheSameWaiter()
     {
-        await using var source = NpgsqlDataSource.Create("Host=127.0.0.1;Port=1;Username=unused;Maximum Pool Size=2");
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled("Host=127.0.0.1;Port=1;Username=unused;Maximum Pool Size=2");
         await using var notifier = new PostgresWakeNotifier(source);
         var wrong = new ConcurrentQueue<string>();
         using var stop = new CancellationTokenSource(RaceTime);
@@ -64,17 +65,22 @@ public sealed class PostgresWakeNotifierWaiterTests
             });
             Task cancel = Task.Run(() =>
             {
-                start.SignalAndWait(CancellationToken.None);
-                foreach (CancellationTokenSource source in cancels)
-                {
-                    source.Cancel();
-                }
+                ProcessStart(cancels, start);
             });
 
             await Task.WhenAll([pulse, cancel, .. waits]);
             foreach (CancellationTokenSource source in cancels)
             {
                 source.Dispose();
+            }
+        }
+
+        static void ProcessStart(CancellationTokenSource[] cancels, Barrier start)
+        {
+            start.SignalAndWait(CancellationToken.None);
+            foreach (CancellationTokenSource source in cancels)
+            {
+                source.Cancel();
             }
         }
     }
