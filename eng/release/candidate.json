@@ -1,3 +1,8 @@
 {
-  "tag": "bifrost-contracts-v0.32.0"
+  "tag": "v4.2.0-rc.1",
+  "new_package_ids": [
+    "LevelUp.Bifrost.Durable.EntityFrameworkCore",
+    "LevelUp.Bifrost.Durable.RabbitMQ",
+    "LevelUp.Bifrost.Durable.Wolverine"
+  ]
 }

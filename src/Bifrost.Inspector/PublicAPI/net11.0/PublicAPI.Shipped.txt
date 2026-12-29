@@ -281,3 +281,5 @@ static Bifrost.Inspector.BifrostInspectorExtensions.MapBifrostInspector(this Mic
 static Bifrost.Inspector.WorkflowSvgGraphLayout.Compute(Bifrost.Services.Compilation.WorkflowTransitionTable! table, Bifrost.Inspector.InspectorWorkflowRuntimeSnapshot? runtime = null) -> Bifrost.Inspector.WorkflowGraphLayout!
 static Bifrost.Inspector.WorkflowSvgGraphLayout.RenderSvg(Bifrost.Inspector.WorkflowGraphLayout! layout) -> string!
 static Bifrost.Inspector.WorkflowSvgGraphLayout.RenderSvg(Bifrost.Services.Compilation.WorkflowTransitionTable! table, Bifrost.Inspector.InspectorWorkflowRuntimeSnapshot? runtime = null) -> string!
+Bifrost.Inspector.BifrostInspectorOptions.EnableOperations.get -> bool
+Bifrost.Inspector.BifrostInspectorOptions.EnableOperations.set -> void

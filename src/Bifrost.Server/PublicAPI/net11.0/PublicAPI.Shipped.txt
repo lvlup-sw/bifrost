@@ -426,3 +426,96 @@ static Bifrost.Server.ServerStepStore.ComputePrefixedSha256(System.Text.Json.Jso
 Bifrost.Server.MeteredHttpWorkerRegistration
 Bifrost.Server.ServerWorkflowRuntime.StartWorkflowBatchAsync(string! tenant, System.Collections.Generic.IReadOnlyList<Bifrost.Server.ServerWorkflowStartRequest!>! requests, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<System.Collections.Generic.IReadOnlyList<Bifrost.Server.ServerWorkflowSnapshot!>!>
 static Bifrost.Server.MeteredHttpWorkerRegistration.AddMeteredHttpHandler<TRequest, TResult>(this Bifrost.Durable.Workflow.Supervisor.DurableWorkerHandlerBuilder! workers, Bifrost.Contracts.JobHandle<TRequest, TResult>! job, string! operationPolicy, System.Text.Json.Serialization.Metadata.JsonTypeInfo<TResult>! resultType) -> Bifrost.Durable.Workflow.Supervisor.DurableWorkerHandlerBuilder!
+Bifrost.Server.BifrostServerOptions.AdditionalPools.get -> System.Collections.Generic.IReadOnlyDictionary<string!, int>!
+Bifrost.Server.BifrostServerOptions.AddPool(string! pool, int capacity) -> Bifrost.Server.BifrostServerOptions!
+Bifrost.Server.BifrostServerOptions.AllowedHandlerAddresses.get -> System.Collections.Generic.ISet<string!>!
+Bifrost.Server.BifrostServerOptions.ApprovalAuthorizationPolicy.get -> string?
+Bifrost.Server.BifrostServerOptions.ApprovalAuthorizationPolicy.set -> void
+Bifrost.Server.BifrostServerOptions.CellId.get -> string!
+Bifrost.Server.BifrostServerOptions.CellId.set -> void
+Bifrost.Server.BifrostServerOptions.DeferredStartupSystemIdentifier.get -> string?
+Bifrost.Server.BifrostServerOptions.DeferredStartupSystemIdentifier.set -> void
+Bifrost.Server.BifrostServerOptions.DomainId.get -> string!
+Bifrost.Server.BifrostServerOptions.DomainId.set -> void
+Bifrost.Server.BifrostServerOptions.EnableBackgroundR14Relays.get -> bool
+Bifrost.Server.BifrostServerOptions.EnableBackgroundR14Relays.set -> void
+Bifrost.Server.BifrostServerOptions.EscrowAuthKey.get -> System.ReadOnlyMemory<byte>
+Bifrost.Server.BifrostServerOptions.EscrowAuthKey.set -> void
+Bifrost.Server.BifrostServerOptions.FetchHandler.get -> Bifrost.Server.FetchHandlerBinding?
+Bifrost.Server.BifrostServerOptions.FetchHandler.set -> void
+Bifrost.Server.BifrostServerOptions.HandlerTransportSigningKeyId.get -> string?
+Bifrost.Server.BifrostServerOptions.HandlerTransportSigningKeyId.set -> void
+Bifrost.Server.BifrostServerOptions.HandlerTransportVerificationKeys.get -> System.Collections.Generic.IDictionary<string!, System.ReadOnlyMemory<byte>>!
+Bifrost.Server.BifrostServerOptions.HandlerTrustedRootCertificates.get -> System.Security.Cryptography.X509Certificates.X509Certificate2Collection!
+Bifrost.Server.BifrostServerOptions.OperatorAuthorizationPolicy.get -> string?
+Bifrost.Server.BifrostServerOptions.OperatorAuthorizationPolicy.set -> void
+Bifrost.Server.BifrostServerOptions.PeerCellEndpoints.get -> System.Collections.Generic.IDictionary<string!, System.Uri!>!
+Bifrost.Server.BifrostServerOptions.PeerDomainEndpoints.get -> System.Collections.Generic.IDictionary<string!, System.Uri!>!
+Bifrost.Server.BifrostServerOptions.ProgramAuthorizationPolicy.get -> string?
+Bifrost.Server.BifrostServerOptions.ProgramAuthorizationPolicy.set -> void
+Bifrost.Server.BifrostServerOptions.R14RelayPollInterval.get -> System.TimeSpan
+Bifrost.Server.BifrostServerOptions.R14RelayPollInterval.set -> void
+Bifrost.Server.BifrostServerOptions.SingleTenant.get -> string?
+Bifrost.Server.BifrostServerOptions.SingleTenant.set -> void
+Bifrost.Server.BifrostServerOptions.StepSessionMaxAge.get -> System.TimeSpan
+Bifrost.Server.BifrostServerOptions.StepSessionMaxAge.set -> void
+Bifrost.Server.EventRoute
+Bifrost.Server.EventRoute.EventRoute(string! Target, string! Pattern) -> void
+Bifrost.Server.EventRoute.Pattern.get -> string!
+Bifrost.Server.EventRoute.Pattern.init -> void
+Bifrost.Server.EventRoute.Target.get -> string!
+Bifrost.Server.EventRoute.Target.init -> void
+Bifrost.Server.FetchHandlerBinding
+Bifrost.Server.FetchHandlerBinding.Address.get -> System.Uri!
+Bifrost.Server.FetchHandlerBinding.Address.init -> void
+Bifrost.Server.FetchHandlerBinding.Callbacks.get -> bool
+Bifrost.Server.FetchHandlerBinding.Callbacks.init -> void
+Bifrost.Server.FetchHandlerBinding.DeploymentName.get -> string!
+Bifrost.Server.FetchHandlerBinding.DeploymentName.init -> void
+Bifrost.Server.FetchHandlerBinding.Digest.get -> string!
+Bifrost.Server.FetchHandlerBinding.FetchHandlerBinding() -> void
+Bifrost.Server.FetchHandlerBinding.Jobs.get -> System.Collections.Generic.IReadOnlyList<Bifrost.Contracts.Generated.HandlerJobContractV1!>!
+Bifrost.Server.FetchHandlerBinding.Jobs.init -> void
+Bifrost.Server.FetchHandlerBinding.Tenant.get -> string!
+Bifrost.Server.FetchHandlerBinding.Tenant.init -> void
+Bifrost.Server.OperationsEndpoints
+Bifrost.Server.OperationsStore
+Bifrost.Server.OperationsStore.CurrentDeployment.get -> System.Func<string!, Bifrost.Services.Compilation.ActivationManifest?>?
+Bifrost.Server.OperationsStore.CurrentDeployment.init -> void
+Bifrost.Server.OperationsStore.DescribeJobAsync(Npgsql.NpgsqlTransaction! transaction, string! tenant, System.Guid invocationId, string! definition, System.Collections.Generic.IReadOnlyList<string!>! tags, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Bifrost.Server.OperationsStore.DescribeStartAsync(Npgsql.NpgsqlTransaction! transaction, string! tenant, System.Guid runId, string! origin, string! sourceName, System.Collections.Generic.IReadOnlyList<string!>! tags, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Bifrost.Server.OperationsStore.InstallAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Bifrost.Server.OperationsStore.InstallEventsAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Bifrost.Server.OperationsStore.InstallJobsAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Bifrost.Server.OperationsStore.OperationsStore(Npgsql.NpgsqlDataSource! source, string! documentSchema, System.ReadOnlyMemory<byte> cursorKey) -> void
+Bifrost.Server.OperationsStore.OperationsStore(Npgsql.NpgsqlDataSource! source, string! documentSchema, System.ReadOnlyMemory<byte> cursorKey, System.Collections.Generic.IReadOnlyDictionary<string!, Npgsql.NpgsqlDataSource!>! publisherStores) -> void
+Bifrost.Server.OperationsStore.RegisterQueueAsync(Bifrost.Server.OperatorQueuePolicy! queue, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Bifrost.Server.OperationsStore.RetryDeferredAsync(string! tenant, System.TimeSpan delay, System.Func<Bifrost.Contracts.Generated.TargetObservationV1!, Npgsql.NpgsqlTransaction!, System.Threading.CancellationToken, System.Threading.Tasks.Task<Bifrost.Contracts.Generated.TargetObservationV1!>!>! admit, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<bool>!
+Bifrost.Server.OperationsStore.SubmitEventAsync(string! tenant, string! eventId, string! eventName, string! payloadDigest, System.Collections.Generic.IReadOnlyList<Bifrost.Server.EventRoute!>! routes, System.Func<string!, Npgsql.NpgsqlTransaction!, System.Threading.CancellationToken, System.Threading.Tasks.Task<Bifrost.Contracts.Generated.TargetObservationV1!>!>! admit, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Contracts.Generated.OperationsObservationV1!>!
+Bifrost.Server.OperatorQueuePolicy
+Bifrost.Server.OperatorQueuePolicy.Allows.get -> System.Func<string!, System.Guid, bool>?
+Bifrost.Server.OperatorQueuePolicy.Allows.init -> void
+Bifrost.Server.OperatorQueuePolicy.Development.get -> bool
+Bifrost.Server.OperatorQueuePolicy.Development.init -> void
+Bifrost.Server.OperatorQueuePolicy.Environment.get -> System.Guid
+Bifrost.Server.OperatorQueuePolicy.Environment.init -> void
+Bifrost.Server.OperatorQueuePolicy.Label.get -> string!
+Bifrost.Server.OperatorQueuePolicy.Label.init -> void
+Bifrost.Server.OperatorQueuePolicy.Pool.get -> string!
+Bifrost.Server.OperatorQueuePolicy.Pool.init -> void
+Bifrost.Server.OperatorQueuePolicy.ProvenEffectFree.get -> System.Func<System.Guid, bool>?
+Bifrost.Server.OperatorQueuePolicy.ProvenEffectFree.init -> void
+Bifrost.Server.OperatorQueuePolicy.Standalone.get -> Bifrost.Durable.Allocation.AllocationLimits?
+Bifrost.Server.OperatorQueuePolicy.Standalone.init -> void
+Bifrost.Server.OperatorQueuePolicy.Tenant.get -> string!
+Bifrost.Server.OperatorQueuePolicy.Tenant.init -> void
+Bifrost.Server.RuntimeCalendarEndpoints
+Bifrost.Server.RuntimeCalendarReload
+Bifrost.Server.RuntimeCalendarReload.ReloadAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Durable.Workflow.Scheduling.CalendarReceipt!>!
+Bifrost.Server.RuntimeCalendarReload.RuntimeCalendarReload(Bifrost.Durable.Workflow.Scheduling.PostgresWorkflowScheduleJournal! journal, Bifrost.Durable.Workflow.Scheduling.PostgresScheduleBindings! bindings, System.Security.Claims.ClaimsPrincipal! actor, Microsoft.Extensions.Configuration.IConfigurationSection! section) -> void
+Bifrost.Server.ServerWorkflowRuntime.AbandonWorkflowAsync(string! tenant, string! actor, Bifrost.Contracts.Generated.RunAbandonRequestV1! request, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Bifrost.Durable.Workflow.DurableReviewResolution!>
+Bifrost.Server.ServerWorkflowRuntime.MigrateWorkflowAsync(string! tenant, string! actor, Bifrost.Contracts.Generated.RunMigrateRequestV1! request, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Bifrost.Durable.Workflow.DurableReviewResolution!>
+static Bifrost.Server.BifrostServerRegistration.AddBifrostFetchHandlers(this Microsoft.Extensions.DependencyInjection.IServiceCollection! services, Bifrost.Server.FetchHandlerBinding! binding, System.Action<Bifrost.Server.BifrostServerOptions!>! configure) -> Microsoft.Extensions.DependencyInjection.IServiceCollection!
+static Bifrost.Server.EventRoute.Match(string! eventName, System.Collections.Generic.IReadOnlyList<Bifrost.Server.EventRoute!>! routes) -> System.Collections.Generic.IReadOnlyList<string!>!
+static Bifrost.Server.OperationsEndpoints.MapBifrostOperations(this Microsoft.AspNetCore.Routing.IEndpointRouteBuilder! endpoints, Bifrost.Server.OperationsStore! store) -> Microsoft.AspNetCore.Routing.RouteGroupBuilder!
+static Bifrost.Server.RuntimeCalendarEndpoints.MapBifrostRuntimeCalendars(this Microsoft.AspNetCore.Routing.IEndpointRouteBuilder! endpoints, Bifrost.Durable.Workflow.Scheduling.PostgresWorkflowScheduleJournal! journal, Bifrost.Durable.Workflow.Scheduling.PostgresScheduleBindings! bindings) -> Microsoft.AspNetCore.Builder.IEndpointConventionBuilder!

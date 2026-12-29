@@ -50,20 +50,9 @@ Bifrost.Agents.Abstractions.IStreamingHandler.OnResponseCompletedAsync(string! f
 Bifrost.Agents.Abstractions.IStreamingHandler.OnTokenReceivedAsync(string! token, System.Guid workflowId, string! stepName, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
 Bifrost.Agents.Abstractions.IToolSource
 Bifrost.Agents.Abstractions.IToolSource.GetToolsAsync(System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<Microsoft.Extensions.AI.AIFunction!>!>!
-Bifrost.Agents.Abstractions.IVectorSearchAdapter
-Bifrost.Agents.Abstractions.IVectorSearchAdapter.SearchAsync(string! query, int topK = 5, double minRelevance = 0.7, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<Bifrost.Agents.Abstractions.VectorSearchResult!>!>!
 Bifrost.Agents.Abstractions.IWorkflowAgentFactory
 Bifrost.Agents.Abstractions.IWorkflowAgentFactory.CreateAgentWithThreadAsync(Bifrost.Agents.Models.SpecialistType specialistType, string? serializedThreadJson, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Agents.Models.WorkflowAgentContext!>!
 Bifrost.Agents.Abstractions.IWorkflowAgentFactory.SerializeThreadAsync(System.Collections.Generic.IReadOnlyList<Microsoft.Extensions.AI.ChatMessage!>! messages, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<string!>!
-Bifrost.Agents.Abstractions.VectorSearchResult
-Bifrost.Agents.Abstractions.VectorSearchResult.Content.get -> string!
-Bifrost.Agents.Abstractions.VectorSearchResult.Content.init -> void
-Bifrost.Agents.Abstractions.VectorSearchResult.Id.get -> string?
-Bifrost.Agents.Abstractions.VectorSearchResult.Id.init -> void
-Bifrost.Agents.Abstractions.VectorSearchResult.Metadata.get -> System.Collections.Generic.IReadOnlyDictionary<string!, object?>!
-Bifrost.Agents.Abstractions.VectorSearchResult.Metadata.init -> void
-Bifrost.Agents.Abstractions.VectorSearchResult.Score.get -> double
-Bifrost.Agents.Abstractions.VectorSearchResult.Score.init -> void
 Bifrost.Agents.AgentStepBase<TState, TResult>
 Bifrost.Agents.AgentStepBase<TState, TResult>.ExecuteAsync(TState! state, Bifrost.Steps.StepContext! context, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.Task<Bifrost.Steps.StepResult<TState!>!>!
 Bifrost.Agents.AgentStepBuilder<TState, TResult>

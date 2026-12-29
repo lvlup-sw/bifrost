@@ -17,3 +17,4 @@ Bifrost.Schema.SchemaPlan.Target.init -> void
 static Bifrost.Schema.SchemaMigrator.ApplyAsync(string! store, string! target, Npgsql.NpgsqlTransaction! transaction, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Schema.SchemaPlan!>!
 static Bifrost.Schema.SchemaMigrator.CurrentTarget(string! store) -> string!
 static Bifrost.Schema.SchemaMigrator.PlanAsync(string! store, Npgsql.NpgsqlTransaction! transaction, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Schema.SchemaPlan!>!
+static Bifrost.Schema.SchemaMigrator.UpgradeAsync(string! store, string! target, Npgsql.NpgsqlTransaction! transaction, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Schema.SchemaPlan!>!
