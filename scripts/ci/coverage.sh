@@ -220,7 +220,11 @@ run_project() {
 
   local parallel=() project_timeout=10m
   case "$project" in
-    */Bifrost.Durable.Tests.csproj) parallel=(--maximum-parallel-tests "$DURABLE_PARALLELISM") ;;
+    */Bifrost.Durable.Tests.csproj)
+      # A full run takes nine to ten minutes, so the default limit stops healthy runs.
+      parallel=(--maximum-parallel-tests "$DURABLE_PARALLELISM")
+      project_timeout=15m
+      ;;
     */Bifrost.Server.Tests.csproj)
       # The expanded PostgreSQL recovery and lock-wait cases exceed ten minutes at two tests at a time.
       parallel=(--maximum-parallel-tests 2)
