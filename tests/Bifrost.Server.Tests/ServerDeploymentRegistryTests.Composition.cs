@@ -27,6 +27,7 @@ public sealed partial class ServerDeploymentRegistryTests
     private const int FailedArm = 1000;
 
     private const string HeldPlaces = "SELECT count(*) FROM bifrost_server.workflow_slot WHERE tenant = $1";
+    private const string PendingSignals = "SELECT count(*) FROM bifrost_server.workflow_signal_cursor WHERE tenant = $1 AND status = 'Pending'";
     private const string QueueRows = "SELECT count(*) FROM bifrost_server.workflow_queue WHERE tenant = $1";
     private const string OpenBarriers = "SELECT count(*) FROM bifrost_server.workflow_join_barrier WHERE tenant = $1 AND NOT joined";
     private const string JoinedBarriers = "SELECT count(*) FROM bifrost_server.workflow_join_barrier WHERE tenant = $1 AND joined AND remaining_arms = 0";
@@ -732,26 +733,6 @@ public sealed partial class ServerDeploymentRegistryTests
                 Interlocked.CompareExchange(ref target, value, seen);
             }
         }
-
-        static string Selection((string Key, string Input)[] starts, string[] eligible) =>
-            "{\"kind\":\"object\",\"members\":{\"starts\":{\"kind\":\"array\",\"items\":["
-            + string.Join(',', starts.Select(static start => "{\"kind\":\"object\",\"members\":{\"key\":" + Text(start.Key) + ",\"input\":" + start.Input + "}}"))
-            + "]},\"eligible\":{\"kind\":\"array\",\"items\":[" + string.Join(',', eligible.Select(Text))
-            + "]},\"complete\":{\"kind\":\"literal\",\"value\":{\"type\":\"boolean\",\"value\":" + (eligible.Length == 0 ? "true" : "false") + "}}}}";
-
-        static string Text(string value) => "{\"kind\":\"literal\",\"value\":{\"type\":\"string\",\"value\":\"" + value + "\"}}";
-
-        static string SelectBy(params (int Count, string Selection)[] cases)
-        {
-            string otherwise = Selection([], []);
-            foreach (var (count, selection) in cases)
-            {
-                otherwise = "{\"kind\":\"if\",\"condition\":{\"kind\":\"binary\",\"op\":\"equal\",\"left\":" + Field("count") + ",\"right\":" + Integer(count)
-                    + "},\"then\":" + selection + ",\"else\":" + otherwise + "}";
-            }
-
-            return otherwise;
-        }
     }
 
     /// <summary>
@@ -853,6 +834,65 @@ public sealed partial class ServerDeploymentRegistryTests
 
         await Assert.That(finished.Status).IsEqualTo(ServerWorkflowRunStatus.Succeeded).Because(await DecisionFailuresAsync(db.ConnectionString));
         await AssertNothingIsHeldAsync(db.ConnectionString);
+    }
+
+    /// <summary>
+    /// A parent starts more children than its pool has places, and each child goes on from its step to a signal. A child that
+    /// parks gives its place back and takes no other child from the queue, so the free place itself must start the next one.
+    /// The host runs without recovery sweeps, so no poll starts it.
+    /// </summary>
+    [Test]
+    public async Task TheChildrenThatParkOnASignalGiveTheirPlacesToTheQueuedChildren()
+    {
+        const int children = 2;
+        await using var db = await PrivateDatabase.CreateAsync(RequireDatabase());
+        await using var worker = await StartCompositionWorkerAsync(static (_, _) => ValueTask.CompletedTask);
+        await using var server = await StartRetryHostAsync(db.ConnectionString, worker, ParkedChildrenFlows(children), static opts =>
+        {
+            opts.DefaultPoolCapacity = 1;
+            opts.EnableBackgroundRecovery = false;
+        });
+        var runtime = server.App.Services.GetRequiredService<ServerWorkflowRuntime>();
+
+        await runtime.StartWorkflowAsync(PortableTenant, PortableStart("set-flow", "parked", count: 0));
+        await WaitForCountAsync(db.ConnectionString, PendingSignals, children);
+        while (await ReadTextAsync(
+            db.ConnectionString,
+            "SELECT min(scope) FROM bifrost_server.workflow_signal_cursor WHERE tenant = $1 AND status = 'Pending'",
+            PortableTenant) is { } scope)
+        {
+            await runtime.SignalWorkflowAsync(PortableTenant, "parked-flow", 1, scope, new ServerWorkflowSignalRequest
+            {
+                SignalName = "go",
+                DeduplicationId = "go-1",
+                Payload = JsonSerializer.SerializeToElement(new { count = 1, tags = Array.Empty<int>() }),
+            });
+        }
+
+        var finished = await AttachAsync(runtime, "set-flow", "parked", seconds: 10);
+
+        await Assert.That(finished.Status).IsEqualTo(ServerWorkflowRunStatus.Succeeded).Because(await DecisionFailuresAsync(db.ConnectionString));
+        await Assert.That(StateCount(finished)).IsEqualTo(children);
+        await AssertNothingIsHeldAsync(db.ConnectionString);
+    }
+
+    /// <summary>A parent that starts all its children in one commit, and a child of one dispatch and then one signal wait.</summary>
+    private static string ParkedChildrenFlows(int children)
+    {
+        string[] keys = [.. Enumerable.Range(0, children).Select(static child => string.Create(CultureInfo.InvariantCulture, $"c{child}"))];
+        string select = SelectBy(
+            [.. keys.Select((key, index) => (index, Selection(index == 0 ? [.. keys.Select(static start => (start, SetCount(Integer(0))))] : [], [key])))]);
+        string completion = SetCount(Add(Field("count"), "{\"kind\":\"field\",\"input\":\"child\",\"path\":[\"state\",\"count\"]}"));
+        string wait = $$$$"""
+            {"kind":"Signal","key":"wait","timeout":"PT3600S","signal":{"signalName":"go","payloadSchema":"{{{{PortableSchema}}}}"},"routes":[
+             {"kind":"TimedOut","label":"timed-out","target":"finish","expression":{{{{Field()}}}}},
+             {"kind":"Signaled","label":"signaled","target":"finish","expression":{{{{Field()}}}}}]}
+            """;
+        string collect = $$$$"""
+            {"kind":"Subworkflow","key":"collect","routes":[{"kind":"Next","label":"next","target":"finish"}],
+             "subworkflow":{"kind":"FirstChild","workflow":{"name":"parked-flow","version":1},"maxOutstanding":{{{{children}}}},"select":{{{{select}}}},"completion":{{{{completion}}}}}}
+            """;
+        return Flow("parked-flow", "step", Dispatch("step", "wait", "wait", Result()), wait) + "," + Flow("set-flow", "collect", collect);
     }
 
     /// <summary>Takes the whole window of an idle dispatcher in one reservation, between two claims of its pump.</summary>
@@ -1132,6 +1172,28 @@ public sealed partial class ServerDeploymentRegistryTests
                 await body(context, ct);
                 return JsonSerializer.SerializeToElement(new { count = input.GetProperty("count").GetInt32() + 1, tags = Array.Empty<int>() });
             }, PortableSchema, PortableSchema));
+
+    /// <summary>The answer of a child selection. It is complete when no child is eligible.</summary>
+    private static string Selection((string Key, string Input)[] starts, string[] eligible) =>
+        "{\"kind\":\"object\",\"members\":{\"starts\":{\"kind\":\"array\",\"items\":["
+        + string.Join(',', starts.Select(static start => "{\"kind\":\"object\",\"members\":{\"key\":" + TextLiteral(start.Key) + ",\"input\":" + start.Input + "}}"))
+        + "]},\"eligible\":{\"kind\":\"array\",\"items\":[" + string.Join(',', eligible.Select(TextLiteral))
+        + "]},\"complete\":{\"kind\":\"literal\",\"value\":{\"type\":\"boolean\",\"value\":" + (eligible.Length == 0 ? "true" : "false") + "}}}}";
+
+    /// <summary>A child selection by the count of the parent, and a complete one for each other count.</summary>
+    private static string SelectBy(params (int Count, string Selection)[] cases)
+    {
+        string otherwise = Selection([], []);
+        foreach (var (count, selection) in cases)
+        {
+            otherwise = "{\"kind\":\"if\",\"condition\":{\"kind\":\"binary\",\"op\":\"equal\",\"left\":" + Field("count") + ",\"right\":" + Integer(count)
+                + "},\"then\":" + selection + ",\"else\":" + otherwise + "}";
+        }
+
+        return otherwise;
+    }
+
+    private static string TextLiteral(string value) => "{\"kind\":\"literal\",\"value\":{\"type\":\"string\",\"value\":\"" + value + "\"}}";
 
     private static string Flow(string name, string entry, params string[] nodes) =>
         $$$$"""

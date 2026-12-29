@@ -257,20 +257,28 @@ public sealed partial class ServerWorkflowRuntime
 
     /// <summary>
     /// Claims the queued steps of one served pool, up to the free places of its dispatcher, with the limits of that pool,
-    /// and runs them on its dispatcher (DR-12).
+    /// and runs them on its dispatcher (DR-12). When the places and not the queue ended the claim, the next free place
+    /// sweeps again.
     /// </summary>
     private async Task DrainQueuedKernelRunsAsync(ServerPoolLane lane, CancellationToken cancellationToken)
     {
-        if (this.AdmitThroughAllocatorOnly)
+        if (!this.AdmitThroughAllocatorOnly && await this.ClaimQueuedKernelRunsAsync(lane, cancellationToken))
         {
-            return;
+            this.SweepWhenPlaceFrees(lane);
         }
+    }
 
+    /// <summary>Claims queued steps for the free places of the dispatcher and starts them.</summary>
+    /// <returns>
+    /// True when the claim used each place that it had, or had none, so the queue can hold more. False when the store gave
+    /// fewer steps than places: a new sweep at once would find the same queue and the same limits.
+    /// </returns>
+    private async Task<bool> ClaimQueuedKernelRunsAsync(ServerPoolLane lane, CancellationToken cancellationToken)
+    {
         int freeSlots = lane.Dispatcher.AvailableDirectSlots;
         if (freeSlots == 0)
         {
-            this.SweepWhenPlaceFrees(lane);
-            return;
+            return true;
         }
 
         int claimLimit = freeSlots < 0 ? 64 : Math.Min(64, freeSlots);
@@ -279,8 +287,7 @@ public sealed partial class ServerWorkflowRuntime
         {
             if (reservation.IsEmpty)
             {
-                this.SweepWhenPlaceFrees(lane);
-                return;
+                return true;
             }
 
             claimLimit = reservation.Count;
@@ -296,6 +303,8 @@ public sealed partial class ServerWorkflowRuntime
         {
             await ProcessStepAsync(lane, cancellationToken, reservation, step);
         }
+
+        return claimed.Count >= claimLimit;
 
         async ValueTask ProcessStepAsync(
             ServerPoolLane lane,
@@ -339,9 +348,10 @@ public sealed partial class ServerWorkflowRuntime
     }
 
     /// <summary>
-    /// Keeps the hint of a queued run whose sweep found no free place. The pump of the dispatcher reserves the whole window
-    /// for each claim, so an idle pool also has no free place for the time of one exchange, and the end of that claim takes
-    /// nothing from the queue. One wait for each pool sweeps again when a place is free.
+    /// Keeps the hint of the queued runs that a sweep left because it had no more places. The pump of the dispatcher reserves
+    /// the whole window for each claim, so an idle pool also has no free place for the time of one exchange, and the end of
+    /// that claim takes nothing from the queue. A step that goes on to a wait also gives its place back and takes nothing
+    /// from the queue. One wait for each pool sweeps again when a place is free.
     /// </summary>
     private void SweepWhenPlaceFrees(ServerPoolLane lane)
     {

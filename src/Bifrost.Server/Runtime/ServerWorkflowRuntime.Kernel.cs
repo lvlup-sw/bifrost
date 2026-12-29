@@ -155,7 +155,7 @@ public sealed partial class ServerWorkflowRuntime
         internal bool TryBeginPlaceWait() => Interlocked.CompareExchange(ref this.placeWait, 1, 0) == 0;
 
         /// <summary>Ends the wait, so that the next sweep that finds no place starts a new one.</summary>
-        internal void EndPlaceWait() => Volatile.Write(ref this.placeWait, 0);
+        internal void EndPlaceWait() => Interlocked.Exchange(ref this.placeWait, 0);
 
         /// <summary>Gets the pending limits of the pool.</summary>
         internal WorkflowPendingLimits PendingLimits => this.limits.Pending;
