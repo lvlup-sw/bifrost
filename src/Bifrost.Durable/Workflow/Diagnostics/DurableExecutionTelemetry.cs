@@ -1,5 +1,6 @@
 using System.Diagnostics.Metrics;
 
+using Bifrost.Concurrency;
 using Bifrost.Durable.Allocation;
 using Bifrost.Services.Scheduling;
 
@@ -7,7 +8,7 @@ namespace Bifrost.Durable.Workflow;
 
 internal static class DurableExecutionTelemetry
 {
-    private static readonly Meter Meter = new("Bifrost.Dispatch.PostgreSql");
+    private static readonly Meter Meter = ProcessLifetime.Own(new Meter("Bifrost.Dispatch.PostgreSql")).Value;
     private static readonly Counter<long> Admissions = Meter.CreateCounter<long>("bifrost.dispatch.admissions", "{attempt}");
     private static readonly Counter<long> Grants = Meter.CreateCounter<long>("bifrost.dispatch.grants", "{receipt}");
     private static readonly Counter<long> Waits = Meter.CreateCounter<long>("bifrost.dispatch.admission_waits", "{attempt}");
@@ -111,24 +112,30 @@ internal static class DurableExecutionTelemetry
     }
 
     // Preserve the original committed outcome even if a listener fails.
-    internal static async Task<OutcomeResult> ObserveOutcomeAsync(Func<Task<OutcomeResult>> work)
+    internal static async Task<OutcomeResult> ObserveOutcomeAsync(Task<OutcomeResult> work)
     {
-        var result = await work();
-        if (result is { Status: OutcomeStatus.Applied, Receipt.Outcome.Kind: var kind })
+        var result = await work.WaitAsync(CancellationToken.None);
+        RecordOutcome(result);
+        return result;
+    }
+
+    internal static void RecordOutcome(OutcomeResult result)
+    {
+        if (result is not { Status: OutcomeStatus.Applied, Receipt.Outcome.Kind: var kind })
         {
-            try
-            {
-                Outcomes.Add(1, new KeyValuePair<string, object?>("outcome", kind.ToString()));
-                if (kind == AllocationOutcomeKind.Failed)
-                {
-                    Failures.Add(1);
-                }
-            }
-            catch (Exception)
-            {
-            }
+            return;
         }
 
-        return result;
+        try
+        {
+            Outcomes.Add(1, new KeyValuePair<string, object?>("outcome", kind.ToString()));
+            if (kind == AllocationOutcomeKind.Failed)
+            {
+                Failures.Add(1);
+            }
+        }
+        catch (Exception)
+        {
+        }
     }
 }

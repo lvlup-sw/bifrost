@@ -107,65 +107,62 @@ public sealed partial class DurableOutcomeWriter
                 item.Outcome.Reason));
         }
 
-        if (batchEntries.Count > 0)
+        if (batchEntries.Count == 0)
         {
-            var batchRows = await PostgresAllocator.CompleteLeaseBatchAsync(context.Transaction, batchEntries, cancellationToken);
-            var freedPools = new HashSet<string>(StringComparer.Ordinal);
-
-            for (int b = 0; b < batchEntries.Count; b++)
-            {
-                int idx = batchIndices[b];
-                var row = batchRows[b];
-                if (row.AppliedRevision is not { } revision)
-                {
-                    fallbackIndices.Add(idx);
-                    continue;
-                }
-
-                var item = items[idx];
-                var entry = batchEntries[b];
-                var visit = visitById[item.Address.InvocationId];
-                freedPools.Add(visit.Route.Pool);
-                var intent = visit.Visit.Intent;
-                var appliedOutcome = new AllocationOutcome(entry.OutcomeKind, entry.ResultReference, entry.Reason);
-                var receipt = new AllocationOutcomeReceipt(revision, appliedOutcome, row.RecordedAt);
-                var outcomeResult = new OutcomeResult(OutcomeStatus.Applied, receipt);
-                results[idx] = outcomeResult;
-
-                if (entry.OutcomeKind == AllocationOutcomeKind.Succeeded && hasResults[idx] && item.Result is not null)
-                {
-                    var activationId = intent.Run.ActivationId
-                        ?? throw new InvalidOperationException("Fused batch completion missing ActivationId.");
-                    var resultReference = entry.ResultReference
-                        ?? throw new InvalidOperationException("Succeeded fused batch completion missing ResultReference.");
-                    context.Documents.Insert(WorkflowResultDocument.ForResult(
-                        WorkflowResultDocument.Key(item.WorkId, revision),
-                        item.Address,
-                        activationId,
-                        intent.ResultSchema,
-                        resultReference,
-                        item.Result.Value));
-                }
-
-                long activeGeneration = row.ActiveGeneration ?? item.Address.Generation;
-                if (activeGeneration == item.Address.Generation && transactions.CapacityWakes is { } wakes)
-                {
-                    await wakes.NotifyAsync(context, visit, item.WorkId, this.dispatcher, allocator, transactions.RefillSlot, cancellationToken);
-                }
-
-                if (visit.Origin is not null)
-                {
-                    await CompleteStandaloneAsync(context, visit, receipt, item.Result, cancellationToken);
-                    continue;
-                }
-            }
-
-            foreach (string pool in freedPools)
-            {
-                context.StagePoolWake(pool);
-            }
+            return await CompleteFallbackAsync(context, items, results, fallbackIndices, cancellationToken);
         }
 
+        var batchRows = await PostgresAllocator.CompleteLeaseBatchAsync(context.Transaction, batchEntries, cancellationToken);
+        var freedPools = new HashSet<string>(StringComparer.Ordinal);
+
+        for (int b = 0; b < batchEntries.Count; b++)
+        {
+            int idx = batchIndices[b];
+            var row = batchRows[b];
+            if (row.AppliedRevision is not { } revision)
+            {
+                fallbackIndices.Add(idx);
+                continue;
+            }
+
+            var item = items[idx];
+            var entry = batchEntries[b];
+            var visit = visitById[item.Address.InvocationId];
+            freedPools.Add(visit.Route.Pool);
+            var intent = visit.Visit.Intent;
+            var appliedOutcome = new AllocationOutcome(entry.OutcomeKind, entry.ResultReference, entry.Reason);
+            var receipt = new AllocationOutcomeReceipt(revision, appliedOutcome, row.RecordedAt);
+            var outcomeResult = new OutcomeResult(OutcomeStatus.Applied, receipt);
+            results[idx] = outcomeResult;
+
+            ProcessBatchEntries(context, hasResults, idx, revision, item, entry, intent);
+
+            long activeGeneration = row.ActiveGeneration ?? item.Address.Generation;
+            if (activeGeneration == item.Address.Generation && transactions.CapacityWakes is { } wakes)
+            {
+                await wakes.NotifyAsync(context, visit, item.WorkId, this.dispatcher, allocator, transactions.RefillSlot, cancellationToken);
+            }
+
+            if (visit.Origin is null)
+            {
+                continue;
+            }
+
+            await CompleteStandaloneAsync(context, visit, receipt, item.Result, cancellationToken);
+        }
+
+        foreach (string pool in freedPools)
+        {
+            context.StagePoolWake(pool);
+        }
+
+        return await CompleteFallbackAsync(context, items, results, fallbackIndices, cancellationToken);
+    }
+
+    private static async Task<List<OutcomeResult>> CompleteFallbackAsync(
+        WorkflowTransactionContext context, IReadOnlyList<FastBatchLeaseCompletion> items, OutcomeResult[] results,
+        List<int> fallbackIndices, CancellationToken cancellationToken)
+    {
         for (int f = 0; f < fallbackIndices.Count; f++)
         {
             int idx = fallbackIndices[f];
@@ -173,5 +170,32 @@ public sealed partial class DurableOutcomeWriter
         }
 
         return [.. results];
+    }
+
+    private static void ProcessBatchEntries(
+        WorkflowTransactionContext context,
+        bool[] hasResults,
+        int idx,
+        long revision,
+        FastBatchLeaseCompletion item,
+        CompleteLeaseBatchEntry entry,
+        DispatchIntent intent)
+    {
+        if (entry.OutcomeKind != AllocationOutcomeKind.Succeeded || !hasResults[idx] || item.Result is null)
+        {
+            return;
+        }
+
+        var activationId = intent.Run.ActivationId
+            ?? throw new InvalidOperationException("Fused batch completion missing ActivationId.");
+        var resultReference = entry.ResultReference
+            ?? throw new InvalidOperationException("Succeeded fused batch completion missing ResultReference.");
+        context.Documents.Insert(WorkflowResultDocument.ForResult(
+            WorkflowResultDocument.Key(item.WorkId, revision),
+            item.Address,
+            activationId,
+            intent.ResultSchema,
+            resultReference,
+            item.Result.Value));
     }
 }

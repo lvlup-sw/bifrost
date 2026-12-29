@@ -4,6 +4,7 @@ using Npgsql;
 
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow.Recovery;
+using Bifrost.Postgres;
 
 namespace Bifrost.Durable.Workflow.Supervisor.Runner;
 
@@ -26,7 +27,8 @@ internal sealed class WorkerRunnerAuthority(NpgsqlDataSource workload, VisitAndR
             return false;
         }
 
-        await using var connection = await workload.OpenConnectionAsync(cancellationToken);
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(workload, cancellationToken);
+        var connection = connectionScope.Connection;
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
         var visit = await allocator.ObserveVisitAsync(transaction, address.Tenant, address.Scope, address.InvocationId, cancellationToken);
         if (visit?.WorkId != expected.WorkId || visit.VisitGeneration != address.Generation)
@@ -58,14 +60,15 @@ internal sealed class WorkerRunnerAuthority(NpgsqlDataSource workload, VisitAndR
                 AND work_id = $5 AND lease_id = $6 AND lease_expires_at > clock_timestamp()
                 AND outcome_kind IS NULL AND (NOT $7 OR clock_timestamp() < $8)
             """, connection, transaction);
-        verify.Parameters.AddWithValue(address.Tenant);
-        verify.Parameters.AddWithValue(address.Scope);
-        verify.Parameters.AddWithValue(address.InvocationId);
-        verify.Parameters.AddWithValue(address.Generation);
-        verify.Parameters.AddWithValue(expected.WorkId);
-        verify.Parameters.AddWithValue(claim.LeaseId);
-        verify.Parameters.AddWithValue(start);
-        verify.Parameters.AddWithValue(expected.Request.ExecutionDeadline.ToUniversalTime());
+        var p = PgParamBuilder.For(verify.Parameters);
+        p.Text(address.Tenant);
+        p.Text(address.Scope);
+        p.Uuid(address.InvocationId);
+        p.BigInt(address.Generation);
+        p.Uuid(expected.WorkId);
+        p.Uuid(claim.LeaseId);
+        p.Bool(start);
+        p.TimestampTz(expected.Request.ExecutionDeadline.ToUniversalTime());
         return await verify.ExecuteScalarAsync(cancellationToken) is int;
     }
 

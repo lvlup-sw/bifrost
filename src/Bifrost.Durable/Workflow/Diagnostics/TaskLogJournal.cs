@@ -1,6 +1,8 @@
-using System.Security.Cryptography;
 using System.Text;
 
+using Bifrost.Buffers;
+using Bifrost.Concurrency;
+using Bifrost.Postgres;
 using Npgsql;
 
 namespace Bifrost.Durable.Workflow;
@@ -70,21 +72,22 @@ public sealed class TaskLogJournal
         var bytes = Encoding.UTF8.GetBytes(this.redact(text));
         ArgumentOutOfRangeException.ThrowIfGreaterThan(bytes.Length, 8192);
         ArgumentOutOfRangeException.ThrowIfZero(bytes.Length);
-        var digest = SHA256.HashData(bytes);
-        await using var connection = await this.source.OpenConnectionAsync(cancellationToken);
+        var digest = Utf8Sha256.Digest(bytes);
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(this.source, cancellationToken);
+        var connection = connectionScope.Connection;
         await using var tx = await connection.BeginTransactionAsync(cancellationToken);
-        await using var ensure = Command("""
+        await using var ensure = this.TaskCommand(tx, task.LaunchId, """
             INSERT INTO bifrost_diagnostics.task_log(deployment,tenant,launch_id,run_id,task_id,branch,step,attempt,worker)
             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT DO NOTHING
             """);
-        Bind(ensure);
+        Bind(ensure, task);
         await ensure.ExecuteNonQueryAsync(cancellationToken);
-        await using var load = Command("""
+        await using var load = this.TaskCommand(tx, task.LaunchId, """
             SELECT expected,complete,truncated FROM bifrost_diagnostics.task_log
             WHERE deployment=$1 AND tenant=$2 AND launch_id=$3 AND run_id=$4 AND task_id=$5
                 AND branch=$6 AND step=$7 AND attempt=$8 AND worker=$9 FOR UPDATE
             """);
-        Bind(load);
+        Bind(load, task);
         int expected;
         bool complete;
         bool truncated;
@@ -98,12 +101,13 @@ public sealed class TaskLogJournal
 
         if (sequence < expected)
         {
-            await using var replay = Command("""
+            await using var replay = this.TaskCommand(tx, task.LaunchId, """
                 SELECT digest=$5 FROM bifrost_diagnostics.segment
                 WHERE deployment=$1 AND tenant=$2 AND launch_id=$3 AND sequence=$4
                 """);
-            replay.Parameters.AddWithValue(sequence);
-            replay.Parameters.AddWithValue(digest);
+            PgParamBuilder.For(replay.Parameters)
+                .Int(sequence)
+                .Bytea(digest);
             if (await replay.ExecuteScalarAsync(cancellationToken) is true && final == (complete && sequence == expected - 1))
                 return true;
             throw new InvalidOperationException("Conflicting log segment.");
@@ -118,53 +122,58 @@ public sealed class TaskLogJournal
                 INSERT INTO bifrost_diagnostics.run_budget AS b VALUES ($1,$2,$3,$4)
                 ON CONFLICT (deployment,tenant,run_id) DO UPDATE SET used=b.used+$4 WHERE b.used <= $5-$4
                 """, connection, tx);
-            budget.Parameters.AddWithValue(this.deployment);
-            budget.Parameters.AddWithValue(this.tenant);
-            budget.Parameters.AddWithValue(task.RunId);
-            budget.Parameters.AddWithValue(bytes.Length);
-            budget.Parameters.AddWithValue(this.byteLimit);
+            PgParamBuilder.For(budget.Parameters)
+                .Text(this.deployment)
+                .Text(this.tenant)
+                .Uuid(task.RunId)
+                .Int(bytes.Length)
+                .Int(this.byteLimit);
             accepted = await budget.ExecuteNonQueryAsync(cancellationToken) == 1;
         }
 
         if (accepted)
         {
-            await using var append = Command("INSERT INTO bifrost_diagnostics.segment VALUES ($1,$2,$3,$4,$5,$6)");
-            append.Parameters.AddWithValue(sequence);
-            append.Parameters.AddWithValue(bytes);
-            append.Parameters.AddWithValue(digest);
+            await using var append = this.TaskCommand(tx, task.LaunchId, "INSERT INTO bifrost_diagnostics.segment VALUES ($1,$2,$3,$4,$5,$6)");
+            PgParamBuilder.For(append.Parameters)
+                .Int(sequence)
+                .Bytea(bytes)
+                .Bytea(digest);
             await append.ExecuteNonQueryAsync(cancellationToken);
         }
 
-        await using var update = Command("""
+        await using var update = this.TaskCommand(tx, task.LaunchId, """
             UPDATE bifrost_diagnostics.task_log SET expected=$4, complete=$5, truncated=$6
             WHERE deployment=$1 AND tenant=$2 AND launch_id=$3
             """);
-        update.Parameters.AddWithValue(accepted ? expected + 1 : expected);
-        update.Parameters.AddWithValue(accepted && final);
-        update.Parameters.AddWithValue(!accepted);
+        PgParamBuilder.For(update.Parameters)
+            .Int(accepted ? expected + 1 : expected)
+            .Bool(accepted && final)
+            .Bool(!accepted);
         await update.ExecuteNonQueryAsync(cancellationToken);
-        await tx.CommitAsync(cancellationToken);
+        await FencedCommit.CommitOnceAsync(tx, cancellationToken);
         return accepted;
 
-        NpgsqlCommand Command(string sql)
+        static void Bind(NpgsqlCommand command, TaskLogIdentity task)
         {
-            var command = new NpgsqlCommand(sql, connection, tx);
-            command.Parameters.AddWithValue(this.deployment);
-            command.Parameters.AddWithValue(this.tenant);
-            command.Parameters.AddWithValue(task.LaunchId);
-            return command;
-        }
-
-        void Bind(NpgsqlCommand command)
-        {
-            command.Parameters.AddWithValue(task.RunId);
-            command.Parameters.AddWithValue(task.TaskId);
-            command.Parameters.AddWithValue(task.Branch);
-            command.Parameters.AddWithValue(task.Step);
-            command.Parameters.AddWithValue(task.Attempt);
-            command.Parameters.AddWithValue(task.Worker);
+            PgParamBuilder.For(command.Parameters)
+                .Uuid(task.RunId)
+                .Uuid(task.TaskId)
+                .Text(task.Branch)
+                .Text(task.Step)
+                .Int(task.Attempt)
+                .Text(task.Worker);
         }
 
         static bool Valid(string label) => !string.IsNullOrWhiteSpace(label) && label.Length <= 128;
+    }
+
+    private NpgsqlCommand TaskCommand(NpgsqlTransaction transaction, Guid launchId, string sql)
+    {
+        using var setup = ResourceAcquisition.Own(new NpgsqlCommand(sql, transaction.Connection, transaction));
+        PgParamBuilder.For(setup.Value.Parameters)
+            .Text(this.deployment)
+            .Text(this.tenant)
+            .Uuid(launchId);
+        return setup.Transfer();
     }
 }

@@ -1,3 +1,4 @@
+using Bifrost.Postgres;
 using Npgsql;
 
 namespace Bifrost.Durable.Allocation;
@@ -31,9 +32,10 @@ public sealed partial class PostgresAllocator
         if (limits is { } keyed)
         {
             await using var configure = Command(transaction, ConfigureFairnessPolicySql);
-            AddTextParam(configure, request.Pool);
-            AddIntParam(configure, keyed.Pending);
-            AddIntParam(configure, keyed.Concurrency);
+            PgParamBuilder.For(configure.Parameters)
+                .Text(request.Pool)
+                .Int(keyed.Pending)
+                .Int(keyed.Concurrency);
             if (await configure.ExecuteNonQueryAsync(cancellationToken) == 1)
             {
                 return;
@@ -41,9 +43,10 @@ public sealed partial class PostgresAllocator
         }
 
         await using var check = Command(transaction, CheckFairnessPolicySql);
-        AddTextParam(check, request.Pool);
-        AddIntParam(check, limits?.Pending ?? 0);
-        AddIntParam(check, limits?.Concurrency ?? 0);
+        PgParamBuilder.For(check.Parameters)
+            .Text(request.Pool)
+            .Int(limits?.Pending ?? 0)
+            .Int(limits?.Concurrency ?? 0);
         if (await check.ExecuteScalarAsync(cancellationToken) is not true)
         {
             throw new InvalidOperationException("The physical pool is configured with different fairness limits or still has unkeyed work.");

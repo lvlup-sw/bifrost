@@ -1,5 +1,4 @@
 using System.Text;
-using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
 
 using Bifrost.Services;
@@ -9,13 +8,11 @@ namespace Bifrost.Durable.Workflow;
 /// <summary>Binds a compiled dispatcher fairness projection to the original durable input codec.</summary>
 public sealed class DurableFairnessBinding
 {
-    private readonly KeyProjection projection;
+    private readonly DurableInputProjection<string> projection;
     private readonly string schema;
 
-    private DurableFairnessBinding(string graphDigest, string pool, string bindingId, string schema, KeyProjection projection) =>
+    private DurableFairnessBinding(string graphDigest, string pool, string bindingId, string schema, DurableInputProjection<string> projection) =>
         (this.GraphDigest, this.Pool, this.BindingId, this.schema, this.projection) = (graphDigest, pool, bindingId, schema, projection);
-
-    private delegate string KeyProjection(ReadOnlySpan<byte> json);
 
     internal string GraphDigest { get; }
 
@@ -33,7 +30,7 @@ public sealed class DurableFairnessBinding
         ArgumentNullException.ThrowIfNull(input);
         ArgumentNullException.ThrowIfNull(serializer);
         ArgumentNullException.ThrowIfNull(select);
-        return new(graphDigest, pool, binding, input.Id, json => select(JsonSerializer.Deserialize(json, serializer)!));
+        return new(graphDigest, pool, binding, input.Id, DurableInputProjection<string>.Create(serializer, select));
     }
 
     internal bool Matches(BindingReference contract, string jobInput) => contract.Id == this.BindingId &&
@@ -42,7 +39,7 @@ public sealed class DurableFairnessBinding
 
     internal string Select(ReadOnlySpan<byte> json)
     {
-        string key = this.projection(json);
+        string key = this.projection.Read(json);
         if (key is null || key.Contains('\0') || Encoding.UTF8.GetByteCount(key) > 512)
         {
             throw new InvalidOperationException("The fairness projection must return a bounded key without NUL characters.");

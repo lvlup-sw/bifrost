@@ -7,6 +7,7 @@
 using System.Text.Json;
 using Bifrost.Durable.Workflow.Kernel;
 using Bifrost.Durable.Workflow.Recovery;
+using Bifrost.Postgres;
 using Npgsql;
 using NpgsqlTypes;
 
@@ -27,15 +28,16 @@ internal static class SqlDeliveryAndEmissionStore
     internal static async Task<WorkflowDeliveryDocument?> LoadDeliveryAsync(
         NpgsqlDataSource dataSource, string serviceSchema, Guid deliveryId, CancellationToken cancellationToken)
     {
-        await using var conn = await dataSource.OpenConnectionAsync(cancellationToken);
+        await using var connScope = await WorkflowConnectionScope.OpenAsync(dataSource, cancellationToken);
+        var conn = connScope.Connection;
         return await LoadDeliveryAsync(conn, null, serviceSchema, deliveryId, cancellationToken);
     }
 
     internal static async Task<WorkflowDeliveryDocument?> LoadDeliveryAsync(
         VisitAndResultStore documents, Guid deliveryId, CancellationToken cancellationToken = default)
     {
-        await using var conn = documents.DataSource.CreateConnection();
-        await conn.OpenAsync(cancellationToken);
+        await using var connScope = await WorkflowConnectionScope.OpenAsync(documents.DataSource, cancellationToken);
+        var conn = connScope.Connection;
         return await LoadDeliveryAsync(conn, null, SchemaOf(documents), deliveryId, cancellationToken);
     }
 
@@ -60,8 +62,9 @@ internal static class SqlDeliveryAndEmissionStore
             """,
             connection,
             transaction);
-        cmd.Parameters.AddWithValue(serviceSchema);
-        cmd.Parameters.AddWithValue(deliveryId);
+        PgParamBuilder.For(cmd.Parameters)
+            .Text(serviceSchema)
+            .Uuid(deliveryId);
         return await cmd.ExecuteScalarAsync(cancellationToken) is string json
             ? DeserializeDelivery(json)
             : null;
@@ -89,16 +92,16 @@ internal static class SqlDeliveryAndEmissionStore
     internal static async Task StoreDeliveryAsync(
         VisitAndResultStore documents, WorkflowDeliveryDocument document, CancellationToken cancellationToken = default)
     {
-        await using var conn = documents.DataSource.CreateConnection();
-        await conn.OpenAsync(cancellationToken);
+        await using var connScope = await WorkflowConnectionScope.OpenAsync(documents.DataSource, cancellationToken);
+        var conn = connScope.Connection;
         await WriteDeliveryAsync(conn, null, SchemaOf(documents), document, upsert: true, cancellationToken);
     }
 
     internal static async Task<IReadOnlyList<WorkflowDeliveryDocument>> ListDeliveriesAsync(
         VisitAndResultStore documents, CancellationToken cancellationToken = default)
     {
-        await using var conn = documents.DataSource.CreateConnection();
-        await conn.OpenAsync(cancellationToken);
+        await using var connScope = await WorkflowConnectionScope.OpenAsync(documents.DataSource, cancellationToken);
+        var conn = connScope.Connection;
         await using var check = new NpgsqlCommand(
             "SELECT to_regclass('bifrost_server.workflow_delivery_receipt') IS NOT NULL",
             conn);
@@ -115,7 +118,7 @@ internal static class SqlDeliveryAndEmissionStore
             ORDER BY recorded_at ASC
             """,
             conn);
-        cmd.Parameters.AddWithValue(SchemaOf(documents));
+        PgParamBuilder.For(cmd.Parameters).Text(SchemaOf(documents));
         var list = new List<WorkflowDeliveryDocument>();
         await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
@@ -157,17 +160,18 @@ internal static class SqlDeliveryAndEmissionStore
               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::jsonb)
               """;
         await using var cmd = new NpgsqlCommand(sql, connection, transaction);
-        cmd.Parameters.AddWithValue(serviceSchema);
-        cmd.Parameters.AddWithValue(document.Id);
-        cmd.Parameters.AddWithValue(document.Run.Tenant);
-        cmd.Parameters.AddWithValue(document.Run.Workflow.Name);
-        cmd.Parameters.AddWithValue(document.Run.Workflow.Version);
-        cmd.Parameters.AddWithValue(document.Run.Scope);
-        cmd.Parameters.AddWithValue(document.Run.Generation);
-        cmd.Parameters.AddWithValue(document.DeliveryKey);
-        cmd.Parameters.AddWithValue(document.StateSchema);
-        cmd.Parameters.AddWithValue(document.Service);
-        cmd.Parameters.AddWithValue(NpgsqlDbType.Jsonb, payloadJson);
+        PgParamBuilder.For(cmd.Parameters)
+            .Text(serviceSchema)
+            .Uuid(document.Id)
+            .Text(document.Run.Tenant)
+            .Text(document.Run.Workflow.Name)
+            .Int(document.Run.Workflow.Version)
+            .Text(document.Run.Scope)
+            .BigInt(document.Run.Generation)
+            .Text(document.DeliveryKey)
+            .Text(document.StateSchema)
+            .Text(document.Service)
+            .Jsonb(payloadJson);
         await cmd.ExecuteNonQueryAsync(cancellationToken);
     }
 
@@ -187,16 +191,16 @@ internal static class SqlDeliveryAndEmissionStore
         }
 
         int count = documents.Count;
-        var ids = new Guid[count];
-        var tenants = new string[count];
-        var names = new string[count];
-        var versions = new int[count];
-        var scopes = new string[count];
-        var generations = new long[count];
-        var deliveryKeys = new string[count];
-        var stateSchemas = new string[count];
-        var services = new string[count];
-        var payloads = new string[count];
+        using var ids = PooledUnnestColumn<Guid>.Rent(count);
+        using var tenants = PooledUnnestColumn<string>.Rent(count);
+        using var names = PooledUnnestColumn<string>.Rent(count);
+        using var versions = PooledUnnestColumn<int>.Rent(count);
+        using var scopes = PooledUnnestColumn<string>.Rent(count);
+        using var generations = PooledUnnestColumn<long>.Rent(count);
+        using var deliveryKeys = PooledUnnestColumn<string>.Rent(count);
+        using var stateSchemas = PooledUnnestColumn<string>.Rent(count);
+        using var services = PooledUnnestColumn<string>.Rent(count);
+        using var payloads = PooledUnnestColumn<string>.Rent(count);
         for (int i = 0; i < count; i++)
         {
             var doc = documents[i];
@@ -226,32 +230,34 @@ internal static class SqlDeliveryAndEmissionStore
             """,
             connection,
             transaction);
-        cmd.Parameters.AddWithValue(serviceSchema);
-        cmd.Parameters.AddWithValue(ids);
-        cmd.Parameters.AddWithValue(tenants);
-        cmd.Parameters.AddWithValue(names);
-        cmd.Parameters.AddWithValue(versions);
-        cmd.Parameters.AddWithValue(scopes);
-        cmd.Parameters.AddWithValue(generations);
-        cmd.Parameters.AddWithValue(deliveryKeys);
-        cmd.Parameters.AddWithValue(stateSchemas);
-        cmd.Parameters.AddWithValue(services);
-        cmd.Parameters.AddWithValue(payloads);
+        PgParamBuilder.For(cmd.Parameters)
+            .Text(serviceSchema)
+            .Array(NpgsqlDbType.Uuid, ids)
+            .Array(NpgsqlDbType.Text, tenants)
+            .Array(NpgsqlDbType.Text, names)
+            .Array(NpgsqlDbType.Integer, versions)
+            .Array(NpgsqlDbType.Text, scopes)
+            .Array(NpgsqlDbType.Bigint, generations)
+            .Array(NpgsqlDbType.Text, deliveryKeys)
+            .Array(NpgsqlDbType.Text, stateSchemas)
+            .Array(NpgsqlDbType.Text, services)
+            .Array(NpgsqlDbType.Text, payloads);
         await cmd.ExecuteNonQueryAsync(cancellationToken);
     }
 
     internal static async Task<int> CountDeliveriesAsync(
         VisitAndResultStore documents, CancellationToken cancellationToken = default)
     {
-        await using var conn = documents.DataSource.CreateConnection();
-        await conn.OpenAsync(cancellationToken);
+        await using var connScope = await WorkflowConnectionScope.OpenAsync(documents.DataSource, cancellationToken);
+        var conn = connScope.Connection;
         return await CountDeliveriesOnConnectionAsync(conn, SchemaOf(documents), cancellationToken);
     }
 
     internal static async Task<int> CountDeliveriesAsync(
         NpgsqlDataSource dataSource, string serviceSchema, CancellationToken cancellationToken = default)
     {
-        await using var conn = await dataSource.OpenConnectionAsync(cancellationToken);
+        await using var connScope = await WorkflowConnectionScope.OpenAsync(dataSource, cancellationToken);
+        var conn = connScope.Connection;
         return await CountDeliveriesOnConnectionAsync(conn, serviceSchema, cancellationToken);
     }
 
@@ -288,7 +294,7 @@ internal static class SqlDeliveryAndEmissionStore
             )
             """,
             conn);
-        cmd.Parameters.AddWithValue(serviceSchema);
+        PgParamBuilder.For(cmd.Parameters).Text(serviceSchema);
         return (await cmd.ExecuteScalarAsync(cancellationToken)) is int count
             ? count
             : throw new InvalidOperationException("Expected integer scalar result.");
@@ -301,15 +307,16 @@ internal static class SqlDeliveryAndEmissionStore
     internal static async Task<WorkflowEmissionReceipt?> LoadEmissionAsync(
         NpgsqlDataSource dataSource, string serviceSchema, Guid emissionId, CancellationToken cancellationToken = default)
     {
-        await using var conn = await dataSource.OpenConnectionAsync(cancellationToken);
+        await using var connScope = await WorkflowConnectionScope.OpenAsync(dataSource, cancellationToken);
+        var conn = connScope.Connection;
         return await LoadEmissionAsync(conn, null, serviceSchema, emissionId, cancellationToken);
     }
 
     internal static async Task<WorkflowEmissionReceipt?> LoadEmissionAsync(
         VisitAndResultStore documents, Guid emissionId, CancellationToken cancellationToken = default)
     {
-        await using var conn = documents.DataSource.CreateConnection();
-        await conn.OpenAsync(cancellationToken);
+        await using var connScope = await WorkflowConnectionScope.OpenAsync(documents.DataSource, cancellationToken);
+        var conn = connScope.Connection;
         return await LoadEmissionAsync(conn, null, SchemaOf(documents), emissionId, cancellationToken);
     }
 
@@ -325,8 +332,9 @@ internal static class SqlDeliveryAndEmissionStore
             """,
             connection,
             transaction);
-        cmd.Parameters.AddWithValue(serviceSchema);
-        cmd.Parameters.AddWithValue(emissionId);
+        PgParamBuilder.For(cmd.Parameters)
+            .Text(serviceSchema)
+            .Uuid(emissionId);
         return await cmd.ExecuteScalarAsync(cancellationToken) is string json
             ? DeserializeEmission(json)
             : null;
@@ -344,8 +352,8 @@ internal static class SqlDeliveryAndEmissionStore
     internal static async Task StoreEmissionAsync(
         VisitAndResultStore documents, WorkflowEmissionReceipt receipt, CancellationToken cancellationToken = default)
     {
-        await using var conn = documents.DataSource.CreateConnection();
-        await conn.OpenAsync(cancellationToken);
+        await using var connScope = await WorkflowConnectionScope.OpenAsync(documents.DataSource, cancellationToken);
+        var conn = connScope.Connection;
         await WriteEmissionAsync(conn, null, SchemaOf(documents), receipt, upsert: true, cancellationToken);
     }
 
@@ -376,20 +384,21 @@ internal static class SqlDeliveryAndEmissionStore
               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14::jsonb, 0)
               """;
         await using var cmd = new NpgsqlCommand(sql, connection, transaction);
-        cmd.Parameters.AddWithValue(serviceSchema);
-        cmd.Parameters.AddWithValue(receipt.Id);
-        cmd.Parameters.AddWithValue(c.Tenant);
-        cmd.Parameters.AddWithValue(c.Scope);
-        cmd.Parameters.AddWithValue(c.Generation);
-        cmd.Parameters.AddWithValue(c.Workflow.Name);
-        cmd.Parameters.AddWithValue(c.Workflow.Version);
-        cmd.Parameters.AddWithValue(c.End);
-        cmd.Parameters.AddWithValue(c.Revision);
-        cmd.Parameters.AddWithValue(receipt.Schema);
-        cmd.Parameters.AddWithValue(receipt.MessageVersion);
-        cmd.Parameters.AddWithValue(receipt.CodecDigest);
-        cmd.Parameters.AddWithValue(receipt.PayloadDigest);
-        cmd.Parameters.AddWithValue(NpgsqlDbType.Jsonb, payloadJson);
+        PgParamBuilder.For(cmd.Parameters)
+            .Text(serviceSchema)
+            .Uuid(receipt.Id)
+            .Text(c.Tenant)
+            .Text(c.Scope)
+            .BigInt(c.Generation)
+            .Text(c.Workflow.Name)
+            .Int(c.Workflow.Version)
+            .Text(c.End)
+            .BigInt(c.Revision)
+            .Text(receipt.Schema)
+            .Int(receipt.MessageVersion)
+            .Text(receipt.CodecDigest)
+            .Text(receipt.PayloadDigest)
+            .Jsonb(payloadJson);
         await cmd.ExecuteNonQueryAsync(cancellationToken);
     }
 
@@ -403,17 +412,19 @@ internal static class SqlDeliveryAndEmissionStore
         CancellationToken cancellationToken)
     {
         await using var call = await WorkflowKernel.EnterFenceAsync(KernelRecoveryFence.Of(dataSource), cancellationToken);
-        await using var conn = await dataSource.OpenConnectionAsync(cancellationToken);
+        await using var connScope = await WorkflowConnectionScope.OpenAsync(dataSource, cancellationToken);
+        var conn = connScope.Connection;
         await using var cmd = new NpgsqlCommand(
             """
             SELECT o_emission_id, o_payload, o_attempt, o_claimed_until
             FROM bifrost_server.claim_emission_relays_v1($1, $2, $3, $4)
             """,
             conn);
-        cmd.Parameters.AddWithValue(serviceSchema);
-        cmd.Parameters.AddWithValue(owner);
-        cmd.Parameters.AddWithValue(lease);
-        cmd.Parameters.AddWithValue(limit);
+        PgParamBuilder.For(cmd.Parameters)
+            .Text(serviceSchema)
+            .Uuid(owner)
+            .Interval(lease)
+            .Int(limit);
         var claimed = new List<ClaimedEmissionRelay>();
         await using var fenced = await call.ReadFunctionAsync(cmd, cancellationToken);
         var reader = fenced.Reader;
@@ -457,9 +468,11 @@ internal static class SqlDeliveryAndEmissionStore
             """,
             transaction.Connection,
             transaction);
-        cmd.Parameters.AddWithValue(serviceSchema);
-        cmd.Parameters.AddWithValue(emissionIds.ToArray());
-        cmd.Parameters.AddWithValue(owner);
+        using var emissionColumn = PooledUnnestColumn<Guid>.CopyFrom(emissionIds);
+        PgParamBuilder.For(cmd.Parameters)
+            .Text(serviceSchema)
+            .Array(NpgsqlDbType.Uuid, emissionColumn)
+            .Uuid(owner);
         var codes = new short[emissionIds.Count];
         await using var fenced = await fence.ReadFunctionAsync(cmd, cancellationToken);
         while (await fenced.Reader.ReadAsync(cancellationToken))
@@ -480,9 +493,11 @@ internal static class SqlDeliveryAndEmissionStore
             SELECT o_ord, o_code
             FROM bifrost_server.settle_emission_relays_v1($1, $2, $3, NULL, NULL, 2::smallint)
             """);
-        cmd.Parameters.AddWithValue(serviceSchema);
-        cmd.Parameters.AddWithValue(emissionIds.ToArray());
-        cmd.Parameters.AddWithValue(owner);
+        using var emissionColumn = PooledUnnestColumn<Guid>.CopyFrom(emissionIds);
+        PgParamBuilder.For(cmd.Parameters)
+            .Text(serviceSchema)
+            .Array(NpgsqlDbType.Uuid, emissionColumn)
+            .Uuid(owner);
         var codes = new short[emissionIds.Count];
         await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
@@ -509,7 +524,7 @@ internal static class SqlDeliveryAndEmissionStore
             WHERE e.service_schema = $1
               AND e.relay_state = 0
             """);
-        cmd.Parameters.AddWithValue(serviceSchema);
+        PgParamBuilder.For(cmd.Parameters).Text(serviceSchema);
         return await cmd.ExecuteScalarAsync(cancellationToken) is TimeSpan due
             ? (due > TimeSpan.Zero ? due : TimeSpan.Zero)
             : null;
@@ -518,8 +533,8 @@ internal static class SqlDeliveryAndEmissionStore
     internal static async Task<IReadOnlyList<WorkflowEmissionReceipt>> ListEmissionsAsync(
         VisitAndResultStore documents, CancellationToken cancellationToken = default)
     {
-        await using var conn = documents.DataSource.CreateConnection();
-        await conn.OpenAsync(cancellationToken);
+        await using var connScope = await WorkflowConnectionScope.OpenAsync(documents.DataSource, cancellationToken);
+        var conn = connScope.Connection;
         await using var cmd = new NpgsqlCommand(
             """
             SELECT payload::text
@@ -528,7 +543,7 @@ internal static class SqlDeliveryAndEmissionStore
             ORDER BY recorded_at ASC
             """,
             conn);
-        cmd.Parameters.AddWithValue(SchemaOf(documents));
+        PgParamBuilder.For(cmd.Parameters).Text(SchemaOf(documents));
         var list = new List<WorkflowEmissionReceipt>();
         await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
@@ -542,12 +557,12 @@ internal static class SqlDeliveryAndEmissionStore
     internal static async Task<int> CountEmissionsAsync(
         VisitAndResultStore documents, CancellationToken cancellationToken = default)
     {
-        await using var conn = documents.DataSource.CreateConnection();
-        await conn.OpenAsync(cancellationToken);
+        await using var connScope = await WorkflowConnectionScope.OpenAsync(documents.DataSource, cancellationToken);
+        var conn = connScope.Connection;
         await using var cmd = new NpgsqlCommand(
             "SELECT count(*)::int FROM bifrost_server.workflow_emission_receipt WHERE service_schema = $1",
             conn);
-        cmd.Parameters.AddWithValue(SchemaOf(documents));
+        PgParamBuilder.For(cmd.Parameters).Text(SchemaOf(documents));
         return (await cmd.ExecuteScalarAsync(cancellationToken)) is int count
             ? count
             : throw new InvalidOperationException("Expected integer scalar result.");

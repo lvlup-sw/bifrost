@@ -90,8 +90,14 @@ internal sealed record WorkflowDependencyBucket(string Id, DurableDependencyQuot
     internal decimal TokensAt(DateTimeOffset now)
     {
         var elapsed = Math.Max(0, (now - RefilledAt).Ticks) / (decimal)TimeSpan.TicksPerSecond;
-        return elapsed == 0 ? Tokens : Quota.StartsPerSecond >= (Quota.Burst - Tokens) / elapsed
-            ? Quota.Burst : Tokens + elapsed * Quota.StartsPerSecond;
+        if (elapsed == 0)
+        {
+            return Tokens;
+        }
+
+        return Quota.StartsPerSecond >= (Quota.Burst - Tokens) / elapsed
+            ? Quota.Burst
+            : Tokens + elapsed * Quota.StartsPerSecond;
     }
 
     internal void RequireQuota(DurableDependencyQuota configured)

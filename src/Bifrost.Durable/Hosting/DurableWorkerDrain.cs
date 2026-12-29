@@ -1,3 +1,6 @@
+using Bifrost.Concurrency;
+using Bifrost.Conventions;
+using Bifrost.Execution;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 
@@ -7,7 +10,7 @@ namespace Bifrost.Durable.Hosting;
 public sealed class DurableWorkerDrain : IDisposable
 {
     private readonly CancellationTokenSource stop = new();
-    private readonly CancellationTokenSource cutoff = new();
+    private readonly DeadlineScope.Cutoff cutoff = new();
     private readonly CancellationTokenRegistration registration;
     private readonly TimeSpan grace;
     private readonly WorkerDependency[] dependencies;
@@ -51,7 +54,7 @@ public sealed class DurableWorkerDrain : IDisposable
             this.SignalChange();
         }
 
-        this.cutoff.CancelAfter(this.grace);
+        this.cutoff.Arm(this.grace);
         this.stop.Cancel();
     }
 
@@ -88,25 +91,48 @@ public sealed class DurableWorkerDrain : IDisposable
     internal async Task DrainActivitiesAsync(CancellationToken cancellationToken)
     {
         this.BeginDrain();
-        using var bound = CancellationTokenSource.CreateLinkedTokenSource(this.Cutoff, cancellationToken);
+        using var bound = DeadlineScope.Link(cancellationToken, this.Cutoff);
         while (true)
         {
-            Task changed;
-            lock (this.admission)
-            {
-                if (this.activities == 0) return;
-                this.maintenanceChanged ??= new(TaskCreationOptions.RunContinuationsAsynchronously);
-                changed = this.maintenanceChanged.Task;
-            }
-
-            try
-            {
-                await changed.WaitAsync(bound.Token);
-            }
-            catch (OperationCanceledException) when (bound.IsCancellationRequested)
+            if (!this.TryGetPendingActivitiesSignal(out Task? changed) || changed is null)
             {
                 return;
             }
+
+            if (!await WaitForSignalOrCancelAsync(changed, bound.Token))
+            {
+                return;
+            }
+        }
+    }
+
+    private bool TryGetPendingActivitiesSignal(out Task? changed)
+    {
+        lock (this.admission)
+        {
+            if (this.activities == 0)
+            {
+                changed = null;
+                return false;
+            }
+
+            this.maintenanceChanged ??= new(TaskCreationOptions.RunContinuationsAsynchronously);
+            changed = this.maintenanceChanged.Task;
+            return true;
+        }
+    }
+
+    [ExpectedTransientException(Reason = "Grace-period cutoff or caller cancellation terminates DrainActivitiesAsync cleanly.")]
+    private static async ValueTask<bool> WaitForSignalOrCancelAsync(Task changed, CancellationToken token)
+    {
+        try
+        {
+            await changed.WaitAsync(token);
+            return true;
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            return false;
         }
     }
 
@@ -127,22 +153,42 @@ public sealed class DurableWorkerDrain : IDisposable
     {
         while (true)
         {
-            Task changed;
-            lock (this.admission)
+            if (this.TryEnterSweepOrWait(cancellationToken, out var activity, out var changed))
             {
-                cancellationToken.ThrowIfCancellationRequested();
-                if (this.draining != 0) return null;
-                if (this.paused == 0)
-                {
-                    this.maintenance++;
-                    return new Activity(this, true);
-                }
-
-                this.maintenanceChanged ??= new(TaskCreationOptions.RunContinuationsAsynchronously);
-                changed = this.maintenanceChanged.Task;
+                return activity;
             }
 
-            await changed.WaitAsync(cancellationToken);
+            await changed!.WaitAsync(cancellationToken);
+        }
+    }
+
+    private bool TryEnterSweepOrWait(
+        CancellationToken cancellationToken,
+        out IDisposable? activity,
+        out Task? changed)
+    {
+        lock (this.admission)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (this.draining != 0)
+            {
+                activity = null;
+                changed = null;
+                return true;
+            }
+
+            if (this.paused == 0)
+            {
+                this.maintenance++;
+                activity = new Activity(this, true);
+                changed = null;
+                return true;
+            }
+
+            this.maintenanceChanged ??= new(TaskCreationOptions.RunContinuationsAsynchronously);
+            activity = null;
+            changed = this.maintenanceChanged.Task;
+            return false;
         }
     }
 
@@ -163,22 +209,43 @@ public sealed class DurableWorkerDrain : IDisposable
     {
         while (true)
         {
-            Task changed;
-            lock (this.admission)
+            if (this.TryEnterPauseOrWait(expected, cancellationToken, out var pausedResult, out var changed))
             {
-                cancellationToken.ThrowIfCancellationRequested();
-                if (this.version != expected || this.activities != 0 || !this.IsAccepting) return false;
-                if (this.maintenance == 0)
-                {
-                    Volatile.Write(ref this.paused, 1);
-                    return true;
-                }
-
-                this.maintenanceChanged ??= new(TaskCreationOptions.RunContinuationsAsynchronously);
-                changed = this.maintenanceChanged.Task;
+                return pausedResult;
             }
 
-            await changed.WaitAsync(cancellationToken);
+            await changed!.WaitAsync(cancellationToken);
+        }
+    }
+
+    private bool TryEnterPauseOrWait(
+        long expected,
+        CancellationToken cancellationToken,
+        out bool pausedResult,
+        out Task? changed)
+    {
+        lock (this.admission)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (this.version != expected || this.activities != 0 || !this.IsAccepting)
+            {
+                pausedResult = false;
+                changed = null;
+                return true;
+            }
+
+            if (this.maintenance == 0)
+            {
+                Volatile.Write(ref this.paused, 1);
+                pausedResult = true;
+                changed = null;
+                return true;
+            }
+
+            this.maintenanceChanged ??= new(TaskCreationOptions.RunContinuationsAsynchronously);
+            pausedResult = false;
+            changed = this.maintenanceChanged.Task;
+            return false;
         }
     }
 
@@ -199,6 +266,20 @@ public sealed class DurableWorkerDrain : IDisposable
         }
     }
 
+    private void ReleaseActivity(bool isMaintenance)
+    {
+        lock (this.admission)
+        {
+            var shouldSignal = isMaintenance
+                ? --this.maintenance == 0
+                : --this.activities == 0 && this.draining != 0;
+            if (shouldSignal)
+            {
+                this.SignalChange();
+            }
+        }
+    }
+
     private sealed class Activity(DurableWorkerDrain owner, bool maintenance) : IDisposable
     {
         private DurableWorkerDrain? current = owner;
@@ -206,17 +287,7 @@ public sealed class DurableWorkerDrain : IDisposable
         public void Dispose()
         {
             if (Interlocked.Exchange(ref this.current, null) is not { } active) return;
-            lock (active.admission)
-            {
-                if (maintenance)
-                {
-                    if (--active.maintenance == 0) active.SignalChange();
-                }
-                else
-                {
-                    if (--active.activities == 0 && active.draining != 0) active.SignalChange();
-                }
-            }
+            active.ReleaseActivity(maintenance);
         }
     }
 
@@ -226,7 +297,7 @@ public sealed class DurableWorkerDrain : IDisposable
         if (Interlocked.Exchange(ref this.disposed, 1) != 0) return;
         this.registration.Dispose();
         this.BeginDrain();
-        this.cutoff.Cancel();
+        this.cutoff.CancelNow();
         this.stop.Dispose();
         this.cutoff.Dispose();
     }
@@ -244,7 +315,7 @@ public static class DurableWorkerDrainRegistration
         ArgumentOutOfRangeException.ThrowIfGreaterThan(grace, TimeSpan.FromMilliseconds(int.MaxValue));
         if (services.Any(s => s.ServiceType == typeof(DurableWorkerDrain)))
             throw new InvalidOperationException("Register one grace period per host.");
-        return services.AddSingleton(provider => new DurableWorkerDrain(grace, provider.GetService<IHostApplicationLifetime>(),
-            provider.GetServices<WorkerDependency>()));
+        return services.AddSingleton(ServiceFactory.Bind(grace, static (provider, period) =>
+            new DurableWorkerDrain(period, provider.GetService<IHostApplicationLifetime>(), provider.GetServices<WorkerDependency>())));
     }
 }

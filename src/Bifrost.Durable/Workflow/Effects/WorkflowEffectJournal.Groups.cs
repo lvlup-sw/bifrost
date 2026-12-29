@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using Bifrost.Durable.Workflow.Recovery;
 using Bifrost.Execution;
+using Bifrost.Postgres;
 using Bifrost.Services;
 
 namespace Bifrost.Durable.Workflow.Effects;
@@ -56,7 +57,7 @@ public sealed partial class WorkflowEffectJournal
         });
         var accepted = await this.SubmitSharedAsync(principal, group, identity, cancellationToken);
         var owner = await this.ClaimSharedAsync(principal, group.Queue, accepted.CommandId, lease, cancellationToken);
-        if (owner.Owner is null)
+        if (owner.Owner is not { } ownerId)
         {
             if (owner.Status != SharedCommandStatus.Succeeded) return new(owner, null);
             var bytes = await this.ReadSharedResultAsync(principal, group.Queue, owner.CommandId, cancellationToken);
@@ -74,7 +75,14 @@ public sealed partial class WorkflowEffectJournal
                 FROM bifrost_effects.shared_command
                 WHERE tenant=$1 AND queue=$2 AND command_id=$3 AND owner=$4 AND revision=$5 AND status='sending'
                 """);
-            Add(inspect, [tenant, group.Queue, owner.CommandId, owner.Owner.Value, owner.Revision, scope, member.Key]);
+            PgParamBuilder.For(inspect.Parameters)
+                .Text(tenant)
+                .Text(group.Queue)
+                .Uuid(owner.CommandId)
+                .Uuid(ownerId)
+                .BigInt(owner.Revision)
+                .Text(scope)
+                .Text(member.Key);
             TimeSpan remaining;
             await using (var reader = await inspect.ExecuteReaderAsync(cancellationToken))
             {
@@ -84,11 +92,8 @@ public sealed partial class WorkflowEffectJournal
             }
 
             if (remaining <= TimeSpan.Zero) throw new TimeoutException("Group lease elapsed.");
-            using var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            budget.CancelAfter(remaining);
             var invocation = new GroupInvocation(owner.CommandId, member.Key, owner.Deployment, owner.Attempts, $"{scope}/{member.Key}");
-            budget.Token.ThrowIfCancellationRequested();
-            var outcome = await execute(invocation, budget.Token);
+            var outcome = await ExecuteGroupMemberAsync(execute, invocation, remaining, cancellationToken);
             if (outcome.Failure is { } reason)
             {
                 var failed = await this.FailSharedAsync(principal, group.Queue, owner, reason, outcome.RetryAfter, cancellationToken);
@@ -96,15 +101,17 @@ public sealed partial class WorkflowEffectJournal
             }
 
             await transactions.ExecuteScopedAsync(ExecutionTransaction.Outcome, owner.CommandId, null,
-                new RecoveryScope(tenant, group.Queue), async (context, token) =>
+                new RecoveryScope(tenant, group.Queue), (group, tenant, owner, ownerId, scope, member),
+                static async (state, context, token) =>
                 {
+                    var (group, tenant, owner, ownerId, scope, member) = state;
                     await using var checkpoint = Command(context.Transaction, """
                         INSERT INTO bifrost_effects.attempt_step_memo(tenant,effect_scope,step_key,schema_id,payload)
                         SELECT tenant,$6,$7,'bifrost:group-member.v1',jsonb_build_object('attempt',attempts)
                         FROM bifrost_effects.shared_command
                         WHERE tenant=$1 AND queue=$2 AND command_id=$3 AND owner=$4 AND revision=$5
                           AND status='sending' AND lease_until>clock_timestamp() FOR UPDATE
-                        """, tenant, group.Queue, owner.CommandId, owner.Owner.Value, owner.Revision, scope, member.Key);
+                        """, tenant, group.Queue, owner.CommandId, ownerId, owner.Revision, scope, member.Key);
                     if (await checkpoint.ExecuteNonQueryAsync(token) != 1)
                         throw new InvalidOperationException("Group completion authority expired.");
                     return true;
@@ -115,5 +122,23 @@ public sealed partial class WorkflowEffectJournal
         var result = await this.FinishSharedAsync(principal, group.Queue, owner, successor.ToByteArray(), null,
             TimeSpan.Zero, successor, cancellationToken);
         return new(result, successor);
+    }
+
+    private static async ValueTask<GroupMemberResult> ExecuteGroupMemberAsync(
+        Func<GroupInvocation, CancellationToken, ValueTask<GroupMemberResult>> execute,
+        GroupInvocation invocation,
+        TimeSpan remaining,
+        CancellationToken cancellationToken)
+    {
+        using var budget = Bifrost.Concurrency.DeadlineScope.Start(cancellationToken, remaining);
+        try
+        {
+            budget.Token.ThrowIfCancellationRequested();
+            return await execute(invocation, budget.Token);
+        }
+        catch (OperationCanceledException ex) when (budget.IsTimeout(ex))
+        {
+            throw budget.Translate(ex, "Group lease elapsed.");
+        }
     }
 }

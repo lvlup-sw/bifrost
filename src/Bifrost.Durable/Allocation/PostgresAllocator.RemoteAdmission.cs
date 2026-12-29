@@ -6,6 +6,7 @@
 
 using System.Data;
 using System.Globalization;
+using Bifrost.Postgres;
 using Npgsql;
 
 namespace Bifrost.Durable.Allocation;
@@ -108,20 +109,21 @@ public sealed partial class PostgresAllocator
 
         var connection = transaction.Connection ?? throw new InvalidOperationException("The transaction must be active.");
         await using var command = new NpgsqlCommand(AdmitRemoteV1Sql, connection, transaction);
-        AddIntParam(command, version.Major);
-        AddIntParam(command, version.Minor);
-        AddTextParam(command, request.Tenant);
-        AddTextParam(command, request.Scope);
-        AddLongParam(command, request.Generation);
-        AddGuidParam(command, request.InvocationId);
-        AddTextParam(command, request.Pool);
-        AddTextParam(command, request.OperationKey);
-        AddByteaParam(command, fingerprint);
-        AddTextParam(command, request.Payload);
-        AddTimestampParam(command, request.Deadline);
-        AddFairnessKey(command, request.FairnessKey);
-        AddNullableTimestampParam(command, request.FirstGrantAfter);
-        AddIntParam(command, priority);
+        PgParamBuilder.For(command.Parameters)
+            .Int(version.Major)
+            .Int(version.Minor)
+            .Text(request.Tenant)
+            .Text(request.Scope)
+            .BigInt(request.Generation)
+            .Uuid(request.InvocationId)
+            .Text(request.Pool)
+            .Text(request.OperationKey)
+            .Bytea(fingerprint)
+            .Text(request.Payload)
+            .TimestampTz(request.Deadline.UtcDateTime)
+            .Text(request.FairnessKey)
+            .TimestampTz(request.FirstGrantAfter?.UtcDateTime)
+            .Int(priority);
 
         try
         {
@@ -131,13 +133,12 @@ public sealed partial class PostgresAllocator
                 throw new InvalidOperationException("admit_remote_v1 returned no admission row.");
             }
 
-            string rawStatus = reader.GetString(0);
-            Guid invocationId = reader.GetGuid(1);
-            Guid? workId = await reader.IsDBNullAsync(2, cancellationToken) ? null : reader.GetGuid(2);
-            DateTimeOffset? admittedAt = await reader.IsDBNullAsync(3, cancellationToken)
-                ? null
-                : await reader.GetFieldValueAsync<DateTimeOffset>(3, cancellationToken);
-            var serverVersion = new RemoteAdmissionContractVersion(reader.GetInt32(4), reader.GetInt32(5));
+            var row = PgRowReader.Over(reader);
+            string rawStatus = row.String(0);
+            Guid invocationId = row.Guid(1);
+            Guid? workId = row.GuidOrNull(2);
+            DateTimeOffset? admittedAt = row.DateTimeOffsetOrNull(3);
+            var serverVersion = new RemoteAdmissionContractVersion(row.Int32(4), row.Int32(5));
             IntentStatus status = rawStatus switch
             {
                 "Recorded" => IntentStatus.Recorded,

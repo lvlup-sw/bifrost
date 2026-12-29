@@ -1,8 +1,9 @@
 using System.Collections.Frozen;
-using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
+using Bifrost.Buffers;
+using Bifrost.Collections;
 using Bifrost.Durable.Allocation;
 using Bifrost.Execution.Continuation;
 using Bifrost.Services;
@@ -40,11 +41,7 @@ public sealed record WorkflowEmissionReceipt(Guid Id, CompletionReceipt Completi
         var identity = string.IsNullOrEmpty(arm)
             ? FormattableString.Invariant($"bifrost:end:v1:{WorkflowRunDocument.Key(run):N}:{run.ActivationId}:{revision}:{end}")
             : FormattableString.Invariant($"bifrost:end:v1:{WorkflowRunDocument.Key(run):N}:{run.ActivationId}:{revision}:{end}:{arm}");
-        using var utf8 = SpanOwner<byte>.Allocate(Encoding.UTF8.GetByteCount(identity));
-        Encoding.UTF8.GetBytes(identity, utf8.Span);
-        Span<byte> hash = stackalloc byte[SHA256.HashSizeInBytes];
-        SHA256.HashData(utf8.Span, hash);
-        return new Guid(hash[..16]);
+        return Utf8Sha256.DeterministicGuid(identity);
     }
 
     /// <summary>Verifies a received envelope against committed bytes and locks its generation until the handler commits.</summary>
@@ -53,12 +50,10 @@ public sealed record WorkflowEmissionReceipt(Guid Id, CompletionReceipt Completi
     {
         ArgumentNullException.ThrowIfNull(context);
         var receipt = await SqlDeliveryAndEmissionStore.LoadEmissionAsync(context, emissionId, cancellationToken);
-        Span<byte> bodyDigest = stackalloc byte[SHA256.HashSizeInBytes];
-        SHA256.HashData(body.Span, bodyDigest);
         bool payloadMatches = false;
         if (receipt is not null &&
             receipt.Completion.EmissionId == emissionId &&
-            receipt.PayloadDigest == Convert.ToHexStringLower(bodyDigest))
+            receipt.PayloadDigest == Utf8Sha256.HexLower(body.Span))
         {
             int expectedByteCount = Encoding.UTF8.GetByteCount(receipt.Payload);
             if (body.Span.Length == expectedByteCount)
@@ -114,6 +109,7 @@ internal sealed class DurableTerminalMessages : IAsyncDisposable
     private readonly FrozenDictionary<(string, int, string), TerminalMessageCodec> catalog;
     private readonly ITerminalOutboxEmitter outboxEmitter;
     private readonly Lazy<TerminalMessageRelay> relay;
+    private readonly IServiceProvider services;
 
     /// <summary>Initializes the catalog and a relay that starts at the first wake or at coordinator startup.</summary>
     public DurableTerminalMessages(IEnumerable<TerminalMessageCodec> codecs, ITerminalOutboxEmitter outboxEmitter, IServiceProvider services)
@@ -123,14 +119,17 @@ internal sealed class DurableTerminalMessages : IAsyncDisposable
         ArgumentNullException.ThrowIfNull(services);
         this.catalog = codecs.ToFrozenDictionary(codec => (codec.Schema, codec.Version, codec.Digest));
         this.outboxEmitter = outboxEmitter;
-        this.relay = new Lazy<TerminalMessageRelay>(() => new TerminalMessageRelay(
-            this,
-            outboxEmitter,
-            DurableWorkflowRegistration.DataSource(services),
-            SqlDeliveryAndEmissionStore.SchemaOf(services.GetRequiredService<VisitAndResultStore>()),
-            services.GetService<TimeProvider>() ?? TimeProvider.System,
-            (services.GetService<ILoggerFactory>() ?? NullLoggerFactory.Instance).CreateLogger<TerminalMessageRelay>()));
+        this.services = services;
+        this.relay = new(this.CreateRelay);
     }
+
+    private TerminalMessageRelay CreateRelay() => new(
+        this,
+        this.outboxEmitter,
+        DurableWorkflowRegistration.DataSource(this.services),
+        SqlDeliveryAndEmissionStore.SchemaOf(this.services.GetRequiredService<VisitAndResultStore>()),
+        this.services.GetService<TimeProvider>() ?? TimeProvider.System,
+        (this.services.GetService<ILoggerFactory>() ?? NullLoggerFactory.Instance).CreateLogger<TerminalMessageRelay>());
 
     /// <summary>Gets the relay of this host.</summary>
     internal TerminalMessageRelay Relay => this.relay.Value;
@@ -190,9 +189,7 @@ internal sealed class DurableTerminalMessages : IAsyncDisposable
         }
 
         var body = Encoding.UTF8.GetBytes(receipt.Payload);
-        Span<byte> digest = stackalloc byte[SHA256.HashSizeInBytes];
-        SHA256.HashData(body, digest);
-        if (!string.Equals(Convert.ToHexStringLower(digest), receipt.PayloadDigest, StringComparison.Ordinal))
+        if (!string.Equals(Utf8Sha256.HexLower(body), receipt.PayloadDigest, StringComparison.Ordinal))
         {
             throw new InvalidDataException("A relayed terminal payload must match its committed digest.");
         }
@@ -233,25 +230,20 @@ internal sealed class DurableTerminalMessages : IAsyncDisposable
             throw new InvalidDataException("A terminal projection must preserve its emission identity.");
         }
 
-        using var buffer = new ArrayPoolBufferWriter<byte>();
         var serializerOptions = codec.Json.Options;
-        using (var json = new Utf8JsonWriter(buffer, new JsonWriterOptions
+        using var json = PooledJsonWriterScope.Rent(new JsonWriterOptions
         {
             Encoder = serializerOptions.Encoder,
             Indented = serializerOptions.WriteIndented,
             IndentCharacter = serializerOptions.IndentCharacter,
             IndentSize = serializerOptions.IndentSize,
             NewLine = serializerOptions.NewLine,
-        }))
-        {
-            JsonSerializer.Serialize(json, message, codec.Json);
-        }
-
-        var writtenBytes = buffer.WrittenSpan.ToArray();
-        Span<byte> payloadDigest = stackalloc byte[SHA256.HashSizeInBytes];
-        SHA256.HashData(writtenBytes, payloadDigest);
+        });
+        JsonSerializer.Serialize(json.Writer, message, codec.Json);
+        json.Writer.Flush();
+        var writtenBytes = json.WrittenSpan;
         var receipt = new WorkflowEmissionReceipt(id, completion, codec.Schema, codec.Version, codec.Digest,
-            Convert.ToHexStringLower(payloadDigest), Encoding.UTF8.GetString(writtenBytes))
+            Utf8Sha256.HexLower(writtenBytes), Encoding.UTF8.GetString(writtenBytes))
         {
             Arm = arrival.Arm,
         };
@@ -261,7 +253,7 @@ internal sealed class DurableTerminalMessages : IAsyncDisposable
     private (TerminalMessageCodec Codec, Uri Destination) Resolve(WorkflowActivation activation, TerminalEmission emission)
     {
         var schema = StringPool.Shared.GetOrAdd(emission.Projection.OutputSchema);
-        var digest = activation.Manifest.CoordinatorReaders.Single(reader => reader.Name == schema).Digest;
+        var digest = activation.Manifest.CoordinatorReaders.Single(schema, static (schema, reader) => reader.Name == schema).Digest;
         if (!this.catalog.TryGetValue((schema, emission.MessageVersion, digest), out var codec))
         {
             throw new InvalidOperationException($"Missing terminal codec for {schema} version {emission.MessageVersion} and reader {digest}.");
@@ -287,7 +279,7 @@ internal sealed class TerminalMessagePreflight(IServiceProvider services, IEnume
     {
         var catalog = services.GetService<WorkflowActivationCatalog>();
         var emitting = catalog?.Activations.Where(a => a.Coordinator.Header.RoleSchemaVersion == 2).ToArray() ?? [];
-        if (roles.Any(role => role.SchemaVersion == 2 && !emitting.Any(a => a.Manifest.GraphDigest == role.GraphDigest)))
+        if (roles.Any(emitting, static (emitting, role) => role.SchemaVersion == 2 && !emitting.Any(role, static (role, a) => a.Manifest.GraphDigest == role.GraphDigest)))
         {
             throw new InvalidOperationException("The emitting coordinator requires its pinned workflow activation.");
         }

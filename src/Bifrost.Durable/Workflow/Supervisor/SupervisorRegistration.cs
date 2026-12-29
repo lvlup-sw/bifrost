@@ -1,6 +1,8 @@
 using System.Reflection;
 
+using Bifrost.Collections;
 using Bifrost.Durable.Workflow.Recovery;
+using Bifrost.Execution;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
 
@@ -44,14 +46,22 @@ public static class SupervisorRegistration
         ArgumentNullException.ThrowIfNull(services);
         ArgumentException.ThrowIfNullOrWhiteSpace(job);
         ArgumentNullException.ThrowIfNull(factory);
-        if (services.Any(service => service.ImplementationInstance is IsolatedWorkerLauncherRoute route && route.Job == job))
+        if (services.Any(job, static (job, service) => service.ImplementationInstance is IsolatedWorkerLauncherRoute route && route.Job == job))
         {
             throw new InvalidOperationException($"Register one isolated worker launcher for job {job}.");
         }
 
         services.AddSingleton(new IsolatedWorkerLauncherRoute(job, factory));
-        services.TryAddSingleton(provider => new IsolatedWorkerLaunchers(provider.GetServices<IsolatedWorkerLauncherRoute>()
-            .ToDictionary(route => route.Job, route => route.Factory(provider), StringComparer.Ordinal)));
+        services.TryAddSingleton(static provider =>
+        {
+            var launchers = new Dictionary<string, IIsolatedWorkerLauncher>(StringComparer.Ordinal);
+            foreach (var route in provider.GetServices<IsolatedWorkerLauncherRoute>())
+            {
+                launchers.Add(route.Job, route.Factory(provider));
+            }
+
+            return new IsolatedWorkerLaunchers(launchers);
+        });
         return services;
     }
 
@@ -93,13 +103,14 @@ public static class SupervisorRegistration
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(tenantConcurrency);
         ArgumentNullException.ThrowIfNull(policy);
         policy.Validated();
-        if (services.Any(registration => registration.ServiceType == typeof(IWorkerTarget) && Equals(registration.ServiceKey, pool)))
+        if (services.Any(pool, static (pool, registration) => registration.ServiceType == typeof(IWorkerTarget) && Equals(registration.ServiceKey, pool)))
         {
             throw new InvalidOperationException("Register one scaling controller per physical pool.");
         }
 
-        services.AddKeyedSingleton<IWorkerTarget>(pool, (provider, _) => new DurableWorkerScaling(pool,
-            provider.GetRequiredService<IWorkerDemandSource>(), tenantConcurrency, policy, provider.GetRequiredService<TimeProvider>()));
+        services.AddKeyedSingleton<IWorkerTarget>(pool, ServiceFactory.BindKeyed((pool, tenantConcurrency, policy),
+            static (provider, _, settings) => new DurableWorkerScaling(settings.pool, provider.GetRequiredService<IWorkerDemandSource>(),
+                settings.tenantConcurrency, settings.policy, provider.GetRequiredService<TimeProvider>())));
         return services;
     }
 
@@ -121,29 +132,7 @@ public static class SupervisorRegistration
                 ?? throw new InvalidOperationException("DurableDispatchRoutes route table could not be read.");
             foreach (var route in registeredRoutes.Values)
             {
-                if (route.Batch is not null)
-                {
-                    var batchLauncher = services.GetService<IsolatedWorkerLaunchers>()?.Find(route.Job.Name) ??
-                        services.GetRequiredService<IIsolatedWorkerLauncher>();
-                    if (batchLauncher is not InProcessWorkerLauncher)
-                        throw new InvalidOperationException("Batch routes require a supervised in-process batch handler.");
-                }
-
-                if (route.OperationBindings.Count != 0)
-                {
-                    var launcher = services.GetService<IsolatedWorkerLaunchers>()?.Find(route.Job.Name) ??
-                        services.GetRequiredService<IIsolatedWorkerLauncher>();
-                    if (launcher is not InProcessWorkerLauncher || services.GetService<IWorkerEffectPlan>() is not IWorkerHandlerReentryPlan ||
-                        !services.GetRequiredService<DurableWorkerHandlers>().SupportsOperations(route) ||
-                        route.OperationBindings.Values.Any(binding => binding.Resources.ContainsKey(limits.Budget)))
-                        throw new InvalidOperationException("Metered routes require a replay-safe in-process worker and distinct supervisor budget.");
-                }
-
-                if (route.LaunchSpend is { } routeLaunchSpend && routeLaunchSpend > limits.SpendLimit)
-                {
-                    throw new InvalidOperationException(
-                        $"Route '{route.Job}' declares LaunchSpend ({routeLaunchSpend}) exceeding SupervisorLimits.SpendLimit ({limits.SpendLimit}).");
-                }
+                ValidateRoute(services, route, limits);
             }
 
             await services.GetRequiredService<AttemptSupervisor>()
@@ -173,6 +162,37 @@ public static class SupervisorRegistration
         public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
 
         public Task StoppedAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+
+        private static void ValidateRoute(IServiceProvider services, DurableJobRoute route, SupervisorLimits limits)
+        {
+            if (route.Batch is not null)
+            {
+                var batchLauncher = services.GetService<IsolatedWorkerLaunchers>()?.Find(route.Job.Name) ??
+                    services.GetRequiredService<IIsolatedWorkerLauncher>();
+                if (batchLauncher is not InProcessWorkerLauncher)
+                {
+                    throw new InvalidOperationException("Batch routes require a supervised in-process batch handler.");
+                }
+            }
+
+            if (route.OperationBindings.Count != 0)
+            {
+                var launcher = services.GetService<IsolatedWorkerLaunchers>()?.Find(route.Job.Name) ??
+                    services.GetRequiredService<IIsolatedWorkerLauncher>();
+                if (launcher is not InProcessWorkerLauncher || services.GetService<IWorkerEffectPlan>() is not IWorkerHandlerReentryPlan ||
+                    !services.GetRequiredService<DurableWorkerHandlers>().SupportsOperations(route) ||
+                    route.OperationBindings.Values.Any(limits, static (limits, binding) => binding.Resources.ContainsKey(limits.Budget)))
+                {
+                    throw new InvalidOperationException("Metered routes require a replay-safe in-process worker and distinct supervisor budget.");
+                }
+            }
+
+            if (route.LaunchSpend is { } routeLaunchSpend && routeLaunchSpend > limits.SpendLimit)
+            {
+                throw new InvalidOperationException(
+                    $"Route '{route.Job}' declares LaunchSpend ({routeLaunchSpend}) exceeding SupervisorLimits.SpendLimit ({limits.SpendLimit}).");
+            }
+        }
     }
 }
 

@@ -1,5 +1,5 @@
 using Npgsql;
-using NpgsqlTypes;
+using Bifrost.Postgres;
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow.Recovery;
 using Bifrost.Durable.Workflow.Supervisor;
@@ -29,7 +29,7 @@ internal sealed class DurableCapacityWakes(IEnumerable<HostActivationCheck> regi
 
         await using (var pending = new NpgsqlCommand(ExistsPoolPendingSql, context.Transaction.Connection, context.Transaction))
         {
-            pending.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = pool });
+            PgParamBuilder.For(pending.Parameters).Text(pool);
             if (await pending.ExecuteScalarAsync(cancellationToken) is not true)
             {
                 (context.PoolsWithoutPending ??= new HashSet<string>(StringComparer.Ordinal)).Add(pool);
@@ -51,21 +51,8 @@ internal sealed class DurableCapacityWakes(IEnumerable<HostActivationCheck> regi
                 (await PostgresAllocator.ReadSupervisionCandidatesAsync(context.Transaction, slot.Pools, Guid.Empty, 1, cancellationToken)).Count == 0;
             try
             {
-                var next = await dispatcher.GrantNextAsync(context, source, cancellationToken, visit =>
-                    DurableDispatcher.CanDispatch(this.dispatchers, visit));
-                if (next.Result.Receipt is { } receipt && next.Address is { } winner)
+                if (await ProcessDispatcherAsync(context, source, dispatcher, allocator, slot, cancellationToken, reuse))
                 {
-                    if (reuse && slot is not null)
-                    {
-                        var lease = await allocator.ClaimSupervisedAsync(context.Transaction, winner.Tenant, receipt.WorkId,
-                            slot.Duration, cancellationToken);
-                        if (lease is not null)
-                        {
-                            context.StageRefill(slot, new(winner, receipt.WorkId, lease.LeaseId));
-                        }
-                    }
-
-                    await context.ObserveWriteAsync("capacity-refill", cancellationToken);
                     return;
                 }
             }
@@ -76,5 +63,34 @@ internal sealed class DurableCapacityWakes(IEnumerable<HostActivationCheck> regi
 
         await context.SendTracedAsync(new DurableAdmissionMessage(address) { ReleasedWorkId = workId });
         await context.ObserveWriteAsync("capacity-wake", cancellationToken);
+
+        async ValueTask<bool> ProcessDispatcherAsync(
+            WorkflowTransactionContext context,
+            WorkflowVisitDocument source,
+            DurableDispatcher dispatcher,
+            PostgresAllocator allocator,
+            SupervisorRefillSlot? slot,
+            CancellationToken cancellationToken,
+            bool reuse)
+        {
+            var next = await dispatcher.GrantNextAsync(context, source, cancellationToken, this.dispatchers);
+            if (next.Result.Receipt is not { } receipt || next.Address is not { } winner)
+            {
+                return false;
+            }
+
+            if (reuse && slot is not null)
+            {
+                var lease = await allocator.ClaimSupervisedAsync(context.Transaction, winner.Tenant, receipt.WorkId,
+                    slot.Duration, cancellationToken);
+                if (lease is not null)
+                {
+                    context.StageRefill(slot, new(winner, receipt.WorkId, lease.LeaseId));
+                }
+            }
+
+            await context.ObserveWriteAsync("capacity-refill", cancellationToken);
+            return true;
+        }
     }
 }

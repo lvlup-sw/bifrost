@@ -1,5 +1,6 @@
 using System.Globalization;
 
+using Bifrost.Execution;
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
 
@@ -104,7 +105,7 @@ public static class RecoveryWorkerArtifactRegistration
             throw new InvalidOperationException("A supervisor host can have only one independent artifact registrar.");
         }
 
-        return services.AddSingleton(provider => new RecoveryWorkerArtifactRegistrar(
-            DurableWorkflowRegistration.DataSource(provider), catalog, source));
+        return services.AddSingleton(ServiceFactory.Bind((catalog, source), static (provider, assets) =>
+            new RecoveryWorkerArtifactRegistrar(DurableWorkflowRegistration.DataSource(provider), assets.catalog, assets.source)));
     }
 }

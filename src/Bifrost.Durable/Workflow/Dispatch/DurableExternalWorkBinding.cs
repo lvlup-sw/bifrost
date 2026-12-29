@@ -1,4 +1,3 @@
-using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
 using Bifrost.Contracts;
 using Bifrost.Core;
@@ -10,12 +9,11 @@ namespace Bifrost.Durable.Workflow;
 /// <summary>Selects an external lifetime and dependency reservation mode from a job's submitted typed input.</summary>
 public sealed class DurableExternalWorkBinding
 {
-    private delegate DispatchExternalWorkOptions? Projection(ReadOnlySpan<byte> input);
-    private readonly Projection projection;
+    private readonly DurableInputProjection<DispatchExternalWorkOptions?> projection;
     private readonly string inputSchema;
     private readonly string service;
 
-    private DurableExternalWorkBinding(string graphDigest, JobKeyV1 job, string input, string result, Projection projection)
+    private DurableExternalWorkBinding(string graphDigest, JobKeyV1 job, string input, string result, DurableInputProjection<DispatchExternalWorkOptions?> projection)
     {
         GraphDigest = graphDigest;
         Job = new(job.Job, checked((int)job.Version));
@@ -41,8 +39,9 @@ public sealed class DurableExternalWorkBinding
         ArgumentNullException.ThrowIfNull(job);
         ArgumentNullException.ThrowIfNull(codec);
         ArgumentNullException.ThrowIfNull(select);
-        return new(graphDigest, job.Key, job.InputSchema, job.ResultSchema, input => select(JsonSerializer.Deserialize(input, codec)!));
+        return new(graphDigest, job.Key, job.InputSchema, job.ResultSchema,
+            DurableInputProjection<DispatchExternalWorkOptions?>.Create(codec, select));
     }
 
-    internal DispatchExternalWorkOptions? Select(ReadOnlySpan<byte> input) => projection(input);
+    internal DispatchExternalWorkOptions? Select(ReadOnlySpan<byte> input) => projection.Read(input);
 }

@@ -1,9 +1,11 @@
 using System.Text.Json;
 
+using Bifrost.Collections;
 using Bifrost.Durable.Workflow;
 using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
 
+using Bifrost.Postgres;
 using Npgsql;
 
 namespace Bifrost.Durable.Allocation;
@@ -68,7 +70,7 @@ public sealed partial class PostgresAllocator
             SELECT tenant, coalesce(fairness_key, ''), count(*)::integer
             FROM bifrost_allocation.open_work WHERE pool = $1 GROUP BY tenant, fairness_key
             """);
-        AddTextParam(usage, pool);
+        PgParamBuilder.For(usage.Parameters).Text(pool);
         batch.BatchCommands.Add(usage);
         var command = new NpgsqlBatchCommand("""
             WITH ready AS (
@@ -92,9 +94,10 @@ public sealed partial class PostgresAllocator
             ORDER BY CASE WHEN $2::text IS NULL OR r.tenant > $2 THEN 0 ELSE 1 END,
                      r.tenant, greatest(r.first_position, t.last_turn), r.dispatch_key
             """);
-        AddTextParam(command, pool);
-        AddFairnessKey(command, cursor.LastTenant);
-        AddIntParam(command, limits.ContinuationBurst);
+        PgParamBuilder.For(command.Parameters)
+            .Text(pool)
+            .Text(cursor.LastTenant)
+            .Int(limits.ContinuationBurst);
         batch.BatchCommands.Add(command);
         var occupancy = new CapacityUse();
         await using var rows = await batch.ExecuteReaderAsync(token);
@@ -150,7 +153,7 @@ public sealed partial class PostgresAllocator
             if (rank == 1 && item.Work != id && own == 0) return false;
         }
 
-        return own == 1 || (own == 0 && !waiting.Any(item => snapshot.Rank(item.Tenant, item.Key) == 1));
+        return own == 1 || (own == 0 && !waiting.Any(snapshot, static (snapshot, item) => snapshot.Rank(item.Tenant, item.Key) == 1));
     }
 
     // Re-enter the same locked selector after each grant. A fused batch must see the new
@@ -162,48 +165,122 @@ public sealed partial class PostgresAllocator
         bool replaceOnly, CancellationToken token)
     {
         await using var owned = ambient is null ? await connection.BeginTransactionAsync(token) : null;
-        var tx = ambient ?? owned!;
+        var tx = ambient ?? owned ?? throw new InvalidOperationException("Expected active transaction.");
         var allocator = new PostgresAllocator();
-        IReadOnlyList<AppliedOutcomeItem> applied = completions.Count == 0 ? [] :
-            await ExecuteCompleteBatchAsync(connection, tx, completions, token);
-        if (replaceOnly) wanted = Math.Min(wanted, applied.Count);
-        const string savepoint = "bifrost_capacity_turn";
-        var grants = new List<AllocatedWorkGrant>();
-        long dispatchRank = 0;
-        Action<long> capture = rank => dispatchRank = rank;
-        var authorization = new WorkflowGrantAuthorization(limits, DateTimeOffset.MaxValue);
-        ValueTask<WorkflowGrantAuthorization?> Authorize(DispatchAddress address, PendingIntentFacts facts, CancellationToken ct) =>
-            ValueTask.FromResult<WorkflowGrantAuthorization?>(authorization);
+        IReadOnlyList<AppliedOutcomeItem> applied = completions.Count == 0
+            ? []
+            : await ExecuteCompleteBatchAsync(connection, tx, completions, token);
+        if (replaceOnly)
+        {
+            wanted = Math.Min(wanted, applied.Count);
+        }
 
+        var grants = new List<AllocatedWorkGrant>();
+        var rankBox = new RankCaptureBox(new WorkflowGrantAuthorization(limits, DateTimeOffset.MaxValue));
         for (int i = 0; i < wanted; ++i)
         {
-            if (duration.HasValue) await tx.SaveAsync(savepoint, token);
-            var (address, admission) = await allocator.GrantAuthorizedWorkflowCoreAsync(tx, pool, limits,
-                includeFacts: false, Authorize, token, poolCeiling: null, capture, skipBusyPool: i == 0 && completions.Count == 0);
-            if (address is null || admission.Receipt is not { } receipt)
+            var granted = await TryGrantOneCapacityTurnAsync(
+                allocator,
+                tx,
+                pool,
+                limits,
+                duration,
+                rankBox,
+                skipBusyPool: i == 0 && completions.Count == 0,
+                token);
+            if (granted is null)
             {
-                if (duration.HasValue) await tx.ReleaseAsync(savepoint, token);
                 break;
             }
 
-            AllocationLease? lease = null;
-            if (duration is { } lifetime)
-            {
-                lease = await allocator.ClaimAsync(tx, address.Tenant, receipt.WorkId, lifetime, token);
-                if (lease is null)
-                {
-                    await tx.RollbackAsync(savepoint, token);
-                    await tx.ReleaseAsync(savepoint, token);
-                    break;
-                }
+            grants.Add(granted);
+        }
 
+        if (owned is not null)
+        {
+            await FencedCommit.CommitOnceAsync(owned, token);
+        }
+
+        return new(applied, grants);
+    }
+
+    private static async Task<AllocatedWorkGrant?> TryGrantOneCapacityTurnAsync(
+        PostgresAllocator allocator,
+        NpgsqlTransaction tx,
+        string pool,
+        AllocationLimits limits,
+        TimeSpan? duration,
+        RankCaptureBox rankBox,
+        bool skipBusyPool,
+        CancellationToken token)
+    {
+        const string savepoint = "bifrost_capacity_turn";
+        if (duration.HasValue)
+        {
+            await tx.SaveAsync(savepoint, token);
+        }
+
+        rankBox.ResetRank();
+        var (address, admission) = await allocator.GrantAuthorizedWorkflowCoreAsync(
+            tx,
+            pool,
+            limits,
+            includeFacts: false,
+            rankBox.AuthorizeCallback,
+            static (authorize, winner, facts, ct) => authorize(winner, facts, ct),
+            token,
+            poolCeiling: null,
+            rankBox.CaptureCallback,
+            skipBusyPool);
+        if (address is null || admission.Receipt is not { } receipt)
+        {
+            if (duration.HasValue)
+            {
                 await tx.ReleaseAsync(savepoint, token);
             }
 
-            grants.Add(new(address.Tenant, address.InvocationId, receipt.WorkId, receipt.AdmittedAt, lease, dispatchRank));
+            return null;
         }
 
-        if (owned is not null) await owned.CommitAsync(token);
-        return new(applied, grants);
+        AllocationLease? lease = null;
+        if (duration is { } lifetime)
+        {
+            lease = await allocator.ClaimAsync(tx, address.Tenant, receipt.WorkId, lifetime, token);
+            if (lease is null)
+            {
+                await tx.RollbackAsync(savepoint, token);
+                await tx.ReleaseAsync(savepoint, token);
+                return null;
+            }
+
+            await tx.ReleaseAsync(savepoint, token);
+        }
+
+        return new(address.Tenant, address.InvocationId, receipt.WorkId, receipt.AdmittedAt, lease, rankBox.DispatchRank);
+    }
+
+    private sealed class RankCaptureBox
+    {
+        private readonly WorkflowGrantAuthorization authorization;
+
+        public RankCaptureBox(WorkflowGrantAuthorization authorization)
+        {
+            this.authorization = authorization;
+            this.CaptureCallback = this.Capture;
+            this.AuthorizeCallback = this.Authorize;
+        }
+
+        public long DispatchRank { get; private set; }
+
+        public Action<long> CaptureCallback { get; }
+
+        public Func<DispatchAddress, PendingIntentFacts, CancellationToken, ValueTask<WorkflowGrantAuthorization?>> AuthorizeCallback { get; }
+
+        public void ResetRank() => this.DispatchRank = 0;
+
+        private void Capture(long rank) => this.DispatchRank = rank;
+
+        private ValueTask<WorkflowGrantAuthorization?> Authorize(DispatchAddress address, PendingIntentFacts facts, CancellationToken ct) =>
+            ValueTask.FromResult<WorkflowGrantAuthorization?>(this.authorization);
     }
 }

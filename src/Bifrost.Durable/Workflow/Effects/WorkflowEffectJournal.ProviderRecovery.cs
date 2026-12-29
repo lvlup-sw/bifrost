@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 
 using Bifrost.Durable.Workflow.Recovery;
 using Bifrost.Execution;
+using Bifrost.Postgres;
 
 namespace Bifrost.Durable.Workflow.Effects;
 
@@ -24,7 +25,11 @@ public sealed partial class WorkflowEffectJournal
             WHERE tenant=$1 AND queue=$2 AND command_id=$3 AND revision=$4 AND status='review'
               AND provider_keys IS NOT NULL
             """);
-        Add(query, [tenant, queue, commandId, revision]);
+        PgParamBuilder.For(query.Parameters)
+            .Text(tenant)
+            .Text(queue)
+            .Uuid(commandId)
+            .BigInt(revision);
         SharedCommandReceipt current;
         await using (var reader = await query.ExecuteReaderAsync(cancellationToken))
         {
@@ -35,8 +40,10 @@ public sealed partial class WorkflowEffectJournal
         var result = (await lookup(tenant, commandId, cancellationToken))?.ToArray();
         if (result is null) return current;
         return await transactions.ExecuteScopedAsync(ExecutionTransaction.Outcome, commandId, null,
-            new RecoveryScope(tenant, queue), async (context, token) =>
+            new RecoveryScope(tenant, queue), (queue, commandId, revision, tenant, result),
+            static async (state, context, token) =>
             {
+                var (queue, commandId, revision, tenant, result) = state;
                 await using var resolve = Command(context.Transaction, """
                     UPDATE bifrost_effects.shared_command
                     SET status='succeeded',revision=revision+1,expires_at=clock_timestamp()+retention

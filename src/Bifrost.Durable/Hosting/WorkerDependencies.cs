@@ -1,3 +1,6 @@
+using Bifrost.Collections;
+using Bifrost.Concurrency;
+using Bifrost.Execution;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 
@@ -18,12 +21,12 @@ public static class WorkerDependencyRegistration
             throw new ArgumentException("Use a stable dependency name.", nameof(identity));
         if (!services.Any(s => s.ServiceType == typeof(DurableWorkerDrain)))
             throw new InvalidOperationException("Register worker drain before declaring dependencies.");
-        if (services.Any(s => s.ImplementationInstance is WorkerDependency item && item.Identity == identity))
+        if (services.Any(identity, static (identity, s) => s.ImplementationInstance is WorkerDependency item && item.Identity == identity))
             throw new ArgumentException("Duplicate dependency.", nameof(identity));
         var dependency = new WorkerDependency(identity);
         services.AddSingleton(dependency);
-        return services.AddSingleton<IHostedService>(provider => new InitializeWorkerDependency(
-            dependency, token => initialize(provider, token), provider.GetRequiredService<DurableWorkerDrain>()));
+        return services.AddSingleton<IHostedService>(ServiceFactory.Bind((dependency, initialize), static (provider, setup) =>
+            new InitializeWorkerDependency(setup.dependency, provider, setup.initialize, provider.GetRequiredService<DurableWorkerDrain>())));
     }
 }
 
@@ -33,15 +36,15 @@ internal sealed class WorkerDependency(string identity)
     internal volatile bool Ready;
 }
 
-internal sealed class InitializeWorkerDependency(WorkerDependency dependency,
-    Func<CancellationToken, Task<string?>> initialize, DurableWorkerDrain drain) : BackgroundService
+internal sealed class InitializeWorkerDependency(WorkerDependency dependency, IServiceProvider provider,
+    Func<IServiceProvider, CancellationToken, Task<string?>> initialize, DurableWorkerDrain drain) : BackgroundService
 {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        using var stop = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken, drain.Stopping);
-        while (!stop.IsCancellationRequested)
+        using var stop = DeadlineScope.Link(stoppingToken, drain.Stopping);
+        while (!stop.Token.IsCancellationRequested)
         {
-            var observed = await initialize(stop.Token);
+            var observed = await initialize(provider, stop.Token);
             if (observed is null)
             {
                 await Task.Delay(TimeSpan.FromMilliseconds(250), stop.Token);
