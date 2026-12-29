@@ -623,9 +623,9 @@ public sealed class InMemoryExpressionEvaluator
         }
 
         var seenRowKeys = new HashSet<(string TargetDescriptor, string TargetId, string? AssociationObjectId)>();
-        foreach (var source in sourceInstances)
+        for (var i = 0; i < sourceInstances.Count; i++)
         {
-            var srcId = _idProjector.ProjectId(sourceDescriptor, source);
+            var srcId = _idProjector.ProjectId(sourceDescriptor, sourceInstances[i]);
             AppendUniqueRows(resolver(sourceDescriptorName, srcId, linkName), seenRowKeys, rows);
         }
 
@@ -637,8 +637,9 @@ public sealed class InMemoryExpressionEvaluator
         HashSet<(string TargetDescriptor, string TargetId, string? AssociationObjectId)> seenRowKeys,
         List<RelationRow> rows)
     {
-        foreach (var row in sourceRows)
+        for (var i = 0; i < sourceRows.Count; i++)
         {
+            var row = sourceRows[i];
             if (seenRowKeys.Add((row.TargetDescriptor, row.TargetId, row.AssociationObjectId)))
             {
                 rows.Add(row);
@@ -746,9 +747,9 @@ public sealed class InMemoryExpressionEvaluator
     {
         if (_relationResolver is { } resolver)
         {
-            foreach (var instance in originInstances)
+            for (var i = 0; i < originInstances.Count; i++)
             {
-                var srcId = _idProjector.ProjectId(originSource, instance);
+                var srcId = _idProjector.ProjectId(originSource, originInstances[i]);
                 if (ContainsMatchingRelationRow(resolver(originSource.Name, srcId, originatingTraversal.LinkName), row))
                 {
                     return srcId;
@@ -765,8 +766,9 @@ public sealed class InMemoryExpressionEvaluator
 
     private static bool ContainsMatchingRelationRow(IReadOnlyList<RelationRow> candidates, RelationRow row)
     {
-        foreach (var candidate in candidates)
+        for (var i = 0; i < candidates.Count; i++)
         {
+            var candidate = candidates[i];
             if (candidate.AssociationObjectId == row.AssociationObjectId
                 && candidate.TargetDescriptor == row.TargetDescriptor
                 && candidate.TargetId == row.TargetId)

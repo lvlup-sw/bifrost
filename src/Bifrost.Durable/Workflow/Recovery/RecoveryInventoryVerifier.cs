@@ -153,7 +153,7 @@ public sealed class RecoveryInventoryVerifier(IRecoveryArtifactReader artifacts)
         }
     }
 
-    private static async Task<(RecoveryVerificationFailure? Failure, DateTimeOffset? RetainedThrough)> VerifyAvailableArtifactAsync(
+    private static async ValueTask<(RecoveryVerificationFailure? Failure, DateTimeOffset? RetainedThrough)> VerifyAvailableArtifactAsync(
         RecoveryReference reference,
         RecoveryArtifactRead.Available available,
         byte[] buffer,
