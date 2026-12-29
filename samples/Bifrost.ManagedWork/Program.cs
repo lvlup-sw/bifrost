@@ -84,6 +84,33 @@ if (command == "worker")
 
 if (runtime == "agent")
 {
+    await RunAgentCommandAsync(host, command, operationId, input);
+}
+else if (command == "submit")
+{
+    await using var scope = host.Services.CreateAsyncScope();
+    var outbox = scope.ServiceProvider.GetRequiredService<IDbContextOutbox<SampleStore>>();
+    outbox.DbContext.Documents.Add(new Document(input.OperationId, input.Text));
+    if (fault.Point == "rollback")
+    {
+        outbox.DbContext.Documents.Add(new Document("rollback-blocker", input.Text));
+        await outbox.DbContext.Database.ExecuteSqlRawAsync(
+            "INSERT INTO Documents (OperationId, Text) VALUES ('rollback-blocker', 'existing') ON CONFLICT DO NOTHING");
+    }
+
+    await outbox.SendAsync(input);
+    await FlushOutboxAsync(host, outbox, fault);
+}
+else
+{
+    throw new ArgumentException("The status and history commands are available only for the agent runtime.");
+}
+
+await host.StopAsync();
+return 0;
+
+static async Task RunAgentCommandAsync(IHost host, string command, string operationId, DurableWork input)
+{
     var client = host.Services.GetRequiredService<DurableTaskClient>();
     if (command == "submit")
     {
@@ -106,19 +133,9 @@ if (runtime == "agent")
             Console.WriteLine($"status {state?.RuntimeStatus}");
     }
 }
-else if (command == "submit")
-{
-    await using var scope = host.Services.CreateAsyncScope();
-    var outbox = scope.ServiceProvider.GetRequiredService<IDbContextOutbox<SampleStore>>();
-    outbox.DbContext.Documents.Add(new Document(input.OperationId, input.Text));
-    if (fault.Point == "rollback")
-    {
-        outbox.DbContext.Documents.Add(new Document("rollback-blocker", input.Text));
-        await outbox.DbContext.Database.ExecuteSqlRawAsync(
-            "INSERT INTO Documents (OperationId, Text) VALUES ('rollback-blocker', 'existing') ON CONFLICT DO NOTHING");
-    }
 
-    await outbox.SendAsync(input);
+static async Task FlushOutboxAsync(IHost host, IDbContextOutbox<SampleStore> outbox, FaultInjection fault)
+{
     try
     {
         await outbox.SaveChangesAndFlushMessagesAsync();
@@ -130,13 +147,6 @@ else if (command == "submit")
         Console.WriteLine("transaction rolled back");
     }
 }
-else
-{
-    throw new ArgumentException("The status and history commands are available only for the agent runtime.");
-}
-
-await host.StopAsync();
-return 0;
 
 internal static class ProviderRegistration
 {
@@ -168,12 +178,7 @@ internal static class ProviderRegistration
                     options => options.AddAIAgent(OfflineAgent.Create()),
                     workerBuilder: worker =>
                     {
-                        worker.UseDurableTaskScheduler(scheduler);
-                        worker.AddTasks(tasks =>
-                        {
-                            tasks.AddOrchestrator<AgentOrchestration>();
-                            tasks.AddActivity<AgentActivity>();
-                        });
+                        ProcessWorker(scheduler, worker);
                     },
                     clientBuilder: client => client.UseDurableTaskScheduler(scheduler));
             }
@@ -182,5 +187,15 @@ internal static class ProviderRegistration
                 services.AddDurableTaskClient(client => client.UseDurableTaskScheduler(scheduler));
             }
         });
+
+        static void ProcessWorker(string scheduler, IDurableTaskWorkerBuilder worker)
+        {
+            worker.UseDurableTaskScheduler(scheduler);
+            worker.AddTasks(tasks =>
+            {
+                tasks.AddOrchestrator<AgentOrchestration>();
+                tasks.AddActivity<AgentActivity>();
+            });
+        }
     }
 }

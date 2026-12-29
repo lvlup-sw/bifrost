@@ -87,10 +87,7 @@ try
             throw new InvalidOperationException($"The host did not bind the ordinary pool '{diagnostic.Pool}'.");
         }
 
-        var contract = compiled.Dispatcher.Pools.Single(candidate => candidate.Key == diagnostic.Pool);
-        var configured = diagnostic.Limits;
-        Console.WriteLine(FormattableString.Invariant(
-            $"binding={contract.Key} ordering={contract.Ordering} pending={configured.Pending} tenantPending={configured.PendingPerTenant} concurrency={configured.Concurrency} tenantConcurrency={contract.PerTenantConcurrency} interactiveBoostSeconds={configured.InteractiveBoost.TotalSeconds} keyConcurrency={configured.FairnessKey?.Concurrency} keyPending={configured.FairnessKey?.Pending}"));
+        PrintBinding(diagnostic.Pool, diagnostic.Limits);
     }
 
     var first = Dispatch(job, "tenant-a", "running");
@@ -118,6 +115,13 @@ finally
 static (string Pool, string Handler, TypedJob<string, string> Job, LocalPoolLimits Limits) Diagnostic(
     Job<string, string> declaration, LocalPoolLimits limits) =>
     (declaration.Pool.Key, declaration.HandlerKey, declaration.ToTypedJob(), limits);
+
+void PrintBinding(string pool, LocalPoolLimits configured)
+{
+    var contract = compiled.Dispatcher.Pools.Single(candidate => candidate.Key == pool);
+    Console.WriteLine(FormattableString.Invariant(
+        $"binding={contract.Key} ordering={contract.Ordering} pending={configured.Pending} tenantPending={configured.PendingPerTenant} concurrency={configured.Concurrency} tenantConcurrency={contract.PerTenantConcurrency} interactiveBoostSeconds={configured.InteractiveBoost.TotalSeconds} keyConcurrency={configured.FairnessKey?.Concurrency} keyPending={configured.FairnessKey?.Pending}"));
+}
 
 LocalAdmission<string> Dispatch(TypedJob<string, string> target, string tenant, string input)
 {

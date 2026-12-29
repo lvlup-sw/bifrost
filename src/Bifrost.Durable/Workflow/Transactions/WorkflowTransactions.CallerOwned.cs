@@ -20,9 +20,7 @@ public sealed class CallerTransactionCommit
 
     private CallerTransactionCommit(IDelivery? delivery) => this.delivery = delivery;
 
-    internal CallerTransactionCommit(Func<Task> complete) : this(new Delivery<Func<Task>>(complete, static run => run())) { }
-
-    internal static CallerTransactionCommit None { get; } = new((IDelivery?)null);
+    internal static CallerTransactionCommit None { get; } = new(null);
 
     internal static CallerTransactionCommit Create<TState>(TState state, Func<TState, Task> deliver) =>
         new(new Delivery<TState>(state, deliver));

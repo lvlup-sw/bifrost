@@ -92,12 +92,14 @@ public sealed class MockAgentSelector : IAgentSelector
             var theta = SampleBeta(alpha, beta);
             var observations = alpha + beta - _priorAlpha - _priorBeta;
 
-            if (theta > bestTheta)
+            if (!(theta > bestTheta))
             {
-                bestTheta = theta;
-                bestAgentId = agentId;
-                bestObservations = observations;
+                continue;
             }
+
+            bestTheta = theta;
+            bestAgentId = agentId;
+            bestObservations = observations;
         }
 
         if (bestTheta == double.MinValue)

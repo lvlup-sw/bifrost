@@ -9,6 +9,7 @@ using System.Diagnostics;
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow;
 
+using Bifrost.Postgres;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Time.Testing;
 
@@ -253,9 +254,7 @@ public sealed class RedisAdvisoryWakeNotifierTests
                             new RedisConnectionException(ConnectionFailureType.UnableToConnect, "Startup Redis down", null, CommandStatus.Unknown));
                     }
 
-#pragma warning disable VSTHRD003
-                    return secondAttempt.Task;
-#pragma warning restore VSTHRD003
+                    return secondAttempt.Task.WaitAsync(TimeSpan.FromSeconds(30));
                 },
             });
 
@@ -271,6 +270,43 @@ public sealed class RedisAdvisoryWakeNotifierTests
         await notifier.NotifyAsync("pool-startup");
         await Assert.That(notifier.SentNotifyCommandCount).IsEqualTo(1L);
         await Assert.That(notifier.ReadEpoch("pool-startup")).IsGreaterThan(epoch);
+    }
+
+    [Test]
+    public async Task DisposeReturnsBeforeAnUncancelableFactoryAndRetiresItsLateConnectionExactlyOnce()
+    {
+        var factory = new DelayedFactory();
+        var mux = new InMemoryRedisBus().CreateNode().Multiplexer;
+        var released = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        mux.DisposeAsync().Returns(_ =>
+        {
+            released.TrySetResult();
+            return ValueTask.CompletedTask;
+        });
+
+        await using var notifier = new RedisAdvisoryWakeNotifier(new BifrostDurableRedisWakeOptions
+        {
+            ConnectionMultiplexerFactory = factory.Start,
+        });
+        await using var scope = notifier.AcquireScope();
+        await factory.Started.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        await notifier.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10));
+        factory.Connection.SetResult(mux);
+        await released.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        await mux.Received(1).DisposeAsync();
+        await Assert.That(notifier.IsConnected).IsFalse();
+    }
+
+    private sealed class DelayedFactory
+    {
+        public TaskCompletionSource Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource<IConnectionMultiplexer> Connection { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public Task<IConnectionMultiplexer> Start()
+        {
+            this.Started.TrySetResult();
+            return this.Connection.Task.WaitAsync(TimeSpan.FromSeconds(30));
+        }
     }
 
     [Test]
@@ -293,12 +329,7 @@ public sealed class RedisAdvisoryWakeNotifierTests
 
             await using (notifier.AcquireScope())
             {
-                long subscribesBefore = bus.SubscribeCount;
-                long epoch = notifier.ReadEpoch("pool-dispose");
-                var waitTask = notifier.WaitForWakeAsync("pool-dispose", epoch, TimeSpan.FromSeconds(30)).AsTask();
-                await Assert.That(await WaitUntilAsync(() => bus.SubscribeCount > subscribesBefore)).IsTrue();
-                notifier.PulseLocal("pool-dispose");
-                await waitTask;
+                await ReadEpochAsync(bus, notifier);
             }
 
             var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -318,6 +349,16 @@ public sealed class RedisAdvisoryWakeNotifierTests
             await Assert.That(bus.PublishStartedCount).IsEqualTo(startedBeforeDispose);
             await Assert.That(() => notifier.NotifyAsync("pool-dispose").AsTask()).Throws<ObjectDisposedException>();
             notifier.ScheduleNotify("pool-dispose");
+        }
+
+        static async ValueTask ReadEpochAsync(InMemoryRedisBus bus, RedisAdvisoryWakeNotifier notifier)
+        {
+            long subscribesBefore = bus.SubscribeCount;
+            long epoch = notifier.ReadEpoch("pool-dispose");
+            var waitTask = notifier.WaitForWakeAsync("pool-dispose", epoch, TimeSpan.FromSeconds(30)).AsTask();
+            await Assert.That(await WaitUntilAsync(() => bus.SubscribeCount > subscribesBefore)).IsTrue();
+            notifier.PulseLocal("pool-dispose");
+            await waitTask;
         }
     }
 
@@ -339,9 +380,7 @@ public sealed class RedisAdvisoryWakeNotifierTests
     {
         try
         {
-#pragma warning disable VSTHRD003
-            await pending;
-#pragma warning restore VSTHRD003
+            await pending.WaitAsync(TimeSpan.FromSeconds(10));
         }
         catch (OperationCanceledException)
         {
@@ -420,7 +459,7 @@ public sealed class RedisAdvisoryWakeNotifierTests
 
         var services = new ServiceCollection();
         services.AddLogging();
-        services.AddSingleton(_ => Npgsql.NpgsqlDataSource.Create("Host=127.0.0.1;Database=bifrost_test;Username=postgres"));
+        services.AddSingleton(_ => BifrostNpgsqlDataSourceDefaults.CreatePooled("Host=127.0.0.1;Database=bifrost_test;Username=postgres"));
         services.AddSingleton(node.Multiplexer);
         services.AddBifrostDurableRedisWake(options =>
         {

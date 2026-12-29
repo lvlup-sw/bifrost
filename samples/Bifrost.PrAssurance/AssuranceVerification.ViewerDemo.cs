@@ -36,36 +36,9 @@ internal static partial class AssuranceVerification
             var repair = new AssuranceRepair(host);
             await repair.StartAsync(snapshot, authority, "demo-reviewer", ct);
             Console.WriteLine($"Repair run: /workflows/42/{generation}/repair-finding");
-            if (await DecideAsync("authorize-repair", RepairFinding.SpendGrant))
+            if (await DecideAsync(repair, snapshot, "authorize-repair", RepairFinding.SpendGrant))
             {
-                await DecideAsync("approve-patch", RepairFinding.ApplyGrant);
-            }
-
-            async Task<bool> DecideAsync(string node, string grant)
-            {
-                var row = await WaitForAsync(async () =>
-                {
-                    var status = await repair.StatusAsync(snapshot, authority, ct);
-                    if (status.TerminalOutcome is { } outcome)
-                    {
-                        throw new InvalidOperationException($"Repair ended with {outcome} before reaching {node}.");
-                    }
-
-                    return status.NextNode == node ? status : null;
-                }, node, ct);
-                Console.WriteLine($"At {node}. Enter approve or reject:");
-                var answer = await Console.In.ReadLineAsync(ct);
-                if (answer is not ("approve" or "reject"))
-                {
-                    throw new InvalidOperationException("An explicit approve or reject decision is required.");
-                }
-
-                var actor = new AssuranceAuthority(authority.Tenant, authority.Installation, [repository], [grant]);
-                var cursorId = row.CursorId ?? throw new InvalidOperationException("Pending approval row is missing CursorId.");
-                var decision = await repair.DecideAsync(snapshot, actor, grant, "demo-operator", cursorId,
-                    Guid.NewGuid(), answer == "approve", ct);
-                Require(decision.Receipt is not null, "The gate no longer accepts this decision.");
-                return answer == "approve";
+                await DecideAsync(repair, snapshot, "approve-patch", RepairFinding.ApplyGrant);
             }
         }
         catch (OperationCanceledException) when (stopping.IsCancellationRequested)
@@ -75,6 +48,33 @@ internal static partial class AssuranceVerification
         finally
         {
             scratch.Delete(recursive: true);
+        }
+
+        async Task<bool> DecideAsync(AssuranceRepair repair, ReviewSnapshot snapshot, string node, string grant)
+        {
+            var row = await WaitForAsync(async () =>
+            {
+                var status = await repair.StatusAsync(snapshot, authority, ct);
+                if (status.TerminalOutcome is { } outcome)
+                {
+                    throw new InvalidOperationException($"Repair ended with {outcome} before reaching {node}.");
+                }
+
+                return status.NextNode == node ? status : null;
+            }, node, ct);
+            Console.WriteLine($"At {node}. Enter approve or reject:");
+            var answer = await Console.In.ReadLineAsync(ct);
+            if (answer is not ("approve" or "reject"))
+            {
+                throw new InvalidOperationException("An explicit approve or reject decision is required.");
+            }
+
+            var actor = new AssuranceAuthority(authority.Tenant, authority.Installation, [repository], [grant]);
+            var cursorId = row.CursorId ?? throw new InvalidOperationException("Pending approval row is missing CursorId.");
+            var decision = await repair.DecideAsync(snapshot, actor, grant, "demo-operator", cursorId,
+                Guid.NewGuid(), answer == "approve", ct);
+            Require(decision.Receipt is not null, "The gate no longer accepts this decision.");
+            return answer == "approve";
         }
     }
 }

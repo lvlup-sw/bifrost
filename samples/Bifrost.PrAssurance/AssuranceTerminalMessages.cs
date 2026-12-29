@@ -2,6 +2,7 @@ using System.Text.Json;
 using Bifrost.Contracts;
 using Bifrost.Durable.Workflow;
 using Bifrost.Execution;
+using Bifrost.Postgres;
 using Bifrost.Services;
 using Npgsql;
 using Wolverine;
@@ -49,7 +50,7 @@ internal static class AssuranceCaseStore
             $"SELECT payload::text FROM {AssuranceHostDefinition.DocumentSchema}.case_update WHERE id = $1",
             tx.Connection,
             tx);
-        cmd.Parameters.AddWithValue(id);
+        PgParamBuilder.For(cmd.Parameters).Uuid(id);
         return await cmd.ExecuteScalarAsync(ct) is string json
             ? JsonSerializer.Deserialize<AssuranceCaseUpdate>(json, AssuranceJson.Options)
             : null;
@@ -61,9 +62,10 @@ internal static class AssuranceCaseStore
             $"INSERT INTO {AssuranceHostDefinition.DocumentSchema}.case_update (id, run_id, payload) VALUES ($1, $2, $3::jsonb)",
             tx.Connection,
             tx);
-        cmd.Parameters.AddWithValue(update.Id);
-        cmd.Parameters.AddWithValue(update.RunId);
-        cmd.Parameters.AddWithValue(JsonSerializer.Serialize(update, AssuranceJson.Options));
+        PgParamBuilder.For(cmd.Parameters)
+            .Uuid(update.Id)
+            .Uuid(update.RunId)
+            .Text(JsonSerializer.Serialize(update, AssuranceJson.Options));
         await cmd.ExecuteNonQueryAsync(ct);
     }
 
@@ -73,8 +75,9 @@ internal static class AssuranceCaseStore
             $"INSERT INTO {AssuranceHostDefinition.DocumentSchema}.patch_publication_intent (id, payload) VALUES ($1, $2::jsonb)",
             tx.Connection,
             tx);
-        cmd.Parameters.AddWithValue(intent.Id);
-        cmd.Parameters.AddWithValue(JsonSerializer.Serialize(intent, AssuranceJson.Options));
+        PgParamBuilder.For(cmd.Parameters)
+            .Uuid(intent.Id)
+            .Text(JsonSerializer.Serialize(intent, AssuranceJson.Options));
         await cmd.ExecuteNonQueryAsync(ct);
     }
 
@@ -82,7 +85,7 @@ internal static class AssuranceCaseStore
     {
         await using var cmd = dataSource.CreateCommand(
             $"SELECT payload::text FROM {AssuranceHostDefinition.DocumentSchema}.case_update WHERE run_id = $1 LIMIT 1");
-        cmd.Parameters.AddWithValue(runId);
+        PgParamBuilder.For(cmd.Parameters).Uuid(runId);
         return await cmd.ExecuteScalarAsync(ct) is string json
             ? JsonSerializer.Deserialize<AssuranceCaseUpdate>(json, AssuranceJson.Options)
             : null;
@@ -92,7 +95,7 @@ internal static class AssuranceCaseStore
     {
         await using var cmd = dataSource.CreateCommand(
             $"SELECT payload::text FROM {AssuranceHostDefinition.DocumentSchema}.patch_publication_intent WHERE id = $1");
-        cmd.Parameters.AddWithValue(id);
+        PgParamBuilder.For(cmd.Parameters).Uuid(id);
         return await cmd.ExecuteScalarAsync(ct) is string json
             ? JsonSerializer.Deserialize<PatchPublicationIntent>(json, AssuranceJson.Options)
             : null;
@@ -102,7 +105,7 @@ internal static class AssuranceCaseStore
     {
         await using var cmd = dataSource.CreateCommand(
             "SELECT payload::text FROM bifrost_server.workflow_emission_receipt WHERE service_schema = $1 ORDER BY emission_id");
-        cmd.Parameters.AddWithValue(serviceSchema);
+        PgParamBuilder.For(cmd.Parameters).Text(serviceSchema);
         var list = new List<WorkflowEmissionReceipt>();
         await using var reader = await cmd.ExecuteReaderAsync(ct);
         while (await reader.ReadAsync(ct))

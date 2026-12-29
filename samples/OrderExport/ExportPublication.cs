@@ -1,6 +1,7 @@
 using System.Text.Json;
 
 using Bifrost.Contracts;
+using Bifrost.Postgres;
 using Microsoft.Extensions.DependencyInjection;
 
 using Npgsql;
@@ -54,8 +55,9 @@ internal sealed class ExportPublication(
                 SELECT generation FROM bifrost_allocation.generation
                 WHERE tenant = $1 AND scope = $2
                 """, connection);
-            active.Parameters.AddWithValue(run.Tenant);
-            active.Parameters.AddWithValue(run.Scope);
+            PgParamBuilder.For(active.Parameters)
+                .Text(run.Tenant)
+                .Text(run.Scope);
             if (await active.ExecuteScalarAsync(token) is not long generation || generation != run.Generation)
             {
                 return new PublicationResult(PublicationDisposition.Superseded);

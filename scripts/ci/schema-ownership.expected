@@ -35,13 +35,13 @@ src/Bifrost.Ontology.Npgsql/Internal/SqlGenerator.cs:        sb.AppendLine($"CRE
 src/Bifrost.Ontology.Npgsql/Internal/SqlGenerator.cs:        sb.AppendLine($"CREATE TABLE IF NOT EXISTS {QualifyTable(schema, tableName)} (");
 src/Bifrost.Ontology.Npgsql/Internal/SqlGenerator.cs:        sb.AppendLine($"CREATE TABLE IF NOT EXISTS {QualifyTable(schema, tableName)} (");
 src/Bifrost.Ontology.Npgsql/Internal/SqlGenerator.cs:    /// matching the <c>CREATE TABLE IF NOT EXISTS</c> posture. INV-2: raw DDL only.
-src/Bifrost.Quartz/PortableScheduleHandoverInstaller.cs:                ALTER TABLE "{schema}"."{table}" ADD CONSTRAINT "{name}" {check};
-src/Bifrost.Quartz/PortableScheduleHandoverInstaller.cs:                ALTER TABLE "{schema}"."{table}" ENABLE ALWAYS TRIGGER "{name}"
-src/Bifrost.Quartz/PortableScheduleHandoverInstaller.cs:                ALTER TABLE "{schema}".occurrence ENABLE ROW LEVEL SECURITY
-src/Bifrost.Quartz/PortableScheduleHandoverInstaller.cs:                CREATE TRIGGER "{name}" BEFORE UPDATE OR DELETE ON "{schema}"."{table}"
-src/Bifrost.Quartz/PostgresQuartzRecoveryFence.cs:                ALTER TABLE {name} ENABLE ALWAYS TRIGGER bifrost_quartz_epoch;
-src/Bifrost.Quartz/PostgresQuartzRecoveryFence.cs:                CREATE OR REPLACE TRIGGER bifrost_quartz_epoch BEFORE INSERT OR UPDATE OR DELETE OR TRUNCATE ON {name}
-src/Bifrost.Quartz/QuartzStorageMigration.cs:        await using var create = new NpgsqlCommand($"CREATE SCHEMA IF NOT EXISTS {QuoteIdentifier(schema)}", connection);
+src/Bifrost.Quartz/PortableScheduleHandoverInstaller.cs:                ALTER TABLE %1$I.%2$I ADD CONSTRAINT %3$I
+src/Bifrost.Quartz/PortableScheduleHandoverInstaller.cs:                ALTER TABLE %1$I.%2$I ENABLE ALWAYS TRIGGER %3$I
+src/Bifrost.Quartz/PortableScheduleHandoverInstaller.cs:                ALTER TABLE {PgIdentifier.Quote(schema)}.occurrence ENABLE ROW LEVEL SECURITY
+src/Bifrost.Quartz/PortableScheduleHandoverInstaller.cs:                CREATE TRIGGER %3$I BEFORE UPDATE OR DELETE ON %1$I.%2$I
+src/Bifrost.Quartz/PostgresQuartzRecoveryFence.cs:                    ALTER TABLE {name} ENABLE ALWAYS TRIGGER bifrost_quartz_epoch;
+src/Bifrost.Quartz/PostgresQuartzRecoveryFence.cs:                    CREATE OR REPLACE TRIGGER bifrost_quartz_epoch BEFORE INSERT OR UPDATE OR DELETE OR TRUNCATE ON {name}
+src/Bifrost.Quartz/QuartzStorageMigration.cs:        await using var create = new NpgsqlCommand($"CREATE SCHEMA IF NOT EXISTS {PgIdentifier.Quote(schema)}", scope.Connection);
 src/Bifrost.Server/Operations/EventReceipts.cs:            ALTER TABLE {this.schema}.operations_event_v1 ADD COLUMN IF NOT EXISTS current_receipt jsonb,
 src/Bifrost.Server/Operations/EventReceipts.cs:            CREATE INDEX IF NOT EXISTS operations_event_due ON {this.schema}.operations_event_v1(tenant,retry_at,event_id)
 src/Bifrost.Server/Operations/EventReceipts.cs:            CREATE TABLE IF NOT EXISTS {this.schema}.operations_event_v1 (

@@ -2,6 +2,7 @@ using System.Text.Json;
 
 using Bifrost.Schema;
 
+using Bifrost.Schema.Postgres;
 using Npgsql;
 
 namespace Bifrost.Schema.Tool;
@@ -31,8 +32,8 @@ internal static class Program
                 e.Cancel = true;
                 cancel.Cancel();
             };
-            await using var connection = new NpgsqlConnection(connectionString);
-            await connection.OpenAsync(cancel.Token);
+            await using var connectionScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(connectionString, cancel.Token);
+            var connection = connectionScope.Connection;
             if (args[0] == "verify-dependency-drain")
             {
                 var receipt = await LegacyDependencyDrain.VerifyAsync(connection, args[1], args[2], args[3], args[4], args[5], cancel.Token);
@@ -83,7 +84,7 @@ internal static class Program
                 plan = await SchemaMigrator.PlanAsync(args[1], tx, cancel.Token);
             }
 
-            await tx.CommitAsync(cancel.Token);
+            await FencedCommit.CommitOnceAsync(tx, cancel.Token);
             Console.WriteLine(JsonSerializer.Serialize(new { Operation = operation, Plan = plan }));
             return 0;
         }

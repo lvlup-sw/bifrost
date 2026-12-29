@@ -43,6 +43,35 @@ public class WorkerIsolationConformanceTests
         await Assert.That(failure!.Message).StartsWith(name + ":");
     }
 
+    /// <summary>A backend that cancels a clean-up stop fails a passing case and does not replace a case failure.</summary>
+    /// <param name="defect">The defect.</param>
+    /// <param name="breach">The text that the failure must carry.</param>
+    /// <returns>A task.</returns>
+    [Test]
+    [Arguments(BackendDefect.None, "the clean-up did not stop")]
+    [Arguments(BackendDefect.IgnoresRefusedAcceptance, "a refused start reported")]
+    public async Task Case_BackendCancelsCleanUpStop_ReportsConformanceFailure(BackendDefect defect, string breach)
+    {
+        var target = new ReferenceTarget(defect, cancelsStop: true);
+
+        var failure = await Assert.ThrowsAsync<WorkerIsolationConformanceException>(
+            () => WorkerIsolationConformance.Find("refused-acceptance-runs-nothing").RunAsync(target));
+
+        await Assert.That(failure!.Message).Contains(breach);
+    }
+
+    /// <summary>A cancellation by the caller still stops the run when the clean-up stop is also cancelled.</summary>
+    /// <returns>A task.</returns>
+    [Test]
+    public async Task Case_CallerCancels_ThrowsCancellation()
+    {
+        var target = new ReferenceTarget(BackendDefect.None, cancelsStop: true);
+
+        await Assert.That(() => WorkerIsolationConformance.Find("refused-acceptance-runs-nothing")
+                .RunAsync(target, new CancellationToken(canceled: true)))
+            .Throws<OperationCanceledException>();
+    }
+
     /// <summary>The kit names its cases uniquely and covers the contract that the design lists.</summary>
     /// <returns>A task.</returns>
     [Test]

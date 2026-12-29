@@ -4,7 +4,9 @@
 // </copyright>
 // =============================================================================
 
+using Bifrost.Postgres;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 
 using Npgsql;
 using Quartz;
@@ -34,7 +36,7 @@ public sealed partial class QuartzWakeTests
         settings.Password = null;
         var passwordReads = 0;
         var configured = 0;
-        await using var source = NpgsqlDataSource.Create(database.ConnectionString);
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(database.ConnectionString);
         var journal = new PostgresWorkflowScheduleJournal(source);
         await journal.InitializeAsync();
         var options = new QuartzWakeOptions
@@ -68,6 +70,37 @@ public sealed partial class QuartzWakeTests
         await host.StopAsync(time.Token);
     }
 
+    /// <summary>
+    /// The data source that Quartz polls through keeps the canonical pooled-workload settings: the statements that
+    /// each poll repeats are prepared on their second use, and a returned connection is not reset.
+    /// </summary>
+    /// <param name="suffix">Settings of the host that the defaults must not replace.</param>
+    /// <param name="maxAutoPrepare">The expected number of prepared statements.</param>
+    /// <param name="noReset">Whether a returned connection keeps its state.</param>
+    /// <returns>A task that completes after the settings that the host callback receives are inspected.</returns>
+    [Test]
+    [Arguments("", 64, true)]
+    [Arguments(";Max Auto Prepare=16;No Reset On Close=false", 16, false)]
+    public async Task ConfiguredDataSourceKeepsTheAutoPrepareDefaults(string suffix, int maxAutoPrepare, bool noReset)
+    {
+        NpgsqlConnectionStringBuilder? offered = null;
+        var options = new QuartzWakeOptions
+        {
+            Service = "defaults",
+            ConnectionString = "Host=127.0.0.1;Database=unused" + suffix,
+            ConfigureDataSource = (_, builder) => offered = new(builder.ConnectionString),
+        };
+        await using var journalSource = BifrostNpgsqlDataSourceDefaults.CreatePooled("Host=127.0.0.1;Database=unused");
+        var host = CreateHost(new PostgresWorkflowScheduleJournal(journalSource), options);
+        await using var owner = (IAsyncDisposable)host;
+
+        _ = host.Services.GetServices<IHostedService>().ToArray();
+
+        await Assert.That(offered?.MaxAutoPrepare).IsEqualTo(maxAutoPrepare);
+        await Assert.That(offered?.AutoPrepareMinUsages).IsEqualTo(2);
+        await Assert.That(offered?.NoResetOnClose).IsEqualTo(noReset);
+    }
+
     /// <summary>A host cannot both build a data source and take one from a factory.</summary>
     /// <returns>A task that completes after the registration is refused.</returns>
     [Test]
@@ -78,7 +111,7 @@ public sealed partial class QuartzWakeTests
             Service = "both",
             ConnectionString = "Host=127.0.0.1;Database=unused",
             ConfigureDataSource = (_, _) => { },
-            DataSourceFactory = _ => NpgsqlDataSource.Create("Host=127.0.0.1;Database=unused"),
+            DataSourceFactory = _ => BifrostNpgsqlDataSourceDefaults.CreatePooled("Host=127.0.0.1;Database=unused"),
         };
 
         await Assert.That(() => new ServiceCollection().AddBifrostQuartzWake(options)).Throws<ArgumentException>();

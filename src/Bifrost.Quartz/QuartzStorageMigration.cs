@@ -4,6 +4,7 @@
 // </copyright>
 // =============================================================================
 
+using Bifrost.Postgres;
 using Microsoft.Extensions.DependencyInjection;
 
 using Npgsql;
@@ -32,16 +33,10 @@ internal sealed class QuartzStorageMigration(QuartzWakeOptions options) : IDurab
     public async ValueTask ApplyAsync(IServiceProvider services, CancellationToken cancellationToken)
     {
         var schema = Schema(options.TablePrefix) ?? throw new InvalidOperationException("The Quartz table prefix names no schema.");
-        await using var connection = options.UsesDataSource
-            ? services.GetRequiredService<QuartzWakeDataSource>().Value.CreateConnection()
-            : new NpgsqlConnection(options.ConnectionString);
-        await connection.OpenAsync(cancellationToken);
-        await using var create = new NpgsqlCommand($"CREATE SCHEMA IF NOT EXISTS {QuoteIdentifier(schema)}", connection);
+        await using var scope = options.UsesDataSource
+            ? await WorkflowConnectionScope.OpenAsync(services.GetRequiredService<QuartzWakeDataSource>().Value, cancellationToken)
+            : await WorkflowConnectionScope.OpenFromConnectionStringAsync(options.ConnectionString, cancellationToken);
+        await using var create = new NpgsqlCommand($"CREATE SCHEMA IF NOT EXISTS {PgIdentifier.Quote(schema)}", scope.Connection);
         await create.ExecuteNonQueryAsync(cancellationToken);
     }
-
-    /// <summary>Quotes a PostgreSQL identifier and doubles each embedded quote.</summary>
-    /// <param name="value">The identifier.</param>
-    /// <returns>The quoted identifier.</returns>
-    internal static string QuoteIdentifier(string value) => $"\"{value.Replace("\"", "\"\"", StringComparison.Ordinal)}\"";
 }
