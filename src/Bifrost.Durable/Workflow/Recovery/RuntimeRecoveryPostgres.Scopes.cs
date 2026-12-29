@@ -1,5 +1,6 @@
 using System.Data;
 using System.Text.Json;
+using Bifrost.Postgres;
 using Npgsql;
 using NpgsqlTypes;
 
@@ -15,7 +16,8 @@ public sealed partial class PostgresRecoveryRuntimeGate
         ValidateEpoch(epoch);
         ArgumentNullException.ThrowIfNull(scope);
         ValidateScope(scope);
-        await using var connection = await this.control.OpenConnectionAsync(cancellationToken);
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(this.control, cancellationToken);
+        var connection = connectionScope.Connection;
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
         await LockEpochAsync(connection, transaction, epoch, exclusive: false, cancellationToken);
         await using var query = new NpgsqlCommand("""
@@ -28,8 +30,13 @@ public sealed partial class PostgresRecoveryRuntimeGate
         await using var reader = await query.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
         {
-            unsettled.Add(new(new RecoveryEpoch(epoch.Installation, reader.GetInt64(0)), reader.GetGuid(1), reader.GetGuid(2),
-                (RecoveryMutation)reader.GetInt16(3), await reader.GetFieldValueAsync<DateTimeOffset>(4, cancellationToken)));
+            var pg = PgRowReader.Over(reader);
+            unsettled.Add(new(
+                new RecoveryEpoch(epoch.Installation, pg.Int64(0)),
+                pg.Guid(1),
+                pg.Guid(2),
+                (RecoveryMutation)pg.Int16(3),
+                pg.DateTimeOffset(4)));
         }
 
         return unsettled;
@@ -43,7 +50,8 @@ public sealed partial class PostgresRecoveryRuntimeGate
         ValidateEpoch(epoch);
         ArgumentNullException.ThrowIfNull(scope);
         ValidateScope(scope);
-        await using var connection = await this.control.OpenConnectionAsync(cancellationToken);
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(this.control, cancellationToken);
+        var connection = connectionScope.Connection;
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
         if (await LockEpochAsync(connection, transaction, epoch, exclusive: false, cancellationToken)
             != RecoveryRuntimePhase.Recovering)
@@ -60,7 +68,8 @@ public sealed partial class PostgresRecoveryRuntimeGate
         ValidateEpoch(epoch);
         ArgumentNullException.ThrowIfNull(scope);
         ValidateScope(scope);
-        await using var connection = await this.control.OpenConnectionAsync(cancellationToken);
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(this.control, cancellationToken);
+        var connection = connectionScope.Connection;
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
         if (await LockEpochAsync(connection, transaction, epoch, exclusive: false, cancellationToken)
             != RecoveryRuntimePhase.Recovering)
@@ -79,9 +88,8 @@ public sealed partial class PostgresRecoveryRuntimeGate
             throw new RecoveryGateException("The independent scope fence was not recorded.");
         }
 
-        return new(reader.GetString(0), reader.GetString(1),
-            await reader.GetFieldValueAsync<DateTimeOffset>(2, cancellationToken),
-            await reader.GetFieldValueAsync<DateTimeOffset>(3, cancellationToken));
+        var pg = PgRowReader.Over(reader);
+        return new(pg.String(0), pg.String(1), pg.DateTimeOffset(2), pg.DateTimeOffset(3));
     }
 
     private static async Task<IReadOnlyList<RecoveryRewindPermit>> ReadRewindPermitsAsync(
@@ -102,11 +110,19 @@ public sealed partial class PostgresRecoveryRuntimeGate
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
         {
-            var recordedScope = await reader.IsDBNullAsync(3, cancellationToken)
-                ? null : new RecoveryScope(reader.GetString(3), reader.GetString(4));
-            permits.Add(new(new(epoch.Installation, reader.GetInt64(0)), reader.GetGuid(1), reader.GetGuid(2), recordedScope,
-                (RecoveryMutation)reader.GetInt16(5), reader.GetBoolean(6), reader.GetBoolean(7),
-                await reader.GetFieldValueAsync<DateTimeOffset>(8, cancellationToken)));
+            var pg = PgRowReader.Over(reader);
+            var recordedScope = pg.IsNull(3)
+                ? null
+                : new RecoveryScope(pg.String(3), pg.String(4));
+            permits.Add(new(
+                new(epoch.Installation, pg.Int64(0)),
+                pg.Guid(1),
+                pg.Guid(2),
+                recordedScope,
+                (RecoveryMutation)pg.Int16(5),
+                pg.Boolean(6),
+                pg.Boolean(7),
+                pg.DateTimeOffset(8)));
         }
 
         return permits;
@@ -129,7 +145,8 @@ public sealed partial class PostgresRecoveryRuntimeGate
             throw new RecoveryGateException("The independent evidence belongs to another epoch or scope.");
         }
 
-        await using var connection = await this.control.OpenConnectionAsync(cancellationToken);
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(this.control, cancellationToken);
+        var connection = connectionScope.Connection;
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
         if (await LockEpochAsync(connection, transaction, epoch, exclusive: true, cancellationToken)
             != RecoveryRuntimePhase.Recovering)
@@ -151,8 +168,8 @@ public sealed partial class PostgresRecoveryRuntimeGate
         }
 
         var reachesFence = await VerifyEvidenceCutoffAsync(transaction, evidence, cancellationToken);
-        await using var restored = await this.workload.OpenConnectionAsync(cancellationToken);
-        await using var snapshot = await restored.BeginTransactionAsync(IsolationLevel.RepeatableRead, cancellationToken);
+        await using var restoredScope = await WorkflowConnectionScope.OpenAsync(this.workload, cancellationToken);
+        await using var snapshot = await restoredScope.Connection.BeginTransactionAsync(IsolationLevel.RepeatableRead, cancellationToken);
         var permits = await ReadRewindPermitsAsync(transaction, epoch, scope, cancellationToken);
         var mutations = await RestoredMutationCensus.CompareAsync(snapshot, evidence, permits, cancellationToken);
         var effects = await RestoredEffectCensus.CompareAsync(transaction, snapshot, mutations.Evidence, cancellationToken);
@@ -214,14 +231,15 @@ public sealed partial class PostgresRecoveryRuntimeGate
             scope,
             evidence.EvidenceId,
             JsonSerializer.Serialize(result, DurableDefaultJsonContext.Default.RecoveryScopeReconciliation));
-        save.Parameters.AddWithValue(result.Cleared);
-        save.Parameters.AddWithValue(evidence.ObservedThrough.ToUniversalTime());
+        PgParamBuilder.For(save.Parameters)
+            .Bool(result.Cleared)
+            .TimestampTz(evidence.ObservedThrough.ToUniversalTime());
         if (await save.ExecuteScalarAsync(cancellationToken) is not 1)
         {
             throw new RecoveryGateException("Scope reconciliation cannot replace a newer or conflicting observation.");
         }
 
-        await transaction.CommitAsync(cancellationToken);
+        await FencedCommit.CommitOnceAsync(transaction, cancellationToken);
         return result;
     }
 
@@ -233,9 +251,10 @@ public sealed partial class PostgresRecoveryRuntimeGate
             FROM bifrost_recovery_control.fence WHERE installation = $1 AND epoch = $2 - 1
             """, transaction.Connection, transaction);
         EpochParameters(cutoff, evidence.Epoch);
-        cutoff.Parameters.AddWithValue(evidence.ObservedThrough.ToUniversalTime());
-        cutoff.Parameters.AddWithValue(evidence.RestorePointId);
-        cutoff.Parameters.AddWithValue(evidence.RestorePoint.ToUniversalTime());
+        PgParamBuilder.For(cutoff.Parameters)
+            .TimestampTz(evidence.ObservedThrough.ToUniversalTime())
+            .Text(evidence.RestorePointId)
+            .TimestampTz(evidence.RestorePoint.ToUniversalTime());
         await using var reader = await cutoff.ExecuteReaderAsync(cancellationToken);
         if (!await reader.ReadAsync(cancellationToken) || !reader.GetBoolean(1))
         {
@@ -254,6 +273,19 @@ public sealed partial class PostgresRecoveryRuntimeGate
             return;
         }
 
+        using var permitIds = PooledUnnestColumn<Guid>.Rent(proofs.Length);
+        using var operationIds = PooledUnnestColumn<Guid>.Rent(proofs.Length);
+        using var mutations = PooledUnnestColumn<short>.Rent(proofs.Length);
+        using var dispositions = PooledUnnestColumn<short>.Rent(proofs.Length);
+        for (int i = 0; i < proofs.Length; i++)
+        {
+            var value = proofs[i];
+            permitIds[i] = value.PermitId!.Value;
+            operationIds[i] = value.OperationId;
+            mutations[i] = (short)value.Mutation!.Value;
+            dispositions[i] = (short)(value.Disposition == RecoveryEvidenceDisposition.Applied ? 1 : 2);
+        }
+
         await using var resolve = new NpgsqlCommand("""
             UPDATE bifrost_recovery_control.permit AS p
             SET disposition = checked_evidence.disposition, resolved_at = clock_timestamp()
@@ -264,19 +296,21 @@ public sealed partial class PostgresRecoveryRuntimeGate
                 AND p.mutation = checked_evidence.mutation AND p.disposition = 3 AND p.started_at <= $9
             """, connection, transaction);
         ScopeParameters(resolve, epoch, scope);
-        resolve.Parameters.AddWithValue(proofs.Select(value => value.PermitId!.Value).ToArray());
-        resolve.Parameters.AddWithValue(proofs.Select(value => value.OperationId).ToArray());
-        resolve.Parameters.AddWithValue(proofs.Select(value => (short)value.Mutation!.Value).ToArray());
-        resolve.Parameters.AddWithValue(proofs.Select(value => (short)(value.Disposition == RecoveryEvidenceDisposition.Applied ? 1 : 2)).ToArray());
-        resolve.Parameters.AddWithValue(evidence.ObservedThrough);
+        PgParamBuilder.For(resolve.Parameters)
+            .Array(NpgsqlDbType.Uuid, permitIds)
+            .Array(NpgsqlDbType.Uuid, operationIds)
+            .Array(NpgsqlDbType.Smallint, mutations)
+            .Array(NpgsqlDbType.Smallint, dispositions)
+            .TimestampTz(evidence.ObservedThrough);
         await resolve.ExecuteNonQueryAsync(cancellationToken);
     }
 
     private static void EvidenceParameters(NpgsqlCommand command, RecoveryEpoch epoch, RecoveryScope scope, string id, string report)
     {
         ScopeParameters(command, epoch, scope);
-        command.Parameters.AddWithValue(id);
-        command.Parameters.AddWithValue(NpgsqlDbType.Jsonb, report);
+        PgParamBuilder.For(command.Parameters)
+            .Text(id)
+            .Jsonb(report);
     }
 }
 

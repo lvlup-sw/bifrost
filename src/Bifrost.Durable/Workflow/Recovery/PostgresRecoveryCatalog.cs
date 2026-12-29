@@ -1,5 +1,6 @@
 using Bifrost.Compression;
 using Bifrost.Configuration;
+using Bifrost.Postgres;
 using Bifrost.Schema;
 
 using System.Collections.Immutable;
@@ -50,7 +51,8 @@ public sealed partial class PostgresRecoveryCatalog
     public async Task InitializeAsync(RecoveryPosition workload, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(workload);
-        await using var connection = await this.catalog.OpenConnectionAsync(cancellationToken);
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(this.catalog, cancellationToken);
+        var connection = connectionScope.Connection;
         if (await ReadCatalogSystemAsync(connection, cancellationToken) == workload.SystemIdentifier)
         {
             throw new InvalidOperationException("The catalog shares the protected PostgreSQL system identifier.");
@@ -58,14 +60,15 @@ public sealed partial class PostgresRecoveryCatalog
 
         await using var tx = await connection.BeginTransactionAsync(cancellationToken);
         await SchemaMigrator.ApplyAsync("catalog", SchemaMigrator.CurrentTarget("catalog"), tx, cancellationToken);
-        await tx.CommitAsync(cancellationToken);
+        await FencedCommit.CommitOnceAsync(tx, cancellationToken);
     }
 
     /// <summary>Verifies safe access to the provisioned artifact and joint-point catalog from a recovery-enabled host.</summary>
     public async Task VerifyIndependentAsync(RecoveryPosition workload, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(workload);
-        await using var connection = await this.catalog.OpenConnectionAsync(cancellationToken);
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(this.catalog, cancellationToken);
+        var connection = connectionScope.Connection;
         if (await ReadCatalogSystemAsync(connection, cancellationToken) == workload.SystemIdentifier)
         {
             throw new RecoveryGateException("The catalog shares the protected PostgreSQL system identifier.");
@@ -97,6 +100,8 @@ public sealed partial class PostgresRecoveryCatalog
     public async Task<RecoveryCatalogResult> SealAsync(RecoveryInventory proposed, IsolatedRecoveryInventory isolated,
         DateTimeOffset retainUntil, CancellationToken cancellationToken = default)
     {
+        ArgumentNullException.ThrowIfNull(proposed);
+        ArgumentNullException.ThrowIfNull(isolated);
         var horizon = NormalizeCatalogTime(retainUntil);
         var failures = await this.verifier.VerifyAsync(proposed, isolated, horizon, cancellationToken);
         if (!failures.IsEmpty)
@@ -120,7 +125,8 @@ public sealed partial class PostgresRecoveryCatalog
 
         var storedPayload = this.EncodeCatalogBlob(rawPayload);
 
-        await using var connection = await this.catalog.OpenConnectionAsync(cancellationToken);
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(this.catalog, cancellationToken);
+        var connection = connectionScope.Connection;
         var system = await ReadCatalogSystemAsync(connection, cancellationToken);
         if (system == proposed.Target.SystemIdentifier)
         {
@@ -137,10 +143,11 @@ public sealed partial class PostgresRecoveryCatalog
             """, connection))
         {
             AddPosition(command, proposed.Target);
-            command.Parameters.AddWithValue(storedPayload);
-            command.Parameters.AddWithValue(digest);
-            command.Parameters.AddWithValue(persisted.RetainUntil);
-            command.Parameters.AddWithValue(normalized.RecordedAt);
+            PgParamBuilder.For(command.Parameters)
+                .Bytea(storedPayload)
+                .Text(digest)
+                .TimestampTz(persisted.RetainUntil)
+                .TimestampTz(normalized.RecordedAt);
             if (await command.ExecuteScalarAsync(cancellationToken) is DateTime sealedAt)
             {
                 return new(new(normalized, isolated.ArchivedThrough, persisted.RetainUntil, sealedAt, digest), []);
@@ -167,7 +174,8 @@ public sealed partial class PostgresRecoveryCatalog
     public async Task<SealedRecoveryPoint?> FindLatestAsync(RecoveryPosition cutoff, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(cutoff);
-        await using var connection = await this.catalog.OpenConnectionAsync(cancellationToken);
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(this.catalog, cancellationToken);
+        var connection = connectionScope.Connection;
         if (await ReadCatalogSystemAsync(connection, cancellationToken) == cutoff.SystemIdentifier)
         {
             throw new InvalidOperationException("The catalog shares the protected PostgreSQL system identifier.");
@@ -217,12 +225,11 @@ public sealed partial class PostgresRecoveryCatalog
 
     private static DateTimeOffset NormalizeCatalogTime(DateTimeOffset time) => new(time.UtcTicks - (time.UtcTicks % 10), TimeSpan.Zero);
 
-    private static void AddPosition(NpgsqlCommand command, RecoveryPosition position)
-    {
-        command.Parameters.AddWithValue(position.SystemIdentifier);
-        command.Parameters.AddWithValue((long)position.Timeline);
-        command.Parameters.AddWithValue(position.LogSequenceNumber);
-    }
+    private static void AddPosition(NpgsqlCommand command, RecoveryPosition position) =>
+        PgParamBuilder.For(command.Parameters)
+            .Text(position.SystemIdentifier)
+            .BigInt((long)position.Timeline)
+            .Text(position.LogSequenceNumber);
 
     private static async Task<string> ReadCatalogSystemAsync(NpgsqlConnection connection, CancellationToken cancellationToken)
     {

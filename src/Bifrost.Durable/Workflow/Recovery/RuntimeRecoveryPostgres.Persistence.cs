@@ -1,6 +1,6 @@
 using System.Text;
+using Bifrost.Postgres;
 using Npgsql;
-using NpgsqlTypes;
 
 namespace Bifrost.Durable.Workflow.Recovery;
 
@@ -78,7 +78,8 @@ public sealed partial class PostgresRecoveryRuntimeGate
 
     private async ValueTask ResolvePermitAsync(RecoveryEpoch epoch, Guid id, short disposition, CancellationToken cancellationToken)
     {
-        await using var connection = await this.control.OpenConnectionAsync(cancellationToken);
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(this.control, cancellationToken);
+        var connection = connectionScope.Connection;
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
         await LockEpochAsync(connection, transaction, epoch, exclusive: false, cancellationToken);
         await using var update = new NpgsqlCommand("""
@@ -86,23 +87,24 @@ public sealed partial class PostgresRecoveryRuntimeGate
             WHERE installation = $1 AND epoch = $2 AND id = $3 AND disposition = 0
             """, connection, transaction);
         EpochParameters(update, epoch);
-        update.Parameters.AddWithValue(id);
-        update.Parameters.AddWithValue(disposition);
+        PgParamBuilder.For(update.Parameters)
+            .Uuid(id)
+            .SmallInt(disposition);
         await update.ExecuteNonQueryAsync(cancellationToken);
-        await transaction.CommitAsync(cancellationToken);
+        await FencedCommit.CommitOnceAsync(transaction, cancellationToken);
     }
 
-    private static void EpochParameters(NpgsqlCommand command, RecoveryEpoch epoch)
-    {
-        command.Parameters.AddWithValue(epoch.Installation);
-        command.Parameters.AddWithValue(epoch.Value);
-    }
+    private static void EpochParameters(NpgsqlCommand command, RecoveryEpoch epoch) =>
+        PgParamBuilder.For(command.Parameters)
+            .Text(epoch.Installation)
+            .BigInt(epoch.Value);
 
     private static void ScopeParameters(NpgsqlCommand command, RecoveryEpoch epoch, RecoveryScope scope)
     {
         EpochParameters(command, epoch);
-        command.Parameters.AddWithValue(scope.Tenant);
-        command.Parameters.AddWithValue(scope.Scope);
+        PgParamBuilder.For(command.Parameters)
+            .Text(scope.Tenant)
+            .Text(scope.Scope);
     }
 
     private static void ValidateId(string id, string parameter, int maximumBytes = 320)
@@ -168,13 +170,14 @@ public sealed partial class PostgresRecoveryRuntimeGate
                     """;
             await using var command = new NpgsqlCommand(sql, transaction.Connection, transaction);
             EpochParameters(command, epoch);
-            command.Parameters.AddWithValue(id);
-            command.Parameters.AddWithValue(NpgsqlDbType.Text, (object?)scope?.Tenant ?? DBNull.Value);
-            command.Parameters.AddWithValue(NpgsqlDbType.Text, (object?)scope?.Scope ?? DBNull.Value);
-            command.Parameters.AddWithValue(operationId);
+            var builder = PgParamBuilder.For(command.Parameters)
+                .Uuid(id)
+                .Text(scope?.Tenant)
+                .Text(scope?.Scope)
+                .Uuid(operationId);
             if (workloadReceipt)
             {
-                command.Parameters.AddWithValue((short)mutation);
+                builder.SmallInt((short)mutation);
             }
 
             await command.ExecuteNonQueryAsync(cancellationToken);
@@ -197,13 +200,14 @@ public sealed partial class PostgresRecoveryRuntimeGate
                 VALUES ($3, $1, $2, $4, $5, $6, $7)
                 RETURNING permit_id
                 """);
-            command.Parameters.Add(new NpgsqlParameter { Value = epoch.Installation });
-            command.Parameters.Add(new NpgsqlParameter { Value = epoch.Value });
-            command.Parameters.Add(new NpgsqlParameter { Value = id });
-            command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)scope?.Tenant ?? DBNull.Value });
-            command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)scope?.Scope ?? DBNull.Value });
-            command.Parameters.Add(new NpgsqlParameter { Value = operationId });
-            command.Parameters.Add(new NpgsqlParameter { Value = (short)mutation });
+            PgParamBuilder.For(command.Parameters)
+                .Text(epoch.Installation)
+                .BigInt(epoch.Value)
+                .Uuid(id)
+                .Text(scope?.Tenant)
+                .Text(scope?.Scope)
+                .Uuid(operationId)
+                .SmallInt((short)mutation);
             return command;
         }
 

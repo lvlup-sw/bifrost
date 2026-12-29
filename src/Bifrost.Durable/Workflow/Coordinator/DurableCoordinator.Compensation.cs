@@ -1,11 +1,11 @@
 using System.Buffers;
 using System.Buffers.Text;
-using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 
 using Npgsql;
 
+using Bifrost.Buffers;
 using Bifrost.Execution.Continuation;
 
 namespace Bifrost.Durable.Workflow;
@@ -107,35 +107,21 @@ public sealed partial class DurableCoordinator
         const string prefix = "bifrost-compensation:";
         int maxBytes = prefix.Length + Encoding.UTF8.GetMaxByteCount(kind.Length) + 1 + 11 + 1
             + Encoding.UTF8.GetMaxByteCount(tenant.Length) + 1 + 32;
-        byte[]? rented = null;
-        Span<byte> buffer = maxBytes <= 512
-            ? stackalloc byte[512]
-            : (rented = ArrayPool<byte>.Shared.Rent(maxBytes));
-        try
-        {
-            int offset = 0;
-            "bifrost-compensation:"u8.CopyTo(buffer);
-            offset += prefix.Length;
-            offset += Encoding.UTF8.GetBytes(kind.AsSpan(), buffer[offset..]);
-            buffer[offset++] = (byte)':';
-            _ = Utf8Formatter.TryFormat(tenant.Length, buffer[offset..], out int lengthWritten);
-            offset += lengthWritten;
-            buffer[offset++] = (byte)':';
-            offset += Encoding.UTF8.GetBytes(tenant.AsSpan(), buffer[offset..]);
-            buffer[offset++] = (byte)':';
-            _ = Utf8Formatter.TryFormat(identity, buffer[offset..], out int guidWritten, new StandardFormat('N'));
-            offset += guidWritten;
-
-            Span<byte> hash = stackalloc byte[32];
-            SHA256.HashData(buffer[..offset], hash);
-            return new Guid(hash[..16]);
-        }
-        finally
-        {
-            if (rented is not null)
-            {
-                ArrayPool<byte>.Shared.Return(rented);
-            }
-        }
+        Span<byte> scratch = stackalloc byte[512];
+        using var identityBuffer = ValueByteBuffer.Acquire(scratch, maxBytes);
+        var buffer = identityBuffer.RawSpan;
+        int offset = 0;
+        "bifrost-compensation:"u8.CopyTo(buffer);
+        offset += prefix.Length;
+        offset += Encoding.UTF8.GetBytes(kind.AsSpan(), buffer[offset..]);
+        buffer[offset++] = (byte)':';
+        _ = Utf8Formatter.TryFormat(tenant.Length, buffer[offset..], out int lengthWritten);
+        offset += lengthWritten;
+        buffer[offset++] = (byte)':';
+        offset += Encoding.UTF8.GetBytes(tenant.AsSpan(), buffer[offset..]);
+        buffer[offset++] = (byte)':';
+        _ = Utf8Formatter.TryFormat(identity, buffer[offset..], out int guidWritten, new StandardFormat('N'));
+        offset += guidWritten;
+        return Utf8Sha256.DeterministicGuid(buffer[..offset]);
     }
 }

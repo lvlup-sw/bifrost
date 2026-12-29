@@ -6,9 +6,11 @@
 
 using System.Collections.Immutable;
 using System.Text.Json;
+using Bifrost.Conventions;
 using Bifrost.Durable.Workflow.Kernel;
 using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
+using Bifrost.Postgres;
 using Bifrost.Services;
 using Npgsql;
 
@@ -56,7 +58,8 @@ internal static partial class EmbeddedWorkflowKernelStore
         }
 
         var commit = done.Applied is { Commit: not null } applied
-            ? new CallerTransactionCommit(() => CompleteKernelWaitCommitAsync(done.Host, run.Tenant, done.Run, applied, CancellationToken.None))
+            ? CallerTransactionCommit.Create((done.Host, run.Tenant, done.Run, applied),
+                static state => CompleteKernelWaitCommitAsync(state.Host, state.Tenant, state.Run, state.applied, CancellationToken.None))
             : CallerTransactionCommit.None;
         return (done.Result, commit);
     }
@@ -296,44 +299,15 @@ internal static partial class EmbeddedWorkflowKernelStore
                 case WorkflowKernel.WaitInputCode.WaitingForDecision:
                 case WorkflowKernel.WaitInputCode.Expired:
                 {
-                    if (outcome.Code != WorkflowKernel.WaitInputCode.WaitingForDecision)
+                    var refreshed = await TryRefreshSignalSnapshotAsync(host, key, outcome, view.UpdatedAt, signal.Name, lostRaces, cancellationToken);
+                    if (refreshed.Snapshot is null)
                     {
-                        lostRaces = outcome.Code == WorkflowKernel.WaitInputCode.Expired ? WorkflowKernel.SignalLostRaceLimit : lostRaces + 1;
+                        return ignored;
                     }
 
-                    var fresh = outcome.Result!.Match<WorkflowKernel.WaitSnapshot?>(
-                        applied: static _ => null,
-                        duplicate: static _ => null,
-                        decidedNotAdvanced: static _ => null,
-                        buffered: static _ => null,
-                        waitingForDecision: static snapshot => snapshot,
-                        stale: static snapshot => snapshot,
-                        busy: static _ => null,
-                        conflict: static _ => null,
-                        forbidden: static _ => null,
-                        notFound: static _ => null,
-                        superseded: static _ => null,
-                        terminal: static _ => null,
-                        expired: static _ => null,
-                        notDue: static _ => null,
-                        invalid: static _ => null);
-                    if (fresh is null)
-                    {
-                        var again = await host.Kernel.ReadRunSnapshotAsync(key, host.CallerTransaction, cancellationToken);
-                        if (again is null)
-                        {
-                            return ignored;
-                        }
-
-                        view = again;
-                        readView = true;
-                    }
-                    else
-                    {
-                        view = SignalViewOf(view.UpdatedAt, fresh, signal.Name);
-                        readView = fresh.VisitOpenedAt is not null;
-                    }
-
+                    view = refreshed.Snapshot;
+                    readView = refreshed.ReadView;
+                    lostRaces = refreshed.LostRaces;
                     continue;
                 }
 
@@ -353,6 +327,49 @@ internal static partial class EmbeddedWorkflowKernelStore
         }
 
         return ignored;
+    }
+
+    private static WorkflowKernel.WaitSnapshot? ExtractWaitSnapshot(WorkflowKernel.WaitInputResult result) =>
+        result.Match<WorkflowKernel.WaitSnapshot?>(
+            applied: static _ => null,
+            duplicate: static _ => null,
+            decidedNotAdvanced: static _ => null,
+            buffered: static _ => null,
+            waitingForDecision: static snapshot => snapshot,
+            stale: static snapshot => snapshot,
+            busy: static _ => null,
+            conflict: static _ => null,
+            forbidden: static _ => null,
+            notFound: static _ => null,
+            superseded: static _ => null,
+            terminal: static _ => null,
+            expired: static _ => null,
+            notDue: static _ => null,
+            invalid: static _ => null);
+
+    private static async Task<(WorkflowKernel.RunSnapshot? Snapshot, bool ReadView, int LostRaces)> TryRefreshSignalSnapshotAsync(
+        KernelWaitHost host,
+        WorkflowKernel.RunKey key,
+        KernelInputOutcome outcome,
+        DateTimeOffset previousUpdatedAt,
+        string signalName,
+        int lostRaces,
+        CancellationToken cancellationToken)
+    {
+        if (outcome.Code != WorkflowKernel.WaitInputCode.WaitingForDecision)
+        {
+            lostRaces = outcome.Code == WorkflowKernel.WaitInputCode.Expired ? WorkflowKernel.SignalLostRaceLimit : lostRaces + 1;
+        }
+
+        var outcomeResult = outcome.Result ?? throw new InvalidOperationException("Missing wait input result on refresh.");
+        var fresh = ExtractWaitSnapshot(outcomeResult);
+        if (fresh is not null)
+        {
+            return (SignalViewOf(previousUpdatedAt, fresh, signalName), fresh.VisitOpenedAt is not null, lostRaces);
+        }
+
+        var again = await host.Kernel.ReadRunSnapshotAsync(key, host.CallerTransaction, cancellationToken);
+        return (again, true, lostRaces);
     }
 
     /// <summary>
@@ -404,22 +421,7 @@ internal static partial class EmbeddedWorkflowKernelStore
 
             case WorkflowKernel.WaitInputCode.WaitingForDecision:
             {
-                var fresh = result.Match<WorkflowKernel.WaitSnapshot?>(
-                    applied: static _ => null,
-                    duplicate: static _ => null,
-                    decidedNotAdvanced: static _ => null,
-                    buffered: static _ => null,
-                    waitingForDecision: static snapshot => snapshot,
-                    stale: static snapshot => snapshot,
-                    busy: static _ => null,
-                    conflict: static _ => null,
-                    forbidden: static _ => null,
-                    notFound: static _ => null,
-                    superseded: static _ => null,
-                    terminal: static _ => null,
-                    expired: static _ => null,
-                    notDue: static _ => null,
-                    invalid: static _ => null);
+                var fresh = ExtractWaitSnapshot(result);
                 return fresh is null
                     ? (ignored, null)
                     : (null, SignalViewOf(fresh.VisitOpenedAt ?? fresh.Now, fresh, signal.Name));
@@ -507,8 +509,8 @@ internal static partial class EmbeddedWorkflowKernelStore
             return await TryLoadKernelSignalCursorWithFingerprintAsync(callerConnection, caller, cursorId, cancellationToken);
         }
 
-        await using var conn = await host.DataSource.OpenConnectionAsync(cancellationToken);
-        return await TryLoadKernelSignalCursorWithFingerprintAsync(conn, null, cursorId, cancellationToken);
+        await using var scope = await WorkflowConnectionScope.OpenAsync(host.DataSource, cancellationToken);
+        return await TryLoadKernelSignalCursorWithFingerprintAsync(scope.Connection, null, cursorId, cancellationToken);
     }
 
     private static async Task<WorkflowSignalCursorDocument?> LoadKernelSignalCursorAsync(KernelWaitHost host, Guid cursorId, CancellationToken cancellationToken)
@@ -518,8 +520,8 @@ internal static partial class EmbeddedWorkflowKernelStore
             return await TryLoadKernelSignalCursorDocumentAsync(callerConnection, caller, cursorId, cancellationToken);
         }
 
-        await using var conn = await host.DataSource.OpenConnectionAsync(cancellationToken);
-        return await TryLoadKernelSignalCursorDocumentAsync(conn, null, cursorId, cancellationToken);
+        await using var scope = await WorkflowConnectionScope.OpenAsync(host.DataSource, cancellationToken);
+        return await TryLoadKernelSignalCursorDocumentAsync(scope.Connection, null, cursorId, cancellationToken);
     }
 
     private static async Task<DispatchIntent?> ReconstructKernelIntentAsync(KernelWaitHost host, string tenant, Guid invocationId, CancellationToken cancellationToken)
@@ -530,9 +532,9 @@ internal static partial class EmbeddedWorkflowKernelStore
                 host.DataSource, callerConnection, caller, host.Activations, host.ServiceSchema, tenant, invocationId, cancellationToken);
         }
 
-        await using var conn = await host.DataSource.OpenConnectionAsync(cancellationToken);
+        await using var scope = await WorkflowConnectionScope.OpenAsync(host.DataSource, cancellationToken);
         return await TryReconstructKernelIntentByInvocationOnConnectionAsync(
-            host.DataSource, conn, null, host.Activations, host.ServiceSchema, tenant, invocationId, cancellationToken);
+            host.DataSource, scope.Connection, null, host.Activations, host.ServiceSchema, tenant, invocationId, cancellationToken);
     }
 
     /// <summary>
@@ -680,128 +682,215 @@ internal static partial class EmbeddedWorkflowKernelStore
             }
 
             var visit = WorkflowKernel.VisitId.From(cursorId);
-            WorkflowKernel.WaitInput input = outcome == DurableApprovalOutcome.TimedOut || decision is null
-                ? WorkflowKernel.WaitInput.Timer(
-                    key, WorkflowKernel.TimerInput.ApprovalTimeout, visit, wakeToken is { } token ? WorkflowKernel.WakeToken.From(token) : null)
-                : WorkflowKernel.WaitInput.Approval(
-                    key,
-                    visit,
-                    WorkflowKernel.DecisionId.From(decision.Id),
-                    outcome == DurableApprovalOutcome.Approved ? WorkflowKernel.ApprovalOutcome.Approved : WorkflowKernel.ApprovalOutcome.Rejected,
-                    decision.Actor,
-                    WorkflowKernel.RunGeneration.From(run.Generation),
-                    [.. decision.Grants]);
-            KernelInputOutcome applied;
-            WorkflowApprovalDocument? staged = null;
+            WorkflowKernel.WaitInput input = BuildApprovalWaitInput(key, visit, outcome, decision, wakeToken, run.Generation);
+            var (applied, staged, aborted) = atVisit
+                ? await ExecuteAtVisitApprovalAttemptAsync(
+                    activations, routes, host, run.Tenant, kernelRun, pinnedRun, view, cursorId, outcome, decision, input, invocationHex, announced, cancellationToken)
+                : (await ApplyUnplannedWaitInputAsync(host, input, cancellationToken), null, false);
             if (atVisit)
             {
-                if (!announced && host.Observer is { } begin)
-                {
-                    announced = true;
-                    await begin.ReachAsync(
-                        new TransactionCheckpoint(ExecutionTransaction.Resume, TransactionMoment.BeforeBegin, invocationHex), cancellationToken);
-                }
-
-                var transition = DurableCoordinator.PlanEmbeddedKernelApprovalDecision(
-                    activations, routes, pinnedRun, view.Revision, view.Node!, ParseState(view.StateJson), ParseLoops(view.LoopsJson), view.OriginJson, outcome, view.Now);
-                if (transition is null)
-                {
-                    return none;
-                }
-
-                staged = BuildApprovalDocument(
-                    cursorId, pinnedRun, view.Node!, view.UpdatedAt, view.VisitDeadline, view.VisitWakeToken, outcome.ToString(),
-                    decision?.Id ?? view.VisitWakeToken, decision?.Actor, view.Now, null);
-                transition = transition.WithTerminalApproval(staged, transition.TerminalApprovalGrant);
-                cancellationToken.ThrowIfCancellationRequested();
-                try
-                {
-                    applied = await ApplyKernelInputAsync(
-                        host, run.Tenant, kernelRun, input, view.Revision, view.OriginJson, transition, cancellationToken,
-                        _ => ObserveFlushAsync(host, invocationHex, cancellationToken));
-                }
-                catch (NpgsqlException exception) when (exception is not PostgresException server
-                    || server.SqlState is PostgresErrorCodes.StatementCompletionUnknown or PostgresErrorCodes.TransactionResolutionUnknown)
-                {
-                    throw new WorkflowCommitUncertainException(ExecutionTransaction.Resume, cursorId, exception);
-                }
-            }
-            else
-            {
-                var result = (await host.Kernel.ApplyWaitInputsAsync([input], host.Options(host.Pool), cancellationToken))[0];
-                applied = new KernelInputOutcome(result.Code, result, null, null, null);
+                announced = true;
             }
 
-            switch (applied.Code)
+            if (aborted)
             {
-                case WorkflowKernel.WaitInputCode.Applied:
-                {
-                    DateTimeOffset at = applied.AppliedAt ?? view.Now;
-                    if (host.Observer is { } committed)
-                    {
-                        await committed.ReachAsync(
-                            new TransactionCheckpoint(ExecutionTransaction.Resume, TransactionMoment.AfterCommit, invocationHex), cancellationToken);
-                    }
+                return none;
+            }
 
-                    await CompleteKernelWaitCommitAsync(host, run.Tenant, kernelRun, applied, cancellationToken);
-                    var receipt = staged! with
-                    {
-                        DecidedAt = at,
-                        SuccessorInvocation = applied.Transition?.NextIntent?.InvocationId,
-                    };
-                    return new DurableApprovalResult(receipt, applied.Transition?.NextIntent);
-                }
-
-                case WorkflowKernel.WaitInputCode.Forbidden:
-                    throw new UnauthorizedAccessException("The actor does not have the declared approval grant.");
-
-                case WorkflowKernel.WaitInputCode.Conflict:
-                    throw new InvalidOperationException("The approval decision identity already has different evidence.");
-
-                case WorkflowKernel.WaitInputCode.NotFound:
-                    return null;
-
-                case WorkflowKernel.WaitInputCode.Duplicate:
-                {
-                    var saved = await FindKernelApprovalAsync(host, cursorId, cancellationToken);
-                    if (saved is null)
-                    {
-                        return none;
-                    }
-
-                    Guid? expectedId = decision?.Id ?? wakeToken;
-                    var replayed = saved.DecisionId == expectedId && saved.SuccessorInvocation is { } successor
-                        ? await ReconstructKernelIntentAsync(host, run.Tenant, successor, cancellationToken)
-                        : null;
-                    return new DurableApprovalResult(saved, replayed);
-                }
-
-                case WorkflowKernel.WaitInputCode.Stale:
-                case WorkflowKernel.WaitInputCode.WaitingForDecision:
-                case WorkflowKernel.WaitInputCode.DecidedNotAdvanced:
-                    continue;
-
-                case WorkflowKernel.WaitInputCode.Buffered:
-                case WorkflowKernel.WaitInputCode.Busy:
-                case WorkflowKernel.WaitInputCode.Superseded:
-                case WorkflowKernel.WaitInputCode.Terminal:
-                case WorkflowKernel.WaitInputCode.Expired:
-                case WorkflowKernel.WaitInputCode.NotDue:
-                case WorkflowKernel.WaitInputCode.Invalid:
-                    return none;
-
-                default:
-                    throw new InvalidOperationException("The store returned a wait input code outside its closed set.");
+            var (finished, resolved) = await EvaluateApprovalAttemptOutcomeAsync(
+                host, run.Tenant, kernelRun, view, cursorId, decision, wakeToken, invocationHex, applied, staged, none, cancellationToken);
+            if (finished)
+            {
+                return resolved;
             }
         }
 
         return none;
     }
 
+    private static WorkflowKernel.WaitInput BuildApprovalWaitInput(
+        WorkflowKernel.RunKey key,
+        WorkflowKernel.VisitId visit,
+        DurableApprovalOutcome outcome,
+        WorkflowApprovalDecision? decision,
+        Guid? wakeToken,
+        long generation)
+    {
+        if (outcome == DurableApprovalOutcome.TimedOut || decision is null)
+        {
+            WorkflowKernel.WakeToken? wake = wakeToken is { } token ? WorkflowKernel.WakeToken.From(token) : null;
+            return WorkflowKernel.WaitInput.Timer(key, WorkflowKernel.TimerInput.ApprovalTimeout, visit, wake);
+        }
+
+        var approvalOutcome = outcome == DurableApprovalOutcome.Approved
+            ? WorkflowKernel.ApprovalOutcome.Approved
+            : WorkflowKernel.ApprovalOutcome.Rejected;
+        return WorkflowKernel.WaitInput.Approval(
+            key,
+            visit,
+            WorkflowKernel.DecisionId.From(decision.Id),
+            approvalOutcome,
+            decision.Actor,
+            WorkflowKernel.RunGeneration.From(generation),
+            [.. decision.Grants]);
+    }
+
+    private static async Task<KernelInputOutcome> ApplyUnplannedWaitInputAsync(
+        KernelWaitHost host,
+        WorkflowKernel.WaitInput input,
+        CancellationToken cancellationToken)
+    {
+        var result = (await host.Kernel.ApplyWaitInputsAsync([input], host.Options(host.Pool), cancellationToken))[0];
+        return new KernelInputOutcome(result.Code, result, null, null, null);
+    }
+
+    private static async Task<(KernelInputOutcome Applied, WorkflowApprovalDocument? Staged, bool Aborted)> ExecuteAtVisitApprovalAttemptAsync(
+        WorkflowActivationCatalog activations,
+        DurableDispatchRoutes? routes,
+        KernelWaitHost host,
+        string tenant,
+        WorkflowKernel.Run kernelRun,
+        WorkflowRunIdentity pinnedRun,
+        WorkflowKernel.RunSnapshot view,
+        Guid cursorId,
+        DurableApprovalOutcome outcome,
+        WorkflowApprovalDecision? decision,
+        WorkflowKernel.WaitInput input,
+        string invocationHex,
+        bool announced,
+        CancellationToken cancellationToken)
+    {
+        if (!announced && host.Observer is { } begin)
+        {
+            await begin.ReachAsync(
+                new TransactionCheckpoint(ExecutionTransaction.Resume, TransactionMoment.BeforeBegin, invocationHex), cancellationToken);
+        }
+
+        var viewNode = view.Node ?? throw new InvalidOperationException("Approval visit snapshot is missing its node.");
+        var transition = DurableCoordinator.PlanEmbeddedKernelApprovalDecision(
+            activations, routes, pinnedRun, view.Revision, viewNode, ParseState(view.StateJson), ParseLoops(view.LoopsJson), view.OriginJson, outcome, view.Now);
+        if (transition is null)
+        {
+            return (new KernelInputOutcome(WorkflowKernel.WaitInputCode.Invalid, null, null, null, null), null, true);
+        }
+
+        var staged = BuildApprovalDocument(
+            cursorId,
+            pinnedRun,
+            viewNode,
+            view.UpdatedAt,
+            view.VisitDeadline,
+            view.VisitWakeToken,
+            outcome.ToString(),
+            decision?.Id ?? view.VisitWakeToken,
+            decision?.Actor,
+            view.Now,
+            null);
+        transition = transition.WithTerminalApproval(staged, transition.TerminalApprovalGrant);
+        cancellationToken.ThrowIfCancellationRequested();
+        try
+        {
+            var applied = await ApplyKernelInputAsync(
+                host,
+                tenant,
+                kernelRun,
+                input,
+                view.Revision,
+                view.OriginJson,
+                transition,
+                cancellationToken,
+                observedInvocation: invocationHex);
+            return (applied, staged, false);
+        }
+        catch (NpgsqlException exception) when (exception is not PostgresException server
+            || server.SqlState is PostgresErrorCodes.StatementCompletionUnknown or PostgresErrorCodes.TransactionResolutionUnknown)
+        {
+            throw new WorkflowCommitUncertainException(ExecutionTransaction.Resume, cursorId, exception);
+        }
+    }
+
+    private static async Task<(bool Finished, DurableApprovalResult? Result)> EvaluateApprovalAttemptOutcomeAsync(
+        KernelWaitHost host,
+        string tenant,
+        WorkflowKernel.Run kernelRun,
+        WorkflowKernel.RunSnapshot view,
+        Guid cursorId,
+        WorkflowApprovalDecision? decision,
+        Guid? wakeToken,
+        string invocationHex,
+        KernelInputOutcome applied,
+        WorkflowApprovalDocument? staged,
+        DurableApprovalResult none,
+        CancellationToken cancellationToken)
+    {
+        switch (applied.Code)
+        {
+            case WorkflowKernel.WaitInputCode.Applied:
+            {
+                DateTimeOffset at = applied.AppliedAt ?? view.Now;
+                if (host.Observer is { } committed)
+                {
+                    await committed.ReachAsync(
+                        new TransactionCheckpoint(ExecutionTransaction.Resume, TransactionMoment.AfterCommit, invocationHex), cancellationToken);
+                }
+
+                await CompleteKernelWaitCommitAsync(host, tenant, kernelRun, applied, cancellationToken);
+                var stagedDoc = staged ?? throw new InvalidOperationException("Applied approval outcome is missing staged approval metadata.");
+                var receipt = stagedDoc with
+                {
+                    DecidedAt = at,
+                    SuccessorInvocation = applied.Transition?.NextIntent?.InvocationId,
+                };
+                return (true, new DurableApprovalResult(receipt, applied.Transition?.NextIntent));
+            }
+
+            case WorkflowKernel.WaitInputCode.Forbidden:
+                throw new UnauthorizedAccessException("The actor does not have the declared approval grant.");
+
+            case WorkflowKernel.WaitInputCode.Conflict:
+                throw new InvalidOperationException("The approval decision identity already has different evidence.");
+
+            case WorkflowKernel.WaitInputCode.NotFound:
+                return (true, null);
+
+            case WorkflowKernel.WaitInputCode.Duplicate:
+            {
+                var saved = await FindKernelApprovalAsync(host, cursorId, cancellationToken);
+                if (saved is null)
+                {
+                    return (true, none);
+                }
+
+                Guid? expectedId = decision?.Id ?? wakeToken;
+                var replayed = saved.DecisionId == expectedId && saved.SuccessorInvocation is { } successor
+                    ? await ReconstructKernelIntentAsync(host, tenant, successor, cancellationToken)
+                    : null;
+                return (true, new DurableApprovalResult(saved, replayed));
+            }
+
+            case WorkflowKernel.WaitInputCode.Stale:
+            case WorkflowKernel.WaitInputCode.WaitingForDecision:
+            case WorkflowKernel.WaitInputCode.DecidedNotAdvanced:
+                return (false, null);
+
+            case WorkflowKernel.WaitInputCode.Buffered:
+            case WorkflowKernel.WaitInputCode.Busy:
+            case WorkflowKernel.WaitInputCode.Superseded:
+            case WorkflowKernel.WaitInputCode.Terminal:
+            case WorkflowKernel.WaitInputCode.Expired:
+            case WorkflowKernel.WaitInputCode.NotDue:
+            case WorkflowKernel.WaitInputCode.Invalid:
+                return (true, none);
+
+            default:
+                throw new InvalidOperationException("The store returned a wait input code outside its closed set.");
+        }
+    }
+
     private static async Task<WorkflowApprovalDocument?> FindKernelApprovalAsync(KernelWaitHost host, Guid approvalId, CancellationToken cancellationToken)
     {
-        await using var conn = await host.DataSource.OpenConnectionAsync(cancellationToken);
-        return await TryFindKernelApprovalDocumentOnConnectionAsync(conn, null, host.ServiceSchema, approvalId, cancellationToken);
+        await using var scope = await WorkflowConnectionScope.OpenAsync(host.DataSource, cancellationToken);
+        return await TryFindKernelApprovalDocumentOnConnectionAsync(scope.Connection, null, host.ServiceSchema, approvalId, cancellationToken);
     }
 
     /// <summary>
@@ -844,16 +933,7 @@ internal static partial class EmbeddedWorkflowKernelStore
         transition = transition.WithTerminalApproval(document, transition.TerminalApprovalGrant);
         var key = KeyOf(tenant, run);
         var visit = WorkflowKernel.VisitId.From(approvalId);
-        WorkflowKernel.WaitInput input = outcome == DurableApprovalOutcome.TimedOut || view.SavedDecision is null
-            ? WorkflowKernel.WaitInput.Timer(key, WorkflowKernel.TimerInput.ApprovalTimeout, visit, wakeToken: null)
-            : WorkflowKernel.WaitInput.Approval(
-                key,
-                visit,
-                view.SavedDecision.Decision,
-                outcome == DurableApprovalOutcome.Approved ? WorkflowKernel.ApprovalOutcome.Approved : WorkflowKernel.ApprovalOutcome.Rejected,
-                view.SavedDecision.Actor,
-                expectedGeneration: null,
-                grants: string.IsNullOrEmpty(view.VisitName) ? [] : [view.VisitName]);
+        WorkflowKernel.WaitInput input = BuildSavedApprovalWaitInput(key, visit, outcome, view.SavedDecision, view.VisitName);
         var applied = await ApplyKernelInputAsync(host, tenant, run, input, view.Revision, view.OriginJson, transition, cancellationToken, waitForLock: waitForLock);
         if (!applied.Applied)
         {
@@ -862,6 +942,45 @@ internal static partial class EmbeddedWorkflowKernelStore
 
         await CompleteKernelWaitCommitAsync(host, tenant, run, applied, cancellationToken);
         return true;
+    }
+
+    private static WorkflowKernel.WaitInput BuildSavedApprovalWaitInput(
+        WorkflowKernel.RunKey key,
+        WorkflowKernel.VisitId visit,
+        DurableApprovalOutcome outcome,
+        WorkflowKernel.WaitSavedDecisionFacts? savedDecision,
+        string? visitName)
+    {
+        if (outcome == DurableApprovalOutcome.TimedOut || savedDecision is null)
+        {
+            return WorkflowKernel.WaitInput.Timer(key, WorkflowKernel.TimerInput.ApprovalTimeout, visit, wakeToken: null);
+        }
+
+        var approvalOutcome = outcome == DurableApprovalOutcome.Approved
+            ? WorkflowKernel.ApprovalOutcome.Approved
+            : WorkflowKernel.ApprovalOutcome.Rejected;
+        IReadOnlyList<string> grants = string.IsNullOrEmpty(visitName) ? [] : [visitName];
+        return WorkflowKernel.WaitInput.Approval(
+            key,
+            visit,
+            savedDecision.Decision,
+            approvalOutcome,
+            savedDecision.Actor,
+            expectedGeneration: null,
+            grants: grants);
+    }
+
+    [MustScopeResource]
+    [ResourcePrimitive]
+    private readonly struct PlannedInputBatchSlotScope(List<(WorkflowKernel.DueSleepCursor Due, KernelInputPlan Plan)> items) : IDisposable
+    {
+        public void Dispose()
+        {
+            foreach (var (_, plan) in items)
+            {
+                plan.ReleaseSlot();
+            }
+        }
     }
 
     /// <summary>
@@ -900,180 +1019,288 @@ internal static partial class EmbeddedWorkflowKernelStore
         CancellationToken cancellationToken)
     {
         var timers = new List<(WorkflowKernel.DueSleepCursor Due, KernelInputPlan Plan)>(page.Count);
+        using var timerSlots = new PlannedInputBatchSlotScope(timers);
+        foreach (var due in page)
+        {
+            if (due.QueueKind != WorkflowKernel.QueueKindRunReady)
+            {
+                await TryAddPlannedDueTimerAsync(host, due, clock, timers, reportFailure, cancellationToken);
+            }
+        }
+
+        foreach (var group in timers.Where(static timer => !timer.Plan.FollowsInput).GroupBy(static timer => timer.Plan.Pool, StringComparer.Ordinal))
+        {
+            _ = await ApplyDueInputGroupAsync(host, [.. group], group.Key, reportFailure, cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
+        }
+
+        foreach (var (due, plan) in timers)
+        {
+            if (plan.FollowsInput)
+            {
+                await ServeFollowUpTimerAloneAsync(host, due, plan, reportFailure, cancellationToken);
+            }
+        }
+
+        foreach (var ready in page.Where(static due => due.QueueKind == WorkflowKernel.QueueKindRunReady).Chunk(ParentWakePageSize))
+        {
+            var soloItems = ready.Length > 1
+                ? await ApplyParentWakesBatchAsync(host, ready, reportFailure, cancellationToken)
+                : ready;
+            await ServeRunReadyItemsAloneAsync(host, soloItems, reportFailure, cancellationToken);
+        }
+    }
+
+    private static bool IsDueWaitItemFailure(Exception error, CancellationToken cancellationToken) =>
+        error is not OperationCanceledException || !cancellationToken.IsCancellationRequested;
+
+    private static async Task TryAddPlannedDueTimerAsync(
+        KernelWaitHost host,
+        WorkflowKernel.DueSleepCursor due,
+        TimeProvider clock,
+        List<(WorkflowKernel.DueSleepCursor Due, KernelInputPlan Plan)> timers,
+        Action<Exception> reportFailure,
+        CancellationToken cancellationToken)
+    {
         try
         {
-            foreach (var due in page)
+            if (PlanDueKernelTimer(host, due, clock.GetUtcNow()) is { } plan)
             {
-                if (due.QueueKind == WorkflowKernel.QueueKindRunReady)
-                {
-                    continue;
-                }
-
-                try
-                {
-                    if (PlanDueKernelTimer(host, due, clock.GetUtcNow()) is { } plan)
-                    {
-                        timers.Add((due, await PlanRollbackAfterInputAsync(host, plan, due.RunOriginJson, cancellationToken)));
-                    }
-                }
-                catch (Exception error) when (IsItemFailure(error))
-                {
-                    reportFailure(error);
-                }
-            }
-
-            foreach (var group in timers.Where(static timer => !timer.Plan.FollowsInput).GroupBy(static timer => timer.Plan.Pool, StringComparer.Ordinal))
-            {
-                await ApplyGroupAsync([.. group], group.Key);
-                cancellationToken.ThrowIfCancellationRequested();
-            }
-
-            foreach (var (due, plan) in timers)
-            {
-                if (plan.FollowsInput)
-                {
-                    await ServeAloneAsync(async () =>
-                    {
-                        var outcome = await ApplyInputThenFollowAsync(host, plan, waitForLock: false, cancellationToken);
-                        await CompleteKernelWaitCommitAsync(host, due.Tenant, due.Run, outcome, cancellationToken);
-                        await ConsumeAfterTimerAsync(due, outcome);
-                    });
-                }
-            }
-
-            foreach (var ready in page.Where(static due => due.QueueKind == WorkflowKernel.QueueKindRunReady).Chunk(ParentWakePageSize))
-            {
-                foreach (var due in ready.Length > 1 ? await ApplyParentWakesAsync(ready) : ready)
-                {
-                    await ServeAloneAsync(() => ApplyKernelRunReadyAsync(host, due, cancellationToken));
-                }
+                timers.Add((due, await PlanRollbackAfterInputAsync(host, plan, due.RunOriginJson, cancellationToken)));
             }
         }
-        finally
+        catch (Exception error) when (IsDueWaitItemFailure(error, cancellationToken))
         {
-            foreach (var (_, plan) in timers)
-            {
-                plan.ReleaseSlot();
-            }
+            reportFailure(error);
         }
-
-        bool IsItemFailure(Exception error) => error is not OperationCanceledException || !cancellationToken.IsCancellationRequested;
-
-        async Task ServeAloneAsync(Func<Task> serve)
-        {
-            try
-            {
-                await serve();
-            }
-            catch (Exception error) when (IsItemFailure(error))
-            {
-                reportFailure(error);
-            }
-        }
-
-        async Task<IReadOnlyList<WorkflowKernel.DueSleepCursor>> ApplyParentWakesAsync(WorkflowKernel.DueSleepCursor[] ready)
-        {
-            var alone = new List<WorkflowKernel.DueSleepCursor>(ready.Length);
-            var wakes = new List<(WorkflowKernel.DueSleepCursor Due, KernelInputPlan Plan)>(ready.Length);
-            WorkflowKernel.RunSnapshot?[] views;
-            try
-            {
-                views = await host.Kernel.ReadRunSnapshotsAsync([.. ready.Select(static due => KeyOf(due.Tenant, due.Run))], null, cancellationToken);
-            }
-            catch (Exception error) when (IsItemFailure(error))
-            {
-                reportFailure(error);
-                return ready;
-            }
-
-            try
-            {
-                for (int index = 0; index < ready.Length; index++)
-                {
-                    var due = ready[index];
-                    try
-                    {
-                        if (views[index] is { } view && PlanPageableParentWake(host, due, view) is { } plan)
-                        {
-                            wakes.Add((due with { RunOriginJson = view.OriginJson, Run = due.Run.PinnedAs(view) }, plan));
-                            continue;
-                        }
-                    }
-                    catch (Exception error) when (IsItemFailure(error))
-                    {
-                        reportFailure(error);
-                    }
-
-                    alone.Add(due);
-                }
-
-                foreach (var group in wakes.GroupBy(static wake => wake.Plan.Pool, StringComparer.Ordinal))
-                {
-                    alone.AddRange(await ApplyGroupAsync([.. group], group.Key));
-                    cancellationToken.ThrowIfCancellationRequested();
-                }
-            }
-            finally
-            {
-                foreach (var (_, plan) in wakes)
-                {
-                    plan.ReleaseSlot();
-                }
-            }
-
-            return alone;
-        }
-
-        async Task<IEnumerable<WorkflowKernel.DueSleepCursor>> ApplyGroupAsync(List<(WorkflowKernel.DueSleepCursor Due, KernelInputPlan Plan)> group, string pool)
-        {
-            var applied = new List<(WorkflowKernel.DueSleepCursor Due, KernelInputPlan Plan, KernelInputOutcome Outcome)>(group.Count);
-            var results = await host.Kernel.ApplyWaitInputPageAsync(
-                group.ConvertAll(static timer => timer.Plan.Input), host.Options(pool, waitForLock: false), reportFailure, cancellationToken, StartGranted);
-            foreach (var (_, plan) in group)
-            {
-                plan.ReleaseSlot();
-            }
-
-            foreach (var (due, plan, outcome) in applied)
-            {
-                await ServeAloneAsync(async () =>
-                {
-                    await FlushRelayWakesAsync(plan.CarriedWakes, host.ReportWakeFailure);
-                    await CompleteKernelWaitCommitAsync(host, due.Tenant, due.Run, outcome, cancellationToken);
-                });
-            }
-
-            foreach (var (due, _, outcome) in applied)
-            {
-                await ServeAloneAsync(() => ConsumeAfterTimerAsync(due, outcome));
-            }
-
-            return group.Where((_, index) => results[index] is { Code: WorkflowKernel.WaitInputCode.Busy }).Select(static item => item.Due);
-
-            void StartGranted(int index, WorkflowKernel.WaitInputResult result)
-            {
-                var (due, plan) = group[index];
-                try
-                {
-                    if (StartGrantedKernelStep(plan, result) is { Applied: true } outcome)
-                    {
-                        applied.Add((due, plan, outcome));
-                    }
-                }
-                catch (Exception error)
-                {
-                    reportFailure(error);
-                }
-            }
-        }
-
-        Task ConsumeAfterTimerAsync(WorkflowKernel.DueSleepCursor due, KernelInputOutcome outcome) =>
-            AppliedOf(outcome.Result) is { BufferedSignal: { } next } applied && outcome.Transition is { NextNode: { } nextNode } transition
-                ? ConsumeBufferedKernelSignalsAsync(
-                    host, due.Tenant, due.Run, IdentityOf(due), applied.Revision.Value, nextNode, transition.StateElement, transition.LoopIterations,
-                    due.RunOriginJson, next, applied.Now, cancellationToken, waitForLock: false)
-                : Task.CompletedTask;
     }
+
+    private static async Task ServeFollowUpTimerAloneAsync(
+        KernelWaitHost host,
+        WorkflowKernel.DueSleepCursor due,
+        KernelInputPlan plan,
+        Action<Exception> reportFailure,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            var outcome = await ApplyInputThenFollowAsync(host, plan, waitForLock: false, cancellationToken);
+            await CompleteKernelWaitCommitAsync(host, due.Tenant, due.Run, outcome, cancellationToken);
+            await ConsumeBufferedAfterTimerAsync(host, due, outcome, cancellationToken);
+        }
+        catch (Exception error) when (IsDueWaitItemFailure(error, cancellationToken))
+        {
+            reportFailure(error);
+        }
+    }
+
+    private static async Task ServeRunReadyItemsAloneAsync(
+        KernelWaitHost host,
+        IReadOnlyList<WorkflowKernel.DueSleepCursor> items,
+        Action<Exception> reportFailure,
+        CancellationToken cancellationToken)
+    {
+        foreach (var due in items)
+        {
+            await ServeSingleRunReadyAloneAsync(host, due, reportFailure, cancellationToken);
+        }
+    }
+
+    private static async Task ServeSingleRunReadyAloneAsync(
+        KernelWaitHost host,
+        WorkflowKernel.DueSleepCursor due,
+        Action<Exception> reportFailure,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            await ApplyKernelRunReadyAsync(host, due, cancellationToken);
+        }
+        catch (Exception error) when (IsDueWaitItemFailure(error, cancellationToken))
+        {
+            reportFailure(error);
+        }
+    }
+
+    private static async Task<IReadOnlyList<WorkflowKernel.DueSleepCursor>> ApplyParentWakesBatchAsync(
+        KernelWaitHost host,
+        WorkflowKernel.DueSleepCursor[] ready,
+        Action<Exception> reportFailure,
+        CancellationToken cancellationToken)
+    {
+        WorkflowKernel.RunSnapshot?[] views;
+        try
+        {
+            views = await host.Kernel.ReadRunSnapshotsAsync([.. ready.Select(static due => KeyOf(due.Tenant, due.Run))], null, cancellationToken);
+        }
+        catch (Exception error) when (IsDueWaitItemFailure(error, cancellationToken))
+        {
+            reportFailure(error);
+            return ready;
+        }
+
+        var alone = new List<WorkflowKernel.DueSleepCursor>(ready.Length);
+        var wakes = new List<(WorkflowKernel.DueSleepCursor Due, KernelInputPlan Plan)>(ready.Length);
+        using var wakeSlots = new PlannedInputBatchSlotScope(wakes);
+        for (int index = 0; index < ready.Length; index++)
+        {
+            ClassifyPageableParentWake(host, ready[index], views[index], wakes, alone, reportFailure, cancellationToken);
+        }
+
+        foreach (var group in wakes.GroupBy(static wake => wake.Plan.Pool, StringComparer.Ordinal))
+        {
+            alone.AddRange(await ApplyDueInputGroupAsync(host, [.. group], group.Key, reportFailure, cancellationToken));
+            cancellationToken.ThrowIfCancellationRequested();
+        }
+
+        return alone;
+    }
+
+    private static void ClassifyPageableParentWake(
+        KernelWaitHost host,
+        WorkflowKernel.DueSleepCursor due,
+        WorkflowKernel.RunSnapshot? snapshot,
+        List<(WorkflowKernel.DueSleepCursor Due, KernelInputPlan Plan)> wakes,
+        List<WorkflowKernel.DueSleepCursor> alone,
+        Action<Exception> reportFailure,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            if (snapshot is { } view && PlanPageableParentWake(host, due, view) is { } plan)
+            {
+                wakes.Add((due with { RunOriginJson = view.OriginJson, Run = due.Run.PinnedAs(view) }, plan));
+                return;
+            }
+        }
+        catch (Exception error) when (IsDueWaitItemFailure(error, cancellationToken))
+        {
+            reportFailure(error);
+        }
+
+        alone.Add(due);
+    }
+
+    private static async Task<IReadOnlyList<WorkflowKernel.DueSleepCursor>> ApplyDueInputGroupAsync(
+        KernelWaitHost host,
+        List<(WorkflowKernel.DueSleepCursor Due, KernelInputPlan Plan)> group,
+        string pool,
+        Action<Exception> reportFailure,
+        CancellationToken cancellationToken)
+    {
+        var applied = new List<(WorkflowKernel.DueSleepCursor Due, KernelInputPlan Plan, KernelInputOutcome Outcome)>(group.Count);
+        var results = await host.Kernel.ApplyWaitInputPageAsync(
+            group.ConvertAll(static timer => timer.Plan.Input),
+            host.Options(pool, waitForLock: false),
+            reportFailure,
+            cancellationToken,
+            (group, applied, reportFailure),
+            static (state, index, result) => RecordGrantedGroupResult(state.group, index, result, state.applied, state.reportFailure));
+        foreach (var (_, plan) in group)
+        {
+            plan.ReleaseSlot();
+        }
+
+        foreach (var (due, plan, outcome) in applied)
+        {
+            await CompleteGroupAppliedWaitSafeAsync(host, due, plan, outcome, reportFailure, cancellationToken);
+        }
+
+        foreach (var (due, _, outcome) in applied)
+        {
+            await ConsumeGroupBufferedSignalsSafeAsync(host, due, outcome, reportFailure, cancellationToken);
+        }
+
+        var busy = new List<WorkflowKernel.DueSleepCursor>();
+        for (int index = 0; index < group.Count; index++)
+        {
+            if (results[index] is { Code: WorkflowKernel.WaitInputCode.Busy })
+            {
+                busy.Add(group[index].Due);
+            }
+        }
+
+        return busy;
+    }
+
+    private static void RecordGrantedGroupResult(
+        List<(WorkflowKernel.DueSleepCursor Due, KernelInputPlan Plan)> group,
+        int index,
+        WorkflowKernel.WaitInputResult result,
+        List<(WorkflowKernel.DueSleepCursor Due, KernelInputPlan Plan, KernelInputOutcome Outcome)> applied,
+        Action<Exception> reportFailure)
+    {
+        var (due, plan) = group[index];
+        try
+        {
+            if (StartGrantedKernelStep(plan, result) is { Applied: true } outcome)
+            {
+                applied.Add((due, plan, outcome));
+            }
+        }
+        catch (Exception error)
+        {
+            reportFailure(error);
+        }
+    }
+
+    private static async Task CompleteGroupAppliedWaitSafeAsync(
+        KernelWaitHost host,
+        WorkflowKernel.DueSleepCursor due,
+        KernelInputPlan plan,
+        KernelInputOutcome outcome,
+        Action<Exception> reportFailure,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            await FlushRelayWakesAsync(plan.CarriedWakes, host.ReportWakeFailure);
+            await CompleteKernelWaitCommitAsync(host, due.Tenant, due.Run, outcome, cancellationToken);
+        }
+        catch (Exception error) when (IsDueWaitItemFailure(error, cancellationToken))
+        {
+            reportFailure(error);
+        }
+    }
+
+    private static async Task ConsumeGroupBufferedSignalsSafeAsync(
+        KernelWaitHost host,
+        WorkflowKernel.DueSleepCursor due,
+        KernelInputOutcome outcome,
+        Action<Exception> reportFailure,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            await ConsumeBufferedAfterTimerAsync(host, due, outcome, cancellationToken);
+        }
+        catch (Exception error) when (IsDueWaitItemFailure(error, cancellationToken))
+        {
+            reportFailure(error);
+        }
+    }
+
+    private static Task ConsumeBufferedAfterTimerAsync(
+        KernelWaitHost host,
+        WorkflowKernel.DueSleepCursor due,
+        KernelInputOutcome outcome,
+        CancellationToken cancellationToken) =>
+        AppliedOf(outcome.Result) is { BufferedSignal: { } next } applied && outcome.Transition is { NextNode: { } nextNode } transition
+            ? ConsumeBufferedKernelSignalsAsync(
+                host,
+                due.Tenant,
+                due.Run,
+                IdentityOf(due),
+                applied.Revision.Value,
+                nextNode,
+                transition.StateElement,
+                transition.LoopIterations,
+                due.RunOriginJson,
+                next,
+                applied.Now,
+                cancellationToken,
+                waitForLock: false)
+            : Task.CompletedTask;
 
     /// <summary>
     /// Plans the wake of a parent that can share a commit with the wakes of other parents: one wait input that carries its

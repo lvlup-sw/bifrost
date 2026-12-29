@@ -112,15 +112,8 @@ internal static class DurableActivationExecutionCache
 
         public DispatchIntent Prepare(IContinuationBindings bindings, WorkflowRunIdentity run, string node, Guid cursorId, JsonElement state)
         {
-            var previous = this.proxy.Push(bindings);
-            try
-            {
-                return this.planner.Prepare(run, node, cursorId, state);
-            }
-            finally
-            {
-                this.proxy.Pop(previous);
-            }
+            using var scope = this.proxy.Push(bindings);
+            return this.planner.Prepare(run, node, cursorId, state);
         }
 
         public DispatchIntent PrepareCompensation(
@@ -133,28 +126,14 @@ internal static class DurableActivationExecutionCache
             DateTimeOffset defaultDeadline,
             int attempt)
         {
-            var previous = this.proxy.Push(bindings);
-            try
-            {
-                return this.planner.PrepareCompensation(run, node, cursorId, state, context, defaultDeadline, attempt);
-            }
-            finally
-            {
-                this.proxy.Pop(previous);
-            }
+            using var scope = this.proxy.Push(bindings);
+            return this.planner.PrepareCompensation(run, node, cursorId, state, context, defaultDeadline, attempt);
         }
 
         public ContinuationDecision Plan(IContinuationBindings bindings, OutcomeNotification notice, ContinuationObservation observation)
         {
-            var previous = this.proxy.Push(bindings);
-            try
-            {
-                return this.planner.Plan(notice, observation);
-            }
-            finally
-            {
-                this.proxy.Pop(previous);
-            }
+            using var scope = this.proxy.Push(bindings);
+            return this.planner.Plan(notice, observation);
         }
     }
 
@@ -164,15 +143,21 @@ internal static class DurableActivationExecutionCache
         private static IContinuationBindings? current;
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public IContinuationBindings? Push(IContinuationBindings next)
+        public Scope Push(IContinuationBindings next)
         {
             var prior = current;
             current = next;
-            return prior;
+            return new Scope(prior);
         }
 
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public void Pop(IContinuationBindings? prior) => current = prior;
+        /// <summary>Restores the enclosing planner's bindings after a synchronous invocation.</summary>
+        [Bifrost.Conventions.MustScopeResource]
+        [Bifrost.Conventions.ResourcePrimitive]
+        internal readonly struct Scope(IContinuationBindings? prior) : IDisposable
+        {
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public void Dispose() => current = prior;
+        }
 
         public JsonElement Invoke(BindingReference reference, ImmutableArray<JsonElement> arguments)
         {
@@ -200,15 +185,17 @@ internal static class DurableActivationExecutionCache
                 activations[id] = new ActivationEntry(activation, activation.Manifest.CanonicalJson);
                 foreach (var wf in activation.Coordinator.Workflows)
                 {
-                    if (activation.FindWorkflow(wf.Key) is { } table)
+                    if (activation.FindWorkflow(wf.Key) is not { } table)
                     {
-                        workflows[(id, wf.Key)] = new WorkflowEntry(
-                            activation,
-                            table,
-                            new ScopedContinuationPlanner(table, activation, functions),
-                            activation.Manifest.CanonicalJson,
-                            functions);
+                        continue;
                     }
+
+                    workflows[(id, wf.Key)] = new WorkflowEntry(
+                        activation,
+                        table,
+                        new ScopedContinuationPlanner(table, activation, functions),
+                        activation.Manifest.CanonicalJson,
+                        functions);
                 }
             }
 

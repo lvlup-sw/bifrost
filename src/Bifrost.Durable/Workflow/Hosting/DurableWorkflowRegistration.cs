@@ -215,7 +215,8 @@ public static class DurableWorkflowRegistration
         services.TryAddSingleton(provider => new WorkflowCatalogChangeListener(
             provider.GetRequiredService<WorkflowProgramResolver>(),
             DataSource(provider),
-            provider.GetService<ILogger<WorkflowCatalogChangeListener>>()));
+            provider.GetService<ILogger<WorkflowCatalogChangeListener>>(),
+            provider.GetService<TimeProvider>()));
         services.TryAddEnumerable(ServiceDescriptor.Singleton<IHostedService, WorkflowCatalogChangeListener>(
             static provider => provider.GetRequiredService<WorkflowCatalogChangeListener>()));
 

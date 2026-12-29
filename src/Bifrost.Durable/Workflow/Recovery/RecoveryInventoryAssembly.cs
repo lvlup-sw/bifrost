@@ -32,16 +32,12 @@ public sealed class RecoveryInventoryAssembly(NpgsqlDataSource protectedWorkload
                 throw new RecoveryAssemblyFailure("snapshot-enrollment-mismatch");
             }
 
-            var retainUntil = source.RetainUntil <= isolated.RetainUntil ? source.RetainUntil : isolated.RetainUntil;
             var proposed = await this.ReadReferencesAsync(this.protectedWorkload, source, cancellationToken);
             var restored = await this.ReadReferencesAsync(this.isolatedWorkload, isolated, cancellationToken);
-            foreach (var retained in proposed.Concat(restored))
-            {
-                if (retained.RetainUntil < retainUntil)
-                {
-                    retainUntil = retained.RetainUntil;
-                }
-            }
+            var retainUntil = MinRetainUntil(
+                source.RetainUntil <= isolated.RetainUntil ? source.RetainUntil : isolated.RetainUntil,
+                proposed,
+                restored);
 
             return await this.catalog.SealAsync(new(target.BackupId, target.BackupManifestSha256, target.Position, target.NamedPoint,
                 target.RecordedAt, [.. proposed.Select(value => value.Reference)]), new(target.BackupId, target.BackupManifestSha256,
@@ -57,6 +53,22 @@ public sealed class RecoveryInventoryAssembly(NpgsqlDataSource protectedWorkload
         {
             return new(null, [new("snapshot-schema-unavailable")]);
         }
+    }
+
+    private static DateTimeOffset MinRetainUntil(
+        DateTimeOffset retainUntil,
+        ImmutableArray<RecoveryRetainedReference> proposed,
+        ImmutableArray<RecoveryRetainedReference> restored)
+    {
+        foreach (var retained in proposed.Concat(restored))
+        {
+            if (retained.RetainUntil < retainUntil)
+            {
+                retainUntil = retained.RetainUntil;
+            }
+        }
+
+        return retainUntil;
     }
 
     private static bool EnrollmentsMatch(RecoverySnapshotEnrollment left, RecoverySnapshotEnrollment right) =>

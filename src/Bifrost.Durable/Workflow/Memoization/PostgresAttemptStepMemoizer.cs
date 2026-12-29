@@ -9,6 +9,7 @@ using System.Text;
 using System.Text.Json;
 
 using Bifrost.Execution;
+using Bifrost.Postgres;
 using Bifrost.Schema;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -30,7 +31,7 @@ public static class PostgresAttemptStepMemoizationRegistration
     {
         ArgumentNullException.ThrowIfNull(services);
         ArgumentNullException.ThrowIfNull(dataSource);
-        services.TryAddSingleton<PostgresAttemptStepMemoizer>(_ => new PostgresAttemptStepMemoizer(dataSource));
+        services.TryAddSingleton<PostgresAttemptStepMemoizer>(ServiceFactory.Bind(dataSource, static (_, dataSource) => new PostgresAttemptStepMemoizer(dataSource)));
         services.TryAddSingleton<IAttemptStepMemoizer>(provider => provider.GetRequiredService<PostgresAttemptStepMemoizer>());
         return services;
     }
@@ -76,10 +77,11 @@ public sealed class PostgresAttemptStepMemoizer : IAttemptStepMemoizer
     /// <summary>Applies the current <c>effects</c> store migrations, which own the step memoization table.</summary>
     public async Task InitializeAsync(CancellationToken cancellationToken = default)
     {
-        await using var connection = await this.dataSource.OpenConnectionAsync(cancellationToken);
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(this.dataSource, cancellationToken);
+        var connection = connectionScope.Connection;
         await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
         await this.InitializeAsync(transaction, cancellationToken);
-        await transaction.CommitAsync(cancellationToken);
+        await FencedCommit.CommitOnceAsync(transaction, cancellationToken);
     }
 
     /// <summary>Applies the current <c>effects</c> store migrations inside the caller's read-committed migration transaction.</summary>
@@ -97,11 +99,13 @@ public sealed class PostgresAttemptStepMemoizer : IAttemptStepMemoizer
     {
         ArgumentNullException.ThrowIfNull(key);
         ValidateKey(key);
-        await using var connection = await this.dataSource.OpenConnectionAsync(cancellationToken);
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(this.dataSource, cancellationToken);
+        var connection = connectionScope.Connection;
         await using var command = new NpgsqlCommand(SelectSql, connection);
-        command.Parameters.AddWithValue(key.Tenant);
-        command.Parameters.AddWithValue(key.EffectScope);
-        command.Parameters.AddWithValue(key.StepKey);
+        PgParamBuilder.For(command.Parameters)
+            .Text(key.Tenant)
+            .Text(key.EffectScope)
+            .Text(key.StepKey);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         if (!await reader.ReadAsync(cancellationToken))
         {
@@ -111,7 +115,7 @@ public sealed class PostgresAttemptStepMemoizer : IAttemptStepMemoizer
         if (reader.GetBoolean(2))
             throw new InvalidOperationException("Metered step keys cannot be replayed as ordinary steps.");
         string json = reader.GetString(0);
-        string? storedSchema = await reader.IsDBNullAsync(1, cancellationToken) ? null : reader.GetString(1);
+        string? storedSchema = PgRowReader.Over(reader).StringOrNull(1);
         ValidateSchema(key, storedSchema, expectedSchemaId);
         return DurableCoordinator.ParseSingleJsonValue(Encoding.UTF8.GetBytes(json));
     }
@@ -131,7 +135,8 @@ public sealed class PostgresAttemptStepMemoizer : IAttemptStepMemoizer
         }
 
         string rawJson = value.GetRawText();
-        await using var connection = await this.dataSource.OpenConnectionAsync(cancellationToken);
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(this.dataSource, cancellationToken);
+        var connection = connectionScope.Connection;
         var inserted = await ReadRowAsync(connection, InsertSql, key, cancellationToken, schemaId, rawJson);
 
         var winner = inserted
@@ -150,13 +155,15 @@ public sealed class PostgresAttemptStepMemoizer : IAttemptStepMemoizer
         string? rawJson = null)
     {
         await using var command = new NpgsqlCommand(sql, connection);
-        command.Parameters.AddWithValue(key.Tenant);
-        command.Parameters.AddWithValue(key.EffectScope);
-        command.Parameters.AddWithValue(key.StepKey);
+        PgParamBuilder.For(command.Parameters)
+            .Text(key.Tenant)
+            .Text(key.EffectScope)
+            .Text(key.StepKey);
         if (rawJson is not null)
         {
-            command.Parameters.AddWithValue((object?)schemaId ?? DBNull.Value);
-            command.Parameters.AddWithValue(rawJson);
+            PgParamBuilder.For(command.Parameters)
+                .Text(schemaId)
+                .Text(rawJson);
         }
 
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
@@ -168,7 +175,7 @@ public sealed class PostgresAttemptStepMemoizer : IAttemptStepMemoizer
         if (reader.GetBoolean(2))
             throw new InvalidOperationException("Metered step keys cannot be replayed as ordinary steps.");
         string json = reader.GetString(0);
-        string? storedSchema = await reader.IsDBNullAsync(1, cancellationToken) ? null : reader.GetString(1);
+        string? storedSchema = PgRowReader.Over(reader).StringOrNull(1);
         return (json, storedSchema);
     }
 
@@ -185,10 +192,11 @@ public sealed class PostgresAttemptStepMemoizer : IAttemptStepMemoizer
             INSERT INTO bifrost_effects.attempt_step_memo (tenant, effect_scope, step_key, payload)
             SELECT tenant, '', 'bind:' || $2 || ':' || $3, to_jsonb($4::text) FROM claimed
             """, transaction.Connection, transaction);
-        command.Parameters.AddWithValue(key.Tenant);
-        command.Parameters.AddWithValue(key.EffectScope);
-        command.Parameters.AddWithValue(key.StepKey);
-        command.Parameters.AddWithValue(identity);
+        PgParamBuilder.For(command.Parameters)
+            .Text(key.Tenant)
+            .Text(key.EffectScope)
+            .Text(key.StepKey)
+            .Text(identity);
         if (await command.ExecuteNonQueryAsync(token) != 1)
             throw new InvalidOperationException("The step is already bound to another operation or ordinary memo.");
     }
@@ -209,8 +217,9 @@ public sealed class PostgresAttemptStepMemoizer : IAttemptStepMemoizer
         if (!inserted && value is { } supplied && !JsonElement.DeepEquals(result, supplied))
         {
             await using var compare = new NpgsqlCommand("SELECT $1::jsonb = $2::jsonb", connection, transaction);
-            compare.Parameters.AddWithValue(stored.Json);
-            compare.Parameters.AddWithValue(supplied.GetRawText());
+            PgParamBuilder.For(compare.Parameters)
+                .Text(stored.Json)
+                .Text(supplied.GetRawText());
             if (await compare.ExecuteScalarAsync(token) is not true)
                 throw new InvalidOperationException("Conflicting operation result.");
         }

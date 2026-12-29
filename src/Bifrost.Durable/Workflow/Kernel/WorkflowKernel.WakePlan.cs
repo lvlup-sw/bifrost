@@ -5,6 +5,7 @@
 
 using System.Transactions;
 using Bifrost.Durable.Hosting;
+using Bifrost.Postgres;
 using Npgsql;
 using NpgsqlTypes;
 
@@ -17,7 +18,10 @@ internal abstract partial class WorkflowKernel
         await using var command = source.CreateCommand("SELECT clock_timestamp() WHERE NOT pg_is_in_recovery()");
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         if (!await reader.ReadAsync(cancellationToken))
+        {
             throw new InvalidOperationException("Schedule reconciliation requires the writable primary.");
+        }
+
         return await reader.GetFieldValueAsync<DateTimeOffset>(0, cancellationToken);
     }
 
@@ -35,41 +39,46 @@ internal abstract partial class WorkflowKernel
              AND r.status = 'Running' AND r.lease_expires_at IS NOT NULL
             WHERE s.pool = ANY($1)
             GROUP BY s.pool
-            """, connection);
-        slots.Parameters.AddWithValue(pools);
-        slots.Parameters.AddWithValue(service);
+            """,
+            connection);
+        PgParamBuilder.For(slots.Parameters)
+            .TextArray(pools)
+            .Text(service);
         List<string> orphaned = [];
-        await using (var reader = await slots.ExecuteReaderAsync(cancellationToken))
+        await using var reader = await slots.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
         {
-            while (await reader.ReadAsync(cancellationToken))
+            var row = PgRowReader.Over(reader);
+            string pool = row.String(0);
+            if (row.Boolean(1))
             {
-                string pool = reader.GetString(0);
-                if (reader.GetBoolean(1))
-                {
-                    throw new InvalidOperationException(
-                        $"Pool '{pool}' still has direct workflow leases. Recover and drain the direct owner before switching to carriers.");
-                }
+                throw new InvalidOperationException(
+                    $"Pool '{pool}' still has direct workflow leases. Recover and drain the direct owner before switching to carriers.");
+            }
 
-                if (reader.GetBoolean(2))
-                {
-                    orphaned.Add(pool);
-                }
+            if (row.Boolean(2))
+            {
+                orphaned.Add(pool);
             }
         }
 
         return orphaned;
     }
 
-    // A carrier uses allocator intents. It cannot renew or take over a direct kernel lease.
-    // The first page of claim_expired_leases_v2 releases orphaned slots before claiming
-    // up to its limit. Limit zero keeps even an expired, matching lease with its owner.
+    /// <summary>
+    /// Releases orphaned direct workflow slots before carrier execution begins.
+    /// A carrier uses allocator intents and cannot renew or take over a direct kernel lease.
+    /// The first page of <c>claim_expired_leases_v2</c> releases orphaned slots before claiming up to its limit;
+    /// limit zero keeps even an expired, matching lease with its owner.
+    /// </summary>
     internal async Task ReleaseOrphanedSlotsAsync(NpgsqlConnection connection, CancellationToken cancellationToken)
     {
         await using var release = new NpgsqlCommand(
             "SELECT 1 FROM bifrost_server.claim_expired_leases_v2($1, $2, 0, p_service_schema => $3)", connection);
-        release.Parameters.AddWithValue(this.DefaultPool);
-        release.Parameters.AddWithValue(this.StepLeaseDuration);
-        release.Parameters.AddWithValue(this.ServiceSchema);
+        PgParamBuilder.For(release.Parameters)
+            .Text(this.DefaultPool)
+            .Interval(this.StepLeaseDuration)
+            .Text(this.ServiceSchema);
         await using var call = await this.EnterFenceAsync(cancellationToken);
         await using var result = await call.ReadFunctionAsync(release, cancellationToken);
         if (await result.Reader.ReadAsync(cancellationToken))
@@ -78,32 +87,66 @@ internal abstract partial class WorkflowKernel
         }
     }
 
-    // An ambient repeatable-read transaction could hide a commit that precedes the suspension ticket.
+    /// <summary>
+    /// Reads the next wake plan in a suppressed transaction scope so an ambient repeatable-read transaction
+    /// cannot hide a commit that precedes the suspension ticket.
+    /// </summary>
     internal static async ValueTask<WorkflowWakePlan> ReadWakePlanAsync(
         WorkflowWakeScope scope, WorkflowWakePool[] pools, string? scheduleService, CancellationToken cancellationToken)
     {
         using var independent = Transaction.Current is null
             ? null
             : new TransactionScope(TransactionScopeOption.Suppress, TransactionScopeAsyncFlowOption.Enabled);
+        using var poolNames = PooledUnnestColumn<string>.Rent(pools.Length);
+        using var poolSlots = PooledUnnestColumn<int>.Rent(pools.Length);
+        using var poolPerTenants = PooledUnnestColumn<int>.Rent(pools.Length);
+        for (int i = 0; i < pools.Length; i++)
+        {
+            poolNames[i] = pools[i].Name;
+            poolSlots[i] = pools[i].Slots;
+            poolPerTenants[i] = pools[i].PerTenant;
+        }
+
         await using var query = scope.Source.CreateCommand(
             """
             SELECT CASE WHEN isfinite(observed_at) THEN observed_at END, wake_at
             FROM bifrost_server.read_wake_plan_v1($1, $2, $3, $4, $5, $6, $7, $8)
             """);
-        query.Parameters.AddWithValue(scope.ServiceSchema);
-        query.Parameters.AddWithValue(Array.ConvertAll(pools, static pool => pool.Name));
-        query.Parameters.AddWithValue(Array.ConvertAll(pools, static pool => pool.Slots));
-        query.Parameters.AddWithValue(Array.ConvertAll(pools, static pool => pool.PerTenant));
-        query.Parameters.AddWithValue(scope.Queues);
-        query.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)scheduleService ?? DBNull.Value });
-        query.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)scope.SupervisorBudget ?? DBNull.Value });
-        query.Parameters.AddWithValue(scope.CheckpointGrace ?? TimeSpan.FromSeconds(2));
+        PgParamBuilder.For(query.Parameters)
+            .Text(scope.ServiceSchema)
+            .Array(NpgsqlDbType.Text, poolNames)
+            .Array(NpgsqlDbType.Integer, poolSlots)
+            .Array(NpgsqlDbType.Integer, poolPerTenants)
+            .TextArray(scope.Queues)
+            .Text(scheduleService)
+            .Text(scope.SupervisorBudget)
+            .Interval(scope.CheckpointGrace ?? TimeSpan.FromSeconds(2));
         await using var row = await query.ExecuteReaderAsync(cancellationToken);
-        if (!await row.ReadAsync(cancellationToken) || await row.IsDBNullAsync(0, cancellationToken)) return new WorkflowWakePlan.Unavailable("No database sample.");
-        var sample = row.GetDateTime(0);
-        DateTime? target = await row.IsDBNullAsync(1, cancellationToken) ? null : row.GetDateTime(1);
-        if (await row.ReadAsync(cancellationToken)) return new WorkflowWakePlan.Unavailable("Conflicting database samples.");
-        if (target is not { } due) return new WorkflowWakePlan.Idle(sample, scope.ServiceSchema);
-        return due <= sample ? new WorkflowWakePlan.Ready(sample, scope.ServiceSchema) : new WorkflowWakePlan.Scheduled(sample, scope.ServiceSchema, due - sample);
+        if (!await row.ReadAsync(cancellationToken))
+        {
+            return new WorkflowWakePlan.Unavailable("No database sample.");
+        }
+
+        var cols = PgRowReader.Over(row);
+        if (cols.IsNull(0))
+        {
+            return new WorkflowWakePlan.Unavailable("No database sample.");
+        }
+
+        DateTime sample = row.GetDateTime(0);
+        DateTime? target = cols.IsNull(1) ? null : row.GetDateTime(1);
+        if (await row.ReadAsync(cancellationToken))
+        {
+            return new WorkflowWakePlan.Unavailable("Conflicting database samples.");
+        }
+
+        if (target is not { } due)
+        {
+            return new WorkflowWakePlan.Idle(sample, scope.ServiceSchema);
+        }
+
+        return due <= sample
+            ? new WorkflowWakePlan.Ready(sample, scope.ServiceSchema)
+            : new WorkflowWakePlan.Scheduled(sample, scope.ServiceSchema, due - sample);
     }
 }

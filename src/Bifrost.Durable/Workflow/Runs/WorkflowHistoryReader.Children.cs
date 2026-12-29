@@ -1,6 +1,7 @@
 using System.Collections.Immutable;
 using System.Data;
 using Bifrost.Execution.Continuation;
+using Bifrost.Postgres;
 using Bifrost.Services;
 
 namespace Bifrost.Durable.Workflow;
@@ -21,7 +22,8 @@ public sealed partial class WorkflowHistoryReader
         WorkflowRunIdentity parent, Guid? occurrence = null, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(parent);
-        await using var conn = await documents.DataSource.OpenConnectionAsync(cancellationToken);
+        await using var connScope = await WorkflowConnectionScope.OpenAsync(documents.DataSource, cancellationToken);
+        var conn = connScope.Connection;
         return await EmbeddedWorkflowKernelStore.TryReadKernelChildSelectionAsync(
             conn,
             documents.Options.DatabaseSchemaName,

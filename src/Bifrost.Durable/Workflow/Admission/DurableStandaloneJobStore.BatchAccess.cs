@@ -1,6 +1,7 @@
 using Bifrost.Contracts;
 using Bifrost.Durable.Workflow.Recovery;
 using Bifrost.Execution;
+using Bifrost.Postgres;
 
 namespace Bifrost.Durable.Workflow;
 
@@ -11,7 +12,8 @@ public sealed partial class DurableStandaloneJobStore : IBatchItemStore
     {
         if (await this.DenialAsync(caller, job, JobStartOperation.Read, cancellationToken) is not null) return null;
         string serviceSchema = documents.Options.DatabaseSchemaName;
-        await using var conn = await database.OpenConnectionAsync(cancellationToken);
+        await using var connScope = await WorkflowConnectionScope.OpenAsync(database, cancellationToken);
+        var conn = connScope.Connection;
         var item = await Supervisor.SqlSupervisorAndBatchStore.LoadBatchItemAsync(conn, null, serviceSchema, id, cancellationToken);
         if (item is null || !item.Visible(caller, job)) return null;
         var group = await Supervisor.SqlSupervisorAndBatchStore.LoadBatchGroupAsync(conn, null, serviceSchema, item.Group, cancellationToken);
@@ -27,9 +29,11 @@ public sealed partial class DurableStandaloneJobStore : IBatchItemStore
         var observed = await Supervisor.SqlSupervisorAndBatchStore.LoadBatchItemAsync(
             database, documents.Options.DatabaseSchemaName, id, cancellationToken);
         if (observed is null || !observed.Visible(caller, job)) return null;
-        return await transactions.ExecuteScopedAsync<BatchItemStatusV1?>(ExecutionTransaction.Outcome, id, null,
-            new RecoveryScope(caller.TenantId, $"standalone-{id:N}"), async (context, ct) =>
+        return await transactions.ExecuteScopedAsync(ExecutionTransaction.Outcome, id, null,
+            new RecoveryScope(caller.TenantId, $"standalone-{id:N}"), (caller, job, id, observed),
+            static async Task<BatchItemStatusV1?> (state, context, ct) =>
             {
+                var (caller, job, id, observed) = state;
                 await WorkflowBatchGroup.LockAsync(context, observed.Partition, true, ct);
                 var item = await Supervisor.SqlSupervisorAndBatchStore.LoadBatchItemAsync(context, id, ct);
                 if (item is null || !item.Visible(caller, job) || item.Partition != observed.Partition) return null;
@@ -73,27 +77,37 @@ public sealed partial class DurableStandaloneJobStore : IBatchItemStore
         {
             var run = candidate.Template.Visit.Intent.Run;
             await transactions.ExecuteScopedAsync(ExecutionTransaction.Outcome, candidate.Id, null,
-                new RecoveryScope(run.Tenant, run.Scope), async (context, ct) =>
+                new RecoveryScope(run.Tenant, run.Scope), (now, candidate),
+                static async (state, context, ct) =>
                 {
-                    if (!await WorkflowBatchGroup.LockAsync(context, candidate.Partition, false, ct)) return false;
-                    var group = await Supervisor.SqlSupervisorAndBatchStore.LoadBatchGroupAsync(context, candidate.Id, ct);
-                    if (group is not { Settled: true, CleanupAt: { } end } || end > now) return false;
-                    var members = await Supervisor.SqlSupervisorAndBatchStore.ListBatchItemsByGroupAsync(context, candidate.Id, 128, ct);
-                    if (members.Any(item => item.Pending || item.State == JobStateV1.ReviewRequired))
-                        throw new InvalidOperationException("Outstanding batch work prevents cleanup.");
-                    await Supervisor.SqlSupervisorAndBatchStore.DeleteBatchItemsAsync(
-                        context, members.Select(item => item.Id).ToArray(), ct);
-                    if (members.Count < 128)
-                    {
-                        await Supervisor.SqlSupervisorAndBatchStore.DeleteBatchGroupAsync(context, group.Id, ct);
-                        if (group.Parent is { } previous &&
-                            await Supervisor.SqlSupervisorAndBatchStore.LoadBatchGroupAsync(context, previous, ct) is { Settled: true, HasReview: false } parent)
-                            await Supervisor.SqlSupervisorAndBatchStore.StoreBatchGroupAsync(context, parent with { CleanupAt = end }, ct);
-                    }
-
-                    await context.ObserveWriteAsync("batch-retention", ct);
-                    return true;
+                    return await ProcessCandidateAsync(state, context, ct);
                 }, token);
+        }
+
+        static async ValueTask<bool> ProcessCandidateAsync(
+            (DateTimeOffset now, WorkflowBatchGroup candidate) state,
+            WorkflowTransactionContext context,
+            CancellationToken ct)
+        {
+            var (now, candidate) = state;
+            if (!await WorkflowBatchGroup.LockAsync(context, candidate.Partition, false, ct)) return false;
+            var group = await Supervisor.SqlSupervisorAndBatchStore.LoadBatchGroupAsync(context, candidate.Id, ct);
+            if (group is not { Settled: true, CleanupAt: { } end } || end > now) return false;
+            var members = await Supervisor.SqlSupervisorAndBatchStore.ListBatchItemsByGroupAsync(context, candidate.Id, 128, ct);
+            if (members.Any(item => item.Pending || item.State == JobStateV1.ReviewRequired))
+                throw new InvalidOperationException("Outstanding batch work prevents cleanup.");
+            await Supervisor.SqlSupervisorAndBatchStore.DeleteBatchItemsAsync(
+                context, members.Select(item => item.Id).ToArray(), ct);
+            if (members.Count < 128)
+            {
+                await Supervisor.SqlSupervisorAndBatchStore.DeleteBatchGroupAsync(context, group.Id, ct);
+                if (group.Parent is { } previous &&
+                    await Supervisor.SqlSupervisorAndBatchStore.LoadBatchGroupAsync(context, previous, ct) is { Settled: true, HasReview: false } parent)
+                    await Supervisor.SqlSupervisorAndBatchStore.StoreBatchGroupAsync(context, parent with { CleanupAt = end }, ct);
+            }
+
+            await context.ObserveWriteAsync("batch-retention", ct);
+            return true;
         }
     }
 }

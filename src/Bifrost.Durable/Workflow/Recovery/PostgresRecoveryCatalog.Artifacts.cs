@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text.Json;
+using Bifrost.Postgres;
 using Npgsql;
 
 namespace Bifrost.Durable.Workflow.Recovery;
@@ -35,7 +36,8 @@ public sealed partial class PostgresRecoveryCatalog
             return new(null, failure);
         }
 
-        await using var connection = await this.catalog.OpenConnectionAsync(cancellationToken);
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(this.catalog, cancellationToken);
+        var connection = connectionScope.Connection;
         if (await ReadCatalogSystemAsync(connection, cancellationToken) == workload.SystemIdentifier)
         {
             return new(null, new("catalog-shares-workload-system", reference.Scope, reference.Kind));
@@ -58,9 +60,10 @@ public sealed partial class PostgresRecoveryCatalog
             RETURNING registered_at
             """, connection))
         {
-            command.Parameters.AddWithValue(id);
-            command.Parameters.AddWithValue(storedPayload);
-            command.Parameters.AddWithValue(horizon);
+            PgParamBuilder.For(command.Parameters)
+                .Text(id)
+                .Bytea(storedPayload)
+                .TimestampTz(horizon);
             if (await command.ExecuteScalarAsync(cancellationToken) is DateTime registeredAt)
             {
                 return new(new(id, reference, horizon, registeredAt), null);
@@ -71,7 +74,7 @@ public sealed partial class PostgresRecoveryCatalog
             SELECT reference, retain_until, registered_at FROM bifrost_recovery.artifact_registration
             WHERE id = $1 AND retain_until > clock_timestamp()
             """, connection);
-        existing.Parameters.AddWithValue(id);
+        PgParamBuilder.For(existing.Parameters).Text(id);
         await using var row = await existing.ExecuteReaderAsync(cancellationToken);
         if (!await row.ReadAsync(cancellationToken))
         {
@@ -102,7 +105,8 @@ public sealed partial class PostgresRecoveryCatalog
             return false;
         }
 
-        await using var connection = await this.catalog.OpenConnectionAsync(cancellationToken);
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(this.catalog, cancellationToken);
+        var connection = connectionScope.Connection;
         if (await ReadCatalogSystemAsync(connection, cancellationToken) == workload.SystemIdentifier)
         {
             return false;
@@ -112,7 +116,7 @@ public sealed partial class PostgresRecoveryCatalog
             SELECT reference, retain_until, registered_at FROM bifrost_recovery.artifact_registration
             WHERE id = $1 AND retain_until > clock_timestamp()
             """, connection);
-        command.Parameters.AddWithValue(expected.Id);
+        PgParamBuilder.For(command.Parameters).Text(expected.Id);
         await using var row = await command.ExecuteReaderAsync(cancellationToken);
         if (!await row.ReadAsync(cancellationToken))
         {

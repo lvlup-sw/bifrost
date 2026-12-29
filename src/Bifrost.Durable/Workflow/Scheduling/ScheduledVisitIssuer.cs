@@ -1,11 +1,12 @@
 using System.Text.Json;
 using Bifrost.Contracts;
-using Npgsql;
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow.Kernel;
 using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
+using Bifrost.Postgres;
 using Bifrost.Services.Scheduling;
+using Npgsql;
 
 namespace Bifrost.Durable.Workflow.Scheduling;
 
@@ -43,8 +44,15 @@ internal sealed class ScheduledVisitIssuer(VisitAndResultStore documents, Workfl
         }
     }
 
-    internal PostgresScheduleBindings.Binding? Find(WorkflowOccurrence occurrence) =>
-        installed is not null && installed.TryGetValue(occurrence.GraphDigest, out var deployment) ? deployment.Resolve(occurrence) is { Route: not null } job ? job : null : null;
+    internal PostgresScheduleBindings.Binding? Find(WorkflowOccurrence occurrence)
+    {
+        if (installed is null || !installed.TryGetValue(occurrence.GraphDigest, out var deployment))
+        {
+            return null;
+        }
+
+        return deployment.Resolve(occurrence) is { Route: not null } job ? job : null;
+    }
 
     internal void ValidatePolicy(WorkflowSchedule schedule)
     {
@@ -81,11 +89,22 @@ internal sealed class ScheduledVisitIssuer(VisitAndResultStore documents, Workfl
         var prior = await session.LoadAsync<WorkflowVisitDocument>(id, cancellationToken);
         if (prior is not null)
         {
-            if (prior.Origin?.Key != requested || prior.Origin.Schedule != origin || prior.Visit.Intent.Address != address) return default;
-            if (prior.Visit.Intent.Run.GraphDigest == occurrence.GraphDigest) return (prior, null);
+            if (prior.Origin?.Key != requested || prior.Origin.Schedule != origin || prior.Visit.Intent.Address != address)
+            {
+                return default;
+            }
+
+            if (prior.Visit.Intent.Run.GraphDigest == occurrence.GraphDigest)
+            {
+                return (prior, null);
+            }
         }
 
-        if (await PostgresAllocator.LockGenerationAsync(tx, scope.Tenant, scope.Scope, cancellationToken) != occurrence.Generation) return default;
+        if (await PostgresAllocator.LockGenerationAsync(tx, scope.Tenant, scope.Scope, cancellationToken) != occurrence.Generation)
+        {
+            return default;
+        }
+
         string? oldPayload = null;
         await using (var legacy = new NpgsqlCommand("""
             SELECT payload, scope=$3 AND generation=$4 AND operation_key=$5 AND pool=$6 AND deadline=$7
@@ -95,18 +114,24 @@ internal sealed class ScheduledVisitIssuer(VisitAndResultStore documents, Workfl
             FROM bifrost_allocation.intent WHERE tenant=$1 AND invocation_id=$2 FOR UPDATE
             """, tx.Connection, tx))
         {
-            legacy.Parameters.AddWithValue(scope.Tenant);
-            legacy.Parameters.AddWithValue(id);
-            legacy.Parameters.AddWithValue(scope.Scope);
-            legacy.Parameters.AddWithValue(occurrence.Generation);
-            legacy.Parameters.AddWithValue(occurrence.Id);
-            legacy.Parameters.AddWithValue(binding.Route!.Pool);
-            legacy.Parameters.AddWithValue(occurrence.AdmissionDeadline.ToUniversalTime());
+            PgParamBuilder.For(legacy.Parameters)
+                .Text(scope.Tenant)
+                .Uuid(id)
+                .Text(scope.Scope)
+                .BigInt(occurrence.Generation)
+                .Text(occurrence.Id)
+                .Text(binding.Route!.Pool)
+                .TimestampTz(occurrence.AdmissionDeadline.ToUniversalTime());
             await using var row = await legacy.ExecuteReaderAsync(cancellationToken);
             if (await row.ReadAsync(cancellationToken))
             {
-                if (await row.IsDBNullAsync(0, cancellationToken) || await row.IsDBNullAsync(1, cancellationToken) || !row.GetBoolean(1)) return default;
-                oldPayload = row.GetString(0);
+                var pg = PgRowReader.Over(row);
+                if (pg.IsNull(0) || pg.BooleanOrNull(1) != true)
+                {
+                    return default;
+                }
+
+                oldPayload = pg.String(0);
             }
         }
 

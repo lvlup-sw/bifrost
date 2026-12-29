@@ -1,10 +1,12 @@
 using System.Data;
 
+using Bifrost.Collections;
 using Bifrost.Contracts;
 
 using Bifrost.Durable.Workflow.Supervisor;
 
 using Bifrost.Execution;
+using Bifrost.Postgres;
 
 namespace Bifrost.Durable.Workflow;
 
@@ -25,7 +27,8 @@ internal sealed partial class DurableRemoteJobAdmission : IRemoteJobWorkerLaunch
         }
 
         var intent = visit.Visit.Intent;
-        await using var connection = await database.OpenConnectionAsync(cancellationToken);
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(database, cancellationToken);
+        var connection = connectionScope.Connection;
         await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
         int afterLaunch = (int)Math.Min(int.MaxValue, after);
         var launches = await SqlSupervisorAndBatchStore.ListLaunchesByWorkAsync(
@@ -36,7 +39,7 @@ internal sealed partial class DurableRemoteJobAdmission : IRemoteJobWorkerLaunch
             return null;
         }
 
-        if (launches.Any(launch => launch.Request.Address != intent.Address || launch.Request.LaunchId != launch.Id))
+        if (launches.Any(intent, static (intent, launch) => launch.Request.Address != intent.Address || launch.Request.LaunchId != launch.Id))
         {
             throw new InvalidOperationException("Supervisor launch history belongs to a different workflow visit.");
         }

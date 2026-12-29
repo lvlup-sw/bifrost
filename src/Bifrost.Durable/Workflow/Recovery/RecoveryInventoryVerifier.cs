@@ -1,6 +1,7 @@
 using System.Buffers;
 using System.Collections.Immutable;
 using System.Security.Cryptography;
+using Bifrost.Buffers;
 
 namespace Bifrost.Durable.Workflow.Recovery;
 
@@ -108,22 +109,15 @@ public sealed class RecoveryInventoryVerifier(IRecoveryArtifactReader artifacts)
         Array.Sort(ordered, CompareReferences);
 
         var failures = ImmutableArray.CreateBuilder<RecoveryVerificationFailure>();
-        byte[] buffer = ArrayPool<byte>.Shared.Rent(64 * 1024);
+        using var lease = PooledArrayLease<byte>.Rent(64 * 1024);
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-        try
+        for (int index = 0; index < ordered.Length; index++)
         {
-            for (int index = 0; index < ordered.Length; index++)
+            var verification = await this.VerifyReferenceAsync(ordered[index], lease.RawArray, hash, requiredRetention, cancellationToken);
+            if (verification.Failure is { } failure)
             {
-                var verification = await this.VerifyReferenceAsync(ordered[index], buffer, hash, requiredRetention, cancellationToken);
-                if (verification.Failure is { } failure)
-                {
-                    failures.Add(failure);
-                }
+                failures.Add(failure);
             }
-        }
-        finally
-        {
-            ArrayPool<byte>.Shared.Return(buffer);
         }
 
         return failures.ToImmutable();
@@ -132,62 +126,63 @@ public sealed class RecoveryInventoryVerifier(IRecoveryArtifactReader artifacts)
     internal async Task<(RecoveryVerificationFailure? Failure, DateTimeOffset? RetainedThrough)> VerifyReferenceAsync(
         RecoveryReference reference, DateTimeOffset requiredRetention, CancellationToken cancellationToken)
     {
-        byte[] buffer = ArrayPool<byte>.Shared.Rent(64 * 1024);
+        using var lease = PooledArrayLease<byte>.Rent(64 * 1024);
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-        try
-        {
-            return await this.VerifyReferenceAsync(reference, buffer, hash, requiredRetention, cancellationToken);
-        }
-        finally
-        {
-            ArrayPool<byte>.Shared.Return(buffer);
-        }
+        return await this.VerifyReferenceAsync(reference, lease.RawArray, hash, requiredRetention, cancellationToken);
     }
 
     private async Task<(RecoveryVerificationFailure? Failure, DateTimeOffset? RetainedThrough)> VerifyReferenceAsync(
         RecoveryReference reference, byte[] buffer, IncrementalHash hash, DateTimeOffset? requiredRetention, CancellationToken cancellationToken)
     {
-        (RecoveryVerificationFailure, DateTimeOffset?) Failure(string code) => (new(code, reference.Scope, reference.Kind), null);
-
         try
         {
             var read = await this.artifacts.OpenVerifiedVersionAsync(reference, cancellationToken);
-            switch (read)
+            return read switch
             {
-                case RecoveryArtifactRead.Available { Content: not null } available:
-                    await using (var content = available.Content)
-                    {
-                        DateTimeOffset? retainedThrough = null;
-                        if (requiredRetention is { } horizon)
-                        {
-                            var retention = VerifyRetention(reference, available.Retention, horizon);
-                            if (retention.Code is { } code)
-                            {
-                                return Failure(code);
-                            }
-
-                            retainedThrough = retention.RetainedThrough;
-                        }
-
-                        return await MatchesAsync(content, reference, buffer, hash, cancellationToken)
-                            ? (null, retainedThrough)
-                            : Failure("artifact-integrity-mismatch");
-                    }
-
-                case RecoveryArtifactRead.VersionUnavailable:
-                    return Failure("artifact-version-unavailable");
-                case RecoveryArtifactRead.KeyUnavailable:
-                    return Failure("artifact-key-unavailable");
-                default:
-                    return Failure("artifact-reader-invalid");
-            }
+                RecoveryArtifactRead.Available { Content: not null } available =>
+                    await VerifyAvailableArtifactAsync(reference, available, buffer, hash, requiredRetention, cancellationToken),
+                RecoveryArtifactRead.VersionUnavailable => ReferenceFailure(reference, "artifact-version-unavailable"),
+                RecoveryArtifactRead.KeyUnavailable => ReferenceFailure(reference, "artifact-key-unavailable"),
+                _ => ReferenceFailure(reference, "artifact-reader-invalid"),
+            };
         }
         catch (Exception error) when (error is IOException or CryptographicException)
         {
             ResetHash(hash);
-            return Failure("artifact-unreadable");
+            return ReferenceFailure(reference, "artifact-unreadable");
         }
     }
+
+    private static async ValueTask<(RecoveryVerificationFailure? Failure, DateTimeOffset? RetainedThrough)> VerifyAvailableArtifactAsync(
+        RecoveryReference reference,
+        RecoveryArtifactRead.Available available,
+        byte[] buffer,
+        IncrementalHash hash,
+        DateTimeOffset? requiredRetention,
+        CancellationToken cancellationToken)
+    {
+        await using var content = available.Content;
+        DateTimeOffset? retainedThrough = null;
+        if (requiredRetention is { } horizon)
+        {
+            var retention = VerifyRetention(reference, available.Retention, horizon);
+            if (retention.Code is { } code)
+            {
+                return ReferenceFailure(reference, code);
+            }
+
+            retainedThrough = retention.RetainedThrough;
+        }
+
+        return await MatchesAsync(content, reference, buffer, hash, cancellationToken)
+            ? (null, retainedThrough)
+            : ReferenceFailure(reference, "artifact-integrity-mismatch");
+    }
+
+    private static (RecoveryVerificationFailure? Failure, DateTimeOffset? RetainedThrough) ReferenceFailure(
+        RecoveryReference reference,
+        string code) =>
+        (new(code, reference.Scope, reference.Kind), null);
 
     private static (string? Code, DateTimeOffset? RetainedThrough) VerifyRetention(
         RecoveryReference reference, RecoveryArtifactRetention? retention, DateTimeOffset horizon)

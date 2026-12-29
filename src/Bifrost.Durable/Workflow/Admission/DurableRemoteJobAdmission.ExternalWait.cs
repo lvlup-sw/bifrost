@@ -1,7 +1,9 @@
+using Bifrost.Collections;
 using Bifrost.Contracts;
 
 using Bifrost.Durable.Workflow.Supervisor;
 using Bifrost.Execution;
+using Bifrost.Postgres;
 
 namespace Bifrost.Durable.Workflow;
 
@@ -42,7 +44,8 @@ internal sealed partial class DurableRemoteJobAdmission : IDurableExternalWaitHi
             return null;
         }
 
-        await using var connection = await database.OpenConnectionAsync(cancellationToken);
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(database, cancellationToken);
+        var connection = connectionScope.Connection;
         await using var tx = await VisitAndResultStore.BeginReadOnlySnapshotAsync(connection, cancellationToken);
         await using var session = documents.LightweightSession(tx);
         var visit = await this.ReadLineageVisitAsync(tx, session, principal, job, workId, cancellationToken);
@@ -55,7 +58,7 @@ internal sealed partial class DurableRemoteJobAdmission : IDurableExternalWaitHi
         var launches = await SqlSupervisorAndBatchStore.ListLaunchesByWorkAsync(
             connection, tx, documents.Options.DatabaseSchemaName, workId, after, limit + 1, requireWaitUntil: true, cancellationToken);
         var intent = visit.Document.Visit.Intent;
-        if (launches.Any(entry => entry.Request.Address != intent.Address || entry.Request.LaunchId != entry.Id))
+        if (launches.Any(intent, static (intent, entry) => entry.Request.Address != intent.Address || entry.Request.LaunchId != entry.Id))
         {
             throw new InvalidOperationException("A retained external wait belongs to another workflow visit.");
         }
