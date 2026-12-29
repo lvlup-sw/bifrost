@@ -111,6 +111,7 @@ public static class TraceStateModel
         {
             var definition = document.Workflows.Single(w => w.Name == workflow);
             string? current = definition.Entry;
+            string terminal = "Success";
             var loops = new Dictionary<string, int>();
             while (current is not null)
             {
@@ -131,38 +132,16 @@ public static class TraceStateModel
                         Visit(workflow, node.Key);
                         current = node.Otherwise;
                         bool matchedCase = false;
-                        foreach (var branchCase in node.Cases)
-                        {
-                            if (Holds(branchCase.Guard, state))
-                            {
-                                current = branchCase.Next;
-                                matchedCase = true;
-                                break;
-                            }
-                        }
+                        ProcessCases(state, node, ref current, ref matchedCase);
 
                         Tags.Add(matchedCase ? "edge:case" : "edge:otherwise");
                         break;
 
                     case "loop":
                         int count = loops.GetValueOrDefault(node.Key);
-                        if (count < node.Max)
-                        {
-                            Visit(workflow, node.Key);
-                        }
+                        HandleVisit(workflow, node, count);
 
-                        if (count < node.Max && Holds(node.Guard!.Value, state))
-                        {
-                            Tags.Add("edge:iterate");
-                            loops[node.Key] = count + 1;
-                            current = node.Body;
-                        }
-                        else
-                        {
-                            Tags.Add("edge:exit");
-                            loops[node.Key] = 0;
-                            current = node.Exit;
-                        }
+                        HandleHolds(state, loops, node, count, out current);
 
                         break;
 
@@ -180,10 +159,7 @@ public static class TraceStateModel
                         expiredStreak = 0;
                         string decision = document.Approvals[approvalCursor++];
                         Tags.Add(decision == "approved" ? "edge:approved" : "edge:rejected");
-                        if (decision == "timeout")
-                        {
-                            Tags.Add("timeout:approval");
-                        }
+                        CollectTags(decision);
 
                         current = decision == "approved" ? node.Approved : node.Rejected;
                         break;
@@ -215,43 +191,13 @@ public static class TraceStateModel
                         string signal = document.Signals.TryGetValue(workflow + "." + node.Key, out var scopedSignal)
                             ? scopedSignal
                             : document.Signals[node.Key];
-                        if (signal.StartsWith("deliver:", StringComparison.Ordinal))
-                        {
-                            Tags.Add("edge:signaled");
-                            long payload = long.Parse(signal.AsSpan(8), System.Globalization.CultureInfo.InvariantCulture);
-                            state = node.OnSignal?.Expr is { } onSignal ? Eval(onSignal, state, payload, 0) : state;
-                            current = node.OnSignal?.Next;
-                        }
-                        else
-                        {
-                            Tags.Add("timeout:signal");
-                            state = node.OnTimeout?.Expr is { } onTimeout ? Eval(onTimeout, state, 0, 0) : state;
-                            current = node.OnTimeout?.Next;
-                        }
+                        CheckSignal(ref state, node, signal, out current);
 
                         break;
 
                     case "fork":
                         expiredStreak = 0;
-                        var armStates = new List<long>();
-                        string join = node.Next!;
-                        foreach (string arm in node.Arms)
-                        {
-                            var armRun = ExecuteFrom(workflow, arm, state, join);
-                            if (armRun.Terminal != "Success")
-                            {
-                                return (armRun.Terminal, state);
-                            }
-
-                            armStates.Add(armRun.State);
-                        }
-
-                        var joinNode = definition.Nodes.Single(n => n.Key == join);
-                        Tags.Add("node:" + joinNode.Kind);
-                        Visit(workflow, joinNode.Key);
-                        long sum = armStates.Aggregate(0L, (acc, v) => (acc + v) % Modulus);
-                        state = joinNode.Merge == "seed-plus-sum" ? (state + sum) % Modulus : sum;
-                        current = joinNode.Next;
+                        (terminal, state, current) = ExecuteFork(workflow, node, state);
                         break;
 
                     case "firstchild":
@@ -265,7 +211,94 @@ public static class TraceStateModel
                 }
             }
 
-            return ("Success", state);
+            return (terminal, state);
+
+            (string Terminal, long State, string? Next) ExecuteFork(string workflow, TraceNode node, long state)
+            {
+                var armStates = new List<long>();
+                string join = node.Next!;
+                foreach (string arm in node.Arms)
+                {
+                    var armRun = ExecuteFrom(workflow, arm, state, join);
+                    if (armRun.Terminal != "Success")
+                    {
+                        return (armRun.Terminal, state, null);
+                    }
+
+                    armStates.Add(armRun.State);
+                }
+
+                var joinNode = definition.Nodes.Single(n => n.Key == join);
+                Tags.Add("node:" + joinNode.Kind);
+                Visit(workflow, joinNode.Key);
+                long sum = armStates.Aggregate(0L, static (acc, v) => (acc + v) % Modulus);
+                long mergedState = joinNode.Merge == "seed-plus-sum" ? (state + sum) % Modulus : sum;
+                return ("Success", mergedState, joinNode.Next);
+            }
+
+            static void ProcessCases(long state, TraceNode node, ref string? current, ref bool matchedCase)
+            {
+                foreach (var branchCase in node.Cases)
+                {
+                    if (!Holds(branchCase.Guard, state))
+                    {
+                        continue;
+                    }
+
+                    current = branchCase.Next;
+                    matchedCase = true;
+                    break;
+                }
+            }
+
+            void CollectTags(string decision)
+            {
+                if (decision == "timeout")
+                {
+                    Tags.Add("timeout:approval");
+                }
+            }
+
+            void HandleVisit(string workflow, TraceNode node, int count)
+            {
+                if (count < node.Max)
+                {
+                    Visit(workflow, node.Key);
+                }
+            }
+
+            void CheckSignal(ref long state, TraceNode node, string signal, out string? current)
+            {
+                if (signal.StartsWith("deliver:", StringComparison.Ordinal))
+                {
+                    Tags.Add("edge:signaled");
+                    long payload = long.Parse(signal.AsSpan(8), System.Globalization.CultureInfo.InvariantCulture);
+                    state = node.OnSignal?.Expr is { } onSignal ? Eval(onSignal, state, payload, 0) : state;
+                    current = node.OnSignal?.Next;
+                }
+                else
+                {
+                    Tags.Add("timeout:signal");
+                    state = node.OnTimeout?.Expr is { } onTimeout ? Eval(onTimeout, state, 0, 0) : state;
+                    current = node.OnTimeout?.Next;
+                }
+            }
+
+            void HandleHolds(long state, Dictionary<string, int> loops, TraceNode node, int count, out string? current)
+            {
+                if (count < node.Max && Holds(node.Guard!.Value, state))
+                {
+                    Tags.Add("edge:iterate");
+                    loops[node.Key] = count + 1;
+                    current = node.Body;
+                }
+                else
+                {
+                    Tags.Add("edge:exit");
+                    loops[node.Key] = 0;
+                    current = node.Exit;
+                }
+            }
         }
 
         private (string Terminal, long State) ExecuteFrom(string workflow, string entry, long state, string stopAt)

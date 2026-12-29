@@ -814,14 +814,7 @@ public sealed class PortableEvaluatorTests
 
                 text.Append('{');
                 bool first = true;
-                foreach (var (name, member) in members
-                    .OrderBy(member => Encoding.UTF8.GetByteCount(member.Key))
-                    .ThenBy(member => member.Key, Comparer<string>.Create((left, right) => Encoding.UTF8.GetBytes(left).AsSpan().SequenceCompareTo(Encoding.UTF8.GetBytes(right)))))
-                {
-                    text.Append(first ? string.Empty : ",").Append(JsonSerializer.Serialize(name)).Append(':');
-                    WriteJsonb(member, text);
-                    first = false;
-                }
+                ProcessOrderBy(text, members, ref first);
 
                 text.Append('}');
                 break;
@@ -845,6 +838,18 @@ public sealed class PortableEvaluatorTests
             default:
                 text.Append(value.GetRawText());
                 break;
+        }
+
+        static void ProcessOrderBy(StringBuilder text, Dictionary<string, JsonElement> members, ref bool first)
+        {
+            foreach (var (name, member) in members
+                .OrderBy(member => Encoding.UTF8.GetByteCount(member.Key))
+                .ThenBy(member => member.Key, Comparer<string>.Create((left, right) => Encoding.UTF8.GetBytes(left).AsSpan().SequenceCompareTo(Encoding.UTF8.GetBytes(right)))))
+            {
+                text.Append(first ? string.Empty : ",").Append(JsonSerializer.Serialize(name)).Append(':');
+                WriteJsonb(member, text);
+                first = false;
+            }
         }
     }
 

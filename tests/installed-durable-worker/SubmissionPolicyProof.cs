@@ -1,5 +1,6 @@
 using Bifrost.Contracts;
 using Bifrost.Durable;
+using Bifrost.Postgres;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Npgsql;
@@ -57,8 +58,8 @@ internal static class SubmissionPolicyProof
         var client = scope.ServiceProvider.GetRequiredService<IJobClient>();
         var supervisor = scope.ServiceProvider.GetRequiredService<AttemptSupervisor>();
         var demand = scope.ServiceProvider.GetRequiredService<IWorkerDemandSource>();
-        await using var db = new NpgsqlConnection(database);
-        await db.OpenAsync(ct);
+        await using var dbScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(database, ct);
+        var db = dbScope.Connection;
         await using var clock = new NpgsqlCommand("SELECT clock_timestamp()", db);
         firstGrant = new DateTimeOffset((DateTime)(await clock.ExecuteScalarAsync(ct))!).AddSeconds(7).AddTicks(3);
         async Task<ReceiptV1> Submit(int value) =>
@@ -76,7 +77,7 @@ internal static class SubmissionPolicyProof
         {
             if (await new PostgresAllocator().ClaimAsync(tx, delayed.TenantId, Guid.Parse(delayed.WorkId), TimeSpan.FromSeconds(3), ct) is not null)
                 throw new InvalidOperationException("The raw allocator bypassed first-grant time.");
-            await tx.CommitAsync(ct);
+            await FencedCommit.CommitOnceAsync(tx, ct);
         }
 
         if (await client.StartJobAsync(job, 9002, "expired", ct) is not JobStartResult<int>.Rejected { Reason: JobStartFailure.Expired } ||
@@ -91,8 +92,9 @@ internal static class SubmissionPolicyProof
             var claim = await supervisor.ClaimAsync(Address(receipt), Guid.Parse(receipt.WorkId), ct)
                 ?? throw new InvalidOperationException("Initial immediate grant missing.");
             await using var expire = new NpgsqlCommand("UPDATE bifrost_allocation.intent SET lease_expires_at=clock_timestamp()-interval '1 second' WHERE work_id=$1 AND lease_id=$2",db);
-            expire.Parameters.AddWithValue(claim.WorkId);
-            expire.Parameters.AddWithValue(claim.LeaseId);
+            PgParamBuilder.For(expire.Parameters)
+                .Uuid(claim.WorkId)
+                .Uuid(claim.LeaseId);
             if (await expire.ExecuteNonQueryAsync(ct) != 1) throw new InvalidOperationException("Failed to expire test grant.");
         }
         await first.StopAsync(ct);

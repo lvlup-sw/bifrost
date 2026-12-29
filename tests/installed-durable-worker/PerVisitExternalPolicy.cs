@@ -1,5 +1,6 @@
 using Bifrost.Contracts;
 using Bifrost.Core;
+using Bifrost.Postgres;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Npgsql;
@@ -31,17 +32,18 @@ internal static class PerVisitExternalPolicy
             await history.FindDependencyHistoryAsync(principal, job.Key, id, after, take, ct) ?? throw new InvalidOperationException("Missing work history.");
         async Task<Guid> Submit(int value) =>
             Guid.Parse(((JobStartResult<int>.Accepted)await client.StartJobAsync(job, value, "policy-" + value, ct)).Receipt.WorkId);
-        await using var read = new NpgsqlConnection(database);
-        await read.OpenAsync(ct);
+        await using var readScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(database, ct);
+        var read = readScope.Connection;
         async Task Parked(Guid work, bool held)
         {
             await using var state = new NpgsqlCommand("""
                 SELECT EXISTS(SELECT FROM bifrost_allocation.supervisor_launch
                     WHERE service_schema=$3 AND work_id=$1 AND phase=1 AND dependency_held=$2)
                 """, read);
-            state.Parameters.AddWithValue(work);
-            state.Parameters.AddWithValue(held);
-            state.Parameters.AddWithValue(physicalPool + "doc");
+            PgParamBuilder.For(state.Parameters)
+                .Uuid(work)
+                .Bool(held)
+                .Text(physicalPool + "doc");
             while (await state.ExecuteScalarAsync(ct) is not true) await Task.Delay(25, ct);
         }
 
@@ -111,10 +113,11 @@ internal static class PerVisitExternalPolicy
             LEFT JOIN bifrost_allocation.supervisor_launch l ON l.service_schema=$4 AND l.work_id=i.work_id
             WHERE i.pool=$1
             """, read);
-        dates.Parameters.AddWithValue(physicalPool);
-        dates.Parameters.AddWithValue(expired);
-        dates.Parameters.AddWithValue(follower);
-        dates.Parameters.AddWithValue(physicalPool + "doc");
+        PgParamBuilder.For(dates.Parameters)
+            .Text(physicalPool)
+            .Uuid(expired)
+            .Uuid(follower)
+            .Text(physicalPool + "doc");
         if (await dates.ExecuteScalarAsync(ct) is not true) throw new InvalidOperationException("The original acceptance did not pin the external deadline.");
         await recovered.StopAsync(ct);
         await producer.StopAsync(ct);

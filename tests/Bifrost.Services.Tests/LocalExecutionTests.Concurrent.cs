@@ -40,10 +40,7 @@ public sealed partial class LocalExecutionTests
                 handled.Enqueue((input, context.WorkId));
                 if (input is "hold-a" or "hold-b")
                 {
-                    if (running == concurrency)
-                    {
-                        started.TrySetResult();
-                    }
+                    HandleTrySetResult(started, running);
 
                     await release.Task.WaitAsync(cancellationToken);
                 }
@@ -128,6 +125,14 @@ public sealed partial class LocalExecutionTests
                 }
 
                 await Task.Yield();
+            }
+        }
+
+        static void HandleTrySetResult(TaskCompletionSource started, int running)
+        {
+            if (running == concurrency)
+            {
+                started.TrySetResult();
             }
         }
     }

@@ -37,4 +37,5 @@
     <ProjectReference Include="../../src/Bifrost.WorkerRunner.Docker/Bifrost.WorkerRunner.Docker.csproj" />
     <ProjectReference Include="../../src/Bifrost.WorkerRunner.Testing/Bifrost.WorkerRunner.Testing.csproj" />
   </ItemGroup>
+  <Import Project="../../src/Shared/Postgres/Consumer.props" />
 </Project>

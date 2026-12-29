@@ -182,7 +182,7 @@ internal static class PortableDifferential
                 continue;
             }
 
-            if (was is null)
+            if (was is null || now is null)
             {
                 continue;
             }
@@ -193,6 +193,21 @@ internal static class PortableDifferential
                 continue;
             }
 
+            CompareFunctionSamples(label, adapter, functions, shapes, ref compared, differences, was, now);
+        }
+
+        return new(compared, skipped, differences);
+
+        static void CompareFunctionSamples(
+            string label,
+            IContinuationBindings adapter,
+            PortableFunctions functions,
+            Dictionary<string, JsonElement> shapes,
+            ref int compared,
+            List<string> differences,
+            BindingReference was,
+            BindingReference now)
+        {
             for (var variant = 0; variant < 3; variant++)
             {
                 var arguments = was.InputSchemas.Select(id => JsonSerializer.SerializeToElement(SampleOf(shapes[id], variant))).ToImmutableArray();
@@ -248,8 +263,6 @@ internal static class PortableDifferential
                 compared++;
             }
         }
-
-        return new(compared, skipped, differences);
     }
 
     /// <summary>
@@ -268,7 +281,7 @@ internal static class PortableDifferential
         {
             try
             {
-                functions.Invoke(position, [.. position.InputSchemas.Select(id => JsonSerializer.SerializeToElement(SampleOf(shapes[id], 1)))]);
+                ProcessPosition(functions, shapes, position);
             }
             catch (PortableEvaluationException error)
             {
@@ -277,6 +290,14 @@ internal static class PortableDifferential
         }
 
         return faults;
+
+        static void ProcessPosition(
+            PortableFunctions functions,
+            Dictionary<string, JsonElement> shapes,
+            BindingReference position)
+        {
+            functions.Invoke(position, [.. position.InputSchemas.Select(id => JsonSerializer.SerializeToElement(SampleOf(shapes[id], 1)))]);
+        }
     }
 
     private static Dictionary<string, JsonElement> ParseShapes(ServiceDefinition graph)
