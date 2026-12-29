@@ -13,6 +13,10 @@ public sealed partial class PostgresAllocatorTests
     /// An idle pump holds its whole window while its claim is in PostgreSQL. The end of that claim gives the places back
     /// and wakes a caller that found no free place, before the time limit of the caller ends.
     /// </summary>
+    /// <remarks>
+    /// The window is also empty for a moment after a claim returns. The test therefore first sees the next claim wait for the
+    /// table lock, because the pump sends one claim at a time.
+    /// </remarks>
     [Test]
     public async Task AnEmptyPumpClaimWakesTheCallerThatWaitsForAPlace()
     {
@@ -45,10 +49,8 @@ public sealed partial class PostgresAllocatorTests
         {
             await using var hold = new NpgsqlCommand("LOCK TABLE bifrost_allocation.workflow_pending IN ACCESS EXCLUSIVE MODE", connection, held);
             await hold.ExecuteNonQueryAsync(limit.Token);
-            while (dispatcher.AvailableDirectSlots != 0)
-            {
-                await Task.Delay(TimeSpan.FromMilliseconds(5), limit.Token);
-            }
+            await DeterministicLatch.PollUntilAsync(_ => ClaimWaitsForThePendingTableAsync(dataSource), TimeSpan.FromSeconds(20), limit.Token);
+            await Assert.That(dispatcher.AvailableDirectSlots).IsEqualTo(0);
 
             released = dispatcher.WaitForDirectSlotReleaseAsync(TimeSpan.FromMinutes(5), limit.Token);
             await Assert.That(released.IsCompleted).IsFalse();
@@ -59,6 +61,22 @@ public sealed partial class PostgresAllocatorTests
 
         await stop.CancelAsync();
         await run;
+    }
+
+    /// <summary>Tells if another session of this database waits for the lock on the table of the pending work.</summary>
+    private static async Task<bool> ClaimWaitsForThePendingTableAsync(NpgsqlDataSource dataSource)
+    {
+        await using var observerScope = await WorkflowConnectionScope.OpenAsync(dataSource);
+        return await ExecuteAsync(
+            observerScope.Connection,
+            null,
+            """
+            SELECT EXISTS (
+                SELECT 1 FROM pg_locks
+                WHERE NOT granted AND locktype = 'relation'
+                  AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
+                  AND relation = 'bifrost_allocation.workflow_pending'::regclass)
+            """) is true;
     }
 
     [Test]
