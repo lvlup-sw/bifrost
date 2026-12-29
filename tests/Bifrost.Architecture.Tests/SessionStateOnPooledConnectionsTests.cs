@@ -62,77 +62,7 @@ public sealed class SessionStateOnPooledConnectionsTests
 
         foreach (string file in files)
         {
-            string relative = RepoTree.Relative(file);
-            string source = File.ReadAllText(file);
-            if (!source.Contains("LISTEN", StringComparison.OrdinalIgnoreCase)
-                && !source.Contains("TEMP", StringComparison.OrdinalIgnoreCase)
-                && !source.Contains("advisory_lock", StringComparison.OrdinalIgnoreCase)
-                && !source.Contains("set_config", StringComparison.OrdinalIgnoreCase)
-                && !source.Contains("SET ", StringComparison.OrdinalIgnoreCase))
-            {
-                continue;
-            }
-
-            foreach (var (text, line) in ExtractStringLiterals(source))
-            {
-                if (ListenStatement.IsMatch(text))
-                {
-                    if (string.Equals(relative, WakeNotifierPath, StringComparison.Ordinal))
-                    {
-                        seenAllowedListen++;
-                    }
-                    else
-                    {
-                        violations.Add(new Hit(relative, line, "LISTEN outside PostgresWakeNotifier: " + TrimSingleLine(text)));
-                    }
-                }
-
-                if (TempTableStatement.IsMatch(text))
-                {
-                    violations.Add(new Hit(relative, line, "Temporary table on pooled connection: " + TrimSingleLine(text)));
-                }
-
-                if (SessionAdvisoryLock.IsMatch(text))
-                {
-                    if (string.Equals(relative, PeerMailboxPath, StringComparison.Ordinal)
-                        && text.Trim() == "SELECT pg_try_advisory_lock(hashtextextended($1, 721035)) FROM bifrost_effects.provider_authority WHERE id=$2"
-                        && source.Contains("if (settings.Pooling || settings.Multiplexing || settings.NoResetOnClose)", StringComparison.Ordinal))
-                    {
-                        dedicatedPeerLocks++;
-                        continue;
-                    }
-
-                    violations.Add(new Hit(relative, line, "Session-scoped advisory lock (use pg_advisory_xact_lock): " + TrimSingleLine(text)));
-                }
-
-                foreach (Match match in SessionSetConfig.Matches(text))
-                {
-                    string settingName = match.Groups["name"].Value;
-                    if (string.Equals(settingName, "'bifrost.turn_lock_high'", StringComparison.Ordinal))
-                    {
-                        seenAllowedTurnLockHigh++;
-                    }
-                    else if (string.Equals(settingName, "'bifrost.relaxed_collapse'", StringComparison.Ordinal) &&
-                        string.Equals(relative, RelaxedCollapsePath, StringComparison.Ordinal))
-                    {
-                        seenAllowedRelaxedCollapse++;
-                    }
-                    else
-                    {
-                        violations.Add(new Hit(relative, line, $"Session set_config({settingName}, ..., false): " + TrimSingleLine(match.Value)));
-                    }
-                }
-
-                foreach (Match match in SessionSetCommand.Matches(text))
-                {
-                    if (IsFunctionHeaderGucAttachment(text, match.Index))
-                    {
-                        continue;
-                    }
-
-                    violations.Add(new Hit(relative, line, "Session SET command (use SET LOCAL): " + TrimSingleLine(match.Value)));
-                }
-            }
+            ProcessFile(violations, ref dedicatedPeerLocks, ref seenAllowedListen, ref seenAllowedTurnLockHigh, ref seenAllowedRelaxedCollapse, file);
         }
 
         await Assert.That(dedicatedPeerLocks).IsEqualTo(1)
@@ -145,6 +75,110 @@ public sealed class SessionStateOnPooledConnectionsTests
             .Because("the scan must see the pool-tagged bifrost.relaxed_collapse setting through its nested parentheses");
         await Assert.That(violations).IsEmpty()
             .Because($"NoResetOnClose=true requires zero session-scoped state on pooled connections:\n{RepoTree.Format(violations)}");
+
+        static void ProcessFile(
+            List<Hit> violations,
+            ref int dedicatedPeerLocks,
+            ref int seenAllowedListen,
+            ref int seenAllowedTurnLockHigh,
+            ref int seenAllowedRelaxedCollapse,
+            string file)
+        {
+            string relative = RepoTree.Relative(file);
+            string source = File.ReadAllText(file);
+            if (!source.Contains("LISTEN", StringComparison.OrdinalIgnoreCase)
+                && !source.Contains("TEMP", StringComparison.OrdinalIgnoreCase)
+                && !source.Contains("advisory_lock", StringComparison.OrdinalIgnoreCase)
+                && !source.Contains("set_config", StringComparison.OrdinalIgnoreCase)
+                && !source.Contains("SET ", StringComparison.OrdinalIgnoreCase))
+            {
+                return;
+            }
+
+            foreach (var (text, line) in ExtractStringLiterals(source))
+            {
+                if (ListenStatement.IsMatch(text))
+                {
+                    CheckListen(violations, ref seenAllowedListen, relative, text, line);
+                }
+
+                if (TempTableStatement.IsMatch(text))
+                {
+                    violations.Add(new Hit(relative, line, "Temporary table on pooled connection: " + TrimSingleLine(text)));
+                }
+
+                bool advisoryLock = SessionAdvisoryLock.IsMatch(text);
+                if (advisoryLock && IsDedicatedPeerLock(relative, source, text))
+                {
+                    dedicatedPeerLocks++;
+                    continue;
+                }
+
+                if (advisoryLock)
+                {
+                    violations.Add(new Hit(relative, line, "Session-scoped advisory lock (use pg_advisory_xact_lock): " + TrimSingleLine(text)));
+                }
+
+                foreach (Match match in SessionSetConfig.Matches(text))
+                {
+                    CheckSetConfig(violations, ref seenAllowedTurnLockHigh, ref seenAllowedRelaxedCollapse, relative, line, match);
+                }
+
+                foreach (Match match in SessionSetCommand.Matches(text))
+                {
+                    CheckSetCommand(violations, relative, text, line, match);
+                }
+            }
+
+            static bool IsDedicatedPeerLock(string relative, string source, string text) =>
+                string.Equals(relative, PeerMailboxPath, StringComparison.Ordinal)
+                    && text.Trim() == "SELECT pg_try_advisory_lock(hashtextextended($1, 721035)) FROM bifrost_effects.provider_authority WHERE id=$2"
+                    && source.Contains("if (settings.Pooling || settings.Multiplexing || settings.NoResetOnClose)", StringComparison.Ordinal);
+
+            static void CheckSetCommand(List<Hit> violations, string relative, string text, int line, Match match)
+            {
+                if (!IsFunctionHeaderGucAttachment(text, match.Index))
+                {
+                    violations.Add(new Hit(relative, line, "Session SET command (use SET LOCAL): " + TrimSingleLine(match.Value)));
+                }
+            }
+
+            static void CheckSetConfig(
+                List<Hit> violations,
+                ref int seenAllowedTurnLockHigh,
+                ref int seenAllowedRelaxedCollapse,
+                string relative,
+                int line,
+                Match match)
+            {
+                string settingName = match.Groups["name"].Value;
+                if (string.Equals(settingName, "'bifrost.turn_lock_high'", StringComparison.Ordinal))
+                {
+                    seenAllowedTurnLockHigh++;
+                }
+                else if (string.Equals(settingName, "'bifrost.relaxed_collapse'", StringComparison.Ordinal) &&
+                    string.Equals(relative, RelaxedCollapsePath, StringComparison.Ordinal))
+                {
+                    seenAllowedRelaxedCollapse++;
+                }
+                else
+                {
+                    violations.Add(new Hit(relative, line, $"Session set_config({settingName}, ..., false): " + TrimSingleLine(match.Value)));
+                }
+            }
+
+            static void CheckListen(List<Hit> violations, ref int seenAllowedListen, string relative, string text, int line)
+            {
+                if (string.Equals(relative, WakeNotifierPath, StringComparison.Ordinal))
+                {
+                    seenAllowedListen++;
+                }
+                else
+                {
+                    violations.Add(new Hit(relative, line, "LISTEN outside PostgresWakeNotifier: " + TrimSingleLine(text)));
+                }
+            }
+        }
     }
 
     private static IEnumerable<(string Text, int Line)> ExtractStringLiterals(string source)
@@ -175,10 +209,7 @@ public sealed class SessionStateOnPooledConnectionsTests
             else if (c == '"' && next == '"' && i + 2 < source.Length && source[i + 2] == '"')
             {
                 int quotes = 0;
-                while (i + quotes < source.Length && source[i + quotes] == '"')
-                {
-                    quotes++;
-                }
+                ApplyExtractStringLiterals(source, i, ref quotes);
 
                 string fence = new('"', quotes);
                 int close = source.IndexOf(fence, i + quotes, StringComparison.Ordinal);
@@ -193,21 +224,7 @@ public sealed class SessionStateOnPooledConnectionsTests
             {
                 int startLine = line;
                 int cursor = i + 2;
-                while (cursor < source.Length)
-                {
-                    if (source[cursor] == '"')
-                    {
-                        if (cursor + 1 < source.Length && source[cursor + 1] == '"')
-                        {
-                            cursor += 2;
-                            continue;
-                        }
-
-                        break;
-                    }
-
-                    cursor++;
-                }
+                UpdateCursor(source, ref cursor);
 
                 string content = source.Substring(i + 2, cursor - (i + 2)).Replace("\"\"", "\"", StringComparison.Ordinal);
                 yield return (content, startLine);
@@ -219,21 +236,7 @@ public sealed class SessionStateOnPooledConnectionsTests
             {
                 int startLine = line;
                 int cursor = i + 1;
-                while (cursor < source.Length)
-                {
-                    if (source[cursor] == '\\')
-                    {
-                        cursor += 2;
-                        continue;
-                    }
-
-                    if (source[cursor] == '"' || source[cursor] == '\n')
-                    {
-                        break;
-                    }
-
-                    cursor++;
-                }
+                HandleUpdateCursor(source, ref cursor);
 
                 yield return (source.Substring(i + 1, Math.Max(0, Math.Min(cursor, source.Length) - (i + 1))), startLine);
                 int literalEnd = Math.Min(source.Length, cursor + 1);
@@ -242,20 +245,71 @@ public sealed class SessionStateOnPooledConnectionsTests
             }
             else if (c == '\'')
             {
-                int cursor = i + 1;
-                if (cursor < source.Length && source[cursor] == '\\')
-                {
-                    cursor++;
-                }
-
-                int close = source.IndexOf('\'', Math.Min(cursor + 1, source.Length));
-                int end = close < 0 || close - i > 12 ? i + 1 : close + 1;
-                line += CountNewlines(source, i, end);
-                i = end;
+                ProcessSource(source, ref i, ref line);
             }
             else
             {
                 i++;
+            }
+        }
+
+        static void ProcessSource(string source, ref int i, ref int line)
+        {
+            int cursor = i + 1;
+            if (cursor < source.Length && source[cursor] == '\\')
+            {
+                cursor++;
+            }
+
+            int close = source.IndexOf('\'', Math.Min(cursor + 1, source.Length));
+            int end = close < 0 || close - i > 12 ? i + 1 : close + 1;
+            line += CountNewlines(source, i, end);
+            i = end;
+        }
+
+        static void UpdateCursor(string source, ref int cursor)
+        {
+            while (cursor < source.Length)
+            {
+                if (source[cursor] != '"')
+                {
+                    cursor++;
+                    continue;
+                }
+
+                if (cursor + 1 == source.Length || source[cursor + 1] != '"')
+                {
+                    break;
+                }
+
+                cursor += 2;
+            }
+        }
+
+        static void HandleUpdateCursor(string source, ref int cursor)
+        {
+            while (cursor < source.Length)
+            {
+                if (source[cursor] == '\\')
+                {
+                    cursor += 2;
+                    continue;
+                }
+
+                if (source[cursor] == '"' || source[cursor] == '\n')
+                {
+                    break;
+                }
+
+                cursor++;
+            }
+        }
+
+        static void ApplyExtractStringLiterals(string source, int i, ref int quotes)
+        {
+            while (i + quotes < source.Length && source[i + quotes] == '"')
+            {
+                quotes++;
             }
         }
     }

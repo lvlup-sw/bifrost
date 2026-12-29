@@ -147,6 +147,22 @@ public sealed class DurablePositionRuleTests
     }
 
     [Test]
+    public async Task APartialBindingUsesTheImplementationBody()
+    {
+        var declarations = Bindings
+            .Replace("static class PositionBindings", "static partial class PositionBindings", StringComparison.Ordinal)
+            .Replace("public static string RecoverSleeping()", "public static partial string RecoverSleeping(); public static partial string RecoverSleeping()", StringComparison.Ordinal);
+        var result = await AnalyzerHarness.RunAsync(declarations + Catalog + Matrix, Scope, markers: true);
+        await Assert.That(result.CompilerErrors).IsEmpty();
+        await Assert.That(result.Ids).IsEmpty();
+
+        var empty = declarations.Replace("=> \"claim\";", "=> default!;", StringComparison.Ordinal);
+        var missing = await AnalyzerHarness.RunAsync(empty + Catalog + Matrix, Scope, markers: true);
+        await Assert.That(missing.CompilerErrors).IsEmpty();
+        await Assert.That(missing.Ids).IsEquivalentTo([BfiCatalog.Bfi007]);
+    }
+
+    [Test]
     public async Task MissingBindingsReportBfi007()
     {
         var result = await AnalyzerHarness.RunAsync(Bindings + Matrix + """

@@ -30,10 +30,36 @@ internal readonly record struct QuotedPgIdentifier
     /// <summary>Gets the raw unquoted identifier.</summary>
     public string Raw { get; }
 
-    internal QuotedPgIdentifier(string raw, string sql)
+    private QuotedPgIdentifier(string raw)
     {
         this.Raw = raw;
-        this.Sql = sql;
+        string escaped = raw.Contains('"', StringComparison.Ordinal)
+            ? raw.Replace("\"", "\"\"", StringComparison.Ordinal)
+            : raw;
+        this.Sql = string.Concat("\"", escaped, "\"");
+    }
+
+    /// <summary>Constructs the token from the identifier alone, never from caller-supplied SQL.</summary>
+    internal static QuotedPgIdentifier Create(string identifier, bool enforceByteLimit)
+    {
+        if (string.IsNullOrWhiteSpace(identifier))
+        {
+            throw new ArgumentException("PostgreSQL identifier cannot be null or whitespace.", nameof(identifier));
+        }
+
+        if (identifier.Contains('\0', StringComparison.Ordinal))
+        {
+            throw new ArgumentException("PostgreSQL identifier cannot contain NUL characters.", nameof(identifier));
+        }
+
+        if (enforceByteLimit && Encoding.UTF8.GetByteCount(identifier) > PgIdentifier.MaxIdentifierUtf8Bytes)
+        {
+            throw new ArgumentException(
+                $"PostgreSQL identifier '{identifier}' exceeds the {PgIdentifier.MaxIdentifierUtf8Bytes}-byte NAMEDATALEN limit.",
+                nameof(identifier));
+        }
+
+        return new QuotedPgIdentifier(identifier);
     }
 
     /// <inheritdoc/>
@@ -79,30 +105,8 @@ internal static class PgIdentifier
     /// <param name="identifier">The raw unquoted PostgreSQL identifier.</param>
     /// <param name="enforceByteLimit">When <see langword="true"/>, rejects identifiers exceeding 63 UTF-8 bytes.</param>
     /// <returns>A validated <see cref="QuotedPgIdentifier"/>.</returns>
-    public static QuotedPgIdentifier Quote(string identifier, bool enforceByteLimit = true)
-    {
-        if (string.IsNullOrWhiteSpace(identifier))
-        {
-            throw new ArgumentException("PostgreSQL identifier cannot be null or whitespace.", nameof(identifier));
-        }
-
-        if (identifier.Contains('\0', StringComparison.Ordinal))
-        {
-            throw new ArgumentException("PostgreSQL identifier cannot contain NUL characters.", nameof(identifier));
-        }
-
-        if (enforceByteLimit && Encoding.UTF8.GetByteCount(identifier) > MaxIdentifierUtf8Bytes)
-        {
-            throw new ArgumentException(
-                $"PostgreSQL identifier '{identifier}' exceeds the {MaxIdentifierUtf8Bytes}-byte NAMEDATALEN limit.",
-                nameof(identifier));
-        }
-
-        string escaped = identifier.Contains('"', StringComparison.Ordinal)
-            ? identifier.Replace("\"", "\"\"", StringComparison.Ordinal)
-            : identifier;
-        return new QuotedPgIdentifier(identifier, string.Concat("\"", escaped, "\""));
-    }
+    public static QuotedPgIdentifier Quote(string identifier, bool enforceByteLimit = true) =>
+        QuotedPgIdentifier.Create(identifier, enforceByteLimit);
 
     /// <summary>Validates and quotes a schema-qualified PostgreSQL object (<c>"schema"."name"</c>).</summary>
     /// <param name="schema">The unquoted schema name.</param>
@@ -140,7 +144,7 @@ internal static class PgIdentifier
             }
         }
 
-        return new QuotedPgIdentifier(identifier, string.Concat("\"", identifier, "\""));
+        return Quote(identifier, enforceByteLimit: false);
     }
 
     private static bool IsAsciiLetterOrUnderscore(char c) =>

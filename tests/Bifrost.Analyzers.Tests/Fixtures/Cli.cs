@@ -41,26 +41,8 @@ internal static class Cli
 
         using var process = new Process { StartInfo = psi };
         var output = new StringBuilder();
-        process.OutputDataReceived += (_, e) =>
-        {
-            if (e.Data is not null)
-            {
-                lock (output)
-                {
-                    output.AppendLine(e.Data);
-                }
-            }
-        };
-        process.ErrorDataReceived += (_, e) =>
-        {
-            if (e.Data is not null)
-            {
-                lock (output)
-                {
-                    output.AppendLine(e.Data);
-                }
-            }
-        };
+        process.OutputDataReceived += (_, e) => AppendLine(output, e.Data);
+        process.ErrorDataReceived += (_, e) => AppendLine(output, e.Data);
 
         Bifrost.Tests.Shared.AsyncResourceStack.StartTrackedProcess(process);
         process.BeginOutputReadLine();
@@ -68,5 +50,18 @@ internal static class Cli
         await process.WaitForExitAsync();
 
         return new CliResult(process.ExitCode, output.ToString());
+    }
+
+    private static void AppendLine(StringBuilder output, string? data)
+    {
+        if (data is null)
+        {
+            return;
+        }
+
+        lock (output)
+        {
+            output.AppendLine(data);
+        }
     }
 }

@@ -17,7 +17,8 @@ namespace Bifrost.Analyzers.Rules;
 /// Finds source suppressions of BFI ids. The compiler honors <c>#pragma warning disable</c>
 /// and <c>[SuppressMessage]</c> even for a diagnostic that is not configurable, so a class
 /// could exempt itself. The guard reports each one as <c>BFI000</c> without a source
-/// location, which a suppression scoped to the offending code cannot reach. The only way to
+/// location, which a suppression scoped to the offending code cannot reach. A using alias of
+/// the attribute hides its name from this scan, so the alias itself is reported. The only way to
 /// turn a rule off is a recorded exception in <c>eng/conventions/exceptions.json</c>.
 /// </summary>
 internal static class SuppressionGuard
@@ -59,6 +60,7 @@ internal static class SuppressionGuard
             }
         }
 
+        ScanAliases(root, context, compilation, found);
         SemanticModel? model = null;
         foreach (var attribute in root.DescendantNodes().OfType<AttributeSyntax>())
         {
@@ -104,6 +106,30 @@ internal static class SuppressionGuard
             }
         }
     }
+
+    private static void ScanAliases(
+        SyntaxNode root,
+        SyntaxTreeAnalysisContext context,
+        Compilation compilation,
+        ConcurrentQueue<string> found)
+    {
+        foreach (var directive in root.DescendantNodes(node => node is CompilationUnitSyntax or BaseNamespaceDeclarationSyntax)
+            .OfType<UsingDirectiveSyntax>())
+        {
+            if (directive.Alias is not { Name: { } alias } || !IsSuppressionType(directive, context, compilation))
+            {
+                continue;
+            }
+
+            var line = context.Tree.GetLineSpan(directive.Span, context.CancellationToken).StartLinePosition.Line + 1;
+            found.Enqueue(context.Tree.FilePath + "(" + line + ") hides [SuppressMessage] behind the using alias " + alias);
+        }
+    }
+
+    private static bool IsSuppressionType(UsingDirectiveSyntax directive, SyntaxTreeAnalysisContext context, Compilation compilation) =>
+        compilation.GetSemanticModel(context.Tree).GetTypeInfo(directive.NamespaceOrType, context.CancellationToken).Type is INamedTypeSymbol type
+        && TypeNames.FullName(type) is "System.Diagnostics.CodeAnalysis.SuppressMessageAttribute"
+            or "System.Diagnostics.CodeAnalysis.UnconditionalSuppressMessageAttribute";
 
     private static bool IsProtected(string id, bool blockVsthrdSuppressions) =>
         BfiCatalog.Find(id) is not null

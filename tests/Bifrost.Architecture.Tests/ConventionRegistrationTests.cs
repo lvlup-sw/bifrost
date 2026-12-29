@@ -10,7 +10,7 @@ namespace Bifrost.Architecture.Tests;
 
 /// <summary>
 /// Check 10.1 of <c>docs/architecture/invariants/deterministic-checks.md</c>: each of
-/// U-10 to U-19 states an owner, the construction, compilation and conformance
+/// U-10 to U-21 states an owner, the construction, compilation and conformance
 /// answers, and its enforcement scope in v4.2.0 and in the second stack. The
 /// catalog pairing tests keep the files and entries one-to-one; this test keeps each
 /// entry complete. A deliberately incomplete entry held here must fail the same check.
@@ -20,11 +20,11 @@ public class ConventionRegistrationTests
     private const string ProseDirectory = "docs/architecture/invariants";
 
     private static readonly string[] ConventionIds =
-        Enumerable.Range(10, 11).Select(n => $"U-{n}").ToArray();
+        Enumerable.Range(10, 12).Select(n => $"U-{n}").ToArray();
 
     private static readonly Regex ReadmeRow = new(@"^\| \[(U-\d+)\]\(([^)]+)\) \|", RegexOptions.CultureInvariant);
 
-    /// <summary>The catalog, the index and the prose directory all carry U-10 to U-19.</summary>
+    /// <summary>The catalog, the index and the prose directory all carry U-10 to U-21.</summary>
     [Test]
     public async Task Convention_Ids_AreInTheCatalogTheIndexAndTheProseDirectory()
     {
@@ -50,7 +50,7 @@ public class ConventionRegistrationTests
             .ToList();
 
         await Assert.That(missing).IsEmpty()
-            .Because("U-10 to U-19 must be registered in all three places together:\n" + string.Join("\n", missing));
+            .Because("U-10 to U-21 must be registered in all three places together:\n" + string.Join("\n", missing));
     }
 
     /// <summary>Check 10.1: every convention entry has an owner, three answers and a scope.</summary>
@@ -72,7 +72,7 @@ public class ConventionRegistrationTests
         }
 
         await Assert.That(problems).IsEmpty()
-            .Because("each of U-10 to U-19 must state an owner, three answers and its enforcement scope:\n" + string.Join("\n", problems));
+            .Because("each of U-10 to U-21 must state an owner, three answers and its enforcement scope:\n" + string.Join("\n", problems));
     }
 
     /// <summary>Broken control: an entry with no owner, no compilation answer and no scope fails check 10.1.</summary>

@@ -5,6 +5,9 @@
 // =============================================================================
 
 using System.Text;
+using System.Text.RegularExpressions;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
 
 namespace Bifrost.Architecture.Tests;
 
@@ -15,6 +18,15 @@ namespace Bifrost.Architecture.Tests;
 /// </summary>
 internal static class SourceText
 {
+    private static readonly Regex Directive = new(@"^[ \t]*#.*$", RegexOptions.CultureInvariant | RegexOptions.Multiline);
+
+    /// <summary>
+    /// Parses a C# file without its preprocessor lines, so the parser reads each branch of a condition as code. A line
+    /// of a raw string that starts with <c>#</c> is removed too.
+    /// </summary>
+    public static CompilationUnitSyntax ParseEveryBranch(string source) =>
+        CSharpSyntaxTree.ParseText(Directive.Replace(source, string.Empty)).GetCompilationUnitRoot();
+
     /// <summary>
     /// Blanks C# comments (<c>//</c>, <c>/* */</c>), string literals (regular, verbatim,
     /// raw and their interpolated forms) and char literals. Interpolation holes are
@@ -191,18 +203,18 @@ internal static class SourceText
         var i = openQuote + 1;
         while (i < source.Length)
         {
-            if (source[i] == '"')
+            if (source[i] != '"')
             {
-                if (i + 1 < source.Length && source[i + 1] == '"')
-                {
-                    i += 2;
-                    continue;
-                }
+                i++;
+                continue;
+            }
 
+            if (i + 1 == source.Length || source[i + 1] != '"')
+            {
                 return i + 1;
             }
 
-            i++;
+            i += 2;
         }
 
         return source.Length;

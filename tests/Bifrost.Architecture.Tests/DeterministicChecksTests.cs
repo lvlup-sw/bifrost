@@ -547,6 +547,14 @@ public class DeterministicChecksTests
         var problems = new List<string>();
         foreach (var csproj in projects)
         {
+            ProcessCsproj(problems, csproj);
+        }
+
+        await Assert.That(problems).IsEmpty()
+            .Because("Check 9.1: every packable library tracks its whole public surface in PublicAPI/<tfm>/PublicAPI.{Shipped,Unshipped}.txt:\n" + string.Join("\n", problems));
+
+        static void ProcessCsproj(List<string> problems, string csproj)
+        {
             var directory = Path.GetDirectoryName(csproj)!;
             if (!PublicApiAnalyzersReference.IsMatch(File.ReadAllText(csproj)))
             {
@@ -558,16 +566,15 @@ public class DeterministicChecksTests
                 foreach (var file in (string[])["PublicAPI.Shipped.txt", "PublicAPI.Unshipped.txt"])
                 {
                     var baseline = Path.Combine(directory, "PublicAPI", tfm, file);
-                    if (!File.Exists(baseline))
+                    if (File.Exists(baseline))
                     {
-                        problems.Add($"{RepoTree.Relative(baseline)}: missing");
+                        continue;
                     }
+
+                    problems.Add($"{RepoTree.Relative(baseline)}: missing");
                 }
             }
         }
-
-        await Assert.That(problems).IsEmpty()
-            .Because("Check 9.1: every packable library tracks its whole public surface in PublicAPI/<tfm>/PublicAPI.{Shipped,Unshipped}.txt:\n" + string.Join("\n", problems));
     }
 
     /// <summary>
@@ -653,6 +660,18 @@ public class DeterministicChecksTests
         var sources = RepoTree.Files("src", "*.cs");
         foreach (var type in configured)
         {
+            ProcessType(api, registrations, hits, sources, type);
+        }
+
+        await AssertNoHits("9.6", "registrations take Action<TOptions>, and each configured options type has a parameterless constructor and settable properties", hits);
+
+        static void ProcessType(
+            IReadOnlyList<Hit> api,
+            List<Hit> registrations,
+            List<Hit> hits,
+            IReadOnlyList<string> sources,
+            string type)
+        {
             var simpleName = type[(type.LastIndexOf('.') + 1)..];
             var parameterless = $"{type}.{simpleName}() -> void";
             var initOnly = new Regex($@"^{Regex.Escape(type)}\.\w+\.init -> void$", RegexOptions.CultureInvariant);
@@ -680,8 +699,6 @@ public class DeterministicChecksTests
 
             hits.AddRange(api.Where(hit => initOnly.IsMatch(hit.Text)));
         }
-
-        await AssertNoHits("9.6", "registrations take Action<TOptions>, and each configured options type has a parameterless constructor and settable properties", hits);
     }
 
     /// <summary>The non-Bifrost receivers check 9.7 allows, each with the reason it was reviewed in.</summary>

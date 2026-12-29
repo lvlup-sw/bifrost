@@ -65,37 +65,18 @@ internal static class InvariantCatalogParser
             }
 
             var indent = raw.Length - raw.TrimStart().Length;
-            if (folded is int foldedIndent)
+            if (folded is int foldedIndent && indent > foldedIndent)
             {
-                if (indent > foldedIndent)
-                {
-                    continue;
-                }
-
-                folded = null;
+                continue;
             }
+
+            folded = null;
 
             if (indent == 0)
             {
                 currentList = null;
                 nested = null;
-                if (TrySplit(text, out var key, out var value) && key == "schema-version")
-                {
-                    if (!int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var version))
-                    {
-                        Fail(name, lineNo, "schema-version must be an integer", raw);
-                    }
-
-                    schemaVersion = version;
-                }
-                else if (text == "invariants:")
-                {
-                    inInvariants = true;
-                }
-                else
-                {
-                    Fail(name, lineNo, "unexpected top-level line (only 'schema-version:' and 'invariants:' are known)", raw);
-                }
+                ReadHeader(name, raw, lineNo, text, ref schemaVersion, ref inInvariants);
 
                 continue;
             }
@@ -107,10 +88,7 @@ internal static class InvariantCatalogParser
 
             if (indent == 2)
             {
-                if (!text.StartsWith(IdItem, StringComparison.Ordinal))
-                {
-                    Fail(name, lineNo, "expected a '- id: U-N' list item", raw);
-                }
+                RequireEntryId(name, raw, lineNo, text);
 
                 Flush(current, entries);
                 current = new EntryBuilder(text[IdItem.Length..].Trim(), lineNo);
@@ -126,68 +104,14 @@ internal static class InvariantCatalogParser
 
             if (indent == 4)
             {
-                currentList = null;
-                nested = null;
-                if (!TrySplit(text, out var key, out var value))
-                {
-                    Fail(name, lineNo, "expected 'key: value' at entry level", raw);
-                }
-
-                switch (key)
-                {
-                    case "applies-to" when value.Length == 0:
-                        currentList = current.AppliesTo;
-                        break;
-                    case "references" when value.Length == 0:
-                        currentList = current.References;
-                        break;
-                    case "summary" when value is ">" or "|":
-                        folded = 4;
-                        break;
-                    case "severity" when value.Length == 0:
-                        nested = "severity";
-                        break;
-                    case "enforcement" when value.Length == 0:
-                        nested = "enforcement";
-                        break;
-                    case "dimension" when value.Length > 0:
-                        current.Dimension = value;
-                        break;
-                    case "axis" or "cost-of-load" or "integrity-class" when value.Length > 0:
-                        break;
-                    default:
-                        Fail(name, lineNo, $"unexpected entry key '{key}' (or a scalar where a block was expected)", raw);
-                        break;
-                }
-
+                ReadEntryField(current, raw, lineNo, text);
                 continue;
             }
 
             if (indent == 6)
             {
-                if (currentList is not null && text.StartsWith("- ", StringComparison.Ordinal))
-                {
-                    currentList.Add(text[2..].Trim());
-                    continue;
-                }
-
-                if (nested is not null && TrySplit(text, out var key, out var value))
-                {
-                    switch (nested, key)
-                    {
-                        case ("severity", "default") when value.Length > 0:
-                            current.Severity = value;
-                            continue;
-                        case ("enforcement", "mode") when value.Length > 0:
-                            current.Mode = value;
-                            continue;
-                        case ("enforcement", "audit-prompt") when value is ">" or "|":
-                            folded = 6;
-                            continue;
-                    }
-                }
-
-                Fail(name, lineNo, "unexpected nested line (known: list items under applies-to/references, severity.default, enforcement.mode, enforcement.audit-prompt)", raw);
+                ReadNestedField(current, raw, lineNo, text);
+                continue;
             }
 
             Fail(name, lineNo, $"unexpected indentation of {indent} spaces", raw);
@@ -206,6 +130,99 @@ internal static class InvariantCatalogParser
         }
 
         return new InvariantCatalog(schemaVersion.Value, entries);
+
+        void ReadEntryField(EntryBuilder entry, string raw, int lineNo, string text)
+        {
+            currentList = null;
+            nested = null;
+            if (!TrySplit(text, out var key, out var value))
+            {
+                Fail(name, lineNo, "expected 'key: value' at entry level", raw);
+            }
+
+            switch (key)
+            {
+                case "applies-to" when value.Length == 0:
+                    currentList = entry.AppliesTo;
+                    break;
+                case "references" when value.Length == 0:
+                    currentList = entry.References;
+                    break;
+                case "summary" when value is ">" or "|":
+                    folded = 4;
+                    break;
+                case "severity" when value.Length == 0:
+                    nested = "severity";
+                    break;
+                case "enforcement" when value.Length == 0:
+                    nested = "enforcement";
+                    break;
+                case "dimension" when value.Length > 0:
+                    entry.Dimension = value;
+                    break;
+                case "axis" or "cost-of-load" or "integrity-class" when value.Length > 0:
+                    break;
+                default:
+                    Fail(name, lineNo, $"unexpected entry key '{key}' (or a scalar where a block was expected)", raw);
+                    break;
+            }
+        }
+
+        void ReadNestedField(EntryBuilder entry, string raw, int lineNo, string text)
+        {
+            if (currentList is not null && text.StartsWith("- ", StringComparison.Ordinal))
+            {
+                currentList.Add(text[2..].Trim());
+                return;
+            }
+
+            if (nested is not null && TrySplit(text, out var key, out var value))
+            {
+                switch (nested, key)
+                {
+                    case ("severity", "default") when value.Length > 0:
+                        entry.Severity = value;
+                        return;
+                    case ("enforcement", "mode") when value.Length > 0:
+                        entry.Mode = value;
+                        return;
+                    case ("enforcement", "audit-prompt") when value is ">" or "|":
+                        folded = 6;
+                        return;
+                }
+            }
+
+            Fail(name, lineNo, "unexpected nested line (known: list items under applies-to/references, severity.default, enforcement.mode, enforcement.audit-prompt)", raw);
+        }
+
+        static void RequireEntryId(string name, string raw, int lineNo, string text)
+        {
+            if (!text.StartsWith(IdItem, StringComparison.Ordinal))
+            {
+                Fail(name, lineNo, "expected a '- id: U-N' list item", raw);
+            }
+        }
+
+        static void ReadHeader(string name, string raw, int lineNo, string text, ref int? schemaVersion, ref bool inInvariants)
+        {
+            if (TrySplit(text, out var key, out var value) && key == "schema-version")
+            {
+                if (!int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var version))
+                {
+                    Fail(name, lineNo, "schema-version must be an integer", raw);
+                }
+
+                schemaVersion = version;
+            }
+            else if (text == "invariants:")
+            {
+                inInvariants = true;
+            }
+            else
+            {
+                Fail(name, lineNo, "unexpected top-level line (only 'schema-version:' and 'invariants:' are known)", raw);
+            }
+        }
     }
 
     private static bool TrySplit(string text, out string key, out string value)

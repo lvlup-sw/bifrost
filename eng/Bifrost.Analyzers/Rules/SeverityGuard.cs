@@ -57,11 +57,13 @@ internal static class SeverityGuard
 
             foreach (var tree in compilation.SyntaxTrees)
             {
-                if (trees.TryGetDiagnosticValue(tree, rule.Id, cancellationToken, out value) && Lowers(value))
+                if (!trees.TryGetDiagnosticValue(tree, rule.Id, cancellationToken, out value) || !Lowers(value))
                 {
-                    found.Add("an .editorconfig sets dotnet_diagnostic." + rule.Id + ".severity to " + value + " for " + tree.FilePath);
-                    break;
+                    continue;
                 }
+
+                found.Add("an .editorconfig sets dotnet_diagnostic." + rule.Id + ".severity to " + value + " for " + tree.FilePath);
+                break;
             }
         }
 
@@ -75,11 +77,13 @@ internal static class SeverityGuard
 
             foreach (var tree in compilation.SyntaxTrees)
             {
-                if (options.AnalyzerConfigOptionsProvider.GetOptions(tree).TryGetValue(key, out text) && !IsError(text))
+                if (!options.AnalyzerConfigOptionsProvider.GetOptions(tree).TryGetValue(key, out text) || IsError(text))
                 {
-                    found.Add("an .editorconfig sets " + key + " to " + text + " for " + tree.FilePath);
-                    break;
+                    continue;
                 }
+
+                found.Add("an .editorconfig sets " + key + " to " + text + " for " + tree.FilePath);
+                break;
             }
         }
 

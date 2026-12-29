@@ -3083,6 +3083,7 @@ internal sealed partial class LocalPool
         private WorkerSection EnterWorkerSection() =>
             this.TryEnterFastSection(out int slot) ? new(this, slot, default) : new(this, -1, this.pool.EnterPool());
 
+        [MustScopeResource]
         private readonly ref struct WorkerSection(FastPoolEngine owner, int slot, PoolScope poolScope)
         {
             private readonly PoolScope scope = poolScope;
@@ -3585,15 +3586,15 @@ internal sealed partial class LocalPool
                     return false;
                 }
 
-                if (this.ReservedPending != 0 || this.pool.stopped || this.pool.aborting)
+                if (this.ReservedPending == 0 && !this.pool.stopped && !this.pool.aborting)
                 {
-                    int rem = Interlocked.Decrement(ref this.activeCounter.Value);
-                    rolledBack = true;
-                    droppedPoolActiveToZero = rem == 0;
-                    return false;
+                    return true;
                 }
 
-                return true;
+                int rem = Interlocked.Decrement(ref this.activeCounter.Value);
+                rolledBack = true;
+                droppedPoolActiveToZero = rem == 0;
+                return false;
             }
         }
 
@@ -3643,7 +3644,7 @@ internal sealed partial class LocalPool
                 return false;
             }
 
-            if (!(this.ReservedPending != 0 || this.pool.stopped || this.pool.aborting))
+            if (this.ReservedPending == 0 && !this.pool.stopped && !this.pool.aborting)
             {
                 return true;
             }
@@ -3976,7 +3977,7 @@ internal sealed partial class LocalPool
                     return false;
                 }
 
-                if (!(Interlocked.CompareExchange(ref this.activeCounter.Value, active + 1, active) == active))
+                if (Interlocked.CompareExchange(ref this.activeCounter.Value, active + 1, active) != active)
                 {
                     continue;
                 }
@@ -4836,7 +4837,7 @@ internal sealed partial class LocalPool
                     return false;
                 }
 
-                if (!(Interlocked.CompareExchange(ref this.activeCounter.Value, active - 1, active) == active))
+                if (Interlocked.CompareExchange(ref this.activeCounter.Value, active - 1, active) != active)
                 {
                     continue;
                 }
