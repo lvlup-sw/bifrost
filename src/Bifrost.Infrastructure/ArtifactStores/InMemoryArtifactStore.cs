@@ -7,12 +7,11 @@
 using System.Globalization;
 
 using Bifrost.Buffers;
+using Bifrost.Caching;
 using Bifrost.Compression;
 using Bifrost.Configuration;
 
-using BitFaster.Caching.Lru;
-
-using CommunityToolkit.HighPerformance.Buffers;
+using BitFaster.Caching;
 
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -24,7 +23,7 @@ namespace Bifrost.Infrastructure.ArtifactStores;
 /// </summary>
 /// <remarks>
 /// <para>
-/// This implementation stores artifacts in memory using BitFaster's <see cref="ConcurrentLru{K, V}"/>
+/// This implementation stores artifacts in a least-recently-used cache of <see cref="BoundedCache"/>
 /// with a configurable bounded capacity. When the capacity is exceeded, the least recently used
 /// artifacts are evicted.
 /// </para>
@@ -33,7 +32,7 @@ namespace Bifrost.Infrastructure.ArtifactStores;
 /// or a cloud-based implementation.
 /// </para>
 /// <list type="bullet">
-///   <item><description>Thread-safe via <see cref="ConcurrentLru{K, V}"/></description></item>
+///   <item><description>Thread-safe via <see cref="BoundedCache"/></description></item>
 ///   <item><description>Bounded capacity with LRU eviction</description></item>
 ///   <item><description>Uses JSON serialization for artifact storage</description></item>
 ///   <item><description>URI scheme: memory://artifacts/{category}/{id}</description></item>
@@ -41,10 +40,12 @@ namespace Bifrost.Infrastructure.ArtifactStores;
 /// </remarks>
 public sealed class InMemoryArtifactStore : IArtifactStore
 {
-    private readonly ConcurrentLru<(string Category, long Id), byte[]> _artifacts;
+    private readonly ICache<(string Category, long Id), byte[]> _artifacts;
     private readonly ILogger<InMemoryArtifactStore> _logger;
     private readonly BlobCompressionOptions _compression;
+    private readonly int _capacity;
     private long _counter;
+    private int _capacityWarned;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="InMemoryArtifactStore"/> class.
@@ -74,7 +75,8 @@ public sealed class InMemoryArtifactStore : IArtifactStore
         var storeOptions = options.Value;
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(storeOptions.MaxCapacity, nameof(storeOptions.MaxCapacity));
         _compression = VersionedBlobCodec.Snapshot(storeOptions.Compression ?? new BlobCompressionOptions());
-        _artifacts = new ConcurrentLru<(string Category, long Id), byte[]>(storeOptions.MaxCapacity);
+        _capacity = storeOptions.MaxCapacity;
+        _artifacts = BoundedCache.Lru<(string Category, long Id), byte[]>(_capacity);
     }
 
     /// <inheritdoc/>
@@ -105,11 +107,11 @@ public sealed class InMemoryArtifactStore : IArtifactStore
             storedBytes = JsonSerializer.SerializeToUtf8Bytes(artifact);
         }
 
-        if (_artifacts.Count >= _artifacts.Capacity)
+        if (id > _capacity && Interlocked.Exchange(ref _capacityWarned, 1) == 0)
         {
             _logger.LogWarning(
-                "InMemoryArtifactStore at capacity ({Capacity}). Least recently used items will be evicted.",
-                _artifacts.Capacity);
+                "InMemoryArtifactStore stored more than its capacity ({Capacity}). Least recently used items are evicted from now on.",
+                _capacity);
         }
 
         _artifacts.AddOrUpdate((category, id), storedBytes);
@@ -135,29 +137,30 @@ public sealed class InMemoryArtifactStore : IArtifactStore
             throw new KeyNotFoundException($"Artifact not found: {reference}");
         }
 
-        T? artifact;
-        if (_compression.Enabled && storedBytes.Length > 0 && storedBytes[0] == (byte)BlobCompressionCodecKind.Raw)
-        {
-            using var noScratch = new ArrayPoolBufferWriter<byte>(1);
-            artifact = JsonSerializer.Deserialize<T>(VersionedBlobCodec.DecodeToSpan(storedBytes, noScratch, _compression));
-        }
-        else if (_compression.Enabled)
-        {
-            using var scratch = new ArrayPoolBufferWriter<byte>(Math.Max(256, storedBytes.Length * 2));
-            var jsonSpan = VersionedBlobCodec.DecodeToSpan(storedBytes, scratch, _compression);
-            artifact = JsonSerializer.Deserialize<T>(jsonSpan);
-        }
-        else
-        {
-            artifact = JsonSerializer.Deserialize<T>(storedBytes);
-        }
-
+        var artifact = ReadStored<T>(storedBytes, _compression);
         if (artifact is null)
         {
             throw new InvalidOperationException($"Failed to deserialize artifact: {reference}");
         }
 
         return new ValueTask<T>(artifact);
+    }
+
+    private static T? ReadStored<T>(byte[] storedBytes, BlobCompressionOptions compression)
+        where T : class
+    {
+        if (!compression.Enabled)
+        {
+            return JsonSerializer.Deserialize<T>(storedBytes);
+        }
+
+        if (VersionedBlobCodec.TryGetRawPayload(storedBytes, compression, out var raw))
+        {
+            return JsonSerializer.Deserialize<T>(raw);
+        }
+
+        using var scratch = VersionedBlobCodec.RentScratch(storedBytes.Length);
+        return JsonSerializer.Deserialize<T>(VersionedBlobCodec.DecodeToSpan(storedBytes, scratch, compression));
     }
 
     internal bool TryGetStoredBytes(Uri reference, out byte[] storedBytes)

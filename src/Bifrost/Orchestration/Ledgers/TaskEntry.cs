@@ -4,8 +4,6 @@
 // </copyright>
 // =============================================================================
 
-using MemoryPack;
-
 using Bifrost.Collections;
 namespace Bifrost.Orchestration.Ledgers;
 
@@ -23,8 +21,7 @@ namespace Bifrost.Orchestration.Ledgers;
 /// that determines execution order.
 /// </para>
 /// </remarks>
-[MemoryPackable]
-public sealed partial record TaskEntry
+public sealed record TaskEntry
 {
     /// <summary>
     /// Gets the unique identifier for this task.

@@ -6,6 +6,7 @@
   </Configurations>
   <Folder Name="/eng/">
     <Project Path="benchmarks/micro/Bifrost.Benchmarks.csproj" />
+    <Project Path="benchmarks/probes/CachePolicy/CachePolicyBenchmarks.csproj" />
     <Project Path="eng/Bifrost.Analyzers/Bifrost.Analyzers.csproj" />
     <Project Path="eng/Bifrost.Recovery/Bifrost.Recovery.csproj" />
   </Folder>

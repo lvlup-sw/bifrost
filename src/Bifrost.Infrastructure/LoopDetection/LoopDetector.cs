@@ -14,8 +14,6 @@ using Bifrost.Infrastructure.Ledgers;
 using Bifrost.Orchestration.Ledgers;
 using Bifrost.Orchestration.LoopDetection;
 
-using CommunityToolkit.HighPerformance.Buffers;
-
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
@@ -244,7 +242,7 @@ public sealed class LoopDetector : ILoopDetector
             return;
         }
 
-        using var hashesOwner = SpanOwner<int>.Allocate(windowSize);
+        using var hashesOwner = PooledArrayLease<int>.Rent(windowSize);
         var largeHashes = hashesOwner.Span;
         for (var i = 0; i < windowSize; i++)
         {
@@ -307,7 +305,7 @@ public sealed class LoopDetector : ILoopDetector
     private static int CalculateMaxActionFrequencyLarge(ReadOnlySpan<string> actions, ReadOnlySpan<int> hashes)
     {
         var length = actions.Length;
-        using var visitedOwner = SpanOwner<byte>.Allocate(length, AllocationMode.Clear);
+        using var visitedOwner = PooledArrayLease<byte>.RentCleared(length);
         var visited = visitedOwner.Span;
         var maxCount = 1;
 

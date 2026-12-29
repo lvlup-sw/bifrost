@@ -38,6 +38,8 @@ public sealed class BoundedBufferAndArrayPoolRuleTests
 
     private const string CosineDropIn = "use VectorMath.CosineSimilarity(left, right) or VectorMath.CosineSimilarityOrZero(left, right) instead";
 
+    private const string CacheDropIn = "use BoundedCache.Lru<TKey, TValue>(capacity) or BoundedCache.Lfu<TKey, TValue>(capacity) instead";
+
     private const string HttpDropIn = "use BoundedIngress.ReadAsync<T>, Http2RelayClient, BoundedStreamReader.ReadJsonAsync(content, typeInfo, maxBytes, cancellationToken), or BoundedStreamReader.ReadToPooledWriterAsync(stream, maxBytes, cancellationToken) instead";
 
     private const string RawPool = """
@@ -910,6 +912,109 @@ public sealed class BoundedBufferAndArrayPoolRuleTests
         }
         """;
 
+    private const string Caches = """
+        namespace BitFaster.Caching
+        {
+            public interface ICache<K, V>
+            {
+                bool TryGet(K key, out V value);
+
+                void AddOrUpdate(K key, V value);
+            }
+        }
+
+        namespace BitFaster.Caching.Lru
+        {
+            public sealed class ConcurrentLru<K, V> : BitFaster.Caching.ICache<K, V>
+            {
+                public ConcurrentLru(int capacity)
+                {
+                }
+
+                public bool TryGet(K key, out V value)
+                {
+                    value = default!;
+                    return false;
+                }
+
+                public void AddOrUpdate(K key, V value)
+                {
+                }
+            }
+        }
+
+        namespace BitFaster.Caching.Lfu
+        {
+            public sealed class ConcurrentLfuBuilder<K, V>
+            {
+                public ConcurrentLfuBuilder<K, V> WithCapacity(int capacity) => this;
+
+                public ConcurrentLfuBuilder<K, V> WithScheduler(object scheduler) => this;
+
+                public BitFaster.Caching.ICache<K, V> Build() => null!;
+            }
+        }
+
+        namespace BitFaster.Caching.Scheduler
+        {
+            public sealed class ForegroundScheduler
+            {
+            }
+        }
+
+        namespace BitFaster
+        {
+            public sealed class Unrelated
+            {
+            }
+        }
+
+        namespace Vendor.BitFaster.Caching
+        {
+            public sealed class LookAlike
+            {
+            }
+        }
+
+        namespace Fixture
+        {
+            using System.Collections.Generic;
+            using BitFaster.Caching;
+            using BitFaster.Caching.Lfu;
+            using BitFaster.Caching.Lru;
+            using BitFaster.Caching.Scheduler;
+
+            public sealed class Registry
+            {
+                private readonly ConcurrentLru<string, int> direct = new(64);
+
+                public ICache<string, int> Build() =>
+                    new ConcurrentLfuBuilder<string, int>()
+                        .WithCapacity(64)
+                        .WithScheduler(new ForegroundScheduler())
+                        .Build();
+
+                public bool Use(ICache<string, int> cache)
+                {
+                    cache.AddOrUpdate("a", 1);
+                    return cache.TryGet("a", out _) && this.direct.TryGet("a", out _);
+                }
+
+                public object Legal() => new object[] { new BitFaster.Unrelated(), new Vendor.BitFaster.Caching.LookAlike(), new Dictionary<string, int>() };
+            }
+
+            public static class CacheOwner
+            {
+                public static ICache<K, V> Lru<K, V>(int capacity) => new ConcurrentLru<K, V>(capacity);
+
+                private static class Nested
+                {
+                    public static object Scheduler() => new ForegroundScheduler();
+                }
+            }
+        }
+        """;
+
     private const string HttpBodies = """
         using System;
         using System.IO;
@@ -1675,6 +1780,42 @@ public sealed class BoundedBufferAndArrayPoolRuleTests
             Cosines,
             new Expected(Buffer, "Wrap(float[] left", "'TensorPrimitives.CosineSimilarity' is raw buffer plumbing in Similarity", CosineDropIn),
             new Expected(Buffer, "Metric Group()", "'TensorPrimitives.CosineSimilarity'", CosineDropIn));
+    }
+
+    /// <summary>
+    /// A cache, a builder and a scheduler of the cache package are each reported where they are created. A call on
+    /// the cache interface, a type in a namespace that only resembles the package and a framework collection stay
+    /// legal, and the owner and its nested types are exempt.
+    /// </summary>
+    [Test]
+    public async Task ACacheBuiltInPlaceIsRejectedOutsideItsOwner()
+    {
+        var scope = Scope((BoundedBufferAndArrayPoolRule.CacheOwners, ["Fixture.CacheOwner"]));
+
+        var result = await AnalyzerHarness.RunAsync(Caches, scope);
+
+        await AssertReportedAsync(
+            result,
+            Caches,
+            new Expected(Buffer, "direct = new(64)", "'new ConcurrentLru<string, int>' is raw buffer plumbing in Registry", CacheDropIn),
+            new Expected(Buffer, "new ConcurrentLfuBuilder<string, int>()", "'new ConcurrentLfuBuilder<string, int>'", CacheDropIn),
+            new Expected(Buffer, ".WithScheduler(new ForegroundScheduler())", "'new ForegroundScheduler'", CacheDropIn));
+    }
+
+    /// <summary>Without an owner in the list, the type that plays the owner is reported like every other type.</summary>
+    [Test]
+    public async Task OnlyACacheOwnerOfTheExactNameMayConstructACache()
+    {
+        var scope = Scope((BoundedBufferAndArrayPoolRule.CacheOwners, ["Fixture.Other"]));
+
+        var result = await AnalyzerHarness.RunAsync(Caches, scope);
+
+        await Assert.That(result.CompilerErrors).IsEmpty();
+        await Assert.That(result.Ids).IsEquivalentTo([Buffer, Buffer, Buffer, Buffer, Buffer]);
+        await Assert.That(result.Diagnostics.Select(Message))
+            .Contains(message => message.Contains("is raw buffer plumbing in CacheOwner", StringComparison.Ordinal));
+        await Assert.That(result.Diagnostics.Select(Message))
+            .Contains(message => message.Contains("is raw buffer plumbing in Nested", StringComparison.Ordinal));
     }
 
     [Test]

@@ -5,9 +5,10 @@ using System.Numerics.Tensors;
 using System.Runtime.InteropServices;
 using System.Text;
 using Bifrost.Buffers;
+using Bifrost.Caching;
 using Bifrost.Concurrency;
 using Bifrost.Conventions;
-using BitFaster.Caching.Lfu;
+using BitFaster.Caching;
 using Microsoft.Extensions.Caching.Hybrid;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -18,7 +19,7 @@ namespace Bifrost.Ontology.Embeddings;
 
 /// <summary>
 /// An <see cref="IEmbeddingProvider"/> decorator providing a bounded L1 W-TinyLFU cache
-/// (<see cref="ConcurrentLfu{K, V}"/>) storing FP16 (<see cref="Half"/>) vectors keyed by
+/// (<see cref="BoundedCache"/>) storing FP16 (<see cref="Half"/>) vectors keyed by
 /// <see cref="XxHash128"/> of model, dimensions, and NFC-normalized input text, with true async
 /// single-flight coalescing across concurrent misses and an optional <see cref="HybridCache"/> L2 seam.
 /// </summary>
@@ -35,7 +36,7 @@ public sealed class CachingEmbeddingProvider : IEmbeddingProvider
     };
 
     private readonly IEmbeddingProvider _inner;
-    private readonly ConcurrentLfu<EmbeddingCacheKey, Half[]> _l1Cache;
+    private readonly ICache<EmbeddingCacheKey, Half[]> _l1Cache;
     private readonly ConcurrentDictionary<EmbeddingCacheKey, InflightEntry> _inflight;
     private readonly string _providerIdentity;
     private readonly ILogger<CachingEmbeddingProvider> _logger;
@@ -930,7 +931,8 @@ public sealed class CachingEmbeddingProvider : IEmbeddingProvider
     /// </summary>
     internal sealed class SharedState(int capacity)
     {
-        public ConcurrentLfu<EmbeddingCacheKey, Half[]> L1Cache { get; } = new(capacity);
+        public ICache<EmbeddingCacheKey, Half[]> L1Cache { get; } =
+            BoundedCache.Lfu<EmbeddingCacheKey, Half[]>(capacity, maintenance: CacheMaintenance.ThreadPool);
 
         public ConcurrentDictionary<EmbeddingCacheKey, InflightEntry> Inflight { get; } = new();
     }

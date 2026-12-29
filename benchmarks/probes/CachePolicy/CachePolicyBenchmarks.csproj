@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <IsPackable>false</IsPackable>
+    <IsPublishable>false</IsPublishable>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="BitFaster.Caching" />
+    <Compile Include="../../../src/Shared/Caching/BoundedCache.cs" Link="BoundedCache.cs" />
+  </ItemGroup>
+</Project>

@@ -8,12 +8,9 @@ using System.Buffers.Binary;
 using System.Runtime.CompilerServices;
 
 using Bifrost.Buffers;
+using Bifrost.Caching;
 
 using BitFaster.Caching;
-using BitFaster.Caching.Lfu;
-using BitFaster.Caching.Scheduler;
-
-using CommunityToolkit.HighPerformance.Buffers;
 
 using MemoryPack;
 
@@ -27,7 +24,7 @@ namespace Bifrost.Infrastructure.ExecutionLedgers;
 /// </summary>
 /// <remarks>
 /// <para>
-/// Stores cached step results in memory using BitFaster's bounded <see cref="ConcurrentLfu{K, V}"/>
+/// Stores cached step results in memory using a bounded W-TinyLFU cache of <see cref="BoundedCache"/>
 /// (with optional write-expiration) by default, or an unbounded <see cref="ConcurrentDictionary{TKey, TValue}"/>
 /// when explicitly opted out, keyed by a value-tuple <c>(string StepName, string InputHash)</c> to avoid
 /// composite key allocations.
@@ -57,7 +54,7 @@ public sealed class InMemoryStepExecutionLedger : IStepExecutionLedger
 
     /// <summary>
     /// Initializes a new instance of the <see cref="InMemoryStepExecutionLedger"/> class
-    /// with default settings using BitFaster's bounded <see cref="ConcurrentLfu{K, V}"/>.
+    /// with default settings using a bounded W-TinyLFU cache of <see cref="BoundedCache"/>.
     /// </summary>
     /// <param name="timeProvider">The time provider for TTL calculations.</param>
     /// <param name="logger">The logger instance.</param>
@@ -147,7 +144,7 @@ public sealed class InMemoryStepExecutionLedger : IStepExecutionLedger
                 _logger.LogDebug("Cache entry expired for step {StepName} with hash {InputHash}", stepName, inputHash);
             }
 
-            _cacheStore.TryRemove(key);
+            _cacheStore.TryRemove(key, entry);
             return _hybridCache is null
                 ? default
                 : TryGetFromHybridAsync<TResult>(stepName, inputHash, key, cancellationToken);
@@ -213,7 +210,7 @@ public sealed class InMemoryStepExecutionLedger : IStepExecutionLedger
     {
         ArgumentNullException.ThrowIfNull(input, nameof(input));
 
-        using var bufferWriter = new ArrayPoolBufferWriter<byte>();
+        using var bufferWriter = new PooledByteBufferWriter();
         MemoryPackSerializer.Serialize(bufferWriter, input);
         return Utf8Sha256.HexLower(bufferWriter.WrittenSpan);
     }
@@ -342,7 +339,7 @@ public sealed class InMemoryStepExecutionLedger : IStepExecutionLedger
 
         CacheEntry GetOrAdd((string StepName, string InputHash) key, CacheEntry entry);
 
-        bool TryRemove((string StepName, string InputHash) key);
+        bool TryRemove((string StepName, string InputHash) key, CacheEntry stale);
     }
 
     private sealed class DictionaryCacheStore : ICacheStore
@@ -367,9 +364,9 @@ public sealed class InMemoryStepExecutionLedger : IStepExecutionLedger
             return _cache.GetOrAdd(key, entry);
         }
 
-        public bool TryRemove((string StepName, string InputHash) key)
+        public bool TryRemove((string StepName, string InputHash) key, CacheEntry stale)
         {
-            return _cache.TryRemove(key, out _);
+            return _cache.TryRemove(new KeyValuePair<(string StepName, string InputHash), CacheEntry>(key, stale));
         }
     }
 
@@ -379,18 +376,10 @@ public sealed class InMemoryStepExecutionLedger : IStepExecutionLedger
 
         public BitFasterCacheStore(int capacity, TimeSpan? expireAfterWrite)
         {
-            var builder = new ConcurrentLfuBuilder<(string StepName, string InputHash), CacheEntry>()
-                .WithConcurrencyLevel(Environment.ProcessorCount)
-                .WithCapacity(capacity)
-                .WithScheduler(new ForegroundScheduler())
-                .WithKeyComparer(StepCacheKeyComparer.Instance);
-
-            if (expireAfterWrite.HasValue)
-            {
-                builder = builder.WithExpireAfterWrite(expireAfterWrite.GetValueOrDefault());
-            }
-
-            _cache = builder.Build();
+            _cache = BoundedCache.Lfu<(string StepName, string InputHash), CacheEntry>(
+                capacity,
+                StepCacheKeyComparer.Instance,
+                expireAfterWrite);
         }
 
         public int Count => _cache.Count;
@@ -410,9 +399,9 @@ public sealed class InMemoryStepExecutionLedger : IStepExecutionLedger
             return _cache.GetOrAdd(key, static (_, value) => value, entry);
         }
 
-        public bool TryRemove((string StepName, string InputHash) key)
+        public bool TryRemove((string StepName, string InputHash) key, CacheEntry stale)
         {
-            return _cache.TryRemove(key);
+            return _cache.TryRemove(new KeyValuePair<(string StepName, string InputHash), CacheEntry>(key, stale));
         }
     }
 

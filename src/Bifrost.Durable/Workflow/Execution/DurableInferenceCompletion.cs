@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.Collections.Frozen;
 using System.Collections.Immutable;
 using System.Globalization;
@@ -9,6 +8,7 @@ using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 
+using Bifrost.Caching;
 using Bifrost.Collections;
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow.Effects;
@@ -18,6 +18,8 @@ using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
+
+using BitFaster.Caching;
 
 namespace Bifrost.Durable.Workflow;
 
@@ -191,7 +193,8 @@ internal sealed record InferenceCompletion(
     }
 
     private const int MaxCachedManifestSets = 256;
-    private static readonly ConcurrentDictionary<string, FrozenSet<VersionedKey>> ManifestInferenceJobs = new(StringComparer.Ordinal);
+    private static readonly ICache<string, FrozenSet<VersionedKey>> ManifestInferenceJobs =
+        BoundedCache.Lfu<string, FrozenSet<VersionedKey>>(MaxCachedManifestSets, StringComparer.Ordinal);
     private static readonly ConditionalWeakTable<ActivationManifest, FrozenSet<VersionedKey>> CompiledManifestInferenceJobs = new();
 
     [ThreadStatic]
@@ -213,22 +216,17 @@ internal sealed record InferenceCompletion(
             return mru.Jobs.Contains(job);
         }
 
-        if (!ManifestInferenceJobs.TryGetValue(manifestJson, out var jobs))
-        {
-            using var manifest = JsonDocument.Parse(manifestJson);
-            jobs = TryGet(manifest.RootElement, "settings", out var settings)
-                ? ExtractInferenceJobs(settings)
-                : FrozenSet<VersionedKey>.Empty;
-            if (ManifestInferenceJobs.Count >= MaxCachedManifestSets)
-            {
-                ManifestInferenceJobs.Clear();
-            }
-
-            jobs = ManifestInferenceJobs.GetOrAdd(manifestJson, jobs);
-        }
-
+        var jobs = ManifestInferenceJobs.GetOrAdd(manifestJson, static json => ParseInferenceJobs(json));
         mruManifestJobs = (manifestJson, jobs);
         return jobs.Contains(job);
+    }
+
+    private static FrozenSet<VersionedKey> ParseInferenceJobs(string manifestJson)
+    {
+        using var manifest = JsonDocument.Parse(manifestJson);
+        return TryGet(manifest.RootElement, "settings", out var settings)
+            ? ExtractInferenceJobs(settings)
+            : FrozenSet<VersionedKey>.Empty;
     }
 
     private static FrozenSet<VersionedKey> ExtractInferenceJobs(JsonElement settings)

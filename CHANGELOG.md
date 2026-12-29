@@ -39,6 +39,9 @@ See the [consumer notice](docs/handoffs/2026-12-27-package-contents-consumer-upg
 - **Breaking: `LevelUp.Bifrost.Agents` no longer ships `Bifrost.Rag.dll`.** The obsolete `IVectorSearchAdapter` and `VectorSearchResult`, `IVectorSearchAdapter<TCollection>`, `IRagCollection`, `AddRagCollection` and both in-memory adapters are removed with no replacement shim.
   Implement `IObjectSetProvider.ExecuteSimilarityAsync` and return `ScoredObjectSetResult<T>`. See the [migration page](docs/src/content/docs/reference/api/rag.md).
 
+- **Breaking: `LevelUp.Bifrost` does not depend on MemoryPack.** `TaskEntry`, `ProgressEntry`, `ExecutorSignal`, `ExecutorSuccessData` and `ExecutorFailureData` are not `[MemoryPackable]` and not `partial`. No product code serialized them with MemoryPack. A consumer that does gets `MemoryPackSerializationException`. `LevelUp.Bifrost.Durable` and `LevelUp.Bifrost.Agents` do not depend on `CommunityToolkit.HighPerformance`.
+  See the [dependency notice](docs/handoffs/2026-12-29-package-dependencies-consumer-upgrade.md).
+
 ### Contracts package
 
 - `LevelUp.Bifrost.Contracts` tracks its whole public C# API in PublicAPI baselines, generated records included. The package ID, the namespaces and the packed files do not change.
@@ -95,6 +98,11 @@ See the [consumer notice](docs/handoffs/2026-12-27-package-contents-consumer-upg
 - Seven alert rules for portable workflows are in `docs/operations/portable-alerts.json`: queue age, overdue timers, missing programs, open reviews, relay lag, stale results and cache evictions.
 - The original portable benchmark controls are `portable`, `approval`, `signal`, `crosspool`, `tsworker` and `mtls`.
 - **The figures of the benchmark suites A to D of 2026-12-24 are withdrawn (#657).** The engines did not do equal work, and each cell ran once. The four reports in `docs/architecture/benchmarks/` list each withdrawn claim with the reason. The suites now follow one contract (`benchmarks/engines/postgres-dispatch/CONTRACT.md`). The benchmark site shows a suite result only from a session that passes `qualify.py --suites`. There is no such session yet.
+
+- Every in-memory cache is built by `BoundedCache` (`src/Shared/Caching/`), with a capacity and a shared concurrency policy. Embedding cache maintenance stays on the thread pool. Other LFU caches use the calling thread. `BFI021` reports a `BitFaster.Caching` cache, builder or scheduler created anywhere else. `PackageBoundaryInventoryTests` pins the projects that reference `BitFaster.Caching`, `MemoryPack` and `CommunityToolkit.HighPerformance`.
+- `Bifrost.Server` holds at most 65,536 ensured allocator scopes, 65,536 started runs and 4,096 formatted job keys in memory, and evicts the least recently used one. Before, the scope and key maps grew with each run and each job name, and the started-run map stopped learning at its limit. `Bifrost.Durable` evicts single entries from its manifest job cache and its verified activation cache. Before, the first one was cleared whole and the second one stopped learning at 256 entries.
+- `InMemoryStepExecutionLedger` removes an expired result only when the stored entry is still the expired one. Before, a result written at the same time could be deleted. `InMemoryArtifactStore` logs its capacity warning once and does not count its entries on each store.
+- `VersionedBlobCodec`, `LoopDetector`, the terminal message check and the worker deployment manifest reader use `PooledArrayLease<T>`, `PooledByteBufferWriter` and `BoundedStreamReader`.
 
 ### HTTP limits, timeouts and PostgreSQL defaults
 

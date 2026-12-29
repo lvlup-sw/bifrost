@@ -1145,6 +1145,7 @@
         "BifrostSubsystemsBench",
         "BifrostWolverineBench",
         "BifrostWorkflowBench",
+        "CachePolicyBenchmarks",
         "CancellationDrain",
         "CombinerBench",
         "ContentPipeline",
@@ -1319,6 +1320,7 @@
         "BifrostSubsystemsBench",
         "BifrostWolverineBench",
         "BifrostWorkflowBench",
+        "CachePolicyBenchmarks",
         "CancellationDrain",
         "CombinerBench",
         "ContentPipeline",
@@ -1356,6 +1358,9 @@
         ],
         "cosineOwners": [
           "Bifrost.Numerics.VectorMath"
+        ],
+        "cacheOwners": [
+          "Bifrost.Caching.BoundedCache"
         ],
         "httpBodyOwners": [
           "Bifrost.Buffers.BoundedStreamReader",
@@ -1400,7 +1405,7 @@
           "Bifrost.WorkerRunner.Testing"
         ]
       },
-      "entryPoint": "PooledArrayLease<T>, ValueByteBuffer, PooledByteBufferWriter, BoundedStreamReader, NdjsonPipeReader, Utf8Sha256, or VectorMath"
+      "entryPoint": "PooledArrayLease<T>, ValueByteBuffer, PooledByteBufferWriter, BoundedStreamReader, NdjsonPipeReader, Utf8Sha256, VectorMath, or BoundedCache"
     },
 
     "BFI022": {

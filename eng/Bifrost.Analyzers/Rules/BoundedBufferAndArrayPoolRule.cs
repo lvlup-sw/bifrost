@@ -14,7 +14,7 @@ namespace Bifrost.Analyzers.Rules;
 
 /// <summary>
 /// BFI021 (U-21): keeps pooled and unbounded buffers in the shared buffer owners of <c>src/Shared/Buffers</c> and
-/// <c>src/Shared/Numerics</c>. The span and buffer namespaces themselves (<c>System.Buffers</c>,
+/// <c>src/Shared/Numerics</c>, and the construction of in-memory caches in <c>src/Shared/Caching</c>. The span and buffer namespaces themselves (<c>System.Buffers</c>,
 /// <c>SearchValues&lt;T&gt;</c>, <c>SequenceReader&lt;T&gt;</c>, <c>Span&lt;T&gt;</c>, <c>MemoryMarshal</c>,
 /// <c>BitOperations</c>, <c>TensorPrimitives</c>, <c>System.IO.Pipelines</c>) stay free to use. The rule also carries
 /// the wider body ban of BFI012 (U-15), which it reports under the id of that rule.
@@ -64,6 +64,12 @@ namespace Bifrost.Analyzers.Rules;
 /// Cosine similarity (<c>cosineOwners</c>). A call or a method group of <c>TensorPrimitives.CosineSimilarity</c>.
 /// </description></item>
 /// <item><description>
+/// Bounded cache (<c>cacheOwners</c>). A <c>new</c> of a type whose namespace is <c>BitFaster.Caching</c> or lies
+/// below it: a cache, a cache builder or a scheduler. The owner gives every cache a capacity, one concurrency
+/// level and a maintenance policy. Calls on the <c>ICache&lt;K, V&gt;</c> that the owner returns stay
+/// free to use.
+/// </description></item>
+/// <item><description>
 /// HTTP body (<c>httpBodyOwners</c>, reported as BFI012). In a project that <c>httpBodyProjects</c> lists, a read of
 /// <c>HttpRequest.BodyReader</c> and a call or a method group of <c>HttpContent.ReadAsStream</c>,
 /// <c>ReadAsStreamAsync</c>, <c>ReadAsByteArrayAsync</c>, <c>ReadAsStringAsync</c>,
@@ -103,6 +109,9 @@ internal static class BoundedBufferAndArrayPoolRule
     /// <summary>The list of the types that may call <c>TensorPrimitives.CosineSimilarity</c>.</summary>
     internal const string CosineOwners = "cosineOwners";
 
+    /// <summary>The list of the types that may construct a cache of the <c>BitFaster.Caching</c> package.</summary>
+    internal const string CacheOwners = "cacheOwners";
+
     /// <summary>The list of the types that may read an HTTP body directly (the wider BFI012 ban).</summary>
     internal const string HttpBodyOwners = "httpBodyOwners";
 
@@ -120,6 +129,7 @@ internal static class BoundedBufferAndArrayPoolRule
         PipeFramingOwners,
         Utf8HashOwners,
         CosineOwners,
+        CacheOwners,
         HttpBodyOwners,
         HttpBodyProjects);
 
@@ -160,6 +170,7 @@ internal static class BoundedBufferAndArrayPoolRule
         start.RegisterOperationAction(checks.CheckInvocation, OperationKind.Invocation);
         start.RegisterOperationAction(checks.CheckMethodReference, OperationKind.MethodReference);
         start.RegisterOperationAction(checks.CheckPropertyReference, OperationKind.PropertyReference);
+        start.RegisterOperationAction(checks.CheckObjectCreation, OperationKind.ObjectCreation);
         start.RegisterSymbolAction(checks.CheckNamedType, SymbolKind.NamedType);
     }
 }

@@ -307,9 +307,9 @@ internal static class BfiCatalog
     public static BfiRule BoundedBufferAndArrayPool { get; } = new(
         Bfi021,
         SubstrateInvariant,
-        "Raw ArrayPool rental, buffer writer clone, unbounded stream or pipe framing loop, UTF-8 SHA-256 conversion or cosine wrapper outside the shared buffer owners",
+        "Raw ArrayPool rental, buffer writer clone, unbounded stream or pipe framing loop, UTF-8 SHA-256 conversion, cosine wrapper or cache construction outside the shared buffer owners",
         "'{0}' is raw buffer plumbing in {1}; use {2} instead",
-        "PooledArrayLease<T>, ValueByteBuffer, PooledByteBufferWriter, BoundedStreamReader, NdjsonPipeReader, Utf8Sha256, or VectorMath",
+        "PooledArrayLease<T>, ValueByteBuffer, PooledByteBufferWriter, BoundedStreamReader, NdjsonPipeReader, Utf8Sha256, VectorMath, or BoundedCache",
         implemented: true);
 
     /// <summary>Gets BFI022, the canonical JSON buffer rule for U-21.</summary>

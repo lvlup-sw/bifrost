@@ -9,12 +9,12 @@ using System.Runtime.CompilerServices;
 
 using Bifrost.Abstractions;
 using Bifrost.Buffers;
+using Bifrost.Caching;
 using Bifrost.Concurrency;
 using Bifrost.Primitives;
 using Bifrost.Selection;
 
 using BitFaster.Caching;
-using BitFaster.Caching.Lru;
 
 using Microsoft.Extensions.Caching.Hybrid;
 
@@ -27,7 +27,7 @@ namespace Bifrost.Infrastructure.Selection;
 /// </summary>
 /// <remarks>
 /// <para>
-/// Uses BitFaster's bounded <see cref="ConcurrentLru{K, V}"/> by default (or an unbounded
+/// Uses a bounded least-recently-used cache of <see cref="BoundedCache"/> by default (or an unbounded
 /// <see cref="ConcurrentDictionary{TKey, TValue}"/> when explicitly opted out) keyed by a value-tuple
 /// <c>(string AgentId, string TaskCategory)</c> with ordinal comparison to avoid
 /// composite string allocations on lookup and update hot paths.
@@ -663,12 +663,10 @@ public sealed class InMemoryBeliefStore : IBeliefStore
         public BitFasterBeliefCache(int capacity, Action<(string AgentId, string TaskCategory)> onRemoved)
         {
             _onRemoved = onRemoved;
-            _cache = new ConcurrentLruBuilder<(string AgentId, string TaskCategory), AgentBelief>()
-                .WithConcurrencyLevel(Environment.ProcessorCount)
-                .WithCapacity(capacity)
-                .WithKeyComparer(AgentCategoryKeyComparer.Instance)
-                .WithMetrics()
-                .Build();
+            _cache = BoundedCache.Lru<(string AgentId, string TaskCategory), AgentBelief>(
+                capacity,
+                AgentCategoryKeyComparer.Instance,
+                observeRemovals: true);
 
             if (_cache.Events is { HasValue: true, Value: { } events })
             {

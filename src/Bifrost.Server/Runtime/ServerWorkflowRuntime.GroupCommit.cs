@@ -4,15 +4,16 @@
 // </copyright>
 // =============================================================================
 
-using System.Collections.Concurrent;
 using System.Data;
 using System.Diagnostics;
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using Bifrost.Caching;
 using Bifrost.Contracts.Generated;
 using Bifrost.Durable.Allocation;
+using BitFaster.Caching;
 using Npgsql;
 using NpgsqlTypes;
 
@@ -26,9 +27,18 @@ public sealed partial class ServerWorkflowRuntime
 {
     private const int MaxGroupCommitBatchSize = 128;
 
-    private readonly ConcurrentDictionary<(string Tenant, string Scope), byte> ensuredGenerationScopes = new(concurrencyLevel: 64, capacity: 64);
-    private readonly ConcurrentDictionary<(string Tenant, string WorkflowName, int WorkflowVersion, string Scope), byte> knownStartedRuns = new(concurrencyLevel: 64, capacity: 32_768);
-    private int knownStartedRunCount;
+    /// <summary>
+    /// The most allocator scopes and started runs that this host remembers. Both caches hold hints.
+    /// A scope miss repeats an idempotent insert. A start miss can repeat binding evaluation. If that fails,
+    /// the stored run still decides replay and conflict (U-17).
+    /// </summary>
+    internal const int MaxRememberedScopes = 65_536;
+
+    private readonly ICache<(string Tenant, string Scope), byte> ensuredGenerationScopes =
+        BoundedCache.Lru<(string Tenant, string Scope), byte>(MaxRememberedScopes);
+
+    private readonly ICache<(string Tenant, string WorkflowName, int WorkflowVersion, string Scope), byte> knownStartedRuns =
+        BoundedCache.Lru<(string Tenant, string WorkflowName, int WorkflowVersion, string Scope), byte>(MaxRememberedScopes);
 
     private readonly Lock jobAdmissionGate = new();
     private readonly Queue<PendingJobAdmission> jobAdmissionQueue = new();
@@ -43,10 +53,10 @@ public sealed partial class ServerWorkflowRuntime
 
     private async ValueTask EnsureScopeCachedAsync(string tenant, string scope, CancellationToken cancellationToken)
     {
-        if (!this.ensuredGenerationScopes.ContainsKey((tenant, scope)))
+        if (!this.ensuredGenerationScopes.TryGet((tenant, scope), out _))
         {
             await this.EnsureGenerationScopesAsync(tenant, [scope], cancellationToken);
-            this.ensuredGenerationScopes.TryAdd((tenant, scope), 1);
+            this.ensuredGenerationScopes.AddOrUpdate((tenant, scope), 1);
         }
 
         if (this.directClaimSession is not null && Interlocked.Exchange(ref this.directSessionWarmed, 1) == 0)
@@ -135,7 +145,7 @@ public sealed partial class ServerWorkflowRuntime
         bool deferLocalWorkerDispatch,
         CancellationToken cancellationToken)
     {
-        if (!this.ensuredGenerationScopes.ContainsKey((tenant, scope)) || Volatile.Read(ref this.directSessionWarmed) == 0)
+        if (!this.ensuredGenerationScopes.TryGet((tenant, scope), out _) || Volatile.Read(ref this.directSessionWarmed) == 0)
         {
             await this.EnsureScopeCachedAsync(tenant, scope, cancellationToken);
         }
@@ -233,7 +243,7 @@ public sealed partial class ServerWorkflowRuntime
 
         async ValueTask EnsureFollowerScopeAsync(PendingJobAdmission entry)
         {
-            if (!this.ensuredGenerationScopes.ContainsKey((entry.Tenant, entry.Scope)))
+            if (!this.ensuredGenerationScopes.TryGet((entry.Tenant, entry.Scope), out _))
             {
                 await this.EnsureScopeCachedAsync(entry.Tenant, entry.Scope, CancellationToken.None);
             }
@@ -266,7 +276,7 @@ public sealed partial class ServerWorkflowRuntime
         bool deferLocalWorkerDispatch,
         CancellationToken cancellationToken)
     {
-        if (!this.ensuredGenerationScopes.ContainsKey((tenant, scope)) || Volatile.Read(ref this.directSessionWarmed) == 0)
+        if (!this.ensuredGenerationScopes.TryGet((tenant, scope), out _) || Volatile.Read(ref this.directSessionWarmed) == 0)
         {
             await this.EnsureScopeCachedAsync(tenant, scope, cancellationToken);
         }
@@ -396,7 +406,7 @@ public sealed partial class ServerWorkflowRuntime
                 for (int i = 0; i < batch.Count; i++)
                 {
                     var entry = batch[i];
-                    if (this.ensuredGenerationScopes.ContainsKey((entry.Tenant, entry.Scope)))
+                    if (this.ensuredGenerationScopes.TryGet((entry.Tenant, entry.Scope), out _))
                     {
                         continue;
                     }

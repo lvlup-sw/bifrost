@@ -1,6 +1,7 @@
 using System.Net;
 using System.Numerics.Tensors;
 using System.Text.Json;
+using BitFaster.Caching.Scheduler;
 using Microsoft.Extensions.Caching.Hybrid;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -12,6 +13,14 @@ namespace Bifrost.Ontology.Embeddings.Tests;
 [Bifrost.Conventions.LockWaitTimingControl]
 public class CachingEmbeddingProviderTests
 {
+    [Test]
+    public async Task SharedEmbeddingCacheUsesThreadPoolMaintenance()
+    {
+        var state = new CachingEmbeddingProvider.SharedState(16);
+        var cache = state.L1Cache;
+        await Assert.That(cache.GetType().GetProperty("Scheduler")?.GetValue(cache)).IsTypeOf<ThreadPoolScheduler>();
+    }
+
     [Test]
     public async Task EmbedAsync_CacheHit_InvokesInnerOnceAndIsolatesReturnedArray()
     {

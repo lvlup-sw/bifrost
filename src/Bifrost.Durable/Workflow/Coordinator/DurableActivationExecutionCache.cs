@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.Collections.Frozen;
 using System.Collections.Immutable;
 using System.Runtime.CompilerServices;
@@ -20,7 +19,6 @@ namespace Bifrost.Durable.Workflow;
 /// </remarks>
 internal static class DurableActivationExecutionCache
 {
-    private const int MaxCachedBindings = 512;
     private static readonly ConditionalWeakTable<WorkflowActivationCatalog, CatalogCache> Catalogs = new();
 
     [ThreadStatic]
@@ -170,7 +168,6 @@ internal static class DurableActivationExecutionCache
     {
         private readonly FrozenDictionary<string, ActivationEntry> byActivationId;
         private readonly FrozenDictionary<(string ActivationId, VersionedKey Workflow), WorkflowEntry> byWorkflow;
-        private readonly ConcurrentDictionary<(string ActivationId, string ManifestJson), byte> verifiedManifestStrings = new();
         private readonly WorkflowProgramResolver resolver;
 
         public CatalogCache(WorkflowActivationCatalog catalog)
@@ -230,7 +227,7 @@ internal static class DurableActivationExecutionCache
         {
             if (run.Run.ActivationId is not { } activationId ||
                 !this.byActivationId.TryGetValue(activationId, out var actEntry) ||
-                !this.MatchesCanonicalManifest(activationId, actEntry.CanonicalJson, run.ActivationManifest))
+                !MatchesCanonicalManifest(actEntry.CanonicalJson, run.ActivationManifest))
             {
                 throw new InvalidOperationException("The original workflow executable activation is unavailable.");
             }
@@ -245,34 +242,14 @@ internal static class DurableActivationExecutionCache
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private bool MatchesCanonicalManifest(string activationId, string expectedCanonical, string actualManifest)
+        private static bool MatchesCanonicalManifest(string expectedCanonical, string actualManifest)
         {
             if (actualManifest.Length == 0 || ReferenceEquals(expectedCanonical, actualManifest))
             {
                 return true;
             }
 
-            if (expectedCanonical.Length != actualManifest.Length)
-            {
-                return false;
-            }
-
-            if (this.verifiedManifestStrings.ContainsKey((activationId, actualManifest)))
-            {
-                return true;
-            }
-
-            if (!string.Equals(expectedCanonical, actualManifest, StringComparison.Ordinal))
-            {
-                return false;
-            }
-
-            if (this.verifiedManifestStrings.Count < MaxCachedBindings)
-            {
-                this.verifiedManifestStrings.TryAdd((activationId, actualManifest), 1);
-            }
-
-            return true;
+            return string.Equals(expectedCanonical, actualManifest, StringComparison.Ordinal);
         }
 
         /// <remarks>Each activation and outcome captures its own time. Rebind on a miss to avoid locking every cache bucket.</remarks>

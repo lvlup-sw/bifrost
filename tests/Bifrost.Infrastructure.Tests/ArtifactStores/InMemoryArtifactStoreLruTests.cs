@@ -58,6 +58,31 @@ public sealed class InMemoryArtifactStoreLruTests
     // Assert - oldest items should have been evicted
 
     /// <summary>
+    /// Verifies that the store warns once when it first holds more than its capacity, and not on each later
+    /// store. The earlier check counted the entries of the cache on every store and logged on every one.
+    /// </summary>
+    [Test]
+    public async Task StoreAsync_ExceedsCapacity_WarnsOnce()
+    {
+        var logger = new CountingLogger();
+        var store = new InMemoryArtifactStore(logger, Options.Create(new InMemoryArtifactStoreOptions { MaxCapacity = 5 }));
+
+        for (int i = 0; i < 5; i++)
+        {
+            await store.StoreAsync(new TestArtifact { Data = $"data-{i}" }, "category", CancellationToken.None);
+        }
+
+        await Assert.That(logger.Warnings).IsEqualTo(0);
+
+        for (int i = 5; i < 40; i++)
+        {
+            await store.StoreAsync(new TestArtifact { Data = $"data-{i}" }, "category", CancellationToken.None);
+        }
+
+        await Assert.That(logger.Warnings).IsEqualTo(1);
+    }
+
+    /// <summary>
     /// Verifies that the store evicts oldest items when capacity is exceeded.
     /// </summary>
     [Test]
@@ -143,5 +168,25 @@ public sealed class InMemoryArtifactStoreLruTests
         /// Gets or initializes the test data.
         /// </summary>
         public string Data { get; init; } = string.Empty;
+    }
+
+    private sealed class CountingLogger : ILogger<InMemoryArtifactStore>
+    {
+        private int warnings;
+
+        public int Warnings => Volatile.Read(ref this.warnings);
+
+        public IDisposable? BeginScope<TState>(TState state)
+            where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+        {
+            if (logLevel == LogLevel.Warning)
+            {
+                Interlocked.Increment(ref this.warnings);
+            }
+        }
     }
 }

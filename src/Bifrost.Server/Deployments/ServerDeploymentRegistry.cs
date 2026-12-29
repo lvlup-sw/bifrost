@@ -4,7 +4,6 @@
 // </copyright>
 // =============================================================================
 
-using System.Collections.Concurrent;
 using System.Data;
 using System.Diagnostics;
 using System.Globalization;
@@ -13,6 +12,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Bifrost.Buffers;
+using Bifrost.Caching;
 using Bifrost.Collections;
 using Bifrost.Concurrency;
 using Bifrost.Conventions;
@@ -23,6 +23,7 @@ using Bifrost.Durable.Workflow.Registry;
 using Bifrost.Postgres;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
+using BitFaster.Caching;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Npgsql;
@@ -246,6 +247,7 @@ public sealed class ServerDeploymentRegistry : IDisposable
     private const string DeploymentWakePrefix = "deployment:";
     private const string PortableJobsCapability = "portable-jobs.v1";
     private const int NegativeCacheCapacity = 4_096;
+    private const int VersionedKeyCacheCapacity = 4_096;
     private static readonly TimeSpan SmallPoolFallbackTtl = TimeSpan.FromMilliseconds(100);
     private static readonly string[] UnfinishedRunStatuses = ["Running", "Waiting", "Paused", "ReviewRequired"];
     private static readonly Action<ILogger, string, string, string, Exception?> QuarantinedLog = LoggerMessage.Define<string, string, string>(
@@ -282,7 +284,8 @@ public sealed class ServerDeploymentRegistry : IDisposable
     private readonly Dictionary<(string Tenant, string DeploymentId), string> quarantined = new();
     private readonly Dictionary<(string Tenant, string Key), long> negativeKeys = new();
     private readonly Dictionary<string, long> tenantSyncGenerations = new(StringComparer.Ordinal);
-    private readonly ConcurrentDictionary<(string Name, int Version), string> versionedKeys = new();
+    private readonly ICache<(string Name, int Version), string> versionedKeys =
+        BoundedCache.Lru<(string Name, int Version), string>(VersionedKeyCacheCapacity);
     private readonly AsyncMutex syncConnGate = new();
     private int fingerprintUsers = 1;
     private readonly Lock wakeScopeGate = new();

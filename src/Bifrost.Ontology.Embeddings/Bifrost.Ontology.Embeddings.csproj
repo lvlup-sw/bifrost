@@ -16,6 +16,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <Compile Include="../Shared/Caching/*.cs" Link="Shared/Caching/%(Filename)%(Extension)" />
     <PackageReference Include="BitFaster.Caching" />
     <PackageReference Include="Microsoft.Extensions.Caching.Hybrid" />
     <PackageReference Include="Microsoft.Extensions.Caching.Memory" />

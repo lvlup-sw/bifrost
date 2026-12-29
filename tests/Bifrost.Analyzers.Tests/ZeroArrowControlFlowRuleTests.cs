@@ -5,6 +5,7 @@
 // =============================================================================
 
 using System.Globalization;
+using System.Text.Json;
 using Bifrost.Analyzers.Rules;
 using Bifrost.Analyzers.Tests.Fixtures;
 
@@ -759,17 +760,23 @@ public sealed class ZeroArrowControlFlowRuleTests
         await AssertCleanAsync(after);
     }
 
-    /// <summary>The repository scope activates the rule for every project of the three rings, each named once, and the closure guard for the three runtime assemblies.</summary>
+    /// <summary>The analyzer reads every declared project once. RepositoryEnrollmentInventoryTests checks the list against the three rings.</summary>
     [Test]
     public async Task TheRepositoryScopeActivatesTheRuleForTheThreeRings()
     {
-        var problems = Configuration.ScopeFile.TryParse(RepositoryScope.Text, knownProjects: null, out var scope);
+        var text = RepositoryScope.Text;
+        var problems = Configuration.ScopeFile.TryParse(text, RepositoryScope.ProductProjects, out var scope);
+        using var document = JsonDocument.Parse(text);
+        var declared = document.RootElement.GetProperty("rules").GetProperty(BfiCatalog.Bfi019).GetProperty("projects")
+            .EnumerateArray()
+            .Select(project => project.GetString() ?? throw new InvalidOperationException("Missing project name."));
 
         await Assert.That(problems).IsEmpty();
         var rule = (scope ?? throw new InvalidOperationException("The repository scope file did not parse.")).Rules[BfiCatalog.Bfi019];
-        await Assert.That(rule.Projects.Length).IsEqualTo(108);
-        await Assert.That(rule.Projects.Distinct(StringComparer.Ordinal).Count()).IsEqualTo(108);
+        await Assert.That(rule.Projects).IsEquivalentTo(declared);
+        await Assert.That(rule.Projects.Distinct(StringComparer.Ordinal).Count()).IsEqualTo(rule.Projects.Length);
         await Assert.That(rule.Projects).Contains("Bifrost").And.Contains("Bifrost.Analyzers.Tests").And.Contains("bifrost-recovery");
+        await Assert.That(rule.Projects).Contains("CachePolicyBenchmarks");
         await Assert.That(rule.Owners).IsEmpty();
         await Assert.That(rule.List(ZeroArrowControlFlowRule.HotPathProjects)).IsEquivalentTo(["Bifrost", "Bifrost.Durable", "Bifrost.Server"]);
     }

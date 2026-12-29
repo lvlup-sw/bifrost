@@ -730,9 +730,10 @@ invariants:
       of low-level plumbing (connection scopes, pooled buffers and bounded
       readers, PostgreSQL retry, commit, parameters and identifiers, pooled JSON
       writers, deadline scopes, async gates and wake signals, bitset and graph
-      walks, digests and vector math, Roslyn helpers, and the TypeScript abort,
-      NDJSON, expiry-key and transport helpers) has one canonical owner, and no
-      other code calls the raw API. Every callable keeps its control flow within
+      walks, digests and vector math, bounded caches, Roslyn helpers, and the
+      TypeScript abort, NDJSON, expiry-key and transport helpers) has one
+      canonical owner, and no other code calls the raw API. Every callable
+      keeps its control flow within
       two levels, with no else after a terminal jump, no staircase if, no
       tail-wrapping if and, in the hot-path assemblies, no capturing closure.
       Enforcement in v4.2.0: BFI019 to BFI026, the tightened BFI001, BFI008,

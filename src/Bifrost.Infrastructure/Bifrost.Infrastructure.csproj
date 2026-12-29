@@ -17,7 +17,6 @@
 
   <ItemGroup>
     <PackageReference Include="BitFaster.Caching" />
-    <PackageReference Include="CommunityToolkit.HighPerformance" />
     <PackageReference Include="MemoryPack" />
     <PackageReference Include="Microsoft.Extensions.Caching.Hybrid" />
     <PackageReference Include="Microsoft.Extensions.Caching.Memory" />

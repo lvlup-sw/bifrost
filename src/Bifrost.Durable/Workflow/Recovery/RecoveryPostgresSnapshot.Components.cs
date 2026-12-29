@@ -1,12 +1,13 @@
-using System.Collections.Concurrent;
 using System.Collections.Immutable;
 using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text.Json;
 using Bifrost.Buffers;
+using Bifrost.Caching;
 using Bifrost.Execution.Continuation;
 using Bifrost.Postgres;
+using BitFaster.Caching;
 using Npgsql;
 
 namespace Bifrost.Durable.Workflow.Recovery;
@@ -15,7 +16,8 @@ internal static partial class RecoveryPostgresSnapshot
 {
     private const string ActivationInvalid = "snapshot-activation-invalid";
     private const int MaxCachedActivations = 256;
-    private static readonly ConcurrentDictionary<(string Scope, string Identity, string Graph), CachedActivation> VerifiedActivations = new();
+    private static readonly ICache<(string Scope, string Identity, string Graph), CachedActivation> VerifiedActivations =
+        BoundedCache.Lfu<(string Scope, string Identity, string Graph), CachedActivation>(MaxCachedActivations);
 
     [ThreadStatic]
     private static CachedActivation? lastVerifiedActivation;
@@ -423,7 +425,7 @@ internal static partial class RecoveryPostgresSnapshot
         string json = ResolveActivationManifestJson(scope, identity, inlineManifest, activationJsonById);
 
         var key = (scope, identity, graph);
-        if (VerifiedActivations.TryGetValue(key, out var cached)
+        if (VerifiedActivations.TryGet(key, out var cached)
             && string.Equals(cached.Json, json, StringComparison.Ordinal))
         {
             return cached.Components;
@@ -486,10 +488,7 @@ internal static partial class RecoveryPostgresSnapshot
             [],
             [],
             components);
-        if (VerifiedActivations.Count < MaxCachedActivations)
-        {
-            VerifiedActivations.TryAdd(key, verified);
-        }
+        VerifiedActivations.AddOrUpdate(key, verified);
 
         return components;
     }

@@ -1,8 +1,7 @@
 using System.Text.Json;
 
+using Bifrost.Caching;
 using BitFaster.Caching;
-using BitFaster.Caching.Lfu;
-using BitFaster.Caching.Scheduler;
 
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -37,11 +36,7 @@ public sealed class WorkflowScheduleCadences(IServiceScopeFactory scopes)
     // concurrently faulted scopes the least-used marker is evicted and that schedule reports as
     // running until its wake faults again. The durable schedule state is never affected.
     private readonly ICache<ScheduleScope, ScheduleWake> failedWakes =
-        new ConcurrentLfuBuilder<ScheduleScope, ScheduleWake>()
-            .WithConcurrencyLevel(Environment.ProcessorCount)
-            .WithCapacity(MaxFaultedWakes)
-            .WithScheduler(new ForegroundScheduler())
-            .Build();
+        BoundedCache.Lfu<ScheduleScope, ScheduleWake>(MaxFaultedWakes);
 
     private readonly Lock failedWakesGate = new();
 

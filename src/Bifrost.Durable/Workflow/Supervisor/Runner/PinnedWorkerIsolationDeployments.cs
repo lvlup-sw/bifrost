@@ -2,8 +2,8 @@ using System.Collections.Frozen;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Serialization;
-using CommunityToolkit.HighPerformance.Buffers;
 
+using Bifrost.Buffers;
 using Bifrost.Durable.Workflow.Recovery;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
@@ -59,23 +59,12 @@ public sealed class PinnedWorkerIsolationDeployments : IWorkerIsolationDeploymen
         }
 
         await using var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 8192, useAsync: true);
-        using var output = new ArrayPoolBufferWriter<byte>();
-        while (true)
+        if (input.Length > MaximumManifestBytes)
         {
-            var memory = output.GetMemory(8192);
-            int length = await input.ReadAsync(memory, cancellationToken);
-            if (length == 0)
-            {
-                break;
-            }
-
-            if (output.WrittenCount + length > MaximumManifestBytes)
-            {
-                throw new InvalidDataException("The worker deployment manifest exceeds its size limit.");
-            }
-
-            output.Advance(length);
+            throw new InvalidDataException("The worker deployment manifest exceeds its size limit.");
         }
+
+        using var output = await BoundedStreamReader.ReadToPooledWriterAsync(input, MaximumManifestBytes, cancellationToken);
 
         Span<byte> digest = stackalloc byte[SHA256.HashSizeInBytes];
         SHA256.HashData(output.WrittenSpan, digest);

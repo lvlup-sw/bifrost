@@ -863,7 +863,7 @@ public sealed partial class ServerWorkflowRuntime
             return await this.BeginCrossDomainWorkflowStartAsync(tenant, targetDomain, request, cancellationToken);
         }
 
-        if (this.knownStartedRuns.ContainsKey((tenant, request.WorkflowName, request.WorkflowVersion, request.Scope)))
+        if (this.KnowsStartedWorkflowRun(tenant, request))
         {
             var existing = await this.QueryStartedRunAsync(
                 tenant, request.WorkflowName, request.WorkflowVersion, request.Scope, request.OperationKey, cancellationToken);
@@ -873,58 +873,31 @@ public sealed partial class ServerWorkflowRuntime
             }
         }
 
-        var binding = await this.ResolveWorkflowBindingAsync(tenant, request.WorkflowName, request.WorkflowVersion, request.DeploymentId, cancellationToken);
-        if (binding.Table is null &&
-            await this.TryStartPublishedAsync(tenant, request, validatedInitial, cancellationToken) is { } published)
-        {
-            return published;
-        }
-
+        RegisteredWorkflowBinding binding;
         SpeculativeContinuationV1 continuation;
-        if (request.PrecomputedStart is not null && request.PrecomputedStart.ExpectedRunRevision == 0)
+        try
         {
-            var snappedLoops = SnapshotLoopIterations(request.PrecomputedStart.LoopIterations);
-            continuation = ReferenceEquals(snappedLoops, request.PrecomputedStart.LoopIterations)
-                ? request.PrecomputedStart
-                : request.PrecomputedStart with { LoopIterations = snappedLoops };
-        }
-        else if (this.remoteBindings.TrySynthesizeWorkflowStart(
-                     tenant,
-                     binding.DeploymentId,
-                     request.WorkflowName,
-                     request.WorkflowVersion,
-                     request.InitialState,
-                     validatedInitial.Payload,
-                     out var synthesizedStart))
-        {
-            continuation = synthesizedStart;
-        }
-        else
-        {
-            var evalResult = await this.remoteBindings.EvaluateItemAsync(
-                tenant,
-                binding.DeploymentId,
-                binding.GraphDigest,
-                new BindingEvaluateItemV1
-                {
-                    ItemId = "0",
-                    EvaluateKind = BindingEvaluateKindV1.WorkflowStart,
-                    WorkflowName = request.WorkflowName,
-                    WorkflowVersion = request.WorkflowVersion,
-                    ExpectedRunRevision = 0,
-                    CurrentState = request.InitialState,
-                    Arguments = [],
-                    LoopIterations = EmptyLoopIterations,
-                    EvaluatedAtUtc = DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture),
-                },
-                cancellationToken);
-            if (!evalResult.Succeeded || evalResult.Continuation is null)
+            binding = await this.ResolveWorkflowBindingAsync(tenant, request.WorkflowName, request.WorkflowVersion, request.DeploymentId, cancellationToken);
+            if (binding.Table is null &&
+                await this.TryStartPublishedAsync(tenant, request, validatedInitial, cancellationToken) is { } published)
             {
-                throw new InvalidOperationException(
-                    $"Workflow start binding evaluation failed: {evalResult.ErrorCode} {evalResult.ErrorMessage}".Trim());
+                return published;
             }
 
-            continuation = evalResult.Continuation;
+            continuation = await this.EvaluateStartAsync(tenant, request, binding, validatedInitial, cancellationToken);
+        }
+        catch (Exception error) when (!cancellationToken.IsCancellationRequested &&
+            error is InvalidOperationException or ArgumentException or HttpRequestException or TimeoutException or OperationCanceledException)
+        {
+            var stored = await this.QueryStartedRunAsync(
+                tenant, request.WorkflowName, request.WorkflowVersion, request.Scope, request.OperationKey, cancellationToken);
+            if (stored is null)
+            {
+                throw;
+            }
+
+            this.RememberStartedWorkflowRun(tenant, request.WorkflowName, request.WorkflowVersion, request.Scope);
+            return stored;
         }
 
         ValidatedStateEnvelope validatedNext;
@@ -959,6 +932,59 @@ public sealed partial class ServerWorkflowRuntime
             initialSignal: null,
             request.AdmissionDeadline,
             cancellationToken);
+    }
+
+    private async ValueTask<SpeculativeContinuationV1> EvaluateStartAsync(
+        string tenant,
+        ServerWorkflowStartRequest request,
+        RegisteredWorkflowBinding binding,
+        ValidatedStateEnvelope validatedInitial,
+        CancellationToken cancellationToken)
+    {
+        if (request.PrecomputedStart is not null && request.PrecomputedStart.ExpectedRunRevision == 0)
+        {
+            var snappedLoops = SnapshotLoopIterations(request.PrecomputedStart.LoopIterations);
+            return ReferenceEquals(snappedLoops, request.PrecomputedStart.LoopIterations)
+                ? request.PrecomputedStart
+                : request.PrecomputedStart with { LoopIterations = snappedLoops };
+        }
+
+        if (this.remoteBindings.TrySynthesizeWorkflowStart(
+                tenant,
+                binding.DeploymentId,
+                request.WorkflowName,
+                request.WorkflowVersion,
+                request.InitialState,
+                validatedInitial.Payload,
+                out var synthesizedStart))
+        {
+            return synthesizedStart;
+        }
+
+        var evalResult = await this.remoteBindings.EvaluateItemAsync(
+            tenant,
+            binding.DeploymentId,
+            binding.GraphDigest,
+            new BindingEvaluateItemV1
+            {
+                ItemId = "0",
+                EvaluateKind = BindingEvaluateKindV1.WorkflowStart,
+                WorkflowName = request.WorkflowName,
+                WorkflowVersion = request.WorkflowVersion,
+                ExpectedRunRevision = 0,
+                CurrentState = request.InitialState,
+                Arguments = [],
+                LoopIterations = EmptyLoopIterations,
+                EvaluatedAtUtc = DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture),
+            },
+            cancellationToken);
+        if (!evalResult.Succeeded || evalResult.Continuation is null)
+        {
+            throw new InvalidOperationException(
+                $"Workflow start binding evaluation failed: {evalResult.ErrorCode} {evalResult.ErrorMessage}".Trim());
+        }
+
+        return evalResult.Continuation;
     }
 
     /// <summary>
@@ -2886,18 +2912,11 @@ public sealed partial class ServerWorkflowRuntime
         return false;
     }
 
-    private void RememberStartedWorkflowRun(string tenant, string workflowName, int workflowVersion, string scope)
-    {
-        if (Volatile.Read(ref this.knownStartedRunCount) >= 65_536)
-        {
-            return;
-        }
+    internal bool KnowsStartedWorkflowRun(string tenant, ServerWorkflowStartRequest request) =>
+        this.knownStartedRuns.TryGet((tenant, request.WorkflowName, request.WorkflowVersion, request.Scope), out _);
 
-        if (this.knownStartedRuns.TryAdd((tenant, workflowName, workflowVersion, scope), 1))
-        {
-            Interlocked.Increment(ref this.knownStartedRunCount);
-        }
-    }
+    internal void RememberStartedWorkflowRun(string tenant, string workflowName, int workflowVersion, string scope) =>
+        this.knownStartedRuns.AddOrUpdate((tenant, workflowName, workflowVersion, scope), 1);
 
     /// <summary>
     /// Synthesizes step-level execution history for a workflow run directly from <c>bifrost_server.workflow_checkpoint</c>
