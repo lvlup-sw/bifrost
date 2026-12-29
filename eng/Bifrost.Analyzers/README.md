@@ -4,7 +4,7 @@ The internal `BFI` analyzer of DR-18. It enforces the engineering convention (U-
 
 ## How it loads
 
-`Directory.Build.targets` imports `Bifrost.Analyzers.targets` for every Ring 1, Ring 2 and Ring 3 project: `src/`, `tests/`, `samples/`, `eng/`, `scripts/`, `verification/` and `benchmarks/`. Only the Ring 4 exclusions do not load it, which are this project, the templates and the consumers that build outside the repository; `RepositoryEnrollmentInventoryTests` holds their exact list. The targets file adds:
+`Directory.Build.targets` imports `Bifrost.Analyzers.targets` for every Ring 1, Ring 2 and Ring 3 project: `src/`, `tests/`, `samples/`, `eng/`, `scripts/`, `verification/` and `benchmarks/`. Only the Ring 4 exclusions do not load it, which are this project, the templates, the consumers that build outside the repository, and `benchmarks/engines/postgres-dispatch/ExternalSchedulersBench`; `RepositoryEnrollmentInventoryTests` holds their exact list. The targets file adds:
 
 - a `ProjectReference` to `Bifrost.Analyzers.csproj` with `OutputItemType="Analyzer"`, `ReferenceOutputAssembly="false"` and `PrivateAssets="all"`, so the analyzer runs in the compiler and never enters `lib/` or the package dependencies;
 - `scopes.json` and `eng/conventions/exceptions.json` as `AdditionalFiles`;
@@ -32,7 +32,7 @@ An enrolled project must not replace, remove or silence this reference. `Reposit
 
 The catalog also has BFI011 to BFI018, which `scopes.json` activates in the same way. `BfiCatalog.cs` describes each one, and [deterministic-checks.md](../../docs/architecture/invariants/deterministic-checks.md) lists the restrictions that U-21 adds to them. BFI019 to BFI026 have their own section below.
 
-The marker attributes are in `Markers/ConventionMarkers.cs`. A product project that declares positions or closed outcomes compiles that file as internal source: `Bifrost.Analyzers.targets` adds it to each project that `BifrostConventionMarkerProjects` names (today `Bifrost.Durable`), so no product project file changes. A product project may not set that property. The analyzer matches the attributes by their full name.
+The marker attributes are in `Markers/ConventionMarkers.cs`. `Bifrost.Analyzers.targets` adds that file as internal source to each project that `BifrostConventionMarkerProjects` names: `Bifrost`, `Bifrost.Ontology`, `Bifrost.Client`, `Bifrost.Caching.Fusion`, `Bifrost.Schema` and `Bifrost.Contracts`. No product project file changes, and a product project may not set that property. `Bifrost.Durable` and the other friends of `Bifrost` compile no copy: they see the internal attributes of `Bifrost` through `InternalsVisibleTo`. A standalone sample, benchmark or probe gets the file from `src/Shared/Postgres/Consumer.props`. The analyzer matches the attributes by their full name.
 
 ## Scope
 
