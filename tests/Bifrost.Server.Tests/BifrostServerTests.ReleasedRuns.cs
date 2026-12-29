@@ -10,6 +10,7 @@ using System.Net;
 using System.Net.Sockets;
 using System.Text.Json;
 using Bifrost.Contracts.Generated;
+using Bifrost.Postgres;
 using Bifrost.Schema;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
@@ -239,23 +240,23 @@ public sealed partial class BifrostServerTests
         await BuildReleasedStoreAsync(direct);
         await SeedReleasedRunsAsync(direct, withRunning: true);
 
-        await using var operatorSession = new NpgsqlConnection(direct + ";Application Name=psql");
-        await operatorSession.OpenAsync();
+        await using var operatorSessionScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(direct + ";Application Name=psql");
+        var operatorSession = operatorSessionScope.Connection;
         await using (var select = new NpgsqlCommand("SELECT 1", operatorSession))
         {
             await select.ExecuteScalarAsync();
         }
 
-        await using var monitoringSession = new NpgsqlConnection(direct + ";Application Name=exporter");
-        await monitoringSession.OpenAsync();
+        await using var monitoringSessionScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(direct + ";Application Name=exporter");
+        var monitoringSession = monitoringSessionScope.Connection;
         await using (var select = new NpgsqlCommand("SELECT count(*) FROM pg_catalog.pg_stat_activity", monitoringSession))
         {
             await select.ExecuteScalarAsync();
         }
 
-        await using (var releasedHost = new NpgsqlConnection(direct))
+        await using (var releasedHostScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(direct))
         {
-            await releasedHost.OpenAsync();
+            var releasedHost = releasedHostScope.Connection;
             await using (var listen = new NpgsqlCommand("LISTEN bifrost_pool_wake", releasedHost))
             {
                 await listen.ExecuteNonQueryAsync();
@@ -266,9 +267,8 @@ public sealed partial class BifrostServerTests
             await Assert.That(refusedOutput).Contains("1 other session(s) of a Bifrost host are connected");
         }
 
-        await using (var namedHost = new NpgsqlConnection(direct + ";Application Name=bifrost-replica-2"))
+        await using (var namedHostScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(direct + ";Application Name=bifrost-replica-2"))
         {
-            await namedHost.OpenAsync();
             var (refusedCode, refusedOutput) = await RunSchemaToolAsync(direct, "apply", "workflow", SchemaMigrator.CurrentTarget("workflow"));
             await Assert.That(refusedCode).IsEqualTo(1);
             await Assert.That(refusedOutput).Contains("1 other session(s) of a Bifrost host are connected");
@@ -367,8 +367,8 @@ public sealed partial class BifrostServerTests
     /// <summary>Builds the three stores of a 4.1.0 server from the migrations of the tag, and the pool row of 4.1.0.</summary>
     private static async Task BuildReleasedStoreAsync(string connectionString)
     {
-        await using var connection = new NpgsqlConnection(connectionString);
-        await connection.OpenAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(connectionString);
+        var connection = connectionScope.Connection;
         foreach (var (store, target) in ((string, string)[])[
             ("allocator", ReleasedAllocatorMigration),
             ("effects", ReleasedEffectsMigration),
@@ -376,7 +376,7 @@ public sealed partial class BifrostServerTests
         {
             await using var tx = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted);
             await SchemaMigrator.ApplyAsync(store, target, tx);
-            await tx.CommitAsync();
+            await FencedCommit.CommitOnceAsync(tx);
         }
 
         await using var seed = new NpgsqlCommand(ReleasedPoolSeedSql, connection);
@@ -386,8 +386,8 @@ public sealed partial class BifrostServerTests
     /// <summary>Writes the runs that a 4.1.0 server leaves behind when it stops.</summary>
     private static async Task SeedReleasedRunsAsync(string connectionString, bool withRunning)
     {
-        await using var connection = new NpgsqlConnection(connectionString);
-        await connection.OpenAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(connectionString);
+        var connection = connectionScope.Connection;
         if (withRunning)
         {
             await ReleasedStartAsync(connection, ReleasedGraphFlow, "running-direct", "default", ReleasedGraphDigest, "Running", "charge", ReleasedStaged(), canDirect: true);
@@ -430,12 +430,19 @@ public sealed partial class BifrostServerTests
     {
         string state = JsonSerializer.Serialize(MakeStateEnvelope(JsonSerializer.SerializeToElement(new { stage = "released" }, WireOptions)), WireOptions);
         await using var cmd = new NpgsqlCommand(ReleasedAdvanceLeasesSql, connection);
-        foreach (var type in (ReadOnlySpan<NpgsqlDbType>)[
-            NpgsqlDbType.Integer, NpgsqlDbType.Text, NpgsqlDbType.Text, NpgsqlDbType.Integer, NpgsqlDbType.Text, NpgsqlDbType.Bigint,
-            NpgsqlDbType.Integer, NpgsqlDbType.Uuid, NpgsqlDbType.Uuid, NpgsqlDbType.Text, NpgsqlDbType.Text, NpgsqlDbType.Text])
-        {
-            cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | type, Value = Array.CreateInstance(ClrOf(type), 0) });
-        }
+        PgParamBuilder.For(cmd.Parameters)
+            .Array(NpgsqlDbType.Integer, default(PooledUnnestColumn<int>))
+            .Array(NpgsqlDbType.Text, default(PooledUnnestColumn<string>))
+            .Array(NpgsqlDbType.Text, default(PooledUnnestColumn<string>))
+            .Array(NpgsqlDbType.Integer, default(PooledUnnestColumn<int>))
+            .Array(NpgsqlDbType.Text, default(PooledUnnestColumn<string>))
+            .Array(NpgsqlDbType.Bigint, default(PooledUnnestColumn<long>))
+            .Array(NpgsqlDbType.Integer, default(PooledUnnestColumn<int>))
+            .Array(NpgsqlDbType.Uuid, default(PooledUnnestColumn<Guid>))
+            .Array(NpgsqlDbType.Uuid, default(PooledUnnestColumn<Guid>))
+            .Array(NpgsqlDbType.Text, default(PooledUnnestColumn<string>))
+            .Array(NpgsqlDbType.Text, default(PooledUnnestColumn<string>))
+            .Array(NpgsqlDbType.Text, default(PooledUnnestColumn<string>));
 
         Add(cmd, NpgsqlDbType.Integer, new[] { 0 });
         Add(cmd, NpgsqlDbType.Text, new[] { ReleasedTenant });
@@ -457,18 +464,19 @@ public sealed partial class BifrostServerTests
         Add(cmd, NpgsqlDbType.Uuid, new[] { Guid.CreateVersion7() });
         Add(cmd, NpgsqlDbType.Uuid, new[] { Guid.CreateVersion7() });
         Add(cmd, NpgsqlDbType.Uuid, new[] { Guid.CreateVersion7() });
-        cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = "default" });
-        cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = 131_072 });
-        cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = 131_072 });
-        cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = 32 });
-        cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = 32 });
-        cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Interval, Value = TimeSpan.FromMilliseconds(1) });
-        cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = 1 });
-        cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Boolean, Value = false });
-        cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = string.Empty });
-        cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = DBNull.Value });
-        cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = "fifo:1" });
-        cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Boolean, Value = true });
+        PgParamBuilder.For(cmd.Parameters)
+            .Text("default")
+            .Int(131_072)
+            .Int(131_072)
+            .Int(32)
+            .Int(32)
+            .Interval(TimeSpan.FromMilliseconds(1))
+            .Int(1)
+            .Bool(false)
+            .Text(string.Empty)
+            .NullArray(NpgsqlDbType.Text)
+            .Text("fifo:1")
+            .Bool(true);
         await using (var reader = await cmd.ExecuteReaderAsync())
         {
             while (await reader.ReadAsync())
@@ -479,38 +487,32 @@ public sealed partial class BifrostServerTests
         await using var check = new NpgsqlCommand(
             "SELECT count(*) FROM bifrost_server.workflow_run WHERE tenant = $1 AND workflow_name = $2 AND scope = $3 AND status = $4",
             connection);
-        check.Parameters.AddWithValue(ReleasedTenant);
-        check.Parameters.AddWithValue(workflow);
-        check.Parameters.AddWithValue(scope);
-        check.Parameters.AddWithValue(status);
+        PgParamBuilder.For(check.Parameters)
+            .Text(ReleasedTenant)
+            .Text(workflow)
+            .Text(scope)
+            .Text(status);
         if ((long)(await check.ExecuteScalarAsync())! != 1L)
         {
             throw new InvalidOperationException($"The start lane of 4.1.0 did not write the run '{scope}'.");
         }
 
         static void Add<T>(NpgsqlCommand command, NpgsqlDbType type, T[] value) =>
-            command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | type, Value = value });
-
-        static Type ClrOf(NpgsqlDbType type) => type switch
-        {
-            NpgsqlDbType.Integer => typeof(int),
-            NpgsqlDbType.Bigint => typeof(long),
-            NpgsqlDbType.Uuid => typeof(Guid),
-            _ => typeof(string),
-        };
+            PgParamBuilder.For(command.Parameters).Array(type, PooledUnnestColumn<T>.WrapBorrowed(value));
     }
 
     private static async Task ReleasedSignalAsync(NpgsqlConnection connection, string workflow, string scope, string deliveryId, string signalName)
     {
         await using var cmd = new NpgsqlCommand(ReleasedSignalInsertSql, connection);
-        cmd.Parameters.AddWithValue(ReleasedTenant);
-        cmd.Parameters.AddWithValue(workflow);
-        cmd.Parameters.AddWithValue(1);
-        cmd.Parameters.AddWithValue(scope);
-        cmd.Parameters.AddWithValue(deliveryId);
-        cmd.Parameters.AddWithValue(signalName);
-        cmd.Parameters.AddWithValue("{\"amount\":12}");
-        cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Bigint, Value = DBNull.Value });
+        PgParamBuilder.For(cmd.Parameters)
+            .Text(ReleasedTenant)
+            .Text(workflow)
+            .Int(1)
+            .Text(scope)
+            .Text(deliveryId)
+            .Text(signalName)
+            .Text("{\"amount\":12}")
+            .BigInt(null);
         await cmd.ExecuteNonQueryAsync();
     }
 
@@ -530,8 +532,8 @@ public sealed partial class BifrostServerTests
     private static async Task<Dictionary<string, DateTimeOffset>> ReadEnteredAtAsync(string connectionString)
     {
         var entered = new Dictionary<string, DateTimeOffset>(StringComparer.Ordinal);
-        await using var connection = new NpgsqlConnection(connectionString);
-        await connection.OpenAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(connectionString);
+        var connection = connectionScope.Connection;
         await using var cmd = new NpgsqlCommand("SELECT scope, updated_at FROM bifrost_server.workflow_run", connection);
         await using var reader = await cmd.ExecuteReaderAsync();
         while (await reader.ReadAsync())
@@ -544,17 +546,17 @@ public sealed partial class BifrostServerTests
 
     private static async Task<DateTimeOffset?> ReadVisitDeadlineAsync(string connectionString, string table, string column, string scope)
     {
-        await using var connection = new NpgsqlConnection(connectionString);
-        await connection.OpenAsync();
-        await using var cmd = new NpgsqlCommand($"SELECT {column} FROM bifrost_server.{table} WHERE scope = $1 AND status = 'Pending'", connection);
-        cmd.Parameters.AddWithValue(scope);
+        await using var connectionScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(connectionString);
+        var connection = connectionScope.Connection;
+        await using var cmd = new NpgsqlCommand($"SELECT {PgIdentifier.Quote(column)} FROM {PgIdentifier.Qualify("bifrost_server", table)} WHERE scope = $1 AND status = 'Pending'", connection);
+        PgParamBuilder.For(cmd.Parameters).Text(scope);
         return await cmd.ExecuteScalarAsync() is DateTime value ? new DateTimeOffset(value, TimeSpan.Zero) : null;
     }
 
     private static async Task<string> ReadReviewReasonAsync(string connectionString, string scope)
     {
-        await using var connection = new NpgsqlConnection(connectionString);
-        await connection.OpenAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(connectionString);
+        var connection = connectionScope.Connection;
         await using var cmd = new NpgsqlCommand(
             """
             SELECT wr.status || ': ' || f.reason
@@ -563,7 +565,7 @@ public sealed partial class BifrostServerTests
             WHERE wr.scope = $1
             """,
             connection);
-        cmd.Parameters.AddWithValue(scope);
+        PgParamBuilder.For(cmd.Parameters).Text(scope);
         return (string?)await cmd.ExecuteScalarAsync() ?? "no review";
     }
 
@@ -584,8 +586,8 @@ public sealed partial class BifrostServerTests
     private static async Task<List<AdoptionRow>> ReadAdoptionSnapshotAsync(string connectionString)
     {
         var rows = new List<AdoptionRow>();
-        await using var connection = new NpgsqlConnection(connectionString);
-        await connection.OpenAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(connectionString);
+        var connection = connectionScope.Connection;
         await using var cmd = new NpgsqlCommand(
             """
             SELECT wr.scope, wr.revision, wr.status, wr.updated_at,
@@ -618,28 +620,28 @@ public sealed partial class BifrostServerTests
 
     private static async Task MigrateInProcessAsync(string connectionString)
     {
-        await using var connection = new NpgsqlConnection(connectionString);
-        await connection.OpenAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(connectionString);
+        var connection = connectionScope.Connection;
         foreach (string store in (string[])["allocator", "effects", "workflow"])
         {
             await using var tx = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted);
             await SchemaMigrator.UpgradeAsync(store, SchemaMigrator.CurrentTarget(store), tx);
-            await tx.CommitAsync();
+            await FencedCommit.CommitOnceAsync(tx);
         }
     }
 
     private static async Task<SchemaPlan> PlanStoreAsync(string connectionString, string store)
     {
-        await using var connection = new NpgsqlConnection(connectionString);
-        await connection.OpenAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(connectionString);
+        var connection = connectionScope.Connection;
         await using var tx = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted);
         return await SchemaMigrator.PlanAsync(store, tx);
     }
 
     private static async Task<T> ScalarOfAsync<T>(string connectionString, string sql)
     {
-        await using var connection = new NpgsqlConnection(connectionString);
-        await connection.OpenAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(connectionString);
+        var connection = connectionScope.Connection;
         await using var cmd = new NpgsqlCommand(sql, connection);
         return (T)(await cmd.ExecuteScalarAsync())!;
     }
@@ -846,8 +848,8 @@ public sealed partial class BifrostServerTests
         string path = FindRepoFile("docs/operations/portable-alerts.json");
         using var doc = JsonDocument.Parse(await File.ReadAllTextAsync(path));
         var results = new Dictionary<string, double>(StringComparer.Ordinal);
-        await using var conn = new NpgsqlConnection(connectionString);
-        await conn.OpenAsync();
+        await using var connScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(connectionString);
+        var conn = connScope.Connection;
         foreach (var rule in doc.RootElement.GetProperty("rules").EnumerateArray())
         {
             if (!string.Equals(rule.GetProperty("kind").GetString(), "sql", StringComparison.Ordinal))
@@ -922,6 +924,17 @@ public sealed partial class BifrostServerTests
                 int reviews = 0;
                 if (state is IEnumerable<KeyValuePair<string, object?>> pairs)
                 {
+                    UpdateVisits(pairs, ref visits, ref sleeps, ref reviews);
+                }
+
+                sink.Enqueue(new AdoptionLogEvent(category, eventId, visits, sleeps, reviews));
+
+                static void UpdateVisits(
+                    IEnumerable<KeyValuePair<string, object?>> pairs,
+                    ref int visits,
+                    ref int sleeps,
+                    ref int reviews)
+                {
                     foreach (var (key, val) in pairs)
                     {
                         if (key == "Visits" && val is int v)
@@ -938,8 +951,6 @@ public sealed partial class BifrostServerTests
                         }
                     }
                 }
-
-                sink.Enqueue(new AdoptionLogEvent(category, eventId, visits, sleeps, reviews));
             }
         }
     }

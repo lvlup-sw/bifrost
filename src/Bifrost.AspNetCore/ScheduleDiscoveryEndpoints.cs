@@ -1,5 +1,4 @@
 using System.Security.Cryptography;
-using System.Text.Json;
 using Bifrost.Contracts;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Http;
@@ -31,33 +30,16 @@ public static partial class JobHttpEndpoints
             return;
         }
 
-        ScheduleDiscoveryQueryV1 query;
-        var pooledBody = await ReadPooledRequestAsync(context.Request, 16 * 1024, ct);
-        try
+        var query = await ReadRequestAsync<ScheduleDiscoveryQueryV1>(context, 16 * 1024);
+        if (query is null)
         {
-            if (pooledBody.IsTooLarge)
-            {
-                context.Response.StatusCode = 413;
-                return;
-            }
-
-            try
-            {
-                query = WireJson.Deserialize<ScheduleDiscoveryQueryV1>(pooledBody.Memory);
-                if (!ScheduleOperatorRules.IsValidDiscovery(query))
-                {
-                    throw new JsonException("Invalid discovery query.");
-                }
-            }
-            catch (JsonException)
-            {
-                context.Response.StatusCode = 400;
-                return;
-            }
+            return;
         }
-        finally
+
+        if (!ScheduleOperatorRules.IsValidDiscovery(query))
         {
-            pooledBody.Dispose();
+            context.Response.StatusCode = StatusCodes.Status400BadRequest;
+            return;
         }
 
         var access = context.RequestServices.GetRequiredService<IScheduleOperatorAccess>();
@@ -100,33 +82,32 @@ public static partial class JobHttpEndpoints
         }
         else
         {
+            continuation = await ReadVisiblePageAsync();
+        }
+
+        var page = new ScheduleDiscoveryPageV1(1, query.Service, query.Tenant, visible.ToArray(), continuation);
+        await WriteJsonAsync(context.Response, 200, WireJson.Serialize(page), ct);
+
+        async Task<string?> ReadVisiblePageAsync()
+        {
             const int batch = 64;
-            const int descriptorBudget = 376 * 1024;
             long used = 0;
-            while (continuation is null)
+            while (true)
             {
                 var rows = await store.DiscoverAsync(query.Service, query.Tenant, null, after, batch, ct);
                 foreach (var row in rows)
                 {
                     after = row.Name;
                     if (!await CanRead(row.Name)) continue;
-                    int size = WireJson.Serialize(row).Length + 1;
-                    if (visible.Count == limit || (visible.Count != 0 && used + size > descriptorBudget))
+                    if (!TryAppendDescriptor(visible, row, limit, ref used))
                     {
-                        continuation = protector.Protect(visible[^1].Name);
-                        break;
+                        return protector.Protect(visible[^1].Name);
                     }
-
-                    visible.Add(row);
-                    used += size;
                 }
 
-                if (rows.Count < batch) break;
+                if (rows.Count < batch) return null;
             }
         }
-
-        var page = new ScheduleDiscoveryPageV1(1, query.Service, query.Tenant, visible.ToArray(), continuation);
-        await WriteJsonAsync(context.Response, 200, WireJson.Serialize(page), ct);
     }
 
     /// <summary>Pages the service's calendars in every tenant for an actor with a service-wide listing grant.</summary>
@@ -149,22 +130,8 @@ public static partial class JobHttpEndpoints
             throw new InvalidOperationException("The configured schedule journal does not provide a service-wide listing.");
         var protector = context.RequestServices.GetRequiredService<IDataProtectionProvider>()
             .CreateProtector("Bifrost.ScheduleDiscovery.v1", "service", actor.ActorId, actor.TenantId, query.Service);
-        ScheduleListingCursor? after = null;
-        try
-        {
-            if (query.Cursor is not null)
-            {
-                var split = protector.Unprotect(query.Cursor).Split('\n');
-                if (split.Length != 2)
-                {
-                    context.Response.StatusCode = 400;
-                    return;
-                }
-
-                after = new() { Tenant = split[0], Key = split[1] };
-            }
-        }
-        catch (CryptographicException)
+        var after = ReadScheduleCursor(query.Cursor, protector);
+        if (query.Cursor is not null && after is null)
         {
             context.Response.StatusCode = 400;
             return;
@@ -172,7 +139,6 @@ public static partial class JobHttpEndpoints
 
         var limit = (int)(query.Limit ?? 25);
         const int batch = 64;
-        const int descriptorBudget = 376 * 1024;
         var visible = new List<ScheduleDescriptorV1>();
         string? continuation = null;
         long used = 0;
@@ -192,15 +158,9 @@ public static partial class JobHttpEndpoints
                 }
 
                 var descriptor = row.Descriptor with { Tenant = row.Tenant };
-                int size = WireJson.Serialize(descriptor).Length + 1;
-                if (visible.Count == limit || (visible.Count != 0 && used + size > descriptorBudget))
-                {
-                    continuation = protector.Protect(visible[^1].Tenant + "\n" + visible[^1].Name);
-                    break;
-                }
-
-                visible.Add(descriptor);
-                used += size;
+                if (TryAppendDescriptor(visible, descriptor, limit, ref used)) continue;
+                continuation = protector.Protect(visible[^1].Tenant + "\n" + visible[^1].Name);
+                break;
             }
 
             if (rows.Count < batch) break;
@@ -212,5 +172,38 @@ public static partial class JobHttpEndpoints
 
         var page = new ScheduleDiscoveryPageV1(1, query.Service, query.Tenant, visible.ToArray(), continuation);
         await WriteJsonAsync(context.Response, 200, WireJson.Serialize(page), ct);
+    }
+
+    private static ScheduleListingCursor? ReadScheduleCursor(string? cursor, IDataProtector protector)
+    {
+        if (cursor is null)
+        {
+            return null;
+        }
+
+        try
+        {
+            var split = protector.Unprotect(cursor).Split('\n');
+            return split.Length == 2 ? new() { Tenant = split[0], Key = split[1] } : null;
+        }
+        catch (CryptographicException)
+        {
+            return null;
+        }
+    }
+
+    private static bool TryAppendDescriptor(
+        List<ScheduleDescriptorV1> visible, ScheduleDescriptorV1 descriptor, int limit, ref long used)
+    {
+        const int descriptorBudget = 376 * 1024;
+        int size = WireJson.Serialize(descriptor).Length + 1;
+        if (visible.Count == limit || (visible.Count != 0 && used + size > descriptorBudget))
+        {
+            return false;
+        }
+
+        visible.Add(descriptor);
+        used += size;
+        return true;
     }
 }

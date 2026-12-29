@@ -94,28 +94,20 @@ public static partial class JobHttpEndpoints
         }
 
         string? reason;
-        var pooledBody = await ReadPooledRequestAsync(context.Request, 8192, context.RequestAborted);
+        using var body = await ReadRequestBodyAsync(context, 8192);
+        if (body is null)
+        {
+            return null;
+        }
+
         try
         {
-            if (pooledBody.IsTooLarge)
-            {
-                context.Response.StatusCode = StatusCodes.Status413PayloadTooLarge;
-                return null;
-            }
-
-            try
-            {
-                using var document = JsonDocument.Parse(pooledBody.Memory);
-                reason = document.RootElement.ValueKind == JsonValueKind.String ? document.RootElement.GetString() : null;
-            }
-            catch (Exception error) when (error is JsonException or InvalidOperationException)
-            {
-                reason = null;
-            }
+            using var document = JsonDocument.Parse(body.WrittenMemory);
+            reason = document.RootElement.ValueKind == JsonValueKind.String ? document.RootElement.GetString() : null;
         }
-        finally
+        catch (Exception error) when (error is JsonException or InvalidOperationException)
         {
-            pooledBody.Dispose();
+            reason = null;
         }
 
         if (!WorkActionAuditHttpProtocol.IsValidStopReason(reason))

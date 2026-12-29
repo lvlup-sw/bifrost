@@ -7,8 +7,7 @@
 using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Security.Claims;
-using System.Security.Cryptography;
-using System.Text;
+using Bifrost.Buffers;
 using Bifrost.Execution;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
@@ -92,29 +91,7 @@ public sealed class DurableInspectorStateProvider : IBifrostInspectorStateProvid
         var counts = new Dictionary<string, InspectorNodeLiveCounts>(table.Nodes.Count, StringComparer.Ordinal);
         foreach (var nodeKey in table.Nodes.Keys)
         {
-            int activeCount = 0;
-            int parkedCount = 0;
-            foreach (var run in orderedRuns)
-            {
-                if (!StringComparer.Ordinal.Equals(run.CurrentNode, nodeKey))
-                {
-                    continue;
-                }
-
-                if (StringComparer.Ordinal.Equals(run.Status, "WaitingApproval"))
-                {
-                    parkedCount++;
-                }
-                else if (StringComparer.Ordinal.Equals(run.Status, "Running"))
-                {
-                    activeCount++;
-                }
-            }
-
-            counts[nodeKey] = new InspectorNodeLiveCounts(
-                activeCount,
-                parkedCount,
-                visitTotals.GetValueOrDefault(nodeKey));
+            counts[nodeKey] = InspectorNodeLiveCounts.ForNode(nodeKey, orderedRuns, visitTotals.GetValueOrDefault(nodeKey));
         }
 
         return new InspectorWorkflowRuntimeSnapshot(
@@ -376,9 +353,7 @@ public sealed class DurableInspectorStateProvider : IBifrostInspectorStateProvid
     private static Guid ComputeDecisionId(Guid cursorId, string actor, bool approved)
     {
         string raw = string.Create(CultureInfo.InvariantCulture, $"inspector-approval:{cursorId:N}:{actor}:{(approved ? 1 : 0)}");
-        Span<byte> digest = stackalloc byte[32];
-        SHA256.HashData(Encoding.UTF8.GetBytes(raw), digest);
-        return new Guid(digest[..16]);
+        return Utf8Sha256.DeterministicGuid(raw);
     }
 
     private static bool TryParseDecision(string? value, out bool approved, out string normalized)
@@ -415,22 +390,24 @@ public sealed class DurableInspectorStateProvider : IBifrostInspectorStateProvid
             };
         }
 
-        if (table.Nodes.TryGetValue(doc.NextNode, out var node))
+        if (!table.Nodes.TryGetValue(doc.NextNode, out var node))
         {
-            if (node.Kind == NodeKind.Approval)
-            {
-                return "WaitingApproval";
-            }
+            return "Running";
+        }
 
-            if (node.Kind == NodeKind.Signal)
-            {
-                return "WaitingSignal";
-            }
+        if (node.Kind == NodeKind.Approval)
+        {
+            return "WaitingApproval";
+        }
 
-            if (node.Kind == NodeKind.Sleep)
-            {
-                return "Sleeping";
-            }
+        if (node.Kind == NodeKind.Signal)
+        {
+            return "WaitingSignal";
+        }
+
+        if (node.Kind == NodeKind.Sleep)
+        {
+            return "Sleeping";
         }
 
         return "Running";
@@ -455,11 +432,13 @@ public sealed class DurableInspectorStateProvider : IBifrostInspectorStateProvid
     {
         foreach (var candidate in this.service.Transitions)
         {
-            if (candidate.Key == workflow)
+            if (candidate.Key != workflow)
             {
-                table = candidate;
-                return true;
+                continue;
             }
+
+            table = candidate;
+            return true;
         }
 
         table = null!;

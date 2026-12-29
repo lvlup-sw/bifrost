@@ -4,9 +4,9 @@
 // </copyright>
 // =============================================================================
 
-using System.Buffers;
 using System.Globalization;
 using System.Text.Json;
+using Bifrost.Buffers;
 
 namespace Bifrost.Server;
 
@@ -39,65 +39,59 @@ public static class Rfc6901JsonPointer
 
         JsonElement current = root;
         int index = 1;
-        char[]? rentedBuffer = null;
-        Span<char> stackBuffer = stackalloc char[128];
-        try
+        Span<char> scratch = stackalloc char[128];
+        while (index <= pointer.Length)
         {
-            while (index <= pointer.Length)
+            int nextSlash = pointer.IndexOf('/', index);
+            ReadOnlySpan<char> raw = nextSlash < 0 ? pointer.AsSpan(index) : pointer.AsSpan(index, nextSlash - index);
+            if (!TryResolveSegment(current, raw, scratch, out current))
             {
-                int nextSlash = pointer.IndexOf('/', index);
-                ReadOnlySpan<char> rawToken = nextSlash < 0
-                    ? pointer.AsSpan(index)
-                    : pointer.AsSpan(index, nextSlash - index);
-                ReadOnlySpan<char> token = rawToken.IndexOf('~') < 0
-                    ? rawToken
-                    : UnescapeTokenToSpan(rawToken, stackBuffer, ref rentedBuffer);
-
-                if (current.ValueKind == JsonValueKind.Object)
-                {
-                    if (!current.TryGetProperty(token, out current))
-                    {
-                        resolved = default;
-                        return false;
-                    }
-                }
-                else if (current.ValueKind == JsonValueKind.Array)
-                {
-                    if ((token.Length > 1 && token[0] == '0') ||
-                        !int.TryParse(token, NumberStyles.None, CultureInfo.InvariantCulture, out int arrayIndex) ||
-                        arrayIndex < 0 ||
-                        arrayIndex >= current.GetArrayLength())
-                    {
-                        resolved = default;
-                        return false;
-                    }
-
-                    current = current[arrayIndex];
-                }
-                else
-                {
-                    resolved = default;
-                    return false;
-                }
-
-                if (nextSlash < 0)
-                {
-                    break;
-                }
-
-                index = nextSlash + 1;
+                resolved = default;
+                return false;
             }
-        }
-        finally
-        {
-            if (rentedBuffer is not null)
+
+            if (nextSlash < 0)
             {
-                ArrayPool<char>.Shared.Return(rentedBuffer);
+                break;
             }
+
+            index = nextSlash + 1;
         }
 
         resolved = current;
         return current.ValueKind != JsonValueKind.Undefined;
+    }
+
+    private static bool TryResolveSegment(JsonElement current, ReadOnlySpan<char> raw, Span<char> scratch, out JsonElement next)
+    {
+        if (!raw.Contains('~'))
+        {
+            return TryResolveToken(current, raw, out next);
+        }
+
+        using var rental = raw.Length > scratch.Length ? PooledArrayLease<char>.Rent(raw.Length) : default;
+        var token = UnescapeTokenToSpan(raw, raw.Length > scratch.Length ? rental.Span : scratch);
+        return TryResolveToken(current, token, out next);
+    }
+
+    private static bool TryResolveToken(JsonElement current, ReadOnlySpan<char> token, out JsonElement next)
+    {
+        if (current.ValueKind == JsonValueKind.Object)
+        {
+            return current.TryGetProperty(token, out next);
+        }
+
+        if (current.ValueKind != JsonValueKind.Array ||
+            (token.Length > 1 && token[0] == '0') ||
+            !int.TryParse(token, NumberStyles.None, CultureInfo.InvariantCulture, out int index) ||
+            (uint)index >= (uint)current.GetArrayLength())
+        {
+            next = default;
+            return false;
+        }
+
+        next = current[index];
+        return true;
     }
 
     /// <summary>
@@ -167,31 +161,8 @@ public static class Rfc6901JsonPointer
         }
     }
 
-    private static ReadOnlySpan<char> UnescapeTokenToSpan(
-        ReadOnlySpan<char> raw,
-        Span<char> stackBuffer,
-        ref char[]? rentedBuffer)
+    private static ReadOnlySpan<char> UnescapeTokenToSpan(ReadOnlySpan<char> raw, Span<char> buffer)
     {
-        Span<char> buffer;
-        if (raw.Length <= stackBuffer.Length)
-        {
-            buffer = stackBuffer;
-        }
-        else
-        {
-            if (rentedBuffer is null || rentedBuffer.Length < raw.Length)
-            {
-                if (rentedBuffer is not null)
-                {
-                    ArrayPool<char>.Shared.Return(rentedBuffer);
-                }
-
-                rentedBuffer = ArrayPool<char>.Shared.Rent(raw.Length);
-            }
-
-            buffer = rentedBuffer;
-        }
-
         int written = 0;
         for (int i = 0; i < raw.Length; i++)
         {

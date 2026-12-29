@@ -8,6 +8,7 @@ using System;
 using System.Collections.Generic;
 using System.Threading.Tasks;
 using Bifrost.Durable.Workflow;
+using Bifrost.Postgres;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 using Npgsql;
@@ -64,7 +65,7 @@ public sealed class OptionsValidationTotalityTests
             return Task.CompletedTask;
         });
 
-        await using var dataSource = NpgsqlDataSource.Create("Host=127.0.0.1;Port=5432;Database=bifrost_opt_probe;Username=postgres;Password=postgres");
+        await using var dataSource = BifrostNpgsqlDataSourceDefaults.CreatePooled("Host=127.0.0.1;Port=5432;Database=bifrost_opt_probe;Username=postgres;Password=postgres");
         var services = new ServiceCollection();
         services.AddBifrostServer(dataSource, options =>
         {

@@ -11,6 +11,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using Bifrost.Contracts.Generated;
+using Bifrost.Postgres;
 using Bifrost.Server.Sdk;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
@@ -324,17 +325,18 @@ public sealed partial class ServerDeploymentRegistryTests
             Bindings = [],
             Upcasters = [],
         };
-        await using (var conn = new NpgsqlConnection(db.ConnectionString))
+        await using (var connScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(db.ConnectionString))
         {
-            await conn.OpenAsync();
+            var conn = connScope.Connection;
             await using var insert = new NpgsqlCommand(
                 """
                 INSERT INTO bifrost_server.deployment (tenant, deployment_id, deployment_name, base_uri, protocol_version, graph_digest, manifest, state_schema_versions)
                 VALUES ('tenant-quarantine', 'dep-broken', 'broken', 'http://127.0.0.1:9/', '1.0', $1, $2::jsonb, '{}'::jsonb)
                 """,
                 conn);
-            insert.Parameters.AddWithValue(new string('b', 64));
-            insert.Parameters.AddWithValue(JsonSerializer.Serialize(broken, WireOptions));
+            PgParamBuilder.For(insert.Parameters)
+                .Text(new string('b', 64))
+                .Text(JsonSerializer.Serialize(broken, WireOptions));
             await insert.ExecuteNonQueryAsync();
         }
 

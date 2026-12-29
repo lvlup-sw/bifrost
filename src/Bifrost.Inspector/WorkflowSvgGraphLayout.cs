@@ -7,6 +7,7 @@
 using System.Globalization;
 using System.Net;
 using System.Text;
+using Bifrost.Buffers;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
 
@@ -129,52 +130,7 @@ public static class WorkflowSvgGraphLayout
         }
 
         var discovery = new Dictionary<string, int>(sortedNodes.Length, StringComparer.Ordinal);
-        var visiting = new HashSet<string>(StringComparer.Ordinal);
-        var visited = new HashSet<string>(StringComparer.Ordinal);
-        var rawEdges = new List<(string Source, string Target, EdgeKind Kind, string Label, bool IsBackEdge)>();
-        int nextDiscovery = 0;
-
-        void Dfs(string currentKey)
-        {
-            visited.Add(currentKey);
-            visiting.Add(currentKey);
-            discovery[currentKey] = nextDiscovery++;
-
-            if (table.Nodes.TryGetValue(currentKey, out var node) && !node.Edges.IsDefault)
-            {
-                foreach (var edge in node.Edges)
-                {
-                    if (edge?.Target is not { } targetKey || !table.Nodes.ContainsKey(targetKey))
-                    {
-                        continue;
-                    }
-
-                    bool isBackEdge = visiting.Contains(targetKey)
-                        || StringComparer.Ordinal.Equals(currentKey, targetKey);
-                    rawEdges.Add((currentKey, targetKey, edge.Kind, edge.Label, isBackEdge));
-
-                    if (!visited.Contains(targetKey))
-                    {
-                        Dfs(targetKey);
-                    }
-                }
-            }
-
-            visiting.Remove(currentKey);
-        }
-
-        if (table.Nodes.ContainsKey(table.Entry))
-        {
-            Dfs(table.Entry);
-        }
-
-        foreach (var node in sortedNodes)
-        {
-            if (!visited.Contains(node.Key))
-            {
-                Dfs(node.Key);
-            }
-        }
+        var rawEdges = DiscoverEdges(table, sortedNodes, discovery);
 
         var forwardOutgoing = new Dictionary<string, List<string>>(sortedNodes.Length, StringComparer.Ordinal);
         var forwardIncoming = new Dictionary<string, List<string>>(sortedNodes.Length, StringComparer.Ordinal);
@@ -235,16 +191,7 @@ public static class WorkflowSvgGraphLayout
 
             foreach (var target in forwardOutgoing[current])
             {
-                if (rank[current] + 1 > rank[target])
-                {
-                    rank[target] = rank[current] + 1;
-                }
-
-                inDegree[target] = inDegree[target] - 1;
-                if (inDegree[target] == 0)
-                {
-                    ready.Add(target);
-                }
+                RelaxForwardEdge(inDegree, rank, ready, current, target);
             }
         }
 
@@ -412,6 +359,27 @@ public static class WorkflowSvgGraphLayout
             totalHeight,
             nodeLayouts,
             edgeLayouts);
+
+        static void RelaxForwardEdge(
+            Dictionary<string, int> inDegree,
+            Dictionary<string, int> rank,
+            SortedSet<string> ready,
+            string current,
+            string target)
+        {
+            if (rank[current] + 1 > rank[target])
+            {
+                rank[target] = rank[current] + 1;
+            }
+
+            inDegree[target] = inDegree[target] - 1;
+            if (inDegree[target] != 0)
+            {
+                return;
+            }
+
+            ready.Add(target);
+        }
     }
 
     /// <summary>
@@ -572,6 +540,60 @@ public static class WorkflowSvgGraphLayout
             _ => Fmt($"<circle class=\"bf-node-glyph\" stroke=\"#475569\" cx=\"{x + 6:0.##}\" cy=\"{y + 7:0.##}\" r=\"4.5\" fill=\"none\" stroke-width=\"2\" />"),
         };
 
+    /// <summary>
+    /// Visits edges in declaration order. A frame remembers the next edge of its node while a child is
+    /// active. Only an edge to a node on the current path closes a cycle.
+    /// </summary>
+    private static List<(string Source, string Target, EdgeKind Kind, string Label, bool IsBackEdge)> DiscoverEdges(
+        WorkflowTransitionTable table, NodeDefinition[] sortedNodes, Dictionary<string, int> discovery)
+    {
+        using var path = PooledArrayLease<(NodeDefinition Node, int NextEdge)>.Rent(sortedNodes.Length);
+        var active = new HashSet<string>(StringComparer.Ordinal);
+        var edges = new List<(string, string, EdgeKind, string, bool)>();
+        if (table.Nodes.TryGetValue(table.Entry, out var entry))
+        {
+            Visit(entry);
+        }
+
+        foreach (var node in sortedNodes)
+        {
+            if (discovery.ContainsKey(node.Key)) continue;
+            Visit(node);
+        }
+
+        return edges;
+
+        void Visit(NodeDefinition root)
+        {
+            int depth = 0;
+            Enter(root);
+            while (depth != 0)
+            {
+                ref var frame = ref path[depth - 1];
+                var node = frame.Node;
+                if (node.Edges.IsDefault || frame.NextEdge == node.Edges.Length)
+                {
+                    active.Remove(node.Key);
+                    depth--;
+                    continue;
+                }
+
+                var edge = node.Edges[frame.NextEdge++];
+                if (edge?.Target is not { } key || !table.Nodes.TryGetValue(key, out var target)) continue;
+                edges.Add((node.Key, key, edge.Kind, edge.Label, active.Contains(key)));
+                if (discovery.ContainsKey(key)) continue;
+                Enter(target);
+            }
+
+            void Enter(NodeDefinition node)
+            {
+                discovery.Add(node.Key, discovery.Count);
+                active.Add(node.Key);
+                path[depth++] = (node, 0);
+            }
+        }
+    }
+
     private static string FormatNodeDetail(NodeDefinition node) =>
         node.Kind switch
         {
@@ -608,20 +630,7 @@ public static class WorkflowSvgGraphLayout
         foreach (var key in layer)
         {
             var neighbors = adjacency[key];
-            if (neighbors.Count == 0)
-            {
-                scores[key] = slotIndex[key];
-            }
-            else
-            {
-                double sum = 0.0;
-                foreach (var n in neighbors)
-                {
-                    sum += slotIndex[n];
-                }
-
-                scores[key] = sum / neighbors.Count;
-            }
+            scores[key] = neighbors.Count == 0 ? slotIndex[key] : AverageSlot(slotIndex, neighbors);
         }
 
         layer.Sort((left, right) =>
@@ -635,6 +644,17 @@ public static class WorkflowSvgGraphLayout
             cmp = discovery[left].CompareTo(discovery[right]);
             return cmp != 0 ? cmp : StringComparer.Ordinal.Compare(left, right);
         });
+
+        static double AverageSlot(Dictionary<string, int> slotIndex, List<string> neighbors)
+        {
+            double sum = 0.0;
+            foreach (var n in neighbors)
+            {
+                sum += slotIndex[n];
+            }
+
+            return sum / neighbors.Count;
+        }
     }
 
     private static void UpdateSlotIndices(List<string>[] layers, Dictionary<string, int> slotIndex)

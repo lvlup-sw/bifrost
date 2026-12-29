@@ -8,6 +8,7 @@
 
 using System.Buffers;
 using System.IO.Pipelines;
+using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json;
 using System.Threading.Channels;
@@ -275,13 +276,26 @@ public sealed class ZeroArrowPrimitivesTests
     }
 
     [Test]
-    public async Task BoundedNdjsonFrameReader_EnforcesCumulativeLimitAndTerminalNewline()
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task BoundedNdjsonFrameReader_ExposesCompleteFramesBeforeTheCumulativeLimit(bool fragmented)
     {
-        using var stream = new ByteAtATimeStream("a\nb\nc\n"u8.ToArray());
+        var payload = "a\nb\nc\n"u8.ToArray();
+        using var stream = fragmented ? new ByteAtATimeStream(payload) : new MemoryStream(payload);
         using var reader = new BoundedNdjsonFrameReader(stream, maxFrameBytes: 1, maxTotalBytes: 4);
-        await Assert.That(await reader.ReadNextFrameAsync()).IsNotNull();
-        await Assert.That(await reader.ReadNextFrameAsync()).IsNotNull();
+        var first = await reader.ReadNextFrameAsync();
+        await Assert.That(Encoding.UTF8.GetString(first!.Value.Span)).IsEqualTo("a");
+        var second = await reader.ReadNextFrameAsync();
+        await Assert.That(Encoding.UTF8.GetString(second!.Value.Span)).IsEqualTo("b");
+        await Assert.That(stream.Position).IsEqualTo(4L);
+        await Assert.That(reader.TotalBytesRead).IsEqualTo(4L);
         await Assert.That(async () => await reader.ReadNextFrameAsync()).Throws<InvalidDataException>();
+        await Assert.That(stream.Position).IsEqualTo(5L);
+    }
+
+    [Test]
+    public async Task BoundedNdjsonFrameReader_RejectsMissingTerminalNewline()
+    {
         using var tail = new MemoryStream("a"u8.ToArray());
         using var strict = new BoundedNdjsonFrameReader(tail, maxFrameBytes: 1, requireTrailingNewline: true);
         await Assert.That(async () => await strict.ReadNextFrameAsync()).Throws<InvalidDataException>();
@@ -494,6 +508,40 @@ public sealed class ZeroArrowPrimitivesTests
     }
 
     [Test]
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task DetachedJsonRejectsMalformedUtf16UnderEitherDuplicatePolicy(bool allowDuplicates)
+    {
+        var options = new JsonDocumentOptions { AllowDuplicateProperties = allowDuplicates };
+
+        await Assert.That(DetachedJson.TryParseElement("\"\uD800\"", out _, options)).IsFalse();
+        await Assert.That(() => DetachedJson.ParseElement("\"\uD800\"", options)).Throws<ArgumentException>();
+        await Assert.That(DetachedJson.TryParseElement("\"\uD83D\uDE80\"", out var paired, options)).IsTrue();
+        await Assert.That(paired.GetString()).IsEqualTo("\uD83D\uDE80");
+    }
+
+    /// <summary>The runtime commits only the touched pages of the large array, so the test stays cheap.</summary>
+    [Test]
+    public async Task ARotatedStartInALargeSpanDoesNotOverflow()
+    {
+        const int limitWords = 1 << 25;
+        const int spanWords = (1 << 24) + 1;
+        const int target = spanWords * 64 - 1;
+        var words = new ulong[limitWords];
+        words[spanWords - 1] = 1UL << 63;
+
+        await Assert.That(FirstRotated(words.AsSpan(0, spanWords), target)).IsEqualTo(target);
+        await Assert.That(FirstRotated(words.AsSpan(0, spanWords), -1)).IsEqualTo(target);
+        await Assert.That(() => FirstRotated(words, 0)).Throws<ArgumentOutOfRangeException>();
+
+        static int FirstRotated(ReadOnlySpan<ulong> words, int start)
+        {
+            var bits = BitMask64.SetBitsRotated(words, start).GetEnumerator();
+            return bits.MoveNext() ? bits.Current : -1;
+        }
+    }
+
+    [Test]
     public async Task BitMask64_IteratesSingleAndMultiWordRotatedSetBitsInExactOrder()
     {
         var single = new List<int>();
@@ -542,6 +590,25 @@ public sealed class ZeroArrowPrimitivesTests
         await Assert.That(walk.VisitLimitExceeded).IsFalse();
         await Assert.That(walk.TryEnqueue(13)).IsFalse();
         await Assert.That(walk.VisitLimitExceeded).IsTrue();
+    }
+
+    [Test]
+    public async Task ADisposedWalkOutsideTheCacheReleasesItsNodes()
+    {
+        var (walk, node) = DisposeUncachedWalk();
+        GC.Collect();
+        await Assert.That(node.IsAlive).IsFalse();
+        await Assert.That(() => walk.VisitedCount).Throws<ObjectDisposedException>();
+    }
+
+    /// <summary>The private comparer keeps the walk out of the idle slot. No frame of the caller holds the node.</summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static (BoundedGraphWalk<object> Walk, WeakReference Node) DisposeUncachedWalk()
+    {
+        var node = new object();
+        using var walk = BoundedGraphWalk<object>.Create(EqualityComparer<object>.Create(ReferenceEquals, static item => item.GetHashCode()));
+        walk.TryEnqueue(node);
+        return (walk, new WeakReference(node));
     }
 
     [Test]
@@ -640,6 +707,62 @@ public sealed class ZeroArrowPrimitivesTests
     }
 
     [Test]
+    public async Task TheFirstCycleFollowsDeclarationOrderThroughAnAcyclicRoot()
+    {
+        string[] nodes = ["root", "b", "c"];
+        string[] b = ["b"];
+        string[] c = ["c"];
+
+        bool found = DirectedCycleDetector.TryFindCycle(nodes, node => node == "b" ? b : c, out var path);
+
+        await Assert.That(found).IsTrue();
+        StrictSequenceAssert.Equal(["c", "c"], path);
+    }
+
+    // A enters the cycle, D hangs off it, and C has two different ways back to itself.
+    [Test]
+    public async Task CycleWitnessesIncludeOnlyNodesThatCanReturnToThemselves()
+    {
+        string[] nodes = ["A", "B", "C", "D", "E"];
+        var edges = new Dictionary<string, string[]>
+        {
+            ["A"] = ["B"],
+            ["B"] = ["C", "D"],
+            ["C"] = ["E", "B"],
+            ["D"] = [],
+            ["E"] = ["C"],
+        };
+
+        var cycles = DirectedCycleDetector.FindCyclesByNode(nodes, n => edges[n], CancellationToken.None);
+        await Assert.That(cycles).HasCount().EqualTo(3);
+        StrictSequenceAssert.Equal(["B", "C", "B"], cycles["B"]);
+        StrictSequenceAssert.Equal(["C", "E", "C"], cycles["C"]);
+        StrictSequenceAssert.Equal(["E", "C", "E"], cycles["E"]);
+    }
+
+    [Test]
+    public async Task CycleSearchIndexesEachVertexOfADeepDiamondOnlyOnce()
+    {
+        int[] nodes = Enumerable.Range(0, 100).ToArray();
+        int[] scratch = new int[2];
+        int calls = 0;
+
+        ReadOnlySpan<int> Outgoing(int n)
+        {
+            calls++;
+            scratch[0] = (n & ~1) + 2;
+            scratch[1] = scratch[0] + 1;
+            return scratch;
+        }
+
+        var cycles = DirectedCycleDetector.FindCyclesByNode(nodes, Outgoing, CancellationToken.None);
+        await Assert.That(cycles).IsEmpty();
+        await Assert.That(calls).IsEqualTo(nodes.Length);
+        await Assert.That(() => DirectedCycleDetector.FindCyclesByNode(nodes, Outgoing, new CancellationToken(true)))
+            .Throws<OperationCanceledException>();
+    }
+
+    [Test]
     public async Task DeepCycleSearchDoesNotRecurseAndReturnsOnlyTheBackEdgePath()
     {
         const int length = 50_000;
@@ -692,6 +815,21 @@ public sealed class ZeroArrowPrimitivesTests
         await parent.CancelAsync();
         await Assert.That(observed.IsCancellationRequested).IsTrue();
         await Assert.That(observed).IsEqualTo(cutoff.Token);
+    }
+
+    [Test]
+    public async Task CutoffShortensAGracePeriodThatNoTimerCanHold()
+    {
+        using var cutoff = new DeadlineScope.Cutoff();
+
+        cutoff.Arm(DeadlineScope.MaxTimerDuration + TimeSpan.FromDays(1));
+        cutoff.Arm(TimeSpan.MaxValue);
+
+        await Assert.That(cutoff.Token.IsCancellationRequested).IsFalse();
+        cutoff.Arm(TimeSpan.Zero);
+        await Bifrost.Tests.Shared.DeterministicLatch.PollUntilAsync(
+            _ => Task.FromResult(cutoff.Token.IsCancellationRequested), TimeSpan.FromSeconds(10));
+        await Assert.That(cutoff.Token.IsCancellationRequested).IsTrue();
     }
 
     [Test]
@@ -760,13 +898,13 @@ public sealed class ZeroArrowPrimitivesTests
     {
         var clock = new ManualClock();
         DeadlineScope stale;
-        using (var original = DeadlineScope.Start(default, TimeSpan.FromMinutes(1), clock))
+        using (var original = DeadlineScope.Start(default, TimeSpan.FromMinutes(1), clock, reuseSource: true))
         {
             stale = original;
         }
 
         using var caller = new CancellationTokenSource();
-        using var next = DeadlineScope.Start(caller.Token, TimeSpan.FromMinutes(2));
+        using var next = DeadlineScope.Start(caller.Token, TimeSpan.FromMinutes(2), TimeProvider.System, reuseSource: true);
         var token = next.Token;
         stale.Dispose();
         clock.FireAll();
@@ -1073,6 +1211,48 @@ public sealed class ZeroArrowPrimitivesTests
     }
 
     [Test]
+    [Arguments(16, 1e-30f)]
+    [Arguments(64, 1e-30f)]
+    [Arguments(67, 3e-23f)]
+    [Arguments(64, 1e-42f)]
+    public async Task VectorMath_KeepsTheAngleOfVectorsWhoseSquaresUnderflowAFloat(int length, float scale)
+    {
+        float[] tiny = [.. Enumerable.Range(0, length).Select(index => scale * (1 + (index % 3)))];
+        float[] normal = [.. Enumerable.Range(0, length).Select(index => 1f + (index % 3))];
+        float[] opposite = [.. normal.Select(value => -value)];
+
+        await Assert.That(VectorMath.CosineSimilarity(tiny, tiny)).IsEqualTo(1.0).Within(1e-6);
+        await Assert.That(VectorMath.CosineSimilarityOrZero(tiny, normal)).IsEqualTo(1.0).Within(1e-3);
+        await Assert.That(VectorMath.CosineSimilarityOrZero(opposite, tiny)).IsEqualTo(-1.0).Within(1e-3);
+        await Assert.That(VectorMath.CosineSimilarity(new float[length], tiny)).IsEqualTo(0.0);
+    }
+
+    [Test]
+    [Arguments(DateTimeKind.Unspecified, NpgsqlDbType.Timestamp)]
+    [Arguments(DateTimeKind.Local, NpgsqlDbType.Timestamp)]
+    [Arguments(DateTimeKind.Utc, NpgsqlDbType.TimestampTz)]
+    public async Task DynamicDateTimePreservesInferredTypeAndExplicitTimestampRemainsUtc(DateTimeKind kind, NpgsqlDbType type)
+    {
+        var input = new DateTime(2025, 1, 1, 12, 0, 0, kind);
+        await using var command = new NpgsqlCommand();
+        PgParamBuilder.For(command.Parameters)
+            .Dynamic(input)
+            .Dynamic("@at", input)
+            .TimestampTz(input);
+
+        await Assert.That(command.Parameters[0].NpgsqlDbType).IsEqualTo(type);
+        await Assert.That(command.Parameters[0].Value).IsEqualTo(input);
+        await Assert.That(command.Parameters[1].NpgsqlDbType).IsEqualTo(type);
+        await Assert.That(command.Parameters[1].ParameterName).IsEqualTo("at");
+        await Assert.That(command.Parameters[1].Value).IsEqualTo(input);
+        await Assert.That(command.Parameters[2].NpgsqlDbType).IsEqualTo(NpgsqlDbType.TimestampTz);
+        var utc = (DateTime)(command.Parameters[2].Value ?? throw new InvalidOperationException("Missing instant."));
+        await Assert.That(utc.Kind).IsEqualTo(DateTimeKind.Utc);
+        var expected = kind == DateTimeKind.Local ? input.ToUniversalTime() : DateTime.SpecifyKind(input, DateTimeKind.Utc);
+        await Assert.That(utc).IsEqualTo(expected);
+    }
+
+    [Test]
     public async Task PostgresPrimitives_QuoteIdentifiersBindTypedParametersAndConfigureDataSource()
     {
         QuotedPgIdentifier quoted = PgIdentifier.Quote("weird\"table");
@@ -1080,7 +1260,6 @@ public sealed class ZeroArrowPrimitivesTests
         await Assert.That(() => PgIdentifier.Quote("bad\0name")).Throws<ArgumentException>();
 
         var builder = BifrostNpgsqlDataSourceDefaults.CreateBuilder("Host=localhost;Database=bifrost_test");
-        BifrostNpgsqlDataSourceDefaults.ConfigurePooledWorkload(builder);
         await Assert.That(builder.ConnectionStringBuilder.MaxAutoPrepare).IsEqualTo(64);
         await Assert.That(builder.ConnectionStringBuilder.AutoPrepareMinUsages).IsEqualTo(2);
         await Assert.That(builder.ConnectionStringBuilder.NoResetOnClose).IsTrue();
@@ -1102,7 +1281,6 @@ public sealed class ZeroArrowPrimitivesTests
         StrictSequenceAssert.Equal([7, 8, 9], segment.ToArray());
 
         var pinned = BifrostNpgsqlDataSourceDefaults.CreateBuilder("Host=localhost;Max Auto Prepare=0;No Reset On Close=false");
-        BifrostNpgsqlDataSourceDefaults.ConfigurePooledWorkload(pinned);
         await Assert.That(pinned.ConnectionStringBuilder.MaxAutoPrepare).IsEqualTo(0);
         await Assert.That(pinned.ConnectionStringBuilder.NoResetOnClose).IsFalse();
     }

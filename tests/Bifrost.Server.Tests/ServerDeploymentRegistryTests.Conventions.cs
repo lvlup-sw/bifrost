@@ -10,6 +10,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Bifrost.Contracts.Generated;
+using Bifrost.Postgres;
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
 
@@ -191,13 +192,15 @@ public sealed partial class ServerDeploymentRegistryTests
             RaceTenant, approval, Guid.NewGuid(), "approver", approved: true, new HashSet<string>(StringComparer.Ordinal) { "acct.approve" }, ct);
         await WaitForRaceRunAsync(runtime, static run => run.CurrentNode == "wait" && run.Status == ServerWorkflowRunStatus.Waiting, scope);
 
-        await using var source = NpgsqlDataSource.Create(db.ConnectionString);
-        await using var holder = await source.OpenConnectionAsync(ct);
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(db.ConnectionString);
+        await using var holderScope = await WorkflowConnectionScope.OpenAsync(source, ct);
+        var holder = holderScope.Connection;
         await using var tx = await holder.BeginTransactionAsync(ct);
         await using var hold = new NpgsqlCommand(
             "SELECT 1 FROM bifrost_server.workflow_run WHERE tenant=$1 AND scope=$2 FOR NO KEY UPDATE", holder, tx);
-        hold.Parameters.AddWithValue(RaceTenant);
-        hold.Parameters.AddWithValue(scope);
+        PgParamBuilder.For(hold.Parameters)
+            .Text(RaceTenant)
+            .Text(scope);
         await Assert.That(await hold.ExecuteScalarAsync(ct)).IsEqualTo(1);
 
         var input = new ServerWorkflowSignalRequest
@@ -218,7 +221,7 @@ public sealed partial class ServerDeploymentRegistryTests
 
         var pending = SendAsync(ct);
         await WaitForWriterAsync(pending);
-        await tx.CommitAsync(ct);
+        await FencedCommit.CommitOnceAsync(tx, ct);
         var first = await pending;
         var replay = await SendAsync(ct);
         await Assert.That(replay.RunId).IsEqualTo(first.RunId);
@@ -236,7 +239,7 @@ public sealed partial class ServerDeploymentRegistryTests
                     SELECT FROM pg_stat_activity WHERE datname=current_database()
                     AND query LIKE '%apply_wait_inputs_v1%' AND $1=ANY(pg_blocking_pids(pid)))
                 """);
-            blocked.Parameters.AddWithValue(holder.ProcessID);
+            PgParamBuilder.For(blocked.Parameters).Int(holder.ProcessID);
             await Bifrost.Tests.Shared.DeterministicLatch.PollUntilAsync(
                 async token => request.IsCompleted || await blocked.ExecuteScalarAsync(token) is true,
                 TimeSpan.FromSeconds(30),
@@ -275,9 +278,9 @@ public sealed partial class ServerDeploymentRegistryTests
         }
 
         Task<RaceAnswer[]> sent;
-        await using (var holder = new NpgsqlConnection(db.ConnectionString))
+        await using (var holderScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(db.ConnectionString))
         {
-            await holder.OpenAsync();
+            var holder = holderScope.Connection;
             await using var transaction = await holder.BeginTransactionAsync();
             await using (var hold = new NpgsqlCommand("SELECT 1 FROM bifrost_server.workflow_run WHERE scope = 'held' FOR NO KEY UPDATE", holder, transaction))
             {
@@ -285,8 +288,8 @@ public sealed partial class ServerDeploymentRegistryTests
             }
 
             sent = Task.WhenAll(SendAsync(), SendAsync());
-            await using var observer = new NpgsqlConnection(db.ConnectionString);
-            await observer.OpenAsync();
+            await using var observerScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(db.ConnectionString);
+            var observer = observerScope.Connection;
             await using var waiting = new NpgsqlCommand(
                 """
                 SELECT count(*) FROM pg_stat_activity
@@ -380,9 +383,9 @@ public sealed partial class ServerDeploymentRegistryTests
     /// </summary>
     private static async Task<(IReadOnlyList<RaceAnswer> Answers, string Winner)> BrokenStartRaceAsync(string connectionString)
     {
-        await using (var connection = new NpgsqlConnection(connectionString))
+        await using (var connectionScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(connectionString))
         {
-            await connection.OpenAsync();
+            var connection = connectionScope.Connection;
             await using var create = new NpgsqlCommand("CREATE TABLE broken_start (scope text PRIMARY KEY, operation_key text NOT NULL, run_id uuid NOT NULL)", connection);
             await create.ExecuteNonQueryAsync();
         }
@@ -392,11 +395,11 @@ public sealed partial class ServerDeploymentRegistryTests
             .Select(async content =>
             {
                 await gate.WaitAsync();
-                await using var connection = new NpgsqlConnection(connectionString);
-                await connection.OpenAsync();
+                await using var connectionScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(connectionString);
+                var connection = connectionScope.Connection;
                 await using var insert = new NpgsqlCommand(
                     "INSERT INTO broken_start VALUES ('race', $1, gen_random_uuid()) ON CONFLICT (scope) DO NOTHING", connection);
-                insert.Parameters.AddWithValue("op-" + content);
+                PgParamBuilder.For(insert.Parameters).Text("op-" + content);
                 await insert.ExecuteNonQueryAsync();
                 await using var read = new NpgsqlCommand("SELECT run_id::text FROM broken_start WHERE scope = 'race'", connection);
                 string runId = (string)(await read.ExecuteScalarAsync())!;
@@ -425,10 +428,10 @@ public sealed partial class ServerDeploymentRegistryTests
 
     private static async Task<string?> ScalarAsync(string connectionString, string sql, string tenant = RaceTenant)
     {
-        await using var connection = new NpgsqlConnection(connectionString);
-        await connection.OpenAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(connectionString);
+        var connection = connectionScope.Connection;
         await using var read = new NpgsqlCommand(sql, connection);
-        read.Parameters.AddWithValue(tenant);
+        PgParamBuilder.For(read.Parameters).Text(tenant);
         return await read.ExecuteScalarAsync() as string;
     }
 

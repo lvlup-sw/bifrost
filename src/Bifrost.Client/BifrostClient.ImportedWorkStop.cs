@@ -1,6 +1,6 @@
 using System.Net;
 using System.Net.Http.Headers;
-using System.Text.Json;
+using Bifrost.Buffers;
 using Bifrost.Contracts;
 using Bifrost.Transport;
 using Bifrost.Durable.Workflow;
@@ -20,8 +20,9 @@ public sealed partial class BifrostClient
             decision == Guid.Empty || !WorkActionAuditHttpProtocol.IsValidStopReason(reason))
             throw new ArgumentException("A source-addressed stop requires both observed revisions, a decision ID and a bounded reason.");
         var path = resource + FormattableString.Invariant($"/actions/{decision:D}/stop/{sourceRevision}/{nativeRevision}?tenant={Uri.EscapeDataString(tenant)}&pool={Uri.EscapeDataString(work.Pool)}");
-        using var bytes = new PooledByteBufferWriter(256);
-        using (var json = new Utf8JsonWriter(bytes)) json.WriteStringValue(reason);
+        using var bytes = PooledJsonWriterScope.Rent();
+        bytes.Writer.WriteStringValue(reason);
+        bytes.Writer.Flush();
         using var content = new ReadOnlyMemoryContent(bytes.WrittenMemory);
         content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
         using var request = new HttpRequestMessage(HttpMethod.Post, path) { Content = content };
