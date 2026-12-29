@@ -10,7 +10,7 @@ title: "Design: Ingest Ontology From Source"
 **Date:** 2026-04-19
 **Status:** Draft (ideate output)
 **Workflow:** `ingest-ontology-from-source` (feature, ideate phase)
-**Parent ADR:** `docs/adrs/2026-04-18-exarchos-basileus-coordination.md` §1.3, §6.2
+**Parent ADR:** `docs/adrs/2026-04-18-remit-basileus-coordination.md` §1.3, §6.2
 **Research inputs:** `docs/research/2026-04-18-bifrost-ontology-gap-analysis.md`
 
 ---
@@ -55,7 +55,7 @@ Stream 1 lives in source. Streams 2 and 3 live in Basileus's Marten event store 
 
 ## 2. Architecture overview
 
-**Basileus is a web application, not a CLI.** The ingestion pipeline — Roslyn analyzer, semantic indexer, embedding, Marten writes — lives inside Basileus because that's where the .NET runtime, Marten connection, and embedding credentials live. **Exarchos is the CLI and is the trigger surface** — it runs on the developer machine, CI runner, or inside git hooks, and it calls Basileus's HTTP API to request ingestion.
+**Basileus is a web application, not a CLI.** The ingestion pipeline — Roslyn analyzer, semantic indexer, embedding, Marten writes — lives inside Basileus because that's where the .NET runtime, Marten connection, and embedding credentials live. **Remit is the CLI and is the trigger surface** — it runs on the developer machine, CI runner, or inside git hooks, and it calls Basileus's HTTP API to request ingestion.
 
 ```
   [source of truth: git HEAD]
@@ -66,10 +66,10 @@ Stream 1 lives in source. Streams 2 and 3 live in Basileus's Marten event store 
   DomainOntology.Define() in source                          │
             │                                                   │
             │            ╔════════════════════════════╗         │
-            │            ║  Exarchos CLI (local, TS)  ║◄────────┤  git post-commit hook
-            │            ║  - exarchos ingest         ║         │  CI pipeline step
-            │            ║  - exarchos install-hooks  ║         │  --watch (dev loop)
-            │            ║  - exarchos workspace init ║         │
+            │            ║  Remit CLI (local, TS)  ║◄────────┤  git post-commit hook
+            │            ║  - remit ingest         ║         │  CI pipeline step
+            │            ║  - remit install-hooks  ║         │  --watch (dev loop)
+            │            ║  - remit workspace init ║         │
             │            ╚════════════╤═══════════════╝         │
             │                         │ HTTP POST               │
             │                         ▼                         │
@@ -124,10 +124,10 @@ Stream 1 lives in source. Streams 2 and 3 live in Basileus's Marten event store 
 
 Key properties:
 
-- **Push model, not pull.** Source changes → Exarchos fires HTTP trigger → Basileus analyzes & appends → `OntologyGraph` updates. No scheduled sweep. No drift window.
+- **Push model, not pull.** Source changes → Remit fires HTTP trigger → Basileus analyzes & appends → `OntologyGraph` updates. No scheduled sweep. No drift window.
 - **No generated files in the build.** Streams 2 and 3 persist in Marten. Stream 1 source remains the only `.cs` authoring surface.
 - **Single source of truth per field.** Field-level provenance means intent fields (lifecycle, predicates) have one authoritative source (hand); mechanical fields have one (ingested). Conflicts are analyzer diagnostics, not silent overrides.
-- **Cross-repo ready.** Workspace-agnostic: Basileus reads a `workspace.yml` manifest to know which repos/assemblies to analyze; Exarchos uses the same manifest to know which Basileus endpoint to call.
+- **Cross-repo ready.** Workspace-agnostic: Basileus reads a `workspace.yml` manifest to know which repos/assemblies to analyze; Remit uses the same manifest to know which Basileus endpoint to call.
 - **Roslyn runs where the source is readable.** For local-dev Basileus is co-located with the repo (same host). For remote Basileus, the repo must be mounted/cloned on the Basileus host — see §7.2 deployment modes.
 
 ---
@@ -240,7 +240,7 @@ Same for `PropertyDescriptor`, `LinkDescriptor`. Merge logic (§5) reads `Source
 
 ## 4. Ingestion pipeline architecture
 
-Two halves: a Basileus-hosted ingestion service (does the work) and an Exarchos CLI (provides the trigger surface). The Basileus half is a new project `Basileus.Ontology.Ingestion` under `shared/` plus an HTTP API surface exposed by AgentHost. The Exarchos half is a new CLI command and hosted-service worker in the existing Node/TypeScript Exarchos codebase.
+Two halves: a Basileus-hosted ingestion service (does the work) and an Remit CLI (provides the trigger surface). The Basileus half is a new project `Basileus.Ontology.Ingestion` under `shared/` plus an HTTP API surface exposed by AgentHost. The Remit half is a new CLI command and hosted-service worker in the existing Node/TypeScript Remit codebase.
 
 ### 4.1 `RoslynSourceAnalyzer` (Basileus)
 
@@ -466,25 +466,25 @@ New routes mounted in AgentHost alongside the Ontology MCP endpoint:
 | `GET /api/ontology/coverage?workspaceId=X` | — | `CoverageReport` | Read coverage without triggering ingestion |
 | `GET /api/ontology/workspaces` | — | `WorkspaceSummary[]` | List workspaces configured on this Basileus instance |
 
-Auth: MCP bearer token for Basileus-to-Basileus calls (same token as `/mcp/ontology`); bearer or mTLS for Exarchos-to-Basileus calls. Tenant-scoped by workspace ID.
+Auth: MCP bearer token for Basileus-to-Basileus calls (same token as `/mcp/ontology`); bearer or mTLS for Remit-to-Basileus calls. Tenant-scoped by workspace ID.
 
-### 4.6 Exarchos CLI surface (trigger)
+### 4.6 Remit CLI surface (trigger)
 
-The CLI lives in the Exarchos codebase (TypeScript/Node). It does **not** do source analysis — it posts HTTP requests to Basileus. Four commands, one hosted-service worker:
+The CLI lives in the Remit codebase (TypeScript/Node). It does **not** do source analysis — it posts HTTP requests to Basileus. Four commands, one hosted-service worker:
 
 | Command | Action | Calls |
 |---|---|---|
-| `exarchos workspace init` | Scaffolds `workspace.yml` in the current repo; registers the workspace with the configured Basileus instance via `POST /api/ontology/workspaces` | Basileus register |
-| `exarchos ingest` | Full ingest of current workspace | `POST /api/ontology/ingest { mode: "full" }` |
-| `exarchos ingest --since <ref>` | Incremental ingest since git ref (default in CI) | `POST /api/ontology/ingest { mode: "incremental", since: "<ref>" }` |
-| `exarchos install-hooks` | Writes `.git/hooks/post-commit` shim that calls `exarchos ingest --since HEAD@{1}` | None (local filesystem) |
-| `exarchos ingest --watch` (hosted worker) | File-system watcher; on change, debounce 500ms, then call `POST /api/ontology/ingest { mode: "incremental", since: "HEAD" }` | Basileus ingest |
+| `remit workspace init` | Scaffolds `workspace.yml` in the current repo; registers the workspace with the configured Basileus instance via `POST /api/ontology/workspaces` | Basileus register |
+| `remit ingest` | Full ingest of current workspace | `POST /api/ontology/ingest { mode: "full" }` |
+| `remit ingest --since <ref>` | Incremental ingest since git ref (default in CI) | `POST /api/ontology/ingest { mode: "incremental", since: "<ref>" }` |
+| `remit install-hooks` | Writes `.git/hooks/post-commit` shim that calls `remit ingest --since HEAD@{1}` | None (local filesystem) |
+| `remit ingest --watch` (hosted worker) | File-system watcher; on change, debounce 500ms, then call `POST /api/ontology/ingest { mode: "incremental", since: "HEAD" }` | Basileus ingest |
 
-Exarchos reads the same `workspace.yml` to resolve the Basileus endpoint URL and workspace ID. If Basileus is unreachable or misconfigured, Exarchos commands degrade gracefully: `exarchos ingest` prints a diagnostic and exits non-zero (CI fails); `--watch` retries with backoff; `install-hooks` still installs but hook invocation warns silently and does not block the commit.
+Remit reads the same `workspace.yml` to resolve the Basileus endpoint URL and workspace ID. If Basileus is unreachable or misconfigured, Remit commands degrade gracefully: `remit ingest` prints a diagnostic and exits non-zero (CI fails); `--watch` retries with backoff; `install-hooks` still installs but hook invocation warns silently and does not block the commit.
 
 ### 4.7 GitHub App webhook surface (Basileus)
 
-Exarchos-driven triggers cover dev-loop, CI, and the client-side git hook. None of those cover "a teammate pushed to origin" — and without that coverage, the ontology is a per-developer view, not a team view. Basileus adds a GitHub App installation that closes this gap.
+Remit-driven triggers cover dev-loop, CI, and the client-side git hook. None of those cover "a teammate pushed to origin" — and without that coverage, the ontology is a per-developer view, not a team view. Basileus adds a GitHub App installation that closes this gap.
 
 **GitHub App registration.** One app per Basileus deployment (org-level install for customers with many repos; per-repo install for single-repo customers). App permissions: `Metadata: Read`, `Contents: Read`, `Pull requests: Read`, `Webhooks: Read`. Events subscribed: `push`, `pull_request`, `create`/`delete` (branches), `repository` (renames/transfers).
 
@@ -527,7 +527,7 @@ Job handler:
 
 **Load-bearing** for the burst-coalescing SLO (§4.12). Without a debouncer, 10 pushes to a branch in 60 seconds produces 10 concurrent ingest jobs — or, worse, serializes them and spends 10× the baseline. With it: 10 pushes → 1 effective job, trailing-fire after the burst settles.
 
-All trigger paths (HTTP API, GitHub webhook, Exarchos CLI, git hooks) are **write-only** — they upsert a `DebounceRecord` and return immediately. A Wolverine-scheduled `CoalesceTick` message fires the actual `OntologyIngestionService.IngestAsync` call after the quiet window settles or the max-wait ceiling hits.
+All trigger paths (HTTP API, GitHub webhook, Remit CLI, git hooks) are **write-only** — they upsert a `DebounceRecord` and return immediately. A Wolverine-scheduled `CoalesceTick` message fires the actual `OntologyIngestionService.IngestAsync` call after the quiet window settles or the max-wait ceiling hits.
 
 #### 4.8.1 Keying
 
@@ -556,7 +556,7 @@ public sealed record DebounceRecord
 #### 4.8.3 Upsert handler (trigger path)
 
 ```csharp
-// Called from webhook, HTTP API, and Exarchos CLI paths — all uniform.
+// Called from webhook, HTTP API, and Remit CLI paths — all uniform.
 public async Task EnqueueIngestAsync(IngestTrigger trigger, IMessageContext bus, IDocumentSession db)
 {
     var key = $"{trigger.InstallationId}:{trigger.Repo}:{trigger.Branch}";
@@ -658,7 +658,7 @@ A high max-wait-fired rate signals a developer push-loop that should be investig
 
 **Strategy: main baseline + per-branch deltas, PR-lifecycle scoped.**
 
-Main is the baseline `OntologyGraph`. Each open-PR branch has a `BranchOntologyDelta` stream in Marten — only the differences from main. At query time, the graph is composed as `main ⊕ branchDelta` for the requested branch. Branches without an open PR are not tracked remotely (they're visible only via Exarchos local ingest).
+Main is the baseline `OntologyGraph`. Each open-PR branch has a `BranchOntologyDelta` stream in Marten — only the differences from main. At query time, the graph is composed as `main ⊕ branchDelta` for the requested branch. Branches without an open PR are not tracked remotely (they're visible only via Remit local ingest).
 
 **Storage:**
 
@@ -702,7 +702,7 @@ Composed graphs are memoized per `(workspace, branch, mainVersion, branchVersion
 
 **What isn't tracked remotely:** any branch with zero open PRs. Rationale:
 - Storage is bounded by active PR count, not branch count (the latter grows unboundedly on large teams).
-- A branch without a PR is WIP — the developer can see it via Exarchos local ingest.
+- A branch without a PR is WIP — the developer can see it via Remit local ingest.
 - When a PR opens, GitHub webhook triggers an initial branch ingest that catches everything.
 
 ### 4.10 PR ↔ OntologicalRecord correlation
@@ -723,7 +723,7 @@ public sealed record OntologicalRecord(
 
 **Correlation paths:**
 
-1. **Exarchos creates record first** (e.g., `/ideate` on a feature branch before pushing). Record has `Branch = "feature/trading-routing"`, `PrNumber = null`. When the developer opens a PR, the webhook handler looks up records with matching `(workspaceId, branch)` and backfills `PrNumber`.
+1. **Remit creates record first** (e.g., `/ideate` on a feature branch before pushing). Record has `Branch = "feature/trading-routing"`, `PrNumber = null`. When the developer opens a PR, the webhook handler looks up records with matching `(workspaceId, branch)` and backfills `PrNumber`.
 2. **PR opened first** (e.g., quick fix PR without `/ideate`). Webhook handler creates a minimal placeholder record with `PrNumber` set and `ProcessLayer = {...empty}`. If an `/ideate` runs later on the same branch, it upgrades the record.
 
 **Status transitions from webhook events:**
@@ -743,13 +743,13 @@ Five trigger paths, all producing the same `OntologyIngestionService.IngestAsync
 
 | Trigger environment | Mechanism | Scope |
 |---|---|---|
-| **Local dev loop** | `exarchos ingest --watch` running as a background worker | Current repo, current branch (HEAD); HTTP POST per change, debounced |
-| **Git post-commit** | Shim installed by `exarchos install-hooks` | Current branch; HTTP POST on every commit |
-| **CI** | GitHub Action template shipped with Exarchos | PR head; HTTP POST with `--since $BASE_SHA` |
-| **Manual** | Direct invocation | Arbitrary `exarchos ingest --full` / `--since` |
+| **Local dev loop** | `remit ingest --watch` running as a background worker | Current repo, current branch (HEAD); HTTP POST per change, debounced |
+| **Git post-commit** | Shim installed by `remit install-hooks` | Current branch; HTTP POST on every commit |
+| **CI** | GitHub Action template shipped with Remit | PR head; HTTP POST with `--since $BASE_SHA` |
+| **Manual** | Direct invocation | Arbitrary `remit ingest --full` / `--since` |
 | **GitHub App webhook** (teammate push, PR lifecycle) | Basileus webhook endpoint | Whatever the event references: main push, branch push (if PR open), PR open/sync/close |
 
-All five paths produce the same Basileus ingestion job. Ingestion is continuous after initial setup; developers never invoke it manually in steady state. The webhook path is the coverage floor for team visibility; Exarchos paths are the low-latency dev-loop accelerant.
+All five paths produce the same Basileus ingestion job. Ingestion is continuous after initial setup; developers never invoke it manually in steady state. The webhook path is the coverage floor for team visibility; Remit paths are the low-latency dev-loop accelerant.
 
 ### 4.12 Service level objectives
 
@@ -882,7 +882,7 @@ AONT201 is the critical one — it's how rename drift surfaces as a loud build e
 
 ### 5.4 Graph version hash (ADR §2.12 integration)
 
-Every merge produces an `OntologyGraph.Version` hash over `(Domains ⊕ ObjectTypes ⊕ Links ⊕ Actions ⊕ Lifecycles)`. Ingester commits bump the hash; Exarchos caches invalidate via `_meta.ontologyVersion` response field per ADR §2.8. No extra work needed here — §2.12 just needs to be aware the hash is now mutable at runtime, not only at build time.
+Every merge produces an `OntologyGraph.Version` hash over `(Domains ⊕ ObjectTypes ⊕ Links ⊕ Actions ⊕ Lifecycles)`. Ingester commits bump the hash; Remit caches invalidate via `_meta.ontologyVersion` response field per ADR §2.8. No extra work needed here — §2.12 just needs to be aware the hash is now mutable at runtime, not only at build time.
 
 ---
 
@@ -932,7 +932,7 @@ public sealed record ValidationVerdict(
 
 ### 6.3 CI gate contract
 
-`exarchos ingest --coverage-gate --min-completeness 0.95 --min-intent-density 0.3` — the build-gate shape from ADR §6.2. Exarchos fetches `GET /api/ontology/coverage` from Basileus after triggering ingest and exits non-zero on threshold breach. Thresholds are per-workspace in `workspace.yml`. Default thresholds are lenient (completeness 0.8, intent density 0.1) because stream 2 handles completeness automatically and stream 1 intent grows over time.
+`remit ingest --coverage-gate --min-completeness 0.95 --min-intent-density 0.3` — the build-gate shape from ADR §6.2. Remit fetches `GET /api/ontology/coverage` from Basileus after triggering ingest and exits non-zero on threshold breach. Thresholds are per-workspace in `workspace.yml`. Default thresholds are lenient (completeness 0.8, intent density 0.1) because stream 2 handles completeness automatically and stream 1 intent grows over time.
 
 The gate fails the CI build on threshold breach. Escape hatch: per-domain override in `workspace.yml` for domains explicitly marked as "partial coverage acceptable."
 
@@ -989,15 +989,15 @@ Roslyn runs inside Basileus. For the analyzer to work, the repo's source tree mu
 
 | Mode | Basileus location | Source access | Triggered by | Use case |
 |---|---|---|---|---|
-| **Co-located** | Same host as the repo (dev loop, or CI with Aspire spin-up) | Direct filesystem path in `workspace.yml` | Exarchos CLI | Developer dev loop; CI runs where Aspire can spin up Basileus in-pipeline |
-| **Mounted volume** | Remote Basileus with a shared volume or bind-mount | `workspace.yml` path points to the mount | Exarchos CLI from CI | Customer's Basileus on a server; repo mounted from NFS, S3FS, or Azure Files; CI uploads the repo to the shared volume before triggering |
-| **GitHub App install** (productizable) | Remote Basileus, no repo storage at rest | Basileus clones/fetches using installation access tokens; ephemeral working directory per job | GitHub webhook (teammate push, PR lifecycle) + Exarchos CLI for dev-loop accelerant | Hosted Basileus tenants; customers install the GitHub App on their org; no repo sync to a shared volume required |
+| **Co-located** | Same host as the repo (dev loop, or CI with Aspire spin-up) | Direct filesystem path in `workspace.yml` | Remit CLI | Developer dev loop; CI runs where Aspire can spin up Basileus in-pipeline |
+| **Mounted volume** | Remote Basileus with a shared volume or bind-mount | `workspace.yml` path points to the mount | Remit CLI from CI | Customer's Basileus on a server; repo mounted from NFS, S3FS, or Azure Files; CI uploads the repo to the shared volume before triggering |
+| **GitHub App install** (productizable) | Remote Basileus, no repo storage at rest | Basileus clones/fetches using installation access tokens; ephemeral working directory per job | GitHub webhook (teammate push, PR lifecycle) + Remit CLI for dev-loop accelerant | Hosted Basileus tenants; customers install the GitHub App on their org; no repo sync to a shared volume required |
 
-Exarchos treats all three uniformly from its side: it reads `workspace.yml`, resolves `basileus.endpoint`, and POSTs. The mode is a Basileus-side configuration concern, recorded per-workspace in admin state.
+Remit treats all three uniformly from its side: it reads `workspace.yml`, resolves `basileus.endpoint`, and POSTs. The mode is a Basileus-side configuration concern, recorded per-workspace in admin state.
 
-**Mode 3 is the productizable form** for hosted Basileus (§7.5). The GitHub App private key + installation ID live in Azure Key Vault under `basileus/vcs/github/{installationId}/*`. Webhook events trigger ingestion automatically; Exarchos adds low-latency dev-loop coverage without requiring repo-to-Basileus sync. **v1 ships mode 1 (co-located) and mode 3 (GitHub App).** Mode 2 (mounted volume) is a fallback for air-gapped deployments or customers on VCS providers Basileus doesn't yet support — designed but not scheduled for v1.
+**Mode 3 is the productizable form** for hosted Basileus (§7.5). The GitHub App private key + installation ID live in Azure Key Vault under `basileus/vcs/github/{installationId}/*`. Webhook events trigger ingestion automatically; Remit adds low-latency dev-loop coverage without requiring repo-to-Basileus sync. **v1 ships mode 1 (co-located) and mode 3 (GitHub App).** Mode 2 (mounted volume) is a fallback for air-gapped deployments or customers on VCS providers Basileus doesn't yet support — designed but not scheduled for v1.
 
-**What the GitHub App can and can't do.** It covers every pushed commit on main and every push to a branch with an open PR (§4.9). It cannot cover unpushed WIP — that gap is filled by Exarchos local-ingest on the developer's machine. This is a feature: developers get fast feedback on local changes without those changes leaking to the remote Basileus before the developer is ready to push.
+**What the GitHub App can and can't do.** It covers every pushed commit on main and every push to a branch with an open PR (§4.9). It cannot cover unpushed WIP — that gap is filled by Remit local-ingest on the developer's machine. This is a feature: developers get fast feedback on local changes without those changes leaking to the remote Basileus before the developer is ready to push.
 
 ### 7.3 Tenant isolation
 
@@ -1006,7 +1006,7 @@ Each `workspace.id` maps to:
 - A dedicated `MartenOntologySource` instance
 - Workspace-scoped embedding provider credentials (from Azure Key Vault, per tenant)
 
-Cross-workspace queries require explicit opt-in (the Exarchos client sets an X-Cross-Workspace header on the MCP call; Basileus validates per-tenant permission). Default is isolation; this matters because ingested ontology contains type names and XML docs that may be proprietary.
+Cross-workspace queries require explicit opt-in (the Remit client sets an X-Cross-Workspace header on the MCP call; Basileus validates per-tenant permission). Default is isolation; this matters because ingested ontology contains type names and XML docs that may be proprietary.
 
 ### 7.4 Multi-repo coordination
 
@@ -1014,7 +1014,7 @@ A workspace with multiple repos (e.g., `Acme.Trading` + `Acme.Knowledge`) produc
 
 ### 7.5 Productization surface
 
-Phase 1 (this design): data plane only. Ingestion runs in any Basileus deployment; consumers install Exarchos as the trigger client and `workspace.yml` as the configuration contract.
+Phase 1 (this design): data plane only. Ingestion runs in any Basileus deployment; consumers install Remit as the trigger client and `workspace.yml` as the configuration contract.
 
 Phase 2 (follow-up, not in this design): hosted Basileus tenants with mode 3 (git-clone-on-host), a multi-tenant control plane, per-tenant billing and quotas. Out of scope here, but the workspace manifest format and the HTTP API shape are designed to support it without breaking changes.
 
@@ -1030,8 +1030,8 @@ Migration is additive. **Critical ordering constraint: `ChunkContentHashCache` (
 2. **Add `Basileus.Ontology.Ingestion` project** — analyzer, indexer, ingestion service. Not called by anything yet.
 3. **Land the chunk cache, debouncer, and workspace pre-warm** — the three cost-control components from §4.3.1 / §4.8 / §4.1.1. These are prerequisites, not optimizations applied after launch.
 4. **Add AgentHost HTTP routes** — `/api/ontology/ingest`, `/webhooks/vcs/github`, etc. Routes invoke the debouncer only; debouncer invokes the ingestion service.
-5. **Scaffold workspace** — `exarchos workspace init` in the target repo writes `workspace.yml` pointing at the configured Basileus endpoint; `exarchos install-hooks` installs the git post-commit hook.
-6. **Run initial ingest** — `exarchos ingest --full`. Basileus pre-warms the Roslyn workspace, runs the chunk-cache-gated indexer, appends deltas to Marten. First run pays ~$0.09 for initial embeddings; subsequent runs pay pennies per year.
+5. **Scaffold workspace** — `remit workspace init` in the target repo writes `workspace.yml` pointing at the configured Basileus endpoint; `remit install-hooks` installs the git post-commit hook.
+6. **Run initial ingest** — `remit ingest --full`. Basileus pre-warms the Roslyn workspace, runs the chunk-cache-gated indexer, appends deltas to Marten. First run pays ~$0.09 for initial embeddings; subsequent runs pay pennies per year.
 7. **Register `MartenOntologySource` in AgentHost DI** — merges ingested state into the graph. Hand-authored `DomainOntology.Define()` remains the intent source; ingester fills the mechanical gaps.
 8. **Run analyzer in CI** — AONT201 surfaces any rename drift that's been lurking. Fix any hits.
 9. **Optional: prune mechanical declarations from hand-authored `Define()`** — once ingester coverage is confirmed, developers can delete `Property(p => p.X)` lines that the ingester now supplies. Purely aesthetic; no functional change. Analyzer AONT206 ("this property is also ingested; consider removing") is opt-in noise.
@@ -1074,7 +1074,7 @@ Recommendation: **out of scope for v1.** Possibly a separate "ontology scaffolde
 
 ### 10.4 How does ingestion interact with `intent.validated` (ADR §2.5)?
 
-The validation gate at `intent.proposed → intent.validated` reads `CoverageReport.byDomain`. If coverage is low on affected domains, ValidationVerdict flags it. But what does Exarchos do with the flag? Options:
+The validation gate at `intent.proposed → intent.validated` reads `CoverageReport.byDomain`. If coverage is low on affected domains, ValidationVerdict flags it. But what does Remit do with the flag? Options:
 
 - **Strict:** ValidationVerdict.passed = false if intentDensity < threshold on any affected domain. Forces developers to raise coverage before `/delegate`.
 - **Warn-only:** ValidationVerdict.passed = true; the `lowCoverage` field is surfaced to the agent as a reliability hint; agent decides whether to proceed.
@@ -1186,16 +1186,16 @@ Basileus repo. New subsystem.
 6. PR ↔ `OntologicalRecord` correlation (backfill `PrNumber` / `Branch`; status transitions on `opened` / `synchronize` / `closed`)
 7. Branch-view eviction on PR close
 
-### Phase 5: Exarchos CLI surface (§4.6)
+### Phase 5: Remit CLI surface (§4.6)
 
-Exarchos repo. TypeScript/Node.
+Remit repo. TypeScript/Node.
 
-1. `exarchos workspace init` — scaffolds `workspace.yml`, registers with Basileus
-2. `exarchos ingest` (full + incremental modes) — HTTP client for Basileus ingest API (with branch parameter)
-3. `exarchos install-hooks` — git post-commit shim
-4. `exarchos ingest --watch` — file-system watcher hosted service with debounce
-5. `exarchos ingest --coverage-gate` — CI-mode wrapper over `/api/ontology/coverage`
-6. GitHub Action template shipped with Exarchos
+1. `remit workspace init` — scaffolds `workspace.yml`, registers with Basileus
+2. `remit ingest` (full + incremental modes) — HTTP client for Basileus ingest API (with branch parameter)
+3. `remit install-hooks` — git post-commit shim
+4. `remit ingest --watch` — file-system watcher hosted service with debounce
+5. `remit ingest --coverage-gate` — CI-mode wrapper over `/api/ontology/coverage`
+6. GitHub Action template shipped with Remit
 
 ### Phase 6: Coverage + cross-repo (§6, §7)
 
@@ -1203,9 +1203,9 @@ Split across repos.
 
 1. `CoverageReport` contracts in `Bifrost.Contracts` (bifrost repo)
 2. `ValidationVerdict.Coverage` extension (bifrost repo)
-3. `workspace.yml` schema authoritative definition (bifrost repo — shipped as a JSON schema consumed by both Basileus parser and Exarchos client)
+3. `workspace.yml` schema authoritative definition (bifrost repo — shipped as a JSON schema consumed by both Basileus parser and Remit client)
 4. Tenant-isolated Marten collections + credential resolution (basileus repo)
-5. `exarchos ingest --coverage-gate` CI helper + GitHub Action template (exarchos repo)
+5. `remit ingest --coverage-gate` CI helper + GitHub Action template (remit repo)
 
 ### Phase 7: Migration (§8)
 
@@ -1218,7 +1218,7 @@ Split across repos.
 
 ## 12. Related
 
-- Exarchos ↔ Basileus Coordination ADR (rev) §1.3 (completeness constraint), §2.10 (Bifrost refinements), §6.2 (coverage CI gate)
+- Remit ↔ Basileus Coordination ADR (rev) §1.3 (completeness constraint), §2.10 (Bifrost refinements), §6.2 (coverage CI gate)
 - Bifrost Ontology Gap Analysis — the source of the three-stream insight
 - Bifrost Ontology Theoretical Grounding §4.3 (N&R Fact Database gap — partially addressed by stream 3 semantic indexing)
 - Bifrost Ontology-to-Tools Grounding §3.1 (compilation pipeline — source-to-ontology ingestion is the inverse direction)

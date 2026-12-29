@@ -10,13 +10,13 @@
 
 ## Problem
 
-Three vocabularies that cross the Bifrost ↔ Basileus ↔ Exarchos boundary are each maintained twice, in two languages, with hand-written sync points that drift (a DIM-3 divergent-instances risk):
+Three vocabularies that cross the Bifrost ↔ Basileus ↔ Remit boundary are each maintained twice, in two languages, with hand-written sync points that drift (a DIM-3 divergent-instances risk):
 
-1. **SDLC events** — 77 Zod types in Exarchos (`event-store/schemas.ts`) and 20+ C# `ISdlcEvent` records in Basileus, bridged by a hand-written `ExarchosEventDto`.
-2. **Workflow IR** — the serialized shape of a workflow, which Exarchos's Workflow Builder SDK (exarchos v3.x, #1258) needs to validate against.
-3. **Invariant catalog** — Exarchos ships hand-written Zod for `CheckNode`/`Enforcement`/`InvariantEntry`, explicitly authored "in the shape this contract will emit" (#98 seam doc).
+1. **SDLC events** — 77 Zod types in Remit (`event-store/schemas.ts`) and 20+ C# `ISdlcEvent` records in Basileus, bridged by a hand-written `RemitEventDto`.
+2. **Workflow IR** — the serialized shape of a workflow, which Remit's Workflow Builder SDK (remit v3.x, #1258) needs to validate against.
+3. **Invariant catalog** — Remit ships hand-written Zod for `CheckNode`/`Enforcement`/`InvariantEntry`, explicitly authored "in the shape this contract will emit" (#98 seam doc).
 
-This release stands up `LevelUp.Bifrost.Contracts`: TypeSpec is the single canonical source; the build emits JSON Schema (language-neutral, embedded as NuGet content) and C# records (compiled into the DLL). Basileus consumes the DLL; Exarchos derives Zod from the JSON Schema. The package **debuts at 0.2.0** with all three families — no 0.1.0 ships.
+This release stands up `LevelUp.Bifrost.Contracts`: TypeSpec is the single canonical source; the build emits JSON Schema (language-neutral, embedded as NuGet content) and C# records (compiled into the DLL). Basileus consumes the DLL; Remit derives Zod from the JSON Schema. The package **debuts at 0.2.0** with all three families — no 0.1.0 ships.
 
 ## Dependency direction (DIM-1, INV fixed by issue)
 
@@ -24,7 +24,7 @@ This release stands up `LevelUp.Bifrost.Contracts`: TypeSpec is the single canon
             Bifrost.Contracts  ◄── Bifrost (core DSL)
                   ▲     ▲
                   │     │
-            Exarchos   Basileus
+            Remit   Basileus
         (derives Zod)  (refs the DLL)
 ```
 
@@ -76,19 +76,19 @@ Critically, this unifies with #98's INV-4 requirement that `CheckNode` "cannot e
 
 ## Load-bearing decision LB-2 — Identity & round-trip: export-only, language-neutral moniker
 
-`StepDefinition.StepType : System.Type` projects to `stepType : string`. The moniker is the **simple type name** (`StepType.Name`), not the assembly-qualified name. Rationale (DIM-3): the contract is consumed by TypeScript; an assembly-qualified .NET path leaks runtime specifics into a language-neutral schema and couples Exarchos to Bifrost's assembly layout. The simple name is sufficient for every milestone consumer (Zod validation, fixture corpus, visualization, schema diff) and aligns with how the builder already derives phase identity from `StepName`/`InstanceName`.
+`StepDefinition.StepType : System.Type` projects to `stepType : string`. The moniker is the **simple type name** (`StepType.Name`), not the assembly-qualified name. Rationale (DIM-3): the contract is consumed by TypeScript; an assembly-qualified .NET path leaks runtime specifics into a language-neutral schema and couples Remit to Bifrost's assembly layout. The simple name is sufficient for every milestone consumer (Zod validation, fixture corpus, visualization, schema diff) and aligns with how the builder already derives phase identity from `StepName`/`InstanceName`.
 
 The projection is **one-way (`ToContract()`) for 0.2.0.** Rehydration (`FromContract()` → a runnable `WorkflowDefinition<TState>`) is explicitly **deferred**, because it is genuinely harder and **not needed by this milestone's consumers** — none execute Bifrost workflows *from* JSON; they validate, visualize, and diff the JSON. A future bidirectional V-next would require: (a) a moniker→`System.Type` resolver registry (the simple-name moniker is intentionally resolver-friendly), and (b) a lambda re-binding story (markers cannot recover code). The design **reserves** that space — the moniker scheme and the `lambda` marker are forward-compatible with it — without paying for it now. INV-8 note: the moniker is identity-by-name, parallel to the ontology's `SymbolKey`/`ClrType` polyglot stance; the wire layer commits to neither CLR reflection nor a single language.
 
 ## The three schema families (model breadth)
 
-Scope confirmed: **core envelope + new ADR §4 families + in-repo consolidation.** Absorbing the full 77 Exarchos + 20 Basileus type inventory is left to the consumer-migration issues (basileus#152, exarchos#1125), which reference this package as source-of-truth.
+Scope confirmed: **core envelope + new ADR §4 families + in-repo consolidation.** Absorbing the full 77 Remit + 20 Basileus type inventory is left to the consumer-migration issues (basileus#152, remit#1125), which reference this package as source-of-truth.
 
-**Family 1 — SDLC events (#36).** `SdlcEventEnvelope` (`streamId`, `sequence: int32`, `timestamp`, `type` discriminator, optional correlation/causation/agent fields, `source: exarchos | basileus`, `schemaVersion`, `data`). Forward-compatible: unknown `type` values are logged, never rejected. New ADR §4 families: ontological-record lifecycle (`IntentProposedData`, `IntentEnrichedData`, `IntentCompletedData`, `OntologicalRecordData`, `RecordStatus`, `DelegationPolicy`), fabric-query audit (`FabricQueryData`, `FabricQueryType`), remote delegation (`TaskDelegatedRemoteData`, `CrossTierDependencyResolvedData`). `NotificationEnvelope`/`FormattedNotification` are **excluded** (ADR §2.3.4) — enforced by a regression test, not a comment.
+**Family 1 — SDLC events (#36).** `SdlcEventEnvelope` (`streamId`, `sequence: int32`, `timestamp`, `type` discriminator, optional correlation/causation/agent fields, `source: remit | basileus`, `schemaVersion`, `data`). Forward-compatible: unknown `type` values are logged, never rejected. New ADR §4 families: ontological-record lifecycle (`IntentProposedData`, `IntentEnrichedData`, `IntentCompletedData`, `OntologicalRecordData`, `RecordStatus`, `DelegationPolicy`), fabric-query audit (`FabricQueryData`, `FabricQueryType`), remote delegation (`TaskDelegatedRemoteData`, `CrossTierDependencyResolvedData`). `NotificationEnvelope`/`FormattedNotification` are **excluded** (ADR §2.3.4) — enforced by a regression test, not a comment.
 
-**Family 2 — Workflow IR (#50).** `WorkflowDefinitionV1` + the discriminated `StepDefinition` and the structural sub-definitions, as the *wire* schema (per LB-1/LB-2). `schemaVersion: "1.0"` literal at the IR root; future minors additive-only; breaking changes require V2. `StepDefinition.runtime: "exarchos" | "bifrost" | "remote"` reserved (optional, default `"exarchos"`) for v3.3.0 federation — forward-compat slot, no behavior now.
+**Family 2 — Workflow IR (#50).** `WorkflowDefinitionV1` + the discriminated `StepDefinition` and the structural sub-definitions, as the *wire* schema (per LB-1/LB-2). `schemaVersion: "1.0"` literal at the IR root; future minors additive-only; breaking changes require V2. `StepDefinition.runtime: "remit" | "bifrost" | "remote"` reserved (optional, default `"remit"`) for v3.3.0 federation — forward-compat slot, no behavior now.
 
-**Family 3 — Invariant catalog (#98, fast-follow).** `CheckNode` (recursive combinator tree: `grep`/`structural`/`heuristic` leaves + `all-of`/`any-of`/`not`/`scope` arms, **no executable member** per LB-1), `Enforcement` (discriminated on `mode`: `check` → `CheckNode` | `audit` → prompt string), `InvariantEntry` v3 (v2 fields + additive optional v3 fields). Uses `@encodedName` to preserve **kebab-case wire names** so the generated decoder validates Exarchos's YAML frontmatter verbatim. Exercises emitter recursion + discriminated unions + wire-name encoding — broadening pipeline coverage without touching the migration surface.
+**Family 3 — Invariant catalog (#98, fast-follow).** `CheckNode` (recursive combinator tree: `grep`/`structural`/`heuristic` leaves + `all-of`/`any-of`/`not`/`scope` arms, **no executable member** per LB-1), `Enforcement` (discriminated on `mode`: `check` → `CheckNode` | `audit` → prompt string), `InvariantEntry` v3 (v2 fields + additive optional v3 fields). Uses `@encodedName` to preserve **kebab-case wire names** so the generated decoder validates Remit's YAML frontmatter verbatim. Exercises emitter recursion + discriminated unions + wire-name encoding — broadening pipeline coverage without touching the migration surface.
 
 ## Build pipeline & C# emission (DIM-6, INV-6, INV-7)
 
@@ -118,7 +118,7 @@ The workflow-IR leg does **not** delete `src/Bifrost/Definitions/*.cs` — they 
 The projection is the design's only drift surface, so its correctness is enforced mechanically, never by convention:
 
 1. **#53 fixture export** runs ≥100 builder cases through `ToContract()` and writes JSON. Every fixture **must validate against the generated JSON Schema** — a schema/projection disagreement fails CI.
-2. **Cross-product round-trip**: an emitted fixture must parse against Exarchos's generated Zod; an Exarchos-emitted IR must validate against our schema (coordinated with exarchos#1247).
+2. **Cross-product round-trip**: an emitted fixture must parse against Remit's generated Zod; an Remit-emitted IR must validate against our schema (coordinated with remit#1247).
 3. **Schema versioning (INV-5 analogue)**: `schemaVersion` literal at each root; additive-only minors; breaking change ⇒ major bump. Breaking-change detection via JSON Schema structural diff in CI.
 4. **C# round-trip**: generated event records validate against existing Basileus `ISdlcEvent` shapes (validation, not migration — migration is basileus#152).
 
@@ -128,8 +128,8 @@ If the projection and the schema ever disagree, the build is red before either c
 
 - T4 cross-runtime dispatch / saga compensation across event stores (deferred to a later milestone).
 - `FromContract()` rehydration to a runnable workflow (deferred; space reserved per LB-2).
-- Full 77 Exarchos + 20 Basileus type absorption (consumer-migration issues).
-- Consumer-side codegen swaps (basileus#152, exarchos#1125, exarchos#1247).
+- Full 77 Remit + 20 Basileus type absorption (consumer-migration issues).
+- Consumer-side codegen swaps (basileus#152, remit#1125, remit#1247).
 
 ## Invariant conformance summary
 
@@ -144,6 +144,6 @@ If the projection and the schema ever disagree, the build is red before either c
 ## Related
 
 - `docs/designs/2026-04-18-typespec-contracts-pipeline.md` (superseded prior art)
-- `docs/designs/2026-04-18-strategic-framing-exarchos-basileus.md` (product boundaries)
+- `docs/designs/2026-04-18-strategic-framing-remit-basileus.md` (product boundaries)
 - Spike: `spikes/typespec-contracts/`
-- exarchos#1258 (Workflow Builder SDK epic), exarchos#1247 (cross-product round-trip), basileus#152 (Basileus consumption)
+- remit#1258 (Workflow Builder SDK epic), remit#1247 (cross-product round-trip), basileus#152 (Basileus consumption)

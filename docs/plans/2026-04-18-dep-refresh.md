@@ -181,7 +181,7 @@ All tasks sequential. Total: 7 tasks. Each bump is a single commit behind a full
 
 ## Out of scope (per brief)
 
-- ModelContextProtocol SDK adoption → separate `/exarchos:ideate`.
+- ModelContextProtocol SDK adoption → separate `/remit:ideate`.
 - MEAI 10.5 feature adoption in `Bifrost.Agents` → future refactor.
 - NSubstitute 6.0 RC → wait for stable.
 - Npgsql 10 `DateOnly` migration in ontology types → N/A (no date/time columns).

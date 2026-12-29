@@ -1,6 +1,6 @@
 // =============================================================================
 // cross-product-roundtrip.mjs — T31 cross-product round-trip harness
-// (design §Resilience item 2; exarchos#1247).
+// (design §Resilience item 2; remit#1247).
 //
 // Direction implemented here (offline, single-repo): our emitted workflow-IR
 // fixtures must PARSE against a Zod schema. The Zod is generated from OUR OWN
@@ -8,20 +8,20 @@
 // (@apidevtools/json-schema-ref-parser → json-schema-to-zod → zod runtime).
 //
 // -----------------------------------------------------------------------------
-// EXTERNAL-COORDINATION SEAM (exarchos#1247) — READ BEFORE CHANGING:
+// EXTERNAL-COORDINATION SEAM (remit#1247) — READ BEFORE CHANGING:
 //
-//   The PRODUCTION cross-product gate must run our fixtures against EXARCHOS'S
+//   The PRODUCTION cross-product gate must run our fixtures against REMIT'S
 //   PUBLISHED Zod snapshot — proving the two products agree on the wire shape,
 //   not merely that our own schema round-trips with itself. Pinning that
-//   snapshot (a versioned Exarchos Zod barrel, vendored or fetched at a pinned
-//   rev) is coordinated in exarchos#1247 and is OUT OF SCOPE for this milestone.
+//   snapshot (a versioned Remit Zod barrel, vendored or fetched at a pinned
+//   rev) is coordinated in remit#1247 and is OUT OF SCOPE for this milestone.
 //
 //   The seam is the `--zod-source` flag:
 //     --zod-source self      (default) derive Zod from our own JSON Schema —
 //                            offline, what this milestone ships.
-//     --zod-source <dir>     PRODUCTION: a directory holding Exarchos's pinned
+//     --zod-source <dir>     PRODUCTION: a directory holding Remit's pinned
 //                            Zod barrel (index.mjs exporting WorkflowSchema).
-//                            Wiring this to the exarchos#1247 snapshot is the
+//                            Wiring this to the remit#1247 snapshot is the
 //                            follow-up; this harness already accepts it so the
 //                            swap is a CI-config change, not a code change.
 // -----------------------------------------------------------------------------
@@ -59,9 +59,9 @@ if (!fixturesDir && !smqFixturesDir) {
   process.exit(2);
 }
 
-// EXTERNAL SEAM: load Exarchos's pinned barrel (exarchos#1247). The barrel
+// EXTERNAL SEAM: load Remit's pinned barrel (remit#1247). The barrel
 // must export `WorkflowSchema`. This path is intentionally unexercised in
-// this milestone (no Exarchos repo here) — present so the production swap
+// this milestone (no Remit repo here) — present so the production swap
 // is a config change.
 //
 // Self path: dereference our bundled schema, convert to a Zod ESM module,
@@ -71,7 +71,7 @@ if (!fixturesDir && !smqFixturesDir) {
 /**
  * Resolve the Zod `WorkflowSchema` to validate against.
  *  - "self": derive it from our own bundled JSON Schema (offline, this milestone).
- *  - "<dir>": import Exarchos's pinned Zod barrel — the exarchos#1247 seam.
+ *  - "<dir>": import Remit's pinned Zod barrel — the remit#1247 seam.
  */
 async function resolveWorkflowZod() {
   if (zodSource !== "self") {
@@ -80,7 +80,7 @@ async function resolveWorkflowZod() {
     if (!mod.WorkflowSchema) {
       throw new Error(`pinned Zod barrel ${barrel} does not export WorkflowSchema`);
     }
-    return { schema: mod.WorkflowSchema, origin: `pinned Exarchos barrel (${barrel})` };
+    return { schema: mod.WorkflowSchema, origin: `pinned Remit barrel (${barrel})` };
   }
 
   const raw = JSON.parse(await readFile(bundledSchema, "utf8"));

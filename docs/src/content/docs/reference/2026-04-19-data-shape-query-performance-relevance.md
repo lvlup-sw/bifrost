@@ -9,7 +9,7 @@ title: "Research: Data Shape → Query Performance and Relevance in the Ontologi
 
 **Date:** 2026-04-19
 **Workflow:** `data-shape-query-performance-relevance` (discovery)
-**Parent ADR:** `docs/adrs/2026-04-18-exarchos-basileus-coordination.md` §§1.2, 2.2, 2.5, 2.14
+**Parent ADR:** `docs/adrs/2026-04-18-remit-basileus-coordination.md` §§1.2, 2.2, 2.5, 2.14
 **Sibling research:**
 - `docs/research/2026-04-19-ontology-ingestion-cost-analysis.md`
 - `docs/research/2026-04-19-basileus-saas-workspace-efficiency.md`
@@ -469,7 +469,7 @@ The ingest design §4.3.1 scopes the chunk-embedding cache per-workspace to avoi
 - NetApp, *Hybrid RAG in the Real World: Graphs, BM25, and the End of Black-Box Retrieval*. Jan 2026.
 
 ### 6.4 Repo-local context (Phase 1 gathering)
-- `docs/adrs/2026-04-18-exarchos-basileus-coordination.md` §§1.2, 2.2, 2.5, 2.11, 2.12, 2.14
+- `docs/adrs/2026-04-18-remit-basileus-coordination.md` §§1.2, 2.2, 2.5, 2.11, 2.12, 2.14
 - `docs/designs/2026-04-19-ingest-ontology-from-source.md` §§3.1–3.4, 4.1, 4.3–4.4, 4.9
 - `docs/research/2026-04-19-ontology-ingestion-cost-analysis.md` §§1.1–1.7, 2.1–2.5, 4
 - `docs/designs/2026-04-05-data-fabric-ontology-context.md` §§2, 3 (three-phase assembly)
@@ -480,13 +480,13 @@ The ingest design §4.3.1 scopes the chunk-embedding cache per-workspace to avoi
 ### 6.5 Issue references
 - basileus #114 (IActionDispatcher), #70 (semantic RAG), #145 (data fabric ingestion), #147 (Phronesis Code Review), #152 (Bifrost.Contracts), #112 (Cross-Tier Event Bridge)
 - bifrost #16 (Ontology), #23, #37 (IOntologySource)
-- exarchos #1109, #1125
+- remit #1109, #1125
 
 ---
 
 ## Part 7 — Recommended next actions
 
-This discovery surfaces five targeted additions to the retrieval half of the architecture. Each maps cleanly to an `/exarchos:ideate` or a targeted revision.
+This discovery surfaces five targeted additions to the retrieval half of the architecture. Each maps cleanly to an `/remit:ideate` or a targeted revision.
 
 1. **Extend `SemanticDocument.Metadata` with `symbolKey`/`symbolKind`/`symbolFqn`.** Ingest design §4.4 + `SemanticDocument` shape change. Refactor-stable retrieval identity. ~2 days engineering; no new infrastructure.
 2. **Commit chunk boundaries to AST declarations in ingest design §4.4.** Recall-quality win at zero added cost. Update ingest design §4.4 (not a code change; it's the spec the implementation already wants to follow).
@@ -497,7 +497,7 @@ This discovery surfaces five targeted additions to the retrieval half of the arc
 These additions do **not** change the ADR's thesis or boundary decisions. They specify the retrieval layer the ADR underspecifies. Each is independently shippable; together they move the `/mcp/ontology` tool surface from "vector-first best effort" to "hybrid-retrieval production default."
 
 If the user agrees these are valuable, the next workflow is either:
-- `/exarchos:ideate retrieval-composition-for-ontology-mcp` — a design doc covering actions 2, 3, 5 (the compositional work).
+- `/remit:ideate retrieval-composition-for-ontology-mcp` — a design doc covering actions 2, 3, 5 (the compositional work).
 - Or a revision pass on `docs/designs/2026-04-19-ingest-ontology-from-source.md` folding actions 1, 2, 4 directly into the ingestion spec.
 
 Action 3 is the largest delta and most deserves its own design cycle.

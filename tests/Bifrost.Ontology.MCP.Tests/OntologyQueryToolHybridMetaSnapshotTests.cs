@@ -12,7 +12,7 @@ namespace Bifrost.Ontology.MCP.Tests;
 /// <summary>
 /// PR-C Task 41: snapshot tests for the JSON wire shape of <see cref="ResponseMeta"/>
 /// across all five hybrid behavior-tree leaves (design §6.4 / §6.5). These pin the
-/// exact serialized payload that consumers (Exarchos clients, dashboards, log
+/// exact serialized payload that consumers (Remit clients, dashboards, log
 /// pipelines) observe.
 /// </summary>
 public sealed class OntologyQueryToolHybridMetaSnapshotTests

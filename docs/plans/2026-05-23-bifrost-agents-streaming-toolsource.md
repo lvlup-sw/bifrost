@@ -15,7 +15,7 @@ Link: [`docs/designs/2026-05-23-bifrost-agents-streaming-toolsource.md`](../desi
 
 **Toolchain reminders (Bifrost conventions):**
 - Test runner: TUnit. Invocation MUST use `dotnet test --project <proj> -- --treenode-filter "/*/*/*/Name"` (NOT `dotnet test --filter`). See [[feedback_tunit_test_invocation]].
-- Mocking allowed only at the `IChatClient` boundary. Internal collaborators (`AgentStepBuilder`, `AgentToolSource`, `BifrostFunctionsChatClient`, `AgentStepConfiguration`) constructed real. See [[feedback_implementer_no_exarchos_mcp]].
+- Mocking allowed only at the `IChatClient` boundary. Internal collaborators (`AgentStepBuilder`, `AgentToolSource`, `BifrostFunctionsChatClient`, `AgentStepConfiguration`) constructed real. See [[feedback_implementer_no_remit_mcp]].
 - All new public types `sealed` ([[INV-6]]); value types are records ([[INV-7]]).
 - `AgentDiagnostics` lives at `src/Bifrost.Agents/Diagnostics/AgentDiagnostics.cs` (namespace `Bifrost.Agents.Diagnostics`) — no separate Abstractions project; abstractions live under `src/Bifrost.Agents/Abstractions/`.
 - **Clean break:** `IMcpToolSource`/`WithMcpToolSource` are *deleted*, not shimmed — no `[Obsolete]` ([[feedback_no_handwavy_mitigations]]).

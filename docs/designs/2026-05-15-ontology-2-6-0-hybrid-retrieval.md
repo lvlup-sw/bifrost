@@ -652,7 +652,7 @@ Score-aware fusion consuming `BmSaturationThreshold`; reranker/cross-encoder lay
 
 - **Parent ADR.** [basileus/docs/adrs/ontological-data-fabric.md §4.3, §§9.8–9.9](https://github.com/lvlup-sw/basileus).
 - **Grounding research.** `basileus:docs/research/2026-04-19-data-shape-query-performance-relevance.md`.
-- **Rank-fusion algorithm spike.** `exarchos/docs/research/2026-05-06-rank-fusion-algorithm-spike-bifrost-57.md`.
+- **Rank-fusion algorithm spike.** `remit/docs/research/2026-05-06-rank-fusion-algorithm-spike-bifrost-57.md`.
 - **Cormack, Clarke, Buettcher (2009).** *Reciprocal Rank Fusion outperforms Condorcet and individual Rank Learning Methods.* SIGIR.
 - **Bruch, Gai, Ingber (2024).** *An Analysis of Fusion Functions for Hybrid Retrieval.* ACM TOIS (arXiv:2210.11934).
 - **Qdrant DBSF.** `qdrant_client/hybrid/fusion.py::distribution_based_score_fusion`, Qdrant 1.11+.

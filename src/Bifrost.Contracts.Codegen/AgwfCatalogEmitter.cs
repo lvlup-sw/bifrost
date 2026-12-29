@@ -23,7 +23,7 @@ namespace Bifrost.Contracts.Codegen;
 ///   <c>[JsonStringEnumMemberName]</c> mapping each to its <c>AGWF0xx</c> wire
 ///   value (so the round-trip is by member name, not ordinal — INV-5);</item>
 ///   <item><c>Generated/agwf-catalog.json</c> — the canonical data artifact
-///   (manifest + ordered entries) Exarchos consumes to derive its TS enum;</item>
+///   (manifest + ordered entries) Remit consumes to derive its TS enum;</item>
 ///   <item><c>docs/diagnostics/agwf.md</c> — the human reference table.</item>
 /// </list>
 /// The <see cref="RecordEmitter"/> skips the <c>AgwfCode</c> and

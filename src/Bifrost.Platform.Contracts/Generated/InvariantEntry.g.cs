@@ -18,7 +18,7 @@ namespace Bifrost.Contracts.Generated;
 /// 
 /// Wire names are preserved verbatim — kebab-case (`cost-of-load`, `applies-to`,
 /// the affinities, `integrity-class`) — via
-/// quoted TypeSpec identifiers, so the generated decoder validates Exarchos&apos;s
+/// quoted TypeSpec identifiers, so the generated decoder validates Remit&apos;s
 /// YAML frontmatter without re-casing. Declarative-only (LB-1 / INV-4): the only
 /// enforcement payload is the `Enforcement` union, which itself carries no
 /// executable code.

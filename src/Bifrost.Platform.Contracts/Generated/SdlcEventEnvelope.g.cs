@@ -14,7 +14,7 @@ namespace Bifrost.Contracts.Generated;
 /// <summary>
 /// Base envelope for all SDLC workflow events.
 /// 
-/// Both Exarchos (JSONL files) and Basileus (Marten streams) use this envelope.
+/// Both Remit (JSONL files) and Basileus (Marten streams) use this envelope.
 /// The `type` field is a free-form dot-separated discriminator and the `data`
 /// payload is an open object: an unknown `type` is **representable and logged,
 /// never rejected** (forward compatibility — a consumer that does not recognise

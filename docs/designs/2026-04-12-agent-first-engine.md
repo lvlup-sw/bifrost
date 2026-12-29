@@ -2,7 +2,7 @@
 
 **Date:** 2026-04-12
 **Depends on:** v1 MCP Agent Server (`docs/designs/2026-04-11-mcp-agent-server.md`), v2 scope (issue #35)
-**Workflow:** `agent-first-engine` (exarchos)
+**Workflow:** `agent-first-engine` (remit)
 **Scope:** Elevate agentic development from an optional dev tool (v1) to a first-class engine capability. External agents (Claude Code, bespoke harnesses) become co-designers that can reason about game design quality — not just observe and interact, but interrogate the engine's design space, run experiments, and evaluate outcomes against declared design intent.
 
 ---

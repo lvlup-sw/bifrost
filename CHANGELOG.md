@@ -679,13 +679,13 @@ and the import front-end read four closed enums as free strings.
 - **The workflow-definition kernel is frozen as additive slots (#193, #209).** `contentHash`,
   the `authority` frame (invariants, goals, assumptions, delegated decisions, escalation
   boundaries) and the reserved composition-combinator `kind` values enter `WorkflowDefinitionV1`
-  as the language-neutral surface the Exarchos semantic plane shares. They are **carried, not
+  as the language-neutral surface the Remit semantic plane shares. They are **carried, not
   proved**: nothing in the lowering path reads them in 3.0, and the import front-end neither
   recomputes nor compares `contentHash`. Freezing the names now makes the later behavior an
   additive minor rather than a breaking kernel change.
 - **Bifrost emits the Zod/TypeScript projection (#219).** `scripts/contracts-codegen.sh` now
   emits a third target from the one TypeSpec source: Zod modules under `Generated/zod/`, which
-  Exarchos consumes and pins rather than deriving. Referential rules JSON Schema cannot express
+  Remit consumes and pins rather than deriving. Referential rules JSON Schema cannot express
   are declared with `@references` in the TypeSpec and lowered by the emitter, and the emitter
   fails closed on any JSON Schema keyword it does not lower — so a shape it cannot faithfully
   project stops the build instead of shipping a projection that silently means something else.
@@ -739,7 +739,7 @@ and the import front-end read four closed enums as free strings.
   `ILoopForkJoinBuilder<TState>` add `Join<TStep>(configure)`; and the approval
   rejection and escalation builders add `Then<TStep>(configure)`. Existing
   fluent call sites remain source-compatible, but external implementations of
-  these interfaces and the exarchos builder-surface mirror must adopt the added
+  these interfaces and the remit builder-surface mirror must adopt the added
   members. The new signatures are staged in `PublicAPI.Unshipped.txt` until the
   release process rolls them into the shipped baseline.
 - **`ActionDescriptor.BoundWorkflowName` is removed (#167).** Readers of the
@@ -1296,7 +1296,7 @@ both: OIDC `NuGet/login` + `steps.login.outputs.NUGET_API_KEY`, and
 - **Public API baselines rolled.** Every `PublicAPI.Unshipped.txt` (core, Ontology, Ontology.MCP,
   Ontology.MCP.Hosting, Identity.Abstractions) is folded into its `PublicAPI.Shipped.txt`; an rc
   is an API freeze, and anything that changes during the candidate re-enters Unshipped. The
-  exarchos `bifrost-api-mirror` re-baselines against the new core Shipped file.
+  remit `bifrost-api-mirror` re-baselines against the new core Shipped file.
 - **`publish.yml` no longer pushes `LevelUp.Bifrost.Contracts`.** Packing the solution emits the
   Contracts nupkg, and the v2.10.0 run pushed it (as a duplicate). The workflow now drops it
   before push so the package is published only by `publish-contracts.yml`, behind the gates
@@ -1318,7 +1318,7 @@ both: OIDC `NuGet/login` + `steps.login.outputs.NUGET_API_KEY`, and
 
 The **strategy-compiler contract layer** (roadmap #153): the shared `Bifrost.Contracts`
 IR spine gains gate, fork, and abstention shapes, and the workflow generator gains a
-compiler-first JSON import front-end — so an exarchos-authored `WorkflowDefinitionV1` can
+compiler-first JSON import front-end — so an remit-authored `WorkflowDefinitionV1` can
 lower through the identical saga emitters a C#-authored `[Workflow]` does. The Contracts
 substrate bumps **0.3.0 → 0.4.0** (additive minor); the full v2.9.1→2.10.0 schema delta is
 machine-verified NON-BREAKING (24 new schema documents + 2 optional root slots, zero
@@ -1475,7 +1475,7 @@ surface, even when empty** — it forces deliberate author intent. The 7
 `IBranchBuilder<TState>`, `ILoopBuilder<TState>`, `IForkJoinBuilder<TState>`,
 `IApprovalBuilder<TState, TApprover>`, `IFailureBuilder<TState>`,
 `IStepConfiguration<TState>`) are a cross-product contract mirrored by
-exarchos's `bifrost-api-mirror.test.ts`. They are baselined in
+remit's `bifrost-api-mirror.test.ts`. They are baselined in
 `src/Bifrost/PublicAPI/PublicAPI.Shipped.txt` and enforced by
 `Microsoft.CodeAnalysis.PublicApiAnalyzers` (RS0016/RS0017). When a builder
 signature changes, the CI gate fails closed with the message:
@@ -1483,7 +1483,7 @@ signature changes, the CI gate fails closed with the message:
 > Update PublicAPI.Unshipped.txt and add a CHANGELOG entry under Cross-product breaking changes.
 
 Follow it: move the new/changed lines into `PublicAPI.Unshipped.txt` and record
-the change here so the downstream exarchos mirror can re-baseline deliberately.
+the change here so the downstream remit mirror can re-baseline deliberately.
 
 **`IWorkflowBuilder<TState>` step-config overloads added (#141).** Three new public
 members were added to the `IWorkflowBuilder<TState>` cross-product interface
@@ -1493,7 +1493,7 @@ members were added to the `IWorkflowBuilder<TState>` cross-product interface
 - `StartWith<TStep>(string instanceName, System.Action<IStepConfiguration<TState>> configure)`
 - `Finally<TStep>(System.Action<IStepConfiguration<TState>> configure)`
 
-The matching lines are staged in `PublicAPI.Unshipped.txt`. The exarchos
+The matching lines are staged in `PublicAPI.Unshipped.txt`. The remit
 `bifrost-api-mirror.test.ts` mirror should re-baseline to pick up the new
 entry/terminal step-config overloads.
 
@@ -1791,7 +1791,7 @@ stream — no new mutation surface (INV-7).
 ## [2.8.0] - 2026-05-25
 
 The **cross-product schema substrate** release. TypeSpec remains the single
-canonical source; the build emits JSON Schema (exarchos derives Zod) and C#
+canonical source; the build emits JSON Schema (remit derives Zod) and C#
 records (basileus consumes the DLL).
 
 ### Cross-product breaking changes
@@ -1808,11 +1808,11 @@ release establishes the baseline without changing any signature.
   MCP server builder, preserving `OutputSchema` + `ToolAnnotations`.
 - **Builder API-stability gate** (#51) — `Microsoft.CodeAnalysis.PublicApiAnalyzers`
   wired from zero with a populated baseline; a CI gate fails closed on builder
-  signature drift and opens a re-baseline issue against exarchos's
+  signature drift and opens a re-baseline issue against remit's
   `bifrost-api-mirror.test.ts`.
 - **AGWF single-source catalog** (#52) — the 10 `AGWF*` diagnostic codes are
   now generated from a single TypeSpec-sourced catalog (`agwf-catalog.json` +
-  `AgwfCode` enum), giving exarchos (#1256) a 1:1 mapping target. Drift
+  `AgwfCode` enum), giving remit (#1256) a 1:1 mapping target. Drift
   hardening across the #51/#52 follow-ups (#105, #106, #107).
 
 ### Cross-product schemas (`LevelUp.Bifrost.Contracts` 0.3.0, published separately)

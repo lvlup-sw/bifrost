@@ -45,9 +45,9 @@ using JsonSchema;
  * TypeSpec is the single canonical source. The build emits:
  *   - JSON Schema (language-neutral, embedded as NuGet content)
  *   - C# records (compiled into the DLL; Basileus references it)
- *   - Zod schemas (Generated/zod/, read by Exarchos; #219)
+ *   - Zod schemas (Generated/zod/, read by Remit; #219)
  *
- * Bifrost owns every projection of these types. Exarchos consumes and pins
+ * Bifrost owns every projection of these types. Remit consumes and pins
  * the emitted Zod; it does not derive one.
  *
  * Phase 0 carries only a trivial probe model that proves the pipeline

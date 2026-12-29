@@ -83,7 +83,7 @@ For TypeSpec/JS pipeline tasks the "failing test" is a build-assertion: a test t
 ## Phase 1 — Events family #36 (PARALLEL-SAFE after Phase 0)
 
 ### Task 6: `SdlcEventEnvelope` model
-1. [RED] `Envelope_Schema_HasRequiredFieldsAndSourceDiscriminator` → `Events/EnvelopeSchemaTests.cs`. Asserts `streamId`/`sequence:int32`/`timestamp`/`type` required, `source: exarchos|basileus`, unknown `type` allowed.
+1. [RED] `Envelope_Schema_HasRequiredFieldsAndSourceDiscriminator` → `Events/EnvelopeSchemaTests.cs`. Asserts `streamId`/`sequence:int32`/`timestamp`/`type` required, `source: remit|basileus`, unknown `type` allowed.
 2. [GREEN] `Events/Envelope.tsp` (port from spike `main.tsp`).
 3. [REFACTOR] shared enums file.
 
@@ -137,7 +137,7 @@ For TypeSpec/JS pipeline tasks the "failing test" is a build-assertion: a test t
 **Dependencies:** T5 · **Parallelizable:** Yes (group P2)
 
 ### Task 14: `StepDefinition` discriminated + reserved `runtime`
-1. [RED] `StepDefinition_Discriminates_FiveKinds_ReservesRuntime` → `Workflow/StepDefinitionSchemaTests.cs`. Asserts kinds `skill|handler|gate|delegate|approval`; `runtime?: exarchos|bifrost|remote` default `exarchos`.
+1. [RED] `StepDefinition_Discriminates_FiveKinds_ReservesRuntime` → `Workflow/StepDefinitionSchemaTests.cs`. Asserts kinds `skill|handler|gate|delegate|approval`; `runtime?: remit|bifrost|remote` default `remit`.
 2. [GREEN] `Workflow/StepDefinition.tsp`.
 
 **Dependencies:** T13 · **Parallelizable:** Yes (P2)
@@ -233,7 +233,7 @@ For TypeSpec/JS pipeline tasks the "failing test" is a build-assertion: a test t
 
 **Dependencies:** T25, T27 · **Parallelizable:** Yes (P3)
 
-### Task 29: Round-trip exarchos v2 catalog + v3 fixture without loss
+### Task 29: Round-trip remit v2 catalog + v3 fixture without loss
 1. [RED] `InvariantCatalog_RoundTrips_V2AndV3_WithoutLoss` → `Diagnostics/CatalogRoundTripTests.cs`.
 2. [GREEN] adjust encodings until lossless.
 
@@ -249,9 +249,9 @@ For TypeSpec/JS pipeline tasks the "failing test" is a build-assertion: a test t
 
 **Dependencies:** T12, T23, T29 · **Parallelizable:** No
 
-### Task 31: Cross-product round-trip harness (exarchos#1247)
-1. [RED] `CrossProduct_FixtureValidatesAgainstZod_AndZodIrValidatesHere` → `Pipeline/CrossProductRoundTripTests.cs`. Our fixture → exarchos Zod (pinned snapshot) and an exarchos-emitted IR → our schema.
-2. [GREEN] harness consuming the generated Zod barrel; coordinate snapshot with exarchos#1247.
+### Task 31: Cross-product round-trip harness (remit#1247)
+1. [RED] `CrossProduct_FixtureValidatesAgainstZod_AndZodIrValidatesHere` → `Pipeline/CrossProductRoundTripTests.cs`. Our fixture → remit Zod (pinned snapshot) and an remit-emitted IR → our schema.
+2. [GREEN] harness consuming the generated Zod barrel; coordinate snapshot with remit#1247.
 
 **Dependencies:** T23, T30 · **Parallelizable:** No
 
@@ -275,4 +275,4 @@ For TypeSpec/JS pipeline tasks the "failing test" is a build-assertion: a test t
 
 ## Out of scope (deferred — design §Out of scope)
 
-T4 cross-runtime dispatch; `FromContract()` rehydration; full 77+20 type absorption; consumer-side swaps (basileus#152, exarchos#1125, exarchos#1247).
+T4 cross-runtime dispatch; `FromContract()` rehydration; full 77+20 type absorption; consumer-side swaps (basileus#152, remit#1125, remit#1247).

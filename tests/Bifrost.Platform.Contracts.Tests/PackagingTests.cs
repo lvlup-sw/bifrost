@@ -34,7 +34,7 @@ public class PackagingTests
     /// <summary>
     /// Packs the contracts project and asserts the emitted JSON Schema files are
     /// embedded under <c>contentFiles/any/any/schemas/platform/</c> so language-neutral
-    /// consumers (Exarchos) receive them with the NuGet package.
+    /// consumers (Remit) receive them with the NuGet package.
     /// </summary>
     [Test]
     [Property("Category", "Pack")]
@@ -130,7 +130,7 @@ public class PackagingTests
             }
 
             string[] entries = [.. archive.Entries.Select(e => e.FullName)];
-            foreach (var fixture in new[] { "bifrost.md", "exarchos.md", "manifest.json", "cases.json" })
+            foreach (var fixture in new[] { "bifrost.md", "remit.md", "manifest.json", "cases.json" })
             {
                 await Assert.That(entries).Contains("contentFiles/any/any/invariant-fixtures/" + fixture);
             }
@@ -174,15 +174,15 @@ public class PackagingTests
             await Assert.That(entries).Contains(e =>
                 e.StartsWith(schemaPath, StringComparison.Ordinal)
                 && e.EndsWith("AgwfEntryDuplicatePermittedForkTrigger.json", StringComparison.Ordinal))
-                .Because("the AGWF037 entry schema must be embedded so Exarchos can derive the new code.");
+                .Because("the AGWF037 entry schema must be embedded so Remit can derive the new code.");
             await Assert.That(entries).Contains(e =>
                 e.StartsWith(schemaPath, StringComparison.Ordinal)
                 && e.EndsWith("AgwfEntryDuplicateCompensationSeed.json", StringComparison.Ordinal))
-                .Because("the AGWF038 entry schema must be embedded so Exarchos can derive the new code.");
+                .Because("the AGWF038 entry schema must be embedded so Remit can derive the new code.");
             await Assert.That(entries).Contains(e =>
                 e.StartsWith("contentFiles/any/any/diagnostics/", StringComparison.Ordinal)
                 && e.EndsWith("agwf-catalog.json", StringComparison.Ordinal))
-                .Because("the AGWF catalog must ship under diagnostics/ for Exarchos extract.");
+                .Because("the AGWF catalog must ship under diagnostics/ for Remit extract.");
 
             await Assert.That(entries).Contains(e =>
                 e.StartsWith(schemaPath, StringComparison.Ordinal)
@@ -215,7 +215,7 @@ public class PackagingTests
                     && e.EndsWith(".json", StringComparison.Ordinal))
                 .ToList();
             await Assert.That(fixtureEntries.Count).IsGreaterThanOrEqualTo(100)
-                .Because("Exarchos extracts the ≥100 builder fixtures from the package.");
+                .Because("Remit extracts the ≥100 builder fixtures from the package.");
 
             await Assert.That(entries).Contains(e =>
                 e.StartsWith("lib/", StringComparison.Ordinal)
@@ -232,7 +232,7 @@ public class PackagingTests
     /// S1–S4 (#63–#66) — the SMQ schemas are embedded as NuGet content. Packs the
     /// project and asserts the four new top-level schemas (and the union arm
     /// schemas) land under <c>contentFiles/any/any/schemas/platform/</c> so language-neutral
-    /// consumers (Exarchos) receive them with the package and can derive Zod.
+    /// consumers (Remit) receive them with the package and can derive Zod.
     /// </summary>
     [Test]
     [Property("Category", "Pack")]
@@ -264,7 +264,7 @@ public class PackagingTests
 
             using var archive = ZipFile.OpenRead(nupkg!);
             string[] entries = [.. archive.Entries.Select(e => e.FullName)];
-            foreach (var fixture in new[] { "bifrost.md", "exarchos.md", "manifest.json", "cases.json" })
+            foreach (var fixture in new[] { "bifrost.md", "remit.md", "manifest.json", "cases.json" })
             {
                 await Assert.That(entries).Contains("contentFiles/any/any/invariant-fixtures/" + fixture);
             }

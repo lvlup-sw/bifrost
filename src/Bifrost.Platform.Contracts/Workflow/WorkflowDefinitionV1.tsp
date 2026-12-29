@@ -12,7 +12,7 @@ namespace LevelUp.Bifrost.Contracts;
  * Wire-IR root for a serialized Bifrost workflow (issue #50).
  *
  * This is the **wire contract** — the flat, language-neutral document that
- * cross-product consumers (Exarchos Zod, Basileus, visualization, schema diff)
+ * cross-product consumers (Remit Zod, Basileus, visualization, schema diff)
  * read. It is the export-only projection target of the in-memory builder IR
  * `WorkflowDefinition<TState>` (see `WorkflowDefinitionProjection.ToContract`):
  * the projection drops executable code (LB-1) and reduces CLR `System.Type`

@@ -33,9 +33,9 @@ collects the mechanical grep and structural patterns per invariant.
 ## Two representations, one catalog
 
 - **This directory** is the prose catalog people read and cite.
-- [`.exarchos/invariants.md`](../../../.exarchos/invariants.md) is the
-  machine-readable twin (schema-version 3, user tier) that exarchos loads at
-  design and review time through [`.exarchos.yml`](../../../.exarchos.yml). Its
+- [`.remit/invariants.md`](../../../.remit/invariants.md) is the
+  machine-readable twin (schema-version 3, user tier) that remit loads at
+  design and review time through [`.remit.yml`](../../../.remit.yml). Its
   `references` point back here.
 
 U-10 to U-19 take their text from Part I of [the portable workflows design](../../designs/2026-12-17-portable-workflows-dotnet-runtime.md). U-21 comes from the plumbing audit of December 2026 and adds `BFI019`–`BFI026`, `BFT000` and `BFT005`–`BFT008`. All analyzer rules (`BFI000`–`BFI026`, `BFT000`–`BFT008`) and SQL gates (`PG001`–`PG008`) are active across Rings 1–3, and [`eng/conventions/exceptions.json`](../../../eng/conventions/exceptions.json) is permanently locked empty (`allowNew: false`).
@@ -46,7 +46,7 @@ every referenced path exists.
 
 ## Why the ids changed from INV-N to U-N on 2026-09-10
 
-exarchos reserves the `INV-*` namespace for its own substrate catalog and rejects
+remit reserves the `INV-*` namespace for its own substrate catalog and rejects
 `INV-*` ids in a user-tier catalog, so the catalog could not be registered under
 the old names. The rules themselves did not change. Specs, CHANGELOG entries and
 issues written before that date keep the `INV-N` spelling as history; read
@@ -54,9 +54,8 @@ issues written before that date keep the `INV-N` spelling as history; read
 
 ## Where they are used
 
-- `/exarchos:ideate` and `/exarchos:review` audit designs and diffs against the
-  catalog (the `design-invariants` skill under `.agents/skills/` is the
-  agent-facing wrapper and links here).
+- Use the `bifrost-design-invariants` skill in `.agents/skills/` to check designs
+  and diffs against the catalog before `remit prepare` and `remit settle`.
 - The mechanical checks run as tests, so a stale deny-list fails loudly instead
   of returning zero hits (the failure mode that motivated tracking the catalog,
   lvlup-sw/bifrost#178).

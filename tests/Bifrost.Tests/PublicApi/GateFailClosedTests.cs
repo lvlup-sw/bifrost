@@ -42,7 +42,7 @@ public sealed class GateFailClosedTests
     /// <summary>
     /// The verbatim remediation protocol the gate must print on drift. Mirrors
     /// the constant pinned in <see cref="ApiDriftRemediationMessageTests"/> and
-    /// the gate script itself — the exarchos bifrost-api-mirror.test.ts
+    /// the gate script itself — the remit bifrost-api-mirror.test.ts
     /// consumer depends on this exact string.
     /// </summary>
     private const string Remediation =
@@ -172,7 +172,7 @@ public sealed class GateFailClosedTests
 
     /// <summary>
     /// The gate accepts several projects and stops at the first failure. The Ontology
-    /// package publishes its own baseline that the exarchos mirror also consumes, so
+    /// package publishes its own baseline that the remit mirror also consumes, so
     /// the same real-build proof runs against it: drop one tracked Ontology member
     /// from <c>PublicAPI.Shipped.txt</c> and require the gate to fail closed with the
     /// verbatim remediation, then pass once the baseline is restored.

@@ -15,7 +15,7 @@ namespace Bifrost.Contracts.Generated;
 /// The polyglot STRING identity of one ontology record (DR-16): a descriptor NAME
 /// (INV-8 — never a CLR type) paired with the projected record id. Citations and
 /// nearest-record monikers cross the wire as language-neutral string pairs a
-/// non-.NET consumer (Exarchos, Basileus) can read without a shared type system.
+/// non-.NET consumer (Remit, Basileus) can read without a shared type system.
 /// The wire twin of the Bifrost.Ontology.MCP `RecordRef` — same string pair, so
 /// the two serialize to one shape.
 /// </summary>

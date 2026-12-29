@@ -3,15 +3,15 @@
 **Date:** 2026-04-18
 **Status:** Spike validated, pending implementation
 **Owner:** Bifrost.Contracts companion package
-**Tracking:** exarchos#1125, basileus#152
+**Tracking:** remit#1125, basileus#152
 
 ## Problem
 
 SDLC event schemas are independently maintained in two languages across two repositories:
-- **Exarchos:** 77 event types as Zod schemas in `servers/exarchos-mcp/src/event-store/schemas.ts`
+- **Remit:** 77 event types as Zod schemas in `servers/remit-mcp/src/event-store/schemas.ts`
 - **Basileus:** 20+ C# records implementing `ISdlcEvent` in `shared/Basileus.Core/Events/Sdlc/`
 
-This creates a DIM-3 (Contracts) divergent instances risk. The `ExarchosEventDto` in Basileus is a hand-written wire format DTO with `[JsonPropertyName]` annotations to match Exarchos's camelCase convention — a manual sync point that will drift.
+This creates a DIM-3 (Contracts) divergent instances risk. The `RemitEventDto` in Basileus is a hand-written wire format DTO with `[JsonPropertyName]` annotations to match Remit's camelCase convention — a manual sync point that will drift.
 
 ## Solution
 
@@ -22,7 +22,7 @@ TypeSpec (canonical)
     │
     ├──► JSON Schema (language-neutral intermediate)
     │       │
-    │       ├──► json-schema-to-zod ──► Zod schemas (Exarchos)
+    │       ├──► json-schema-to-zod ──► Zod schemas (Remit)
     │       └──► (embedded in NuGet as content files)
     │
     └──► C# records (Bifrost.Contracts NuGet, consumed by Basileus)
@@ -59,7 +59,7 @@ LevelUp.Bifrost.Contracts.nupkg
   └── LevelUp.Bifrost.Contracts.nuspec
 ```
 
-JSON Schema files ship as NuGet content files so Exarchos (or any other consumer) can extract them at build time without taking a runtime dependency on .NET.
+JSON Schema files ship as NuGet content files so Remit (or any other consumer) can extract them at build time without taking a runtime dependency on .NET.
 
 ## TypeSpec Model Design
 
@@ -91,7 +91,7 @@ model SdlcEventEnvelope {
   data?: Record<unknown>;
 }
 
-enum EventSource { exarchos, basileus }
+enum EventSource { remit, basileus }
 ```
 
 ### Event Data Models
@@ -121,7 +121,7 @@ model PhaseTransitionData {
 - Enums: PascalCase values matching the wire format
 - TypeSpec `model` keyword conflict: use `@encodedName("application/json", "model")` for fields named `model`
 
-## Zod Generation Pipeline (Exarchos)
+## Zod Generation Pipeline (Remit)
 
 ### Step 1: Dereference $refs
 
@@ -136,7 +136,7 @@ const zodCode = jsonSchemaToZod(dereferenced, { name, module: 'esm', type: true 
 
 ### Step 2: Generate Zod Schemas
 
-One `.ts` file per model, plus a barrel `index.ts`. Generated files live in `servers/exarchos-mcp/src/event-store/generated/`.
+One `.ts` file per model, plus a barrel `index.ts`. Generated files live in `servers/remit-mcp/src/event-store/generated/`.
 
 ### Step 3: Migration
 
@@ -153,7 +153,7 @@ Incremental migration from hand-written `schemas.ts`:
 - name: Regenerate Zod from JSON Schema
   run: npm run generate:contracts
 - name: Verify no drift
-  run: git diff --exit-code servers/exarchos-mcp/src/event-store/generated/
+  run: git diff --exit-code servers/remit-mcp/src/event-store/generated/
 ```
 
 ## C# Generation Pipeline (Bifrost.Contracts)
@@ -196,11 +196,11 @@ Validated in `spikes/typespec-contracts/`:
 ## Migration Strategy
 
 ### Phase 1: Establish Canonical Source
-- Create TypeSpec models covering all 77 Exarchos + 20 Basileus event types
+- Create TypeSpec models covering all 77 Remit + 20 Basileus event types
 - Validate generated JSON Schema matches existing schemas (structural comparison)
 - Ship `Bifrost.Contracts` v0.1.0
 
-### Phase 2: Exarchos Migration
+### Phase 2: Remit Migration
 - Generate Zod types from Bifrost.Contracts JSON Schema artifacts
 - Run existing tests against generated types (compatibility gate)
 - Incrementally switch imports from `schemas.ts` to `generated/`
@@ -208,7 +208,7 @@ Validated in `spikes/typespec-contracts/`:
 ### Phase 3: Basileus Migration
 - Add `Bifrost.Contracts` NuGet dependency to `Basileus.Core`
 - Replace `ISdlcEvent` implementations with types from contracts package
-- Deprecate `ExarchosEventDto` (replaced by shared envelope)
+- Deprecate `RemitEventDto` (replaced by shared envelope)
 
 ### Phase 4: CI Integration
 - Schema version bumps in Bifrost.Contracts trigger downstream CI in both repos
@@ -217,7 +217,7 @@ Validated in `spikes/typespec-contracts/`:
 
 ## Related
 
-- Strategic Framing (original reference, `2026-04-18-strategic-framing-exarchos-basileus.md`) — product boundaries and contract ownership
-- exarchos#1109 — Cross-cutting constraints
+- Strategic Framing (original reference, `2026-04-18-strategic-framing-remit-basileus.md`) — product boundaries and contract ownership
+- remit#1109 — Cross-cutting constraints
 - basileus#120 — Remote Event Types & Schema Mapping
 - Spike: `spikes/typespec-contracts/`

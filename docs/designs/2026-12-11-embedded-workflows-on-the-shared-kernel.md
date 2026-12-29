@@ -900,7 +900,7 @@ run once with a kernel lease and once with a carrier lease):
   the in-process adapter (`DirectStepExecutionService`, `DurableCoordinator.FusedContinuation.cs`), readers
   (`PostgresWorkflowInspectionSource`, `DurableRemoteJobAdmission*`, `DurableWorkflowRunCensus`, `SupervisorStore`).
 - `src/Bifrost.Durable/Allocation/`: the carrier and shard lookups share the supervision query.
-- `docs/architecture/invariants/U-1-*.md` and `.exarchos/invariants.md`.
+- `docs/architecture/invariants/U-1-*.md` and `.remit/invariants.md`.
 
 ### Review record (2026-12-11)
 
@@ -1249,7 +1249,7 @@ it. T-02b is done: the kernel-owned lease of DR-10 is built in place in `Bifrost
         "src/Bifrost.Durable/Workflow/DirectStepExecutionService.cs",
         "src/Bifrost.Durable/Workflow/DurableCoordinator.FusedContinuation.cs",
         "docs/architecture/invariants/",
-        ".exarchos/invariants.md"
+        ".remit/invariants.md"
       ],
       "testFiles": [
         "tests/Bifrost.Durable.Tests/WorkflowCoordinatorTests.CarrierLifecycle.cs",

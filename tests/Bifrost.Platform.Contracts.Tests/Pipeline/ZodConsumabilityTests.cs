@@ -10,7 +10,7 @@ namespace Bifrost.Contracts.Tests.Pipeline;
 /// T12 — Zod-consumability. The emitted event JSON Schemas must pass through
 /// <c>$ref</c> dereferencing (<c>@apidevtools/json-schema-ref-parser</c>) and
 /// <c>json-schema-to-zod</c> with **no manual post-processing** — this is the
-/// Exarchos derivation path. The smoke script (<c>scripts/zod-smoke.mjs</c>)
+/// Remit derivation path. The smoke script (<c>scripts/zod-smoke.mjs</c>)
 /// dereferences every emitted schema and converts it to Zod, writing a barrel
 /// <c>index.ts</c>; the test asserts it exits 0 and produced Zod for the event
 /// envelope.
@@ -26,11 +26,11 @@ public class ZodConsumabilityTests
     //
     // DR-1 (#150) — the GateClass closed enum must also derive to Zod with
     // no manual post-processing, carrying its snake_case wire vocabulary so
-    // the Exarchos side consumes the same typed gate identity.
+    // the Remit side consumes the same typed gate identity.
     //
     // DR-8 (#151) — the ForkTrigger closed enum must likewise derive to Zod
     // with no manual post-processing, carrying its snake_case wire vocabulary
-    // so the Exarchos side consumes the same typed fork-trigger identity.
+    // so the Remit side consumes the same typed fork-trigger identity.
     //
     // The ForkOccurrence payload (DR-8) derives to Zod as well — its evidence
     // block dereferences without manual post-processing.

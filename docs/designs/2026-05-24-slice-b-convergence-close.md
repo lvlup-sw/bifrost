@@ -9,17 +9,17 @@
 ## 1. Problem
 
 Slice (A) — Bifrost.Contracts 0.2.0 — shipped (#99, #101). Slice (B), the Workflow
-Builder convergence that unblocks exarchos #1256, has two children still open. Both are
+Builder convergence that unblocks remit #1256, has two children still open. Both are
 *drift-control* deliverables: they turn loosely-held conventions into mechanically-enforced
 cross-product contracts.
 
 - **#52 — AGWF diagnostic codes are not single-sourced.** The codes live only in
   `src/Bifrost.Generators/Diagnostics/WorkflowDiagnostics.cs` as hand-authored
-  `DiagnosticDescriptor` literals, mirrored informally in tests and docs. exarchos #1256 (T6)
+  `DiagnosticDescriptor` literals, mirrored informally in tests and docs. remit #1256 (T6)
   needs a 1:1 mapping target it can consume to generate a TypeScript enum.
-- **#51 — the seven builder interfaces are an unguarded public surface.** exarchos's
+- **#51 — the seven builder interfaces are an unguarded public surface.** remit's
   `bifrost-api-mirror.test.ts` parses their signatures. A breaking change on the Bifrost
-  side is invisible until exarchos CI fails downstream. There is **no** `PublicApiAnalyzers`
+  side is invisible until remit CI fails downstream. There is **no** `PublicApiAnalyzers`
   wiring in the repo today (the `Bifrost.Identity.Abstractions` `PublicAPI.*.txt` files are
   empty vestigial stubs).
 
@@ -52,18 +52,18 @@ The design is seeded from the repo, not the issue prose:
   for descriptors, not a fourth validation tier. `WorkflowDiagnostics.cs` keeps reporting.
 - **netstandard2.0 generator boundary.** AGWF descriptors are consumed by the generator
   assembly (`src/Bifrost.Generators`, netstandard2.0). Generated C# must compile there.
-- **#51 PAT dependency.** The cross-repo auto-issue Action needs `EXARCHOS_ISSUES_PAT` (a
-  fine-grained PAT, `issues:write` on `lvlup-sw/exarchos`) — provisioned out-of-band. Decision:
+- **#51 PAT dependency.** The cross-repo auto-issue Action needs `REMIT_ISSUES_PAT` (a
+  fine-grained PAT, `issues:write` on `lvlup-sw/remit`) — provisioned out-of-band. Decision:
   **build the Action now, gate activation on the secret**, ship a mocked-`gh` local dry-run in
   CI, run the live cross-repo dry-run out-of-band before closing #51.
 
 ## 4. Consumers & success
 
-- **exarchos #1256 (T6):** consumes `agwf-catalog.json`, derives a TS enum that round-trips
+- **remit #1256 (T6):** consumes `agwf-catalog.json`, derives a TS enum that round-trips
   *by name* against the C# `AgwfCode` enum.
-- **exarchos `bifrost-api-mirror.test.ts` (R4):** parses the 7 builder signatures; the
+- **remit `bifrost-api-mirror.test.ts` (R4):** parses the 7 builder signatures; the
   `PublicAPI.Shipped.txt` baseline is the thing it mirrors, and the auto-issue is what tells
-  exarchos to re-baseline.
+  remit to re-baseline.
 - **Success = the #54 acceptance gate green:** all four slice-B children closed, 0.2.0 round-trip
   test green, api-mirror test green against the baseline.
 
@@ -147,8 +147,8 @@ section — present even when empty (forces author intent). Documented in `CONTR
 push to main ──▶ public-api-drift.yml
    │  diff PublicAPI.Shipped.txt vs previous tag
    ├─ no change ──▶ no-op
-   └─ changed ───▶ if secret EXARCHOS_ISSUES_PAT present:
-                      gh issue create --repo lvlup-sw/exarchos
+   └─ changed ───▶ if secret REMIT_ISSUES_PAT present:
+                      gh issue create --repo lvlup-sw/remit
                         --label cross-product:bifrost  --body <diff link>
                    else: log "PAT absent — skipping cross-repo notify" (warn, not fail)
 ```
@@ -156,7 +156,7 @@ push to main ──▶ public-api-drift.yml
 The Action is **fail-soft on the secret** (absent PAT warns, never blocks `main`). A local
 dry-run job runs the diff logic against a synthetic divergence with a **mocked `gh`** (asserts
 the correct `--repo`/`--label`/body) so CI proves the wiring without the live token. The live
-dry-run against `lvlup-sw/exarchos` is an out-of-band step recorded in #51 before close.
+dry-run against `lvlup-sw/remit` is an out-of-band step recorded in #51 before close.
 
 ## 7. Sequencing & deliverable shape
 
@@ -170,7 +170,7 @@ feature branch; the plan phase decides PR granularity. The #54 gate closes only 
 
 | Invariant | Assessment |
 |---|---|
-| **INV-5** (stable diagnostic IDs) — HIGH | **Load-bearing here.** The 10 existing IDs/severities/messages are preserved byte-for-byte; gaps stay gaps; no renumber. Catalog is a *data source*, not a fourth validation tier — analyzer remains the single reporting path. Change-control: add=minor, rename/remove=major. ✅ *Condition:* the round-trip-by-name test (exarchos) must assert on enum member *names*, not ordinals. |
+| **INV-5** (stable diagnostic IDs) — HIGH | **Load-bearing here.** The 10 existing IDs/severities/messages are preserved byte-for-byte; gaps stay gaps; no renumber. Catalog is a *data source*, not a fourth validation tier — analyzer remains the single reporting path. Change-control: add=minor, rename/remove=major. ✅ *Condition:* the round-trip-by-name test (remit) must assert on enum member *names*, not ordinals. |
 | **INV-6** (sealed-by-default) — HIGH | C# `enum` is implicitly sealed; generated descriptor factory (if 5.3 option taken) emits a `static` class. ✅ |
 | **INV-3** (MCP latest spec) | Untouched — no MCP surface in scope. ✅ |
 | **INV-1** (workflows lower via Wolverine+Marten SG) | Untouched — builder *signatures* are baselined, not their lowering. The PublicAPI gate must baseline only the 7 interfaces, not leak SG-internal types. ✅ *Condition:* `<AdditionalFiles>` scoping verified. |

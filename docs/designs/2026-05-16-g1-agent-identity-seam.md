@@ -241,7 +241,7 @@ Per [#70](https://github.com/lvlup-sw/bifrost/issues/70) protocol, but with revi
 
 ## 8. Alternatives Considered
 
-Phase 2 of `/exarchos:ideate` evaluated five options end-to-end. Summarized:
+Phase 2 of `/remit:ideate` evaluated five options end-to-end. Summarized:
 
 | Option | Shape | Why rejected (or adopted) |
 |---|---|---|

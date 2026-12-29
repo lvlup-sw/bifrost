@@ -3,7 +3,7 @@
     <IsPackable>true</IsPackable>
     <DefineConstants>$(DefineConstants);BIFROST_WIRE_CONTRACTS</DefineConstants>
     <PackageId>LevelUp.Bifrost.Contracts</PackageId>
-    <Version>0.32.0</Version>
+    <Version>0.32.1</Version>
     <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
     <PackageProjectUrl>https://github.com/lvlup-sw/bifrost</PackageProjectUrl>
     <RepositoryUrl>https://github.com/lvlup-sw/bifrost</RepositoryUrl>

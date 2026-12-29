@@ -5,18 +5,18 @@
 **Workflow:** `mcp-surface-conformance` (feature, ideate phase)
 **Milestone:** Ontology 2.5.0 — Coordination Floor (Slice A)
 **Closes:** bifrost#40, bifrost#44
-**Parent ADR:** `docs/reference/2026-04-18-exarchos-basileus-coordination.md` §§2.11, 2.12
+**Parent ADR:** `docs/reference/2026-04-18-remit-basileus-coordination.md` §§2.11, 2.12
 **Related (downstream):** bifrost#47 (2.6.0 hybrid retrieval — depends on `_meta.ontologyVersion` threading and tool annotations)
 
 ---
 
 ## 1. Context and thesis
 
-The Exarchos↔Basileus coordination ADR commits Bifrost's `Bifrost.Ontology.MCP` package to MCP 2025-11-25 spec conformance and ontology graph versioning. Today the tool descriptor carries only `(Name, Description)`, the `OntologyGraph` has no version identifier, and tool responses carry no `_meta` envelope. Three downstream consumers depend on these gaps closing before they can ship:
+The Remit↔Basileus coordination ADR commits Bifrost's `Bifrost.Ontology.MCP` package to MCP 2025-11-25 spec conformance and ontology graph versioning. Today the tool descriptor carries only `(Name, Description)`, the `OntologyGraph` has no version identifier, and tool responses carry no `_meta` envelope. Three downstream consumers depend on these gaps closing before they can ship:
 
 1. **External MCP clients (Cursor, Copilot, Codex).** Without `ToolAnnotations.ReadOnlyHint=true`, every `ontology_explore` / `ontology_query` call prompts the user. With it, the read-only tools auto-approve and the agent can browse the ontology freely. ADR §2.11 names this as a load-bearing UX tax.
 2. **Bifrost 2.6.0 hybrid retrieval (#47).** The retrieval composition design depends on `_meta.ontologyVersion` threading to invalidate `IOntologyVersionedCache<TKey, TValue>` entries on graph mutation. Without the version signal at the response boundary, the cache cannot enforce the ADR §2.12 stale-guard invariant.
-3. **Exarchos schema cache (ADR §2.8 addition).** Exarchos caches `ontology_explore` results client-side; the resolver compares cached version against fresh responses. No version → no cache invalidation → silent drift.
+3. **Remit schema cache (ADR §2.8 addition).** Remit caches `ontology_explore` results client-side; the resolver compares cached version against fresh responses. No version → no cache invalidation → silent drift.
 
 This design lands both pieces in a single cycle because they share the same surface — the `OntologyToolDescriptor` and the response envelope shape — and because the integrating glue (`_meta.ontologyVersion` on every response) only makes sense when both the version and the descriptor upgrade exist.
 
@@ -128,7 +128,7 @@ Hash representation: lowercase hex string of sha256 (64 chars). Prefixed with `"
 - `ObjectTypeNamesByType` (derived index, not source)
 - Action / property `Description` text (free-form documentation; changing prose should not bust caches that exist for *structural* invalidation)
 
-The choice to exclude `Description` from the hash is load-bearing: documentation churn would otherwise drive constant cache invalidation in Exarchos and Basileus without changing the schema agents reason about. If we later want a "documentation version" for a separate cache, it can be a sibling property (`DocumentationVersion`).
+The choice to exclude `Description` from the hash is load-bearing: documentation churn would otherwise drive constant cache invalidation in Remit and Basileus without changing the schema agents reason about. If we later want a "documentation version" for a separate cache, it can be a sibling property (`DocumentationVersion`).
 
 **Where computed.** Inside the `OntologyGraph` constructor (after lookups are built), via a `static string ComputeVersion(...)` helper in a new `OntologyGraphHasher.cs`. The hasher is internal; only `OntologyGraph.Version` is public.
 
@@ -219,7 +219,7 @@ namespace Bifrost.Ontology.MCP;
 /// Per-response metadata threaded through every ontology MCP tool result.
 /// Consumers use OntologyVersion to invalidate schema caches when the
 /// ontology graph mutates (Bifrost 2.6.0 hybrid retrieval cache;
-/// Exarchos client-side schema cache).
+/// Remit client-side schema cache).
 /// </summary>
 public sealed record ResponseMeta(string OntologyVersion);
 
@@ -360,7 +360,7 @@ Net new tests (TUnit, in `Bifrost.Ontology.Tests` and `Bifrost.Ontology.MCP.Test
 
 1. **Bifrost 2.5.0 release** ships the upgraded `OntologyToolDescriptor`, `ToolAnnotations`, `OntologyGraph.Version`, and the result `Meta` envelope.
 2. **Basileus** picks up the package on its next dependency refresh; its tool registration code consumes `Annotations` when populating its MCP server's tool list. No-op for the AgentHost wiring beyond the package bump until 2.6.0 (#47) actually consumes the `_meta.ontologyVersion`.
-3. **Exarchos** picks up the version signal once `exarchos_sync` proxies start passing through `_meta.ontologyVersion` (ADR §6.3 NEW item: "Ontology cache + version invalidation"). That's exarchos-side work, separate from this design.
+3. **Remit** picks up the version signal once `remit_sync` proxies start passing through `_meta.ontologyVersion` (ADR §6.3 NEW item: "Ontology cache + version invalidation"). That's remit-side work, separate from this design.
 4. **Internal Bifrost consumers** — the only one is `Bifrost.Ontology.MCP` itself. Tests update; no other call sites construct `ExploreResult` / `QueryResult` directly outside this package.
 
 ---
@@ -386,11 +386,11 @@ Net new tests (TUnit, in `Bifrost.Ontology.Tests` and `Bifrost.Ontology.MCP.Test
 
 No changes to Bifrost.Contracts in this slice — `ResponseMeta` is a Bifrost-internal envelope; cross-repo TypeSpec ingestion lands with #41/#47 when the contract surface grows.
 
-### Basileus / Exarchos
+### Basileus / Remit
 
 No work in this slice. Consumed downstream:
 - Basileus picks up the package on its next refresh; surfaces `Annotations` when registering Bifrost tools with its MCP server.
-- Exarchos consumes `_meta.ontologyVersion` from `exarchos_sync` proxy responses for cache invalidation (separate exarchos issue, ADR §6.3).
+- Remit consumes `_meta.ontologyVersion` from `remit_sync` proxy responses for cache invalidation (separate remit issue, ADR §6.3).
 
 ---
 
@@ -428,7 +428,7 @@ No work in this slice. Consumed downstream:
 
 ## 12. Related
 
-- ADR: `docs/reference/2026-04-18-exarchos-basileus-coordination.md` §§2.11, 2.12
+- ADR: `docs/reference/2026-04-18-remit-basileus-coordination.md` §§2.11, 2.12
 - Data-shape research: `docs/reference/2026-04-19-data-shape-query-performance-relevance.md` §3.4 (ontology versioning as cache-key glue)
 - Retrieval composition: `docs/reference/2026-04-19-retrieval-composition-for-ontology-mcp.md` §5.4 (`IOntologyVersionedCache<TKey, TValue>` consumes this design's output)
 - Issue #44: Ontology graph versioning

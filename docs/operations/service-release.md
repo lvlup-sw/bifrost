@@ -46,18 +46,19 @@ Each step reads the live state first, so run the same command again to resume. `
 
 ### Consumer events
 
-When the `release` job makes the GitHub release public, the `notify-consumers` job sends one `repository_dispatch` event to each consumer:
+When the `release` job of `publish-bifrost-contracts.yml` makes the GitHub release public, its `notify-consumers` job sends one `repository_dispatch` event to the consumer:
 
 | Workflow | Event | Payload | Consumers |
 |---|---|---|---|
 | `publish-bifrost-contracts.yml` | `bifrost-contracts-released` | `{"version": "x.y.z"}` | `lvlup-sw/remit` |
-| `publish.yml` | `bifrost-released` | `{"version": "x.y.z", "contracts": "x.y.z"}` | `lvlup-sw/basileus`, `lvlup-sw/valkyrie`, `lvlup-sw/dynatoi` |
 
-`version` is the tag without its prefix. `contracts` is the `LevelUp.Bifrost.Contracts` version in `src/Bifrost.Contracts/Bifrost.Contracts.csproj` at the product tag. Each consumer turns the event into one pin-bump PR. No consumer polls the registries on a schedule.
+`version` is the tag without its prefix. The consumer turns the event into one pin-bump PR.
 
-The job runs only on the tag ref, and only when `publish` and `release` pass. A rerun after the release is already public sends nothing, because `finish` reports `released=false`. A failed dispatch to one consumer does not stop the others, but it fails the job. To send an event again, run the consumer's own bump workflow by hand with `workflow_dispatch`.
+`publish.yml` sends no event. After a product release, start the bump in `lvlup-sw/basileus`, `lvlup-sw/valkyrie` and `lvlup-sw/dynatoi` by hand when that repository is ready to move.
 
-The job mints an installation token for the `lvlup-sw-pr-autoupdate` GitHub App with `contents: write` on the consumers only. It reads the app's client ID and private key from the repository secrets `PR_AUTOUPDATE_CLIENT_ID` and `PR_AUTOUPDATE_APP_KEY`.
+The job runs only on the tag ref, and only when `publish` and `release` pass. A rerun after the release is already public sends nothing, because `finish` reports `released=false`. A failed dispatch fails the job. To send an event again, run the consumer's own bump workflow by hand with `workflow_dispatch`.
+
+The job mints an installation token for the `lvlup-sw-pr-autoupdate` GitHub App with `contents: write` on the consumer only. It reads the app's client ID and private key from the repository secrets `PR_AUTOUPDATE_CLIENT_ID` and `PR_AUTOUPDATE_APP_KEY`.
 
 ### Release rules
 

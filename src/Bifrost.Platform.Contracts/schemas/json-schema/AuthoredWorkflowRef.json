@@ -18,5 +18,5 @@
         "kind",
         "journeyDescription"
     ],
-    "description": "Authored journey reference (#66) — a free-form description rather than a\ncatalog lookup.\n\nOPERATIONALLY DEFERRED: the TYPE is defined now so the wire contract is\ncomplete, but no consumer exercises it in this milestone. The execution path\nfor authored journeys ships later (basileus#179 / exarchos#1255). Until then\nproducers emit only the `catalog` variant."
+    "description": "Authored journey reference (#66) — a free-form description rather than a\ncatalog lookup.\n\nOPERATIONALLY DEFERRED: the TYPE is defined now so the wire contract is\ncomplete, but no consumer exercises it in this milestone. The execution path\nfor authored journeys ships later (basileus#179 / remit#1255). Until then\nproducers emit only the `catalog` variant."
 }

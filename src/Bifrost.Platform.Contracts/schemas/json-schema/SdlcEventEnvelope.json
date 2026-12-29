@@ -65,5 +65,5 @@
         "timestamp",
         "type"
     ],
-    "description": "Base envelope for all SDLC workflow events.\n\nBoth Exarchos (JSONL files) and Basileus (Marten streams) use this envelope.\nThe `type` field is a free-form dot-separated discriminator and the `data`\npayload is an open object: an unknown `type` is **representable and logged,\nnever rejected** (forward compatibility — a consumer that does not recognise\na type retains the raw envelope rather than dropping the event)."
+    "description": "Base envelope for all SDLC workflow events.\n\nBoth Remit (JSONL files) and Basileus (Marten streams) use this envelope.\nThe `type` field is a free-form dot-separated discriminator and the `data`\npayload is an open object: an unknown `type` is **representable and logged,\nnever rejected** (forward compatibility — a consumer that does not recognise\na type retains the raw envelope rather than dropping the event)."
 }

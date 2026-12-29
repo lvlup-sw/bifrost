@@ -5,7 +5,7 @@
 [#209](https://github.com/lvlup-sw/bifrost/issues/209) (stage a, this document),
 [#204](https://github.com/lvlup-sw/bifrost/issues/204) (the first machine-checked consumer).
 
-The kernel is the language-neutral surface every consumer of the Exarchos semantic workflow
+The kernel is the language-neutral surface every consumer of the Remit semantic workflow
 plane shares. This document records the two things the schema itself cannot say: which
 reserved names map onto which existing construct, and which slots Bifrost carries without
 proving.
@@ -94,8 +94,8 @@ model wrapper is the cheaper freeze.
 
 ## What the kernel deliberately leaves out
 
-- **`CompiledPlan` and `Capsule`.** These stay out until an Exarchos `prepare` consumer
-  exists. An Exarchos-owned schema can reference the kernel's `$id`. Contract-first cuts both
+- **`CompiledPlan` and `Capsule`.** These stay out until an Remit `prepare` consumer
+  exists. An Remit-owned schema can reference the kernel's `$id`. Contract-first cuts both
   ways: a contract nobody consumes is churn, not discipline.
 - **A type system for `inputs` / `outputs`.** `TypedContractRefV1` carries the `$id` of a
   schema that already has an identity. Bifrost never resolves the reference. Whether it

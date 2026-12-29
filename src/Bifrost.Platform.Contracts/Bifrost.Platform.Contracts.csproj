@@ -2,7 +2,7 @@
 
   <PropertyGroup>
     <IsPackable>false</IsPackable>
-    <Description>Cross-product schema substrate: TypeSpec-canonical SDLC event, workflow-IR, and invariant contracts emitted as C# records (this DLL) and JSON Schema (NuGet content, consumed by Exarchos).</Description>
+    <Description>Cross-product schema substrate: TypeSpec-canonical SDLC event, workflow-IR, and invariant contracts emitted as C# records (this DLL) and JSON Schema (NuGet content, consumed by Remit).</Description>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <IsAotCompatible>true</IsAotCompatible>
     <!-- Generated records carry their own auto-generated banner; suppress
@@ -32,13 +32,13 @@
   </ItemGroup>
 
   <!-- JSON Schema is embedded as NuGet content so language-neutral consumers
-       (Exarchos) receive it with the package (T4). -->
+       (Remit) receive it with the package (T4). -->
   <ItemGroup>
     <Content Include="schemas/**/*.json" Pack="true" PackagePath="contentFiles/any/any/schemas/" />
   </ItemGroup>
 
   <!-- #52: the canonical AGWF catalog data artifact (Generated/agwf-catalog.json)
-       is embedded as NuGet content alongside the JSON Schema, so Exarchos (#1256)
+       is embedded as NuGet content alongside the JSON Schema, so Remit (#1256)
        extracts it from the package to derive its TypeScript AgwfCode enum. It is
        emitter-owned (codegen-guard) and Pack-only — NOT added to the default
        Compile/Content globs (the Generated/ glob compiles only *.g.cs). -->
@@ -64,7 +64,7 @@
   </ItemGroup>
 
   <!-- T32: embed the #53 builder-fixture corpus under contentFiles/.../fixtures/
-       so Exarchos can extract the ≥100 WorkflowDefinitionV1 fixtures from the
+       so Remit can extract the ≥100 WorkflowDefinitionV1 fixtures from the
        package. The corpus is produced by the fixture-export test
        (artifacts/builder-fixtures/, repo-root, gitignored); it must exist at
        pack time. We do NOT add it to the default Content compile/items globs

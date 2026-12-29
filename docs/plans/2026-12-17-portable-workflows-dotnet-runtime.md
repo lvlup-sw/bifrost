@@ -77,7 +77,7 @@ Writing can start now for pull request 1, for tasks 0.1, 0.2 and 0.4, and for ta
 Design: Part I, DR-16 to DR-19. Defects B-12 to B-14.
 
 - **0.1 Register the convention.** Risk: low.
-  Files: `docs/architecture/invariants/` (ten new files, `README.md`, `deterministic-checks.md`), `.exarchos/invariants.md`, *Architecture.Tests*, `CLAUDE.md`, this plan, the design.
+  Files: `docs/architecture/invariants/` (ten new files, `README.md`, `deterministic-checks.md`), `.remit/invariants.md`, *Architecture.Tests*, `CLAUDE.md`, this plan, the design.
   Done when: U-10 to U-19 are in the prose catalog, the index and the machine-readable twin, and the pairing test passes. Each entry states its owner, its three answers and its enforcement scope. Each boundary that v4.2.0 does not convert is a listed exception with the expiry v4.3.0. The pairing test also requires an owner, three answers and a scope in each entry. An inventory test discovers every project that references Npgsql and fails on one that is neither converted nor listed, on a stale owner, on an exception that grew, and on an exception past its release. Discovery reads the restored reference closure, so a transitive reference counts. A deliberately incomplete entry fails both tests.
 - **0.2 Build the lock-wait harness.** Risk: medium.
   Files: `tests/Shared/` (linked sources, not shipped), *Durable.Tests*, *Server.Tests*, `tests/Bifrost.Agents.AgentFramework.Npgsql.Tests`, `scripts/ci/durable-validation.sh`, `scripts/ci/coverage.sh`.
@@ -227,7 +227,7 @@ Design: DR-4, DR-8, DR-10, DR-16. The deletion must leave every present kind of 
   Done when: `UseWorkflowKernel`, the workflow document kinds and `coordinator_record` are gone, standalone and supervised jobs still pass, both samples read run and child state through the typed run client and pass `--verify` from the packed archives, and an architecture test finds one graph walk with no exception list. A kernel run in `ReviewRequired` on the embedded host has a resolution, and the restart case of (`OperatorHold`, embedded) passes (open after PR 3, U-12).
 
 - **4.5 Remove the exceptions.** Risk: medium. After: 4.4.
-  Files: the analyzer's exception list, `docs/architecture/invariants/`, `.exarchos/invariants.md`, `CLAUDE.md`, *Architecture.Tests*.
+  Files: the analyzer's exception list, `docs/architecture/invariants/`, `.remit/invariants.md`, `CLAUDE.md`, *Architecture.Tests*.
   Done when: the exception list for the workflow path of `Bifrost.Durable` is empty, U-1's text names one planner and the kernel protocol as the one durable route, and the inventory test finds no unclassified writer there.
 
 ## PR 5. Serve portable workflows and ship the TypeScript SDK
@@ -294,7 +294,7 @@ The second stack applies the convention to the boundaries that v4.2.0 lists as e
 2. Merge the stack.
 3. Publish `bifrost-contracts` 0.32.0 with the `bifrost-contracts-v0.32.0` tag.
 4. Tag v4.2.0 to publish the NuGet packages. Keep `@lvlup-sw/bifrost` private until the release controller and its pinned image admit the SDK and npm trusts the product workflow. Follow the [SDK packaging steps](../operations/service-release.md#typescript-sdk-packaging) before enabling SDK publication.
-5. Notify basileus, exarchos, valkyrie and dynatoi.
+5. Notify basileus, remit, valkyrie and dynatoi.
 
 ## Coverage
 

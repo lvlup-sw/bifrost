@@ -17,7 +17,7 @@ namespace Bifrost.Contracts.Generated;
 /// 
 /// OPERATIONALLY DEFERRED: the TYPE is defined now so the wire contract is
 /// complete, but no consumer exercises it in this milestone. The execution path
-/// for authored journeys ships later (basileus#179 / exarchos#1255). Until then
+/// for authored journeys ships later (basileus#179 / remit#1255). Until then
 /// producers emit only the `catalog` variant.
 /// </summary>
 public sealed record AuthoredWorkflowRef : WorkflowRef, IJsonOnDeserialized, IJsonOnSerializing

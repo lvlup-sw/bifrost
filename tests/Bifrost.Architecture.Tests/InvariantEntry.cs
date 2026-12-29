@@ -6,7 +6,7 @@
 
 namespace Bifrost.Architecture.Tests;
 
-/// <summary>One <c>invariants:</c> entry of <c>.exarchos/invariants.md</c>.</summary>
+/// <summary>One <c>invariants:</c> entry of <c>.remit/invariants.md</c>.</summary>
 /// <param name="Id">The <c>U-N</c> id.</param>
 /// <param name="Line">One-based line of the <c>- id:</c> item, for messages.</param>
 /// <param name="Dimension">The <c>dimension</c> scalar.</param>

@@ -192,7 +192,7 @@ The old `IAgentStep<TState>` and abstract `AgentStepBase<TState>` are deleted in
 
 **Basileus** — no source impact. Basileus consumes `LevelUp.Bifrost.Agents` for `IConversationThreadManager`, `IWorkflowAgentFactory`, `IStreamingHandler`, and related infrastructure types — none of which touch `IAgentStep<TState>`. The package-version bump is the only consumer-side change. Verified by `grep -r "IAgentStep\b\|AgentStepBase\b" basileus/` returning zero production hits as of 2026-05-17.
 
-**Exarchos** — none. Exarchos has no .NET surface.
+**Remit** — none. Remit has no .NET surface.
 
 **G1 identity** — orthogonal. Agent identity (PR #81's `AgentIdentity` / `WorkflowIdentity`) lives at the saga seam, not the step seam. `AgentStepBase` does not interact with identity directly; if a host wants identity-aware logging it composes it at the `ChatClientBuilder` layer per DR-6.
 
@@ -209,7 +209,7 @@ The old `IAgentStep<TState>` and abstract `AgentStepBase<TState>` are deleted in
 | MEAI 10.5 `ChatResponse<T>.TryGetResult` semantics change in a 10.6/11.0 patch | Structured output silently breaks | DR-3 acceptance test pins the `TryGetResult` contract; CI Renovate PR to MEAI 10.6+ runs the test before merge. |
 | `UseFunctionInvocation()` default-loop-count drift across MEAI versions | Tool runaway in production | DR-8 sets an explicit `maximumIterationsPerRequest = 8` regardless of MEAI default. |
 | ModelContextProtocol package surface still evolving | MCP adapter brittleness | DR-5 puts MCP adapter in a separate `Bifrost.Agents.Mcp` sub-package so its version cadence is independent. |
-| Tests pass via mocked `IChatClient` but production composition is broken | DIM-4 false confidence — past pattern in [[feedback_implementer_no_exarchos_mcp]] | DR-9 mandates real-chain integration test that constructs the full `ChatClientBuilder` pipeline. |
+| Tests pass via mocked `IChatClient` but production composition is broken | DIM-4 false confidence — past pattern in [[feedback_implementer_no_remit_mcp]] | DR-9 mandates real-chain integration test that constructs the full `ChatClientBuilder` pipeline. |
 | Builder ergonomics regress on simple cases | Friction for trivial steps | The README's "trivial example" should be ≤15 lines including using statements. If it isn't, the builder needs convenience overloads (`WithStaticSystemPrompt(string)`, `WithUserPromptFromState(Func<TState, string>)` short forms). |
 
 ## Testing Strategy
@@ -222,7 +222,7 @@ Three layers, each addressing a distinct DIM-4 concern:
 
 **Cross-product smoke (`tests/basileus-smoke/`):** new csproj that pulls `LevelUp.Bifrost.Agents` from the local feed at preview.2 version and asserts the basileus-consumed surface (`IConversationThreadManager`, `IWorkflowAgentFactory`, etc.) still compiles. Catches accidental SemVer breakage in non-`IAgentStep` parts of the package. Runs in CI as part of the release-readiness job.
 
-**Test fidelity rule (per [[feedback_implementer_no_exarchos_mcp]]):** mocking is only permitted at the `IChatClient` boundary. Internal `Bifrost.Agents` collaborators are constructed real — `AgentStepBuilder`, `AgentStepConfiguration`, `AgentDiagnostics`, etc. Internal mocking would trip the past-incident pattern.
+**Test fidelity rule (per [[feedback_implementer_no_remit_mcp]]):** mocking is only permitted at the `IChatClient` boundary. Internal `Bifrost.Agents` collaborators are constructed real — `AgentStepBuilder`, `AgentStepConfiguration`, `AgentDiagnostics`, etc. Internal mocking would trip the past-incident pattern.
 
 ## Open Questions
 
@@ -259,7 +259,7 @@ Keep `IAgentStep<TState>` unchanged; add `IStructuredAgentStep<TState, TResult>`
 
 ## Implementation plan handoff
 
-The plan phase (`/exarchos:plan`) will decompose this into TDD tasks. Anticipated decomposition:
+The plan phase (`/remit:plan`) will decompose this into TDD tasks. Anticipated decomposition:
 
 - 1 task per DR (DR-1 through DR-11) → 11 tasks.
 - DR-9 (real-chain integration test) likely a 2-task split (test scaffolding + each capability assertion).
