@@ -170,7 +170,7 @@ model PermittedForkTrigger {
 
 /**
  * Wire-IR diagnostic fork edge (#151, DR-10 → #100): the DECLARATIVE half of the
- * basileus #394 rollback-and-fork verb, and the shared combinator exarchos #1258
+ * basileus #394 rollback-and-fork verb, and the shared combinator remit #1258
  * lowers to. Names WHERE a workflow may fork (anchor step monikers), WHICH closed
  * triggers may fork it paired with the evidence fields each requires
  * (PermittedForkTrigger — the declaration side), a `maxForks` upper bound the

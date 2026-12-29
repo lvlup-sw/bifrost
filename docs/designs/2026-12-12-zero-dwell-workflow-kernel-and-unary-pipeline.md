@@ -68,7 +68,7 @@ Reduce per-attempt CPU and heap allocations in `Bifrost.Server.Sdk` without alte
 
 ### Technical Design
 
-Applicable architectural invariants from `.exarchos/invariants.md`:
+Applicable architectural invariants from `.remit/invariants.md`:
 - **U-1 (`workflow-durability`):** `Bifrost.Durable` remains independent of `Bifrost.Platform.Contracts`; all durable state transitions remain inside `WorkflowKernel`'s PostgreSQL transactional storage.
 - **U-6 (`sealed-by-default`):** All internal helper and context types are `sealed`.
 - **U-7 (`immutable-state`):** `StateEnvelopeV1` payloads remain immutable; digest reuse applies only after envelope validation succeeds.

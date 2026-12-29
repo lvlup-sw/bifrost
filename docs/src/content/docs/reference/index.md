@@ -22,5 +22,5 @@ Use the [portable builder migration](./portable-fluent-inventory/) for `Service.
 These records preserve earlier designs and terminology. They are separate from the current API reference.
 
 - [Ontological semantics](./ontological-semantics/) and [ontology-to-tools compilation](./ontology-to-tools-compilation/)
-- [Coordination architecture](./2026-04-18-exarchos-basileus-coordination/) and [query relevance](./2026-04-19-data-shape-query-performance-relevance/)
+- [Coordination architecture](./2026-04-18-remit-basileus-coordination/) and [query relevance](./2026-04-19-data-shape-query-performance-relevance/)
 - [Source ingestion](./2026-04-19-ingest-ontology-from-source/) and [MCP retrieval design](./2026-04-19-retrieval-composition-for-ontology-mcp/)

@@ -12,7 +12,7 @@ using System.Text.Json.Serialization;
 namespace Bifrost.Contracts.Generated;
 
 /// <summary>
-/// Process layer of an ontological record — authored by Exarchos at `/plan`.
+/// Process layer of an ontological record — authored by Remit at `/plan`.
 /// </summary>
 public sealed record ProcessLayerData
 {

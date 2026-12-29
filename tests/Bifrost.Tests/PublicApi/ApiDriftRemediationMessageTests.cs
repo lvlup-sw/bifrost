@@ -12,7 +12,7 @@ namespace Bifrost.Tests.PublicApi;
 /// #51 builder API-stability gate (PR-B), task T11 (and the T12 doc-presence
 /// check). When a builder signature drifts from the baseline, the CI gate must
 /// fail closed AND print the cross-product remediation protocol VERBATIM. The
-/// exarchos bifrost-api-mirror.test.ts consumer and the human reviewer both
+/// remit bifrost-api-mirror.test.ts consumer and the human reviewer both
 /// rely on that exact string, so it is pinned here as a contract.
 /// </summary>
 public sealed class ApiDriftRemediationMessageTests

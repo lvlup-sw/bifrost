@@ -111,7 +111,7 @@
             "path": "$",
             "kind": "unsupported compatibility keyword 'additionalProperties' changed; safety cannot be proven",
             "version": "0.15.0",
-            "reason": "Reject unknown enforcement fields, including embedded executable keys and the obsolete fileGlob spelling, matching Exarchos strict objects (#231)."
+            "reason": "Reject unknown enforcement fields, including embedded executable keys and the obsolete fileGlob spelling, matching Remit strict objects (#231)."
         },
         {
             "file": "json-schema/AnyOfNode.json",
@@ -139,21 +139,21 @@
             "path": "$",
             "kind": "unsupported compatibility keyword 'additionalProperties' changed; safety cannot be proven",
             "version": "0.15.0",
-            "reason": "Reject unknown enforcement fields, including embedded executable keys and the obsolete fileGlob spelling, matching Exarchos strict objects (#231)."
+            "reason": "Reject unknown enforcement fields, including embedded executable keys and the obsolete fileGlob spelling, matching Remit strict objects (#231)."
         },
         {
             "file": "json-schema/AuditEnforcement.json",
             "path": "$",
             "kind": "unsupported compatibility keyword 'additionalProperties' changed; safety cannot be proven",
             "version": "0.15.0",
-            "reason": "Reject unknown enforcement fields, including embedded executable keys and the obsolete fileGlob spelling, matching Exarchos strict objects (#231)."
+            "reason": "Reject unknown enforcement fields, including embedded executable keys and the obsolete fileGlob spelling, matching Remit strict objects (#231)."
         },
         {
             "file": "json-schema/CheckEnforcement.json",
             "path": "$",
             "kind": "unsupported compatibility keyword 'additionalProperties' changed; safety cannot be proven",
             "version": "0.15.0",
-            "reason": "Reject unknown enforcement fields, including embedded executable keys and the obsolete fileGlob spelling, matching Exarchos strict objects (#231)."
+            "reason": "Reject unknown enforcement fields, including embedded executable keys and the obsolete fileGlob spelling, matching Remit strict objects (#231)."
         },
         {
             "file": "json-schema/CheckNode.json",
@@ -174,7 +174,7 @@
             "path": "$",
             "kind": "unsupported compatibility keyword 'additionalProperties' changed; safety cannot be proven",
             "version": "0.15.0",
-            "reason": "Reject unknown enforcement fields, including embedded executable keys and the obsolete fileGlob spelling, matching Exarchos strict objects (#231)."
+            "reason": "Reject unknown enforcement fields, including embedded executable keys and the obsolete fileGlob spelling, matching Remit strict objects (#231)."
         },
         {
             "file": "json-schema/HeuristicLeaf.json",
@@ -188,7 +188,7 @@
             "path": "$",
             "kind": "unsupported compatibility keyword 'additionalProperties' changed; safety cannot be proven",
             "version": "0.15.0",
-            "reason": "Reject unknown enforcement fields, including embedded executable keys and the obsolete fileGlob spelling, matching Exarchos strict objects (#231)."
+            "reason": "Reject unknown enforcement fields, including embedded executable keys and the obsolete fileGlob spelling, matching Remit strict objects (#231)."
         },
         {
             "file": "json-schema/InvariantEntry.json",
@@ -209,28 +209,28 @@
             "path": "$.properties[\"axis\"]",
             "kind": "'$ref' constraint changed",
             "version": "0.15.0",
-            "reason": "Close the catalog vocabulary to the existing Exarchos schema tokens rather than accepting arbitrary strings (#231)."
+            "reason": "Close the catalog vocabulary to the existing Remit schema tokens rather than accepting arbitrary strings (#231)."
         },
         {
             "file": "json-schema/InvariantEntry.json",
             "path": "$.properties[\"cost-of-load\"]",
             "kind": "'$ref' constraint changed",
             "version": "0.15.0",
-            "reason": "Close the catalog vocabulary to the existing Exarchos schema tokens rather than accepting arbitrary strings (#231)."
+            "reason": "Close the catalog vocabulary to the existing Remit schema tokens rather than accepting arbitrary strings (#231)."
         },
         {
             "file": "json-schema/InvariantEntry.json",
             "path": "$.properties[\"phase-affinity\"].items",
             "kind": "'$ref' constraint changed",
             "version": "0.15.0",
-            "reason": "Close the catalog vocabulary to the existing Exarchos schema tokens rather than accepting arbitrary strings (#231)."
+            "reason": "Close the catalog vocabulary to the existing Remit schema tokens rather than accepting arbitrary strings (#231)."
         },
         {
             "file": "json-schema/InvariantEntry.json",
             "path": "$.properties[\"workflow-affinity\"].items",
             "kind": "'$ref' constraint changed",
             "version": "0.15.0",
-            "reason": "Close the catalog vocabulary to the existing Exarchos schema tokens rather than accepting arbitrary strings (#231)."
+            "reason": "Close the catalog vocabulary to the existing Remit schema tokens rather than accepting arbitrary strings (#231)."
         },
         {
             "file": "json-schema/InvariantEntry.json",
@@ -244,7 +244,7 @@
             "path": "$.properties[\"integrity-class\"]",
             "kind": "'$ref' constraint changed",
             "version": "0.15.0",
-            "reason": "Close the catalog vocabulary to the existing Exarchos schema tokens rather than accepting arbitrary strings (#231)."
+            "reason": "Close the catalog vocabulary to the existing Remit schema tokens rather than accepting arbitrary strings (#231)."
         },
         {
             "file": "json-schema/NotNode.json",
@@ -272,7 +272,7 @@
             "path": "$",
             "kind": "unsupported compatibility keyword 'additionalProperties' changed; safety cannot be proven",
             "version": "0.15.0",
-            "reason": "Reject unknown enforcement fields, including embedded executable keys and the obsolete fileGlob spelling, matching Exarchos strict objects (#231)."
+            "reason": "Reject unknown enforcement fields, including embedded executable keys and the obsolete fileGlob spelling, matching Remit strict objects (#231)."
         },
         {
             "file": "json-schema/ScopeNode.json",
@@ -314,14 +314,14 @@
             "path": "$",
             "kind": "unsupported compatibility keyword 'additionalProperties' changed; safety cannot be proven",
             "version": "0.15.0",
-            "reason": "Reject unknown enforcement fields, including embedded executable keys and the obsolete fileGlob spelling, matching Exarchos strict objects (#231)."
+            "reason": "Reject unknown enforcement fields, including embedded executable keys and the obsolete fileGlob spelling, matching Remit strict objects (#231)."
         },
         {
             "file": "json-schema/StructuralLeaf.json",
             "path": "$",
             "kind": "unsupported compatibility keyword 'additionalProperties' changed; safety cannot be proven",
             "version": "0.15.0",
-            "reason": "Reject unknown enforcement fields, including embedded executable keys and the obsolete fileGlob spelling, matching Exarchos strict objects (#231)."
+            "reason": "Reject unknown enforcement fields, including embedded executable keys and the obsolete fileGlob spelling, matching Remit strict objects (#231)."
         },
         {
             "file": "json-schema/ActionContractV1.json",
@@ -529,35 +529,35 @@
         {
             "file": "json-schema/CrossTierDependencyResolvedData.json",
             "path": "$.properties[\"resolvedByTier\"]",
-            "kind": "'anyOf' union arm {\"type\":\"string\",\"const\":\"exarchos\"} was removed or narrowed",
+            "kind": "'anyOf' union arm {\"type\":\"string\",\"const\":\"remit\"} was removed or narrowed",
             "version": "0.18.0",
             "reason": "Remit replaces the former runtime identity in newly authored documents. Consumers that import earlier custody retain the original documents and validate them using the source contract."
         },
         {
             "file": "json-schema/EventSource.json",
             "path": "$",
-            "kind": "enum member \"exarchos\" was removed",
+            "kind": "enum member \"remit\" was removed",
             "version": "0.18.0",
             "reason": "Remit replaces the former runtime identity in newly authored documents. Consumers that import earlier custody retain the original documents and validate them using the source contract."
         },
         {
             "file": "json-schema/StepRuntime.json",
             "path": "$",
-            "kind": "enum member \"exarchos\" was removed",
+            "kind": "enum member \"remit\" was removed",
             "version": "0.18.0",
             "reason": "Remit replaces the former runtime identity in newly authored documents. Consumers that import earlier custody retain the original documents and validate them using the source contract."
         },
         {
             "file": "json-schema/TaskEscalationData.json",
             "path": "$.properties[\"escalationTarget\"]",
-            "kind": "'anyOf' union arm {\"type\":\"string\",\"const\":\"exarchos\"} was removed or narrowed",
+            "kind": "'anyOf' union arm {\"type\":\"string\",\"const\":\"remit\"} was removed or narrowed",
             "version": "0.18.0",
             "reason": "Remit replaces the former runtime identity in newly authored documents. Consumers that import earlier custody retain the original documents and validate them using the source contract."
         },
         {
             "file": "workflow-definition-v1.schema.json",
             "path": "$.definitions[\"StepRuntime\"]",
-            "kind": "enum member \"exarchos\" was removed",
+            "kind": "enum member \"remit\" was removed",
             "version": "0.18.0",
             "reason": "Remit replaces the former runtime identity in newly authored documents. Consumers that import earlier custody retain the original documents and validate them using the source contract."
         },

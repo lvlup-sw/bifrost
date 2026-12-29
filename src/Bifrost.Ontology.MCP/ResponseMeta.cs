@@ -7,7 +7,7 @@ namespace Bifrost.Ontology.MCP;
 /// Per-response metadata threaded through every ontology MCP tool result.
 /// Consumers use <see cref="OntologyVersion"/> to invalidate schema caches when
 /// the ontology graph mutates (Bifrost 2.6.0 hybrid retrieval cache;
-/// Exarchos client-side schema cache).
+/// Remit client-side schema cache).
 /// </summary>
 /// <param name="OntologyVersion">
 /// Wire-format version identifier — hash digest prefixed with the algorithm

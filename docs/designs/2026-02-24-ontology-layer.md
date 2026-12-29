@@ -47,7 +47,7 @@ Palantir's Foundry Ontology solves the first three with a semantic layer: Object
 | NuGet package | Reusable across any Bifrost consumer, not Basileus-specific |
 | Palantir-aligned architecture | OMS → OntologyGraph, OSS → ObjectSet algebra, Object Storage V2 → Marten, OSDK → MCP tools |
 
-**Priority ordering for design trade-offs:** Agents (runtime) > Exarchos (orchestrator) > Developers (compile-time).
+**Priority ordering for design trade-offs:** Agents (runtime) > Remit (orchestrator) > Developers (compile-time).
 
 ---
 
@@ -72,7 +72,7 @@ Palantir's Foundry Ontology solves the first three with a semantic layer: Object
 │  TOOLCHAIN — Agent-Facing Surface               │
 │  MCP Tools: ontology_query, ontology_action      │
 │  Progressive Disclosure: enriched .pyi stubs     │
-│  Exarchos: graph traversal for planning          │
+│  Remit: graph traversal for planning          │
 ├─────────────────────────────────────────────────┤
 │  ENGINE — Runtime Query & Mutation               │
 │  ObjectSet<T> algebra (schema + instance queries) │
@@ -832,7 +832,7 @@ public sealed record OntologyTelemetryContext
 
 **Loop 4 (Profile Evolution):** Execution profiles auto-tune per-object-type. `Trading.FundamentalAnalysis.RagConfig.TopK` can be 12 for Position (complex) and 5 for TradeOrder (simple).
 
-**Loop 5 (Knowledge Enrichment):** Link materializations are telemetry events. Exarchos knows when new knowledge-strategy connections form.
+**Loop 5 (Knowledge Enrichment):** Link materializations are telemetry events. Remit knows when new knowledge-strategy connections form.
 
 **Loop 6 (Panoptikon):** Production incidents correlate to ontology actions and object types, not just tools and services. "TradeExecution failures" → "Position.ExecuteTrade action" → root cause in ontology graph.
 
@@ -892,12 +892,12 @@ var profile = ExecutionProfile.FromOntology(ontology, "trading", "Position");
 
 This directly reduces the CMDP action space — instead of evaluating all ~100+ tools, the ontology constrains to the 3–8 actions relevant to the target object type.
 
-### 12.3 Exarchos — Strategic Planning via Ontology Graph
+### 12.3 Remit — Strategic Planning via Ontology Graph
 
-Exarchos queries the ontology through the Workflow MCP Server for multi-step planning:
+Remit queries the ontology through the Workflow MCP Server for multi-step planning:
 
 ```text
-Exarchos query: "How do I get from ingested knowledge to an informed trade?"
+Remit query: "How do I get from ingested knowledge to an informed trade?"
 
 Ontology graph traversal response:
   AtomicNote --[KnowledgeInformsStrategy]--> Strategy

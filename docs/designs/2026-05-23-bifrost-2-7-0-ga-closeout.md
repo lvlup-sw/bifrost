@@ -85,7 +85,7 @@ OpenTelemetry gen-ai semantic conventions model tool invocations as **span event
 
 ## Sequence
 
-1. **PR α — agent closeout** (one PR): #85 redaction boundary + tests; #84 dead-field removal; #92 doc note; #83/#86/#87 docs. Audited by `/exarchos:review` + `/bifrost-design-invariants`.
+1. **PR α — agent closeout** (one PR): #85 redaction boundary + tests; #84 dead-field removal; #92 doc note; #83/#86/#87 docs. Audited by `/remit:review` + `/bifrost-design-invariants`.
 2. **Issue housekeeping** (no PR): close #67/#68/#69 as superseded with PR #81 references.
 3. **PR β — release (#70)**: CHANGELOG (incl. the #85 "propagate-unchanged narrowed to `AgentException`-subtypes" note), bump to 2.7.0 GA per [[MinVer version override gotcha]] discipline, cut artifacts.
 

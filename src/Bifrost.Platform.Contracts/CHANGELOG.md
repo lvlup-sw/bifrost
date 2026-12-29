@@ -327,11 +327,11 @@ the C# record, which now agrees with its 0.18.0 schema.
 
 ### Added
 
-- Complete pinned Bifrost and Exarchos catalog fixtures, packaged separately under
+- Complete pinned Bifrost and Remit catalog fixtures, packaged separately under
   `contentFiles/any/any/invariant-fixtures/`. Regression tests validate both snapshots
   and the live Bifrost catalog, then prove C# round-trips and JSON Schema/Zod agreement
   on positive and negative cases.
-- Exarchos adoption follow-up: https://github.com/lvlup-sw/exarchos/issues/1902.
+- Remit adoption follow-up: https://github.com/lvlup-sw/remit/issues/1902.
 
 ## [Unreleased]
 
@@ -382,14 +382,14 @@ Part of #193 (stage a, #209). Refs #204, #165, #168, #153.
 
 The **Zod/TypeScript projection**, emitted here rather than derived downstream. Bifrost
 owns every projection of the types it authors: one source, one emitter, one direction, one
-version. Exarchos consumes and pins; it does not derive, and it does not own the drift gate.
+version. Remit consumes and pins; it does not derive, and it does not own the drift gate.
 This is the second acceptance bullet of #193, closed inside this repository.
 
 - **`Generated/zod/*.ts`** — one Zod module per emitted JSON Schema document, a barrel
   `index.ts`, and the shared `_references.ts` runtime. Emitted by
   `scripts/emit-zod.mjs` on the `scripts/contracts-codegen.sh` path, committed, and diffed by
   the codegen guard exactly like the C# records. Distribution for GA is the existing
-  `contracts-v*` git-tag channel Exarchos already reads the schemas from; an npm package is a
+  `contracts-v*` git-tag channel Remit already reads the schemas from; an npm package is a
   follow-up, not GA.
 - **`@references(collection, idField)`** — a TypeSpec authoring decorator for the referential
   rules core JSON Schema cannot express. It rejects bad authoring at `tsp compile` time with
@@ -412,7 +412,7 @@ This is the second acceptance bullet of #193, closed inside this repository.
 No wire shape changed: `x-bifrost-references-v1` is an annotation a generic validator
 ignores, and the structural schema diff reports zero changes.
 
-Part of #193 (acceptance 2, #219). Refs #209, #204, #153, exarchos#1901.
+Part of #193 (acceptance 2, #219). Refs #209, #204, #153, remit#1901.
 
 ### Fixed
 
@@ -520,7 +520,7 @@ unknown member.
   refuted behavioral refinement, unprovable workflow contracts, and generated
   identity collisions. The schema
   change is additive, but generated enum converters reject unknown members, so
-  Exarchos and Basileus must adopt 0.11.0 before Bifrost emits these codes
+  Remit and Basileus must adopt 0.11.0 before Bifrost emits these codes
   (#167).
 - **Typed action contracts (`0.10.0`):** versioned, recursive
   `ActionPredicateV1` and `ActionLiteralV1` tagged unions; typed hard/soft
@@ -611,7 +611,7 @@ have, in this milestone; that is why this is 0.2.0 and not an earlier preview.
 - **Diagnostics family** — `InvariantEntry` (v3) invariant catalog.
 - **Embedded content (T32):** all three families' JSON Schemas under
   `contentFiles/any/any/schemas/` and the ≥100 `#53` builder fixtures under
-  `contentFiles/any/any/fixtures/`, so Exarchos can extract both from the
+  `contentFiles/any/any/fixtures/`, so Remit can extract both from the
   package.
 - **Breaking-change schema diff (T30):** `JsonSchemaDiff` + CI workflow flag a
   removed / narrowed / newly-required property as breaking and an added optional
@@ -619,12 +619,12 @@ have, in this milestone; that is why this is 0.2.0 and not an earlier preview.
   package actually published to NuGet.
 - **Cross-product round-trip harness (T31):** offline harness deriving Zod from
   our own JSON Schema and parsing every fixture against it. The external
-  Exarchos pinned-Zod-snapshot step (exarchos#1247) is out of scope and marked
+  Remit pinned-Zod-snapshot step (remit#1247) is out of scope and marked
   at the harness `--zod-source` seam.
 
 ## Cross-product breaking changes
 
-Schema (wire-contract) changes that would break Exarchos or Basileus consumers
+Schema (wire-contract) changes that would break Remit or Basileus consumers
 are tracked here and gate a minor version increment before 1.0 or a major
 version increment after 1.0 (per the T30 structural diff).
 

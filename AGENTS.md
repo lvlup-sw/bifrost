@@ -8,7 +8,7 @@ Bifrost is a compiled, durable-execution runtime for agentic workflows, shipped 
 
 - **Workflows.** A `[Service]` catalog declares pools, jobs, schedules and workflows. `Bifrost.Generators` compiles it, or a `.service.json` file, into a validated `ServiceDefinition` graph with a digest. The graph runs on `LocalWorkflowRunner`, on `DurableCoordinator` (pure SQL on PostgreSQL), or behind `Bifrost.Server`. An invalid catalog fails compilation with a stable `BF*` or `AGWF*` diagnostic.
 - **Ontology.** A descriptor model validated by Roslyn analyzers (`AONT*`), queried through object sets and exposed over MCP. The package IDs say `Knowledge` where the projects say `Ontology`.
-- **Contracts.** `LevelUp.Bifrost.Contracts` and `@lvlup-sw/bifrost-contracts` are authored in TypeSpec and generated to C# records, JSON Schema and Zod. basileus consumes the .NET packages, exarchos the schemas, and valkyrie and dynatoi the Ontology line.
+- **Contracts.** `LevelUp.Bifrost.Contracts` and `@lvlup-sw/bifrost-contracts` are authored in TypeSpec and generated to C# records, JSON Schema and Zod. basileus consumes the .NET packages, remit the schemas, and valkyrie and dynatoi the Ontology line.
 
 ## How to work
 
@@ -121,7 +121,7 @@ The pack and consumer probes are CI steps: run one with `scripts/ci/local.sh --s
 
 ## Architectural Constraints (enforced)
 
-The catalog is `docs/architecture/invariants/` and its machine-readable twin `.exarchos/invariants.md`. `tests/Bifrost.Architecture.Tests` keeps the two paired and runs the mechanical checks. Read the file of an invariant before you change what it covers.
+The catalog is `docs/architecture/invariants/` and its machine-readable twin `.remit/invariants.md`. `tests/Bifrost.Architecture.Tests` keeps the two paired and runs the mechanical checks. Read the file of an invariant before you change what it covers.
 
 1. **U-1** Workflows lower through the generator and run durably only as pure SQL through `Bifrost.Durable`. No `Saga`, no Marten, and Wolverine only in `Bifrost.Durable.Wolverine` and `Bifrost.Durable.RabbitMQ`.
 2. **U-2** The ontology is analyzers and descriptors: no Wolverine, no Marten, no source generator.

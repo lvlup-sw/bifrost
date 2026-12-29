@@ -131,7 +131,7 @@ union NextAction {
 /**
  * S1 semantic-merge-queue **MergeGateDecision** response envelope (#63).
  *
- * The decision the CI coordinator (Exarchos) receives from the semantic judge
+ * The decision the CI coordinator (Remit) receives from the semantic judge
  * (Basileus AgentHost). It composes the SMQ `_meta` (`MergeQueueMetaV1`, degraded
  * seam + merge context) and `_perf` (telemetry) blocks, classifies the diff,
  * types its suggested journeys as `WorkflowRef`, and carries the verb-discriminated

@@ -13,7 +13,7 @@ namespace Bifrost.Contracts.Generated;
 
 /// <summary>
 /// Composite ontological record (ADR §2.5) — a Marten event-sourced aggregate.
-/// Carries the process layer (Exarchos) and, once enriched, the domain layer
+/// Carries the process layer (Remit) and, once enriched, the domain layer
 /// (Basileus).
 /// </summary>
 public sealed record OntologicalRecordData

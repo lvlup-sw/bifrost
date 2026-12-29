@@ -82,5 +82,5 @@
         "_perf",
         "nextActions"
     ],
-    "description": "S1 semantic-merge-queue **MergeGateDecision** response envelope (#63).\n\nThe decision the CI coordinator (Exarchos) receives from the semantic judge\n(Basileus AgentHost). It composes the SMQ `_meta` (`MergeQueueMetaV1`, degraded\nseam + merge context) and `_perf` (telemetry) blocks, classifies the diff,\ntypes its suggested journeys as `WorkflowRef`, and carries the verb-discriminated\n`next_actions` list.\n\nWhen `_meta.degraded` is true the decision is advisory: consumers short-circuit\n\"use the decision\" logic (the observability seam — see `ResponseMetaV1`)."
+    "description": "S1 semantic-merge-queue **MergeGateDecision** response envelope (#63).\n\nThe decision the CI coordinator (Remit) receives from the semantic judge\n(Basileus AgentHost). It composes the SMQ `_meta` (`MergeQueueMetaV1`, degraded\nseam + merge context) and `_perf` (telemetry) blocks, classifies the diff,\ntypes its suggested journeys as `WorkflowRef`, and carries the verb-discriminated\n`next_actions` list.\n\nWhen `_meta.degraded` is true the decision is advisory: consumers short-circuit\n\"use the decision\" logic (the observability seam — see `ResponseMetaV1`)."
 }

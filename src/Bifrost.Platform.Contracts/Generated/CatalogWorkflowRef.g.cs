@@ -13,7 +13,7 @@ namespace Bifrost.Contracts.Generated;
 
 /// <summary>
 /// A reference to a workflow journey (#66) — the language-neutral wire contract
-/// that crosses from Exarchos&apos;s CI coordinator (TypeScript) into Basileus&apos;s
+/// that crosses from Remit&apos;s CI coordinator (TypeScript) into Basileus&apos;s
 /// AgentHost (C#). It is a discriminated union on `kind` carrying ONLY string
 /// monikers: never a CLR type name, assembly-qualified handle, or executable
 /// (INV-8 polyglot identity).

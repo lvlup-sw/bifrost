@@ -50,5 +50,5 @@
         "ontologyVersion",
         "processLayer"
     ],
-    "description": "Composite ontological record (ADR §2.5) — a Marten event-sourced aggregate.\nCarries the process layer (Exarchos) and, once enriched, the domain layer\n(Basileus)."
+    "description": "Composite ontological record (ADR §2.5) — a Marten event-sourced aggregate.\nCarries the process layer (Remit) and, once enriched, the domain layer\n(Basileus)."
 }

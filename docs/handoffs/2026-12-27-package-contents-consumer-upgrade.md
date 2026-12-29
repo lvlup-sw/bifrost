@@ -2,13 +2,13 @@
 
 **Date:** 2026-12-27
 **Status:** Shipped in 4.2.0-rc.1 and in `LevelUp.Bifrost.Contracts` 0.32.0.
-**For:** basileus, valkyrie and dynatoi. exarchos uses only the schemas, and they do not change.
+**For:** basileus, valkyrie and dynatoi. remit uses only the schemas, and they do not change.
 
 **Update both packages in one change.** `LevelUp.Bifrost.Contracts` 0.32.0 needs `LevelUp.Bifrost` 4.2.0 or later. NuGet also accepts it with 4.1.0 and the build succeeds, but the local pool of 4.1.0 then fails at run time with `TypeLoadException`, because it looks for the queue in the contracts assembly. Contracts 0.32.0 is published first, so wait for 4.2.0.
 
 Two parts of the public API leave the package that shipped them. This notice corrects one sentence of the [portable workflows notice](2026-12-19-portable-workflows-consumer-upgrade.md), which says that 4.2.0 removes no public member.
 
-A code search of basileus, valkyrie, dynatoi and exarchos on 27 December 2026 found no code that uses these types.
+A code search of basileus, valkyrie, dynatoi and remit on 27 December 2026 found no code that uses these types.
 
 | Change | What to do |
 |---|---|

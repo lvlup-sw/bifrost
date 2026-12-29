@@ -24,5 +24,5 @@
         "workflowId",
         "catalogVersion"
     ],
-    "description": "A reference to a workflow journey (#66) — the language-neutral wire contract\nthat crosses from Exarchos's CI coordinator (TypeScript) into Basileus's\nAgentHost (C#). It is a discriminated union on `kind` carrying ONLY string\nmonikers: never a CLR type name, assembly-qualified handle, or executable\n(INV-8 polyglot identity).\n\n`catalog` references a workflow pinned in a `WorkflowCatalog` by its\n`(workflowId, catalogVersion)` pair (the operational path). `authored`\nreferences a free-form journey description."
+    "description": "A reference to a workflow journey (#66) — the language-neutral wire contract\nthat crosses from Remit's CI coordinator (TypeScript) into Basileus's\nAgentHost (C#). It is a discriminated union on `kind` carrying ONLY string\nmonikers: never a CLR type name, assembly-qualified handle, or executable\n(INV-8 polyglot identity).\n\n`catalog` references a workflow pinned in a `WorkflowCatalog` by its\n`(workflowId, catalogVersion)` pair (the operational path). `authored`\nreferences a free-form journey description."
 }

@@ -87,7 +87,7 @@ public sealed class GateDeclarationSchemaTests
     /// non-negative (<c>@minValue(0)</c>). An fpr above 1, a negative fpr, or a
     /// negative sampleSize FAILS schema validation — an out-of-range reliability
     /// number can never reach the downstream autonomy math (basileus#392 /
-    /// exarchos#1646). A bounded, in-range block validates. The interval floor/ceiling
+    /// remit#1646). A bounded, in-range block validates. The interval floor/ceiling
     /// are the mechanical enforcement of the "closed unit interval" contract the
     /// property has always documented but never bounded.
     /// </summary>

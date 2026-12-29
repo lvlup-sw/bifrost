@@ -13,7 +13,7 @@
 # entry raises RS0016/RS0017 and the build fails.
 #
 # On such a failure this script prints the cross-product remediation protocol
-# VERBATIM (the exarchos bifrost-api-mirror.test.ts consumer depends on this
+# VERBATIM (the remit bifrost-api-mirror.test.ts consumer depends on this
 # message being stable). Exit non-zero so CI fails closed.
 #
 # Usage: check-builder-api-stability.sh [project.csproj ...]
@@ -21,7 +21,7 @@
 #   historical default). Pass several projects to gate each baseline in turn;
 #   the first failing project ends the run with its exit status. CI passes
 #   both src/Bifrost and src/Bifrost.Ontology, because the Ontology
-#   package publishes its own PublicAPI.*.txt baseline that the exarchos
+#   package publishes its own PublicAPI.*.txt baseline that the remit
 #   mirror also consumes.
 # -----------------------------------------------------------------------
 set -uo pipefail
@@ -66,7 +66,7 @@ check_project() {
       echo "${REMEDIATION}"
       echo "------------------------------------------------------------------"
       echo "The allowlisted Bifrost API is a cross-product contract. Its"
-      echo "historical 7-entrypoint subset is mirrored by exarchos's"
+      echo "historical 7-entrypoint subset is mirrored by remit's"
       echo "bifrost-api-mirror.test.ts. A breaking change must be declared"
       echo "in the baseline and the CHANGELOG so consumers can re-baseline"
       echo "deliberately."

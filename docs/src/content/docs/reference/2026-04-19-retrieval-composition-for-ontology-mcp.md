@@ -10,7 +10,7 @@ title: "Design: Retrieval Composition for the Ontology MCP Endpoint"
 **Date:** 2026-04-19
 **Status:** Draft (ideate output)
 **Workflow:** `retrieval-composition-for-ontology-mcp` (feature, ideate phase)
-**Parent ADR:** `docs/adrs/2026-04-18-exarchos-basileus-coordination.md` §§9.8, 9.9 (open questions)
+**Parent ADR:** `docs/adrs/2026-04-18-remit-basileus-coordination.md` §§9.8, 9.9 (open questions)
 **Grounding research:** `docs/research/2026-04-19-data-shape-query-performance-relevance.md`
 **Parent design:** `docs/designs/2026-04-19-ingest-ontology-from-source.md` §4.4 (chunks, metadata, index type)
 
@@ -146,7 +146,7 @@ public sealed record KeywordSearchResult(
     int Rank);           // 1-based rank within the result set
 ```
 
-**Why at the Bifrost layer.** `ontology_query` is a Bifrost-owned MCP tool. Putting the seam in Bifrost keeps the tool surface uniform across consumers (Basileus, future-Exarchos-local). Providers are registered via DI; absence of a registered provider keeps `OntologyQueryTool` in pure-semantic mode (backward compatible).
+**Why at the Bifrost layer.** `ontology_query` is a Bifrost-owned MCP tool. Putting the seam in Bifrost keeps the tool surface uniform across consumers (Basileus, future-Remit-local). Providers are registered via DI; absence of a registered provider keeps `OntologyQueryTool` in pure-semantic mode (backward compatible).
 
 ### 4.2 `RankFusion.Reciprocal` (utility)
 
@@ -190,7 +190,7 @@ public sealed record HybridQueryOptions
 ### 4.4 Requirements (Bifrost 2.6.0)
 
 - **DR-1 — `IKeywordSearchProvider` interface shipped in `Bifrost.Ontology.Retrieval` namespace.**
-  **Acceptance criteria:** (a) interface lives in `Bifrost.Ontology.Retrieval` per the layered package map; (b) `KeywordSearchRequest`/`KeywordSearchResult` records have TypeSpec equivalents in `Bifrost.Contracts` (basileus#152 / exarchos#1125); (c) no default implementation in Bifrost — consumers register their own via DI; (d) unit tests cover null-safety on `MetadataFilters` and rank-monotonicity on the result list.
+  **Acceptance criteria:** (a) interface lives in `Bifrost.Ontology.Retrieval` per the layered package map; (b) `KeywordSearchRequest`/`KeywordSearchResult` records have TypeSpec equivalents in `Bifrost.Contracts` (basileus#152 / remit#1125); (c) no default implementation in Bifrost — consumers register their own via DI; (d) unit tests cover null-safety on `MetadataFilters` and rank-monotonicity on the result list.
 
 - **DR-2 — `RankFusion.Reciprocal` utility in `Bifrost.Ontology.Retrieval`.**
   **Acceptance criteria:** (a) deterministic output for identical inputs; (b) handles 1-input (returns input unchanged, re-ranked from 1), 2-input (canonical RRF), and n-input cases; (c) respects `topK`; (d) unit tests against published RRF reference vectors (Cormack et al. Table 1 minimum); (e) benchmark test asserting <1 ms for a 2-list × 100-candidate fusion.
@@ -295,7 +295,7 @@ public interface IOntologyVersionedCache<TKey, TValue>
 
 ### 5.5 `AzureAiSearchKeywordSearchProvider` (fallback adapter)
 
-Lives behind the same `IKeywordSearchProvider` interface. Feature-gated off by default via `retrieval.keywordBackend: "tsvector" | "azure-ai-search"` in `.exarchos.yml` / workspace manifest. When on, Marten writes synchronize to an Azure AI Search index via a Wolverine-subscribed projection (uses the ingestion pipeline's existing output stream from design §4.4).
+Lives behind the same `IKeywordSearchProvider` interface. Feature-gated off by default via `retrieval.keywordBackend: "tsvector" | "azure-ai-search"` in `.remit.yml` / workspace manifest. When on, Marten writes synchronize to an Azure AI Search index via a Wolverine-subscribed projection (uses the ingestion pipeline's existing output stream from design §4.4).
 
 This is the escape valve for the Q2 measurement gate: if the v1 benchmark shows tsvector falls > 3 nDCG@10 points behind Azure AI Search, flipping this flag at runtime swaps the backend without redeploying.
 
@@ -466,12 +466,12 @@ Sequencing constraint: **Bifrost 2.6.0 must ship before Basileus can start.** Mi
 
 ### `Bifrost.Contracts`
 
-- NEW TypeSpec models for `KeywordSearchRequest` / `KeywordSearchResult` / `HybridQueryOptions` / `ExpandedContext` (ship via basileus#152 + exarchos#1125 pipeline)
+- NEW TypeSpec models for `KeywordSearchRequest` / `KeywordSearchResult` / `HybridQueryOptions` / `ExpandedContext` (ship via basileus#152 + remit#1125 pipeline)
 
-### Exarchos
+### Remit
 
-- UPDATE `exarchos_sync` action surface — `query_fabric` proxy wiring to pass through the new `precision` / `followLinks` / `chunkLevel` / `provenance` parameters (exarchos#1125-adjacent)
-- UPDATE Exarchos-side schema cache to invalidate on `_meta.ontologyVersion` mismatch (ADR §2.12; already committed — this design just consumes it)
+- UPDATE `remit_sync` action surface — `query_fabric` proxy wiring to pass through the new `precision` / `followLinks` / `chunkLevel` / `provenance` parameters (remit#1125-adjacent)
+- UPDATE Remit-side schema cache to invalidate on `_meta.ontologyVersion` mismatch (ADR §2.12; already committed — this design just consumes it)
 
 ---
 
@@ -513,7 +513,7 @@ Sequencing constraint: **Bifrost 2.6.0 must ship before Basileus can start.** Mi
 
 ## 14. Related
 
-- ADR: Exarchos ↔ Basileus Coordination Architecture — §§2.2, 2.8, 2.12, 9.8, 9.9
+- ADR: Remit ↔ Basileus Coordination Architecture — §§2.2, 2.8, 2.12, 9.8, 9.9
 - Research: Data Shape → Query Performance and Relevance — §§2.1, 2.4, 2.6, 3.1, 4.2, 5.4
 - [Design: Ingest Ontology From Source](/bifrost/reference/2026-04-19-ingest-ontology-from-source/) — §§4.4, 4.4.2 (metadata + pgvector HNSW)
 - Research: Ontology Ingestion Cost Analysis — cost envelope

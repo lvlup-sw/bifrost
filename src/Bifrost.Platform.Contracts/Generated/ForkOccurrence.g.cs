@@ -13,7 +13,7 @@ namespace Bifrost.Contracts.Generated;
 
 /// <summary>
 /// Runtime payload of a workflow fork (#151, DR-8): the `{Pascal}WorkflowForked`
-/// event body and the occurrence-side sibling of exarchos&apos;s `workflow.forked`.
+/// event body and the occurrence-side sibling of remit&apos;s `workflow.forked`.
 /// The generated saga emits exactly one of these at the single fork decision
 /// site (DR-9); it is never hand-authored.
 /// 

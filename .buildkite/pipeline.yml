@@ -50,8 +50,8 @@ steps:
       - ".editorconfig"
       - ".github/workflows/ci.yml"
       - "docs/architecture/invariants/**"
-      - ".exarchos/**"
-      - ".exarchos.yml"
+      - ".remit/**"
+      - ".remit.yml"
 
   - label: "Schema migration upgrade matrix"
     key: schema-migrations

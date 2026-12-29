@@ -6,7 +6,7 @@ namespace LevelUp.Bifrost.Contracts;
 
 /**
  * A reference to a workflow journey (#66) — the language-neutral wire contract
- * that crosses from Exarchos's CI coordinator (TypeScript) into Basileus's
+ * that crosses from Remit's CI coordinator (TypeScript) into Basileus's
  * AgentHost (C#). It is a discriminated union on `kind` carrying ONLY string
  * monikers: never a CLR type name, assembly-qualified handle, or executable
  * (INV-8 polyglot identity).
@@ -34,7 +34,7 @@ model CatalogWorkflowRef {
  *
  * OPERATIONALLY DEFERRED: the TYPE is defined now so the wire contract is
  * complete, but no consumer exercises it in this milestone. The execution path
- * for authored journeys ships later (basileus#179 / exarchos#1255). Until then
+ * for authored journeys ships later (basileus#179 / remit#1255). Until then
  * producers emit only the `catalog` variant.
  */
 model AuthoredWorkflowRef {

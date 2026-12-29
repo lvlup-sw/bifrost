@@ -9,7 +9,7 @@ namespace Bifrost.Contracts.Tests.Events;
 /// <summary>
 /// T10 — the exclusion regression (ADR §2.3.4). <c>NotificationEnvelope</c> and
 /// <c>FormattedNotification</c> are deliberately NOT part of the cross-product
-/// contract; they are an Exarchos-internal presentation concern. This is
+/// contract; they are an Remit-internal presentation concern. This is
 /// enforced mechanically — if anyone adds either model to TypeSpec, the emitted
 /// schemas or generated types would carry it and this test fails (rather than
 /// relying on a comment that says "don't add this").

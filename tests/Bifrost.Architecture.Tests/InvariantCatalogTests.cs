@@ -10,11 +10,11 @@ namespace Bifrost.Architecture.Tests;
 
 /// <summary>
 /// Keeps the two representations of the invariants catalog paired: the
-/// machine-readable <c>.exarchos/invariants.md</c> that exarchos loads and the prose
+/// machine-readable <c>.remit/invariants.md</c> that remit loads and the prose
 /// <c>docs/architecture/invariants/U-N-*.md</c> that people cite. Every id has one
 /// prose file and vice versa, every referenced path exists, every <c>applies-to</c>
 /// glob still matches tracked files, the README table lists every id and
-/// <c>.exarchos.yml</c> registers the catalog. This is the pairing the invariants
+/// <c>.remit.yml</c> registers the catalog. This is the pairing the invariants
 /// README promises.
 /// </summary>
 public class InvariantCatalogTests
@@ -27,7 +27,7 @@ public class InvariantCatalogTests
 
     private static readonly Regex ReadmeRow = new(@"^\| \[(U-\d+)\]\(([^)]+)\) \|", RegexOptions.CultureInvariant);
 
-    private static readonly Regex CatalogRegistration = new(@"^-\s*path:\s*\.exarchos/invariants\.md$", RegexOptions.CultureInvariant);
+    private static readonly Regex CatalogRegistration = new(@"^-\s*path:\s*\.remit/invariants\.md$", RegexOptions.CultureInvariant);
 
     /// <summary>(a) The catalog carries exactly U-1..U-21, each once.</summary>
     [Test]
@@ -138,7 +138,7 @@ public class InvariantCatalogTests
         }
 
         await Assert.That(dead).IsEmpty()
-            .Because($"every applies-to glob must match a tracked file ({tracked.Count} tracked), otherwise exarchos never loads the invariant for a diff:\n" + string.Join("\n", dead));
+            .Because($"every applies-to glob must match a tracked file ({tracked.Count} tracked), otherwise remit never loads the invariant for a diff:\n" + string.Join("\n", dead));
     }
 
     /// <summary>(e) The README table lists every catalog id, linking to its prose file.</summary>
@@ -170,24 +170,24 @@ public class InvariantCatalogTests
             .Because($"{ProseDirectory}/README.md's table links to files that do not exist: {string.Join(", ", brokenLinks)}");
     }
 
-    /// <summary>(f) <c>.exarchos.yml</c> registers the catalog so exarchos actually loads it.</summary>
+    /// <summary>(f) <c>.remit.yml</c> registers the catalog so remit actually loads it.</summary>
     [Test]
-    public async Task ExarchosConfig_RegistersTheCatalog()
+    public async Task RemitConfig_RegistersTheCatalog()
     {
-        var config = RepoTree.RequireFile(".exarchos.yml");
+        var config = RepoTree.RequireFile(".remit.yml");
         var registrations = File.ReadAllLines(config)
             .Select(line => line.Trim())
             .Where(line => CatalogRegistration.IsMatch(line))
             .ToList();
 
         await Assert.That(registrations).HasCount().EqualTo(1)
-            .Because($".exarchos.yml must register '{InvariantCatalogParser.CatalogPath}' exactly once under invariants.catalogs");
+            .Because($".remit.yml must register '{InvariantCatalogParser.CatalogPath}' exactly once under invariants.catalogs");
     }
 
     /// <summary>
     /// Every entry is <c>mode: audit</c>: the catalog header states that the mechanical
     /// gates run here as tests rather than as <c>mode: check</c> trees, so a check
-    /// entry would be a gate exarchos evaluates and this suite does not.
+    /// entry would be a gate remit evaluates and this suite does not.
     /// </summary>
     [Test]
     public async Task Catalog_EveryEntry_IsAuditMode()

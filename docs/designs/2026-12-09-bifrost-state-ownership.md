@@ -343,7 +343,7 @@ Auditing #397 against live `src/Bifrost` and `src/Bifrost.Durable` yields six re
 
 #397 treats "a runtime IR loader with registration-time validation" as greenfield work and proposes a sweeping U-1 amendment. On live `main` (`7c71715`), the compiler spine and single-runtime convergence are already in place:
 
-- `SagaWorkflow<TState>` has already been retired from `src/`, and `.exarchos/invariants.md` (`U-1`) establishes `ServiceDefinition` + `DurableCoordinator` as Bifrost's sole canonical durable runtime.
+- `SagaWorkflow<TState>` has already been retired from `src/`, and `.remit/invariants.md` (`U-1`) establishes `ServiceDefinition` + `DurableCoordinator` as Bifrost's sole canonical durable runtime.
 - `ServiceCompiler.CompileJson(string json, modules)` (`src/Bifrost/Services/Compilation/ServiceCompiler.cs`) already runs the exact same `GraphValidator`, `WorkflowValidator`, `AGWF*` diagnostics, and ontology action-reference checks (`WorkflowActionReference`) as C# Roslyn compilation, emitting identical graph digests, `WorkflowTransitionTable`s, and role manifests (`CoordinatorManifest`, `DispatcherManifest`, `WorkerManifest`).
 
 The U-1 ADR (`S1`) therefore needs to record only two narrow architectural rules:

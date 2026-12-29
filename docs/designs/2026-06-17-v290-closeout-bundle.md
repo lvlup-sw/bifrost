@@ -43,7 +43,7 @@ The bundle's keystone is **#143's declared↔lowered parity guard**. Under this 
 
 ## Requirements
 
-Each `CL-N` is a close-out requirement; `/exarchos:plan` traces tasks to these anchors. CL-1/CL-2/CL-7 are independent; CL-3/CL-4/CL-5 are the heavier saga-emission items; **CL-6 (#143) lands last** as the closing forcing function over the now-complete surface.
+Each `CL-N` is a close-out requirement; `/remit:plan` traces tasks to these anchors. CL-1/CL-2/CL-7 are independent; CL-3/CL-4/CL-5 are the heavier saga-emission items; **CL-6 (#143) lands last** as the closing forcing function over the now-complete surface.
 
 ### CL-1 — Escape the validation-error-message literal (#142)
 
