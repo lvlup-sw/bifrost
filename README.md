@@ -11,6 +11,8 @@
 
 **Bifrost lets you run durable jobs and workflows with just your .NET app and PostgreSQL.** You write the steps in C#. Bifrost queues the work, handles retries, and saves progress so a workflow can pick up where it left off after a crash or a deployment.
 
+Run Bifrost as a library inside your .NET app or deploy Bifrost.Server as a managed service with independent workers.
+
 - **Queue background jobs** and limit how many each customer can run at once.
 - **Pause a workflow** for a payment, a deadline, or a human decision without tying up a worker.
 - **Run AI agents** across many conversations in parallel while keeping each session's messages in order.
