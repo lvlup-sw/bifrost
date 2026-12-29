@@ -8,9 +8,8 @@ using System.Buffers;
 using System.Buffers.Binary;
 using System.IO.Compression;
 
+using Bifrost.Buffers;
 using Bifrost.Configuration;
-
-using CommunityToolkit.HighPerformance.Buffers;
 
 namespace Bifrost.Compression;
 
@@ -186,8 +185,40 @@ internal static class VersionedBlobCodec
             return raw.ToArray();
         }
 
-        using var scratch = new ArrayPoolBufferWriter<byte>(Math.Max(256, blob.Length * 2));
+        using var scratch = RentScratch(blob.Length);
         return DecodeToSpan(blob, scratch, options).ToArray();
+    }
+
+    /// <summary>
+    /// Rents the scratch writer that <see cref="DecodeToSpan"/> decompresses into. The decoder enforces the
+    /// decompressed limit of its options, so the writer itself carries no second limit.
+    /// </summary>
+    /// <param name="blobLength">The length of the version-tagged blob.</param>
+    /// <returns>A scoped pooled writer sized for a typical compression ratio.</returns>
+    internal static PooledByteBufferWriter RentScratch(int blobLength) =>
+        new((int)Math.Clamp(blobLength * 2L, 256, Array.MaxLength));
+
+    /// <summary>
+    /// Reads the payload of a raw (<c>0x00</c>) blob in place, so a caller rents no scratch writer for it.
+    /// </summary>
+    /// <param name="blob">The version-tagged blob.</param>
+    /// <param name="options">Optional compression options providing bounds.</param>
+    /// <param name="payload">The uncompressed payload when the blob is raw.</param>
+    /// <returns><see langword="true"/> when the blob is raw.</returns>
+    internal static bool TryGetRawPayload(
+        ReadOnlySpan<byte> blob,
+        BlobCompressionOptions? options,
+        out ReadOnlySpan<byte> payload)
+    {
+        payload = default;
+        if (blob.IsEmpty || blob[0] != (byte)BlobCompressionCodecKind.Raw)
+        {
+            return false;
+        }
+
+        payload = blob[CodecHeaderBytes..];
+        ThrowIfRawTooLarge(payload, options?.MaxDecompressedBytes ?? DefaultMaxDecompressedBytes);
+        return true;
     }
 
     /// <summary>
@@ -199,7 +230,7 @@ internal static class VersionedBlobCodec
     /// <returns>A span view over the uncompressed payload bytes.</returns>
     internal static ReadOnlySpan<byte> DecodeToSpan(
         ReadOnlySpan<byte> blob,
-        ArrayPoolBufferWriter<byte> scratch,
+        PooledByteBufferWriter scratch,
         BlobCompressionOptions? options = null)
     {
         ArgumentNullException.ThrowIfNull(scratch);
@@ -312,7 +343,7 @@ internal static class VersionedBlobCodec
     private static byte[] EncodeBrotli(ReadOnlySpan<byte> source, int quality)
     {
         int maxCompressedLength = BrotliEncoder.GetMaxCompressedLength(source.Length);
-        using var buffer = SpanOwner<byte>.Allocate(maxCompressedLength);
+        using var buffer = PooledArrayLease<byte>.Rent(maxCompressedLength);
 
         if (!BrotliEncoder.TryCompress(source, buffer.Span, out int bytesWritten, quality, BrotliWindowBits) ||
             CodecHeaderBytes + bytesWritten >= CodecHeaderBytes + source.Length)
@@ -340,7 +371,7 @@ internal static class VersionedBlobCodec
 #else
         long maxCompressedLong = ZstandardEncoder.GetMaxCompressedLength(source.Length);
         int maxCompressedLength = checked((int)maxCompressedLong);
-        using var buffer = SpanOwner<byte>.Allocate(maxCompressedLength);
+        using var buffer = PooledArrayLease<byte>.Rent(maxCompressedLength);
 
         var compressionOptions = new ZstandardCompressionOptions
         {
@@ -382,7 +413,7 @@ internal static class VersionedBlobCodec
 
     private static void DecodeBrotli(
         ReadOnlySpan<byte> compressed,
-        ArrayPoolBufferWriter<byte> destination,
+        PooledByteBufferWriter destination,
         int maxDecompressedBytes)
     {
         if (compressed.IsEmpty)
@@ -447,7 +478,7 @@ internal static class VersionedBlobCodec
     private static void DecodeZstandard(
         ReadOnlySpan<byte> compressed,
         uint dictionaryId,
-        ArrayPoolBufferWriter<byte> destination,
+        PooledByteBufferWriter destination,
         BlobCompressionOptions? options,
         int maxDecompressedBytes)
     {

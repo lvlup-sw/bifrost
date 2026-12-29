@@ -4,8 +4,6 @@
 // </copyright>
 // =============================================================================
 
-using MemoryPack;
-
 namespace Bifrost.Orchestration.Ledgers;
 
 /// <summary>
@@ -18,8 +16,7 @@ namespace Bifrost.Orchestration.Ledgers;
 /// signal type, and optional context-specific data.
 /// </para>
 /// </remarks>
-[MemoryPackable]
-public partial record ExecutorSignal
+public record ExecutorSignal
 {
     /// <summary>
     /// Gets the identifier of the executor that emitted this signal.
@@ -55,8 +52,7 @@ public partial record ExecutorSignal
 /// <summary>
 /// Data accompanying a successful executor completion.
 /// </summary>
-[MemoryPackable]
-public partial record ExecutorSuccessData
+public record ExecutorSuccessData
 {
     /// <summary>
     /// Gets the result of the executor's work.
@@ -77,8 +73,7 @@ public partial record ExecutorSuccessData
 /// <summary>
 /// Data accompanying an executor failure.
 /// </summary>
-[MemoryPackable]
-public partial record ExecutorFailureData
+public record ExecutorFailureData
 {
     /// <summary>
     /// Gets the reason for the failure.

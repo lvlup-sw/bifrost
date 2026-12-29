@@ -7,7 +7,6 @@ using Bifrost.Collections;
 using Bifrost.Durable.Allocation;
 using Bifrost.Execution.Continuation;
 using Bifrost.Services;
-using CommunityToolkit.HighPerformance.Buffers;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -58,7 +57,7 @@ public sealed record WorkflowEmissionReceipt(Guid Id, CompletionReceipt Completi
             int expectedByteCount = Encoding.UTF8.GetByteCount(receipt.Payload);
             if (body.Span.Length == expectedByteCount)
             {
-                using var expectedBytes = SpanOwner<byte>.Allocate(expectedByteCount);
+                using var expectedBytes = PooledArrayLease<byte>.Rent(expectedByteCount);
                 Encoding.UTF8.GetBytes(receipt.Payload, expectedBytes.Span);
                 payloadMatches = body.Span.SequenceEqual(expectedBytes.Span);
             }
@@ -92,7 +91,7 @@ public static class TerminalMessageRegistration
         }
 
         DurableSchemaPreflight.Register(services, "workflow");
-        return services.AddSingleton(new TerminalMessageCodec(StringPool.Shared.GetOrAdd(schema), version, readerDigest, codec));
+        return services.AddSingleton(new TerminalMessageCodec(schema, version, readerDigest, codec));
     }
 }
 
@@ -252,7 +251,7 @@ internal sealed class DurableTerminalMessages : IAsyncDisposable
 
     private (TerminalMessageCodec Codec, Uri Destination) Resolve(WorkflowActivation activation, TerminalEmission emission)
     {
-        var schema = StringPool.Shared.GetOrAdd(emission.Projection.OutputSchema);
+        var schema = emission.Projection.OutputSchema;
         var digest = activation.Manifest.CoordinatorReaders.Single(schema, static (schema, reader) => reader.Name == schema).Digest;
         if (!this.catalog.TryGetValue((schema, emission.MessageVersion, digest), out var codec))
         {

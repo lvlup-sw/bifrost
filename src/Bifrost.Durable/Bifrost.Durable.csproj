@@ -10,7 +10,6 @@
     <Compile Include="../Shared/Postgres/*.cs" Link="Shared/Postgres/%(Filename)%(Extension)" />
     <None Include="README.md" Pack="true" PackagePath="\" />
     <ProjectReference Include="../Bifrost.Schema/Bifrost.Schema.csproj" />
-    <PackageReference Include="CommunityToolkit.HighPerformance" />
     <PackageReference Include="Microsoft.Extensions.Diagnostics.HealthChecks" />
     <PackageReference Include="Npgsql" />
     <InternalsVisibleTo Include="Bifrost.Quartz" />

@@ -42,6 +42,8 @@ internal sealed class BoundedBufferChecks
 
     private const string CosineDropIn = "VectorMath.CosineSimilarity(left, right) or VectorMath.CosineSimilarityOrZero(left, right)";
 
+    private const string CacheDropIn = "BoundedCache.Lru<TKey, TValue>(capacity) or BoundedCache.Lfu<TKey, TValue>(capacity)";
+
     private const string HttpBodyDropIn =
         "BoundedIngress.ReadAsync<T>, Http2RelayClient, BoundedStreamReader.ReadJsonAsync(content, typeInfo, maxBytes, cancellationToken), or BoundedStreamReader.ReadToPooledWriterAsync(stream, maxBytes, cancellationToken)";
 
@@ -54,6 +56,7 @@ internal sealed class BoundedBufferChecks
     private readonly HashSet<string> pipeFramingOwners;
     private readonly HashSet<string> utf8HashOwners;
     private readonly HashSet<string> cosineOwners;
+    private readonly HashSet<string> cacheOwners;
     private readonly HashSet<string> httpBodyOwners;
     private readonly bool checksHttpBody;
 
@@ -70,6 +73,7 @@ internal sealed class BoundedBufferChecks
         this.pipeFramingOwners = Owners(scope, BoundedBufferAndArrayPoolRule.PipeFramingOwners);
         this.utf8HashOwners = Owners(scope, BoundedBufferAndArrayPoolRule.Utf8HashOwners);
         this.cosineOwners = Owners(scope, BoundedBufferAndArrayPoolRule.CosineOwners);
+        this.cacheOwners = Owners(scope, BoundedBufferAndArrayPoolRule.CacheOwners);
         this.httpBodyOwners = Owners(scope, BoundedBufferAndArrayPoolRule.HttpBodyOwners);
         this.checksHttpBody = scope.List(BoundedBufferAndArrayPoolRule.HttpBodyProjects).Contains(project, StringComparer.Ordinal);
     }
@@ -188,6 +192,23 @@ internal sealed class BoundedBufferChecks
         {
             this.ReportHttpBody(context, "HttpRequest.BodyReader");
         }
+    }
+
+    /// <summary>Checks one object creation: a cache, a cache builder or a scheduler of the cache package.</summary>
+    /// <param name="context">The operation context of an <see cref="IObjectCreationOperation"/>.</param>
+    public void CheckObjectCreation(OperationAnalysisContext context)
+    {
+        var created = ((IObjectCreationOperation)context.Operation).Type;
+        if (!BoundedBufferNames.IsCachePackageType(created) || IsOwner(context, this.cacheOwners))
+        {
+            return;
+        }
+
+        this.ReportBuffer(
+            context,
+            context.Operation.Syntax.GetLocation(),
+            "new " + created?.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat),
+            CacheDropIn);
     }
 
     /// <summary>Checks one declared type: a class or struct that brings its own <c>IBufferWriter&lt;byte&gt;</c>.</summary>

@@ -14,6 +14,7 @@
     <Compile Include="../Shared/BifrostTransport/BackoffRetry.cs" Link="Shared/BifrostTransport/BackoffRetry.cs" />
     <Compile Include="../Shared/BifrostTransport/RetryTiming.cs" Link="Shared/BifrostTransport/RetryTiming.cs" />
     <Compile Include="../Shared/Buffers/*.cs" Link="Shared/Buffers/%(Filename)%(Extension)" />
+    <Compile Include="../Shared/Caching/*.cs" Link="Shared/Caching/%(Filename)%(Extension)" />
     <Compile Include="../Shared/Collections/*.cs" Link="Shared/Collections/%(Filename)%(Extension)" />
     <Compile Include="../Shared/Concurrency/*.cs" Link="Shared/Concurrency/%(Filename)%(Extension)" />
     <Compile Include="../Shared/Numerics/*.cs" Link="Shared/Numerics/%(Filename)%(Extension)" />
@@ -88,7 +89,6 @@
   </ItemGroup>
 
   <ItemGroup>
-    <PackageReference Include="MemoryPack" />
     <ProjectReference Include="../Bifrost.Contracts/Bifrost.Contracts.csproj" />
     <ProjectReference Include="..\Bifrost.Platform.Contracts\Bifrost.Platform.Contracts.csproj" PrivateAssets="all" />
   </ItemGroup>

@@ -9,7 +9,7 @@ using Microsoft.CodeAnalysis;
 namespace Bifrost.Analyzers.Rules;
 
 /// <summary>
-/// Recognizes the framework types that <see cref="BoundedBufferAndArrayPoolRule"/> bans, by the resolved symbol's
+/// Recognizes the framework and package types that <see cref="BoundedBufferAndArrayPoolRule"/> bans, by the resolved symbol's
 /// metadata name and namespace. The comparison walks the namespace chain and allocates nothing, so it is safe on
 /// every invocation of a compilation. A derived type counts as its base: <c>FileStream.ReadAsync</c> is a
 /// <c>Stream</c> read, and a custom pool that derives from <c>ArrayPool&lt;T&gt;</c> is an array pool.
@@ -74,6 +74,25 @@ internal static class BoundedBufferNames
     /// <param name="type">The type that declares the member in use.</param>
     /// <returns><see langword="true"/> for the tensor primitives.</returns>
     public static bool IsTensorPrimitives(ITypeSymbol? type) => Is(type, "TensorPrimitives", SystemNumericsTensors);
+
+    /// <summary>
+    /// Tells whether a type comes from the <c>BitFaster.Caching</c> package: its namespace is
+    /// <c>BitFaster.Caching</c> or lies below it, as the caches, their builders and their schedulers do.
+    /// </summary>
+    /// <param name="type">The type that an expression creates.</param>
+    /// <returns><see langword="true"/> for a type of the cache package.</returns>
+    public static bool IsCachePackageType(ITypeSymbol? type)
+    {
+        INamespaceSymbol? second = null;
+        var top = type?.ContainingNamespace;
+        while (top is { IsGlobalNamespace: false, ContainingNamespace.IsGlobalNamespace: false })
+        {
+            second = top;
+            top = top.ContainingNamespace;
+        }
+
+        return top is { Name: "BitFaster", IsGlobalNamespace: false } && second is { Name: "Caching" };
+    }
 
     /// <summary>Tells whether a type is <c>System.Net.Http.HttpContent</c> or derives from it.</summary>
     /// <param name="type">The type that declares the member in use.</param>

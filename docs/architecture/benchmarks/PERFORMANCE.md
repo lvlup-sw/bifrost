@@ -181,13 +181,15 @@ Append allocation per operation (`LedgerAllocationBenchmarks`, BenchmarkDotNet `
 | System.Text.Json | 284 μs | 397 μs | baseline |
 | MemoryPack | 87 μs | 98 μs | 3.3-4.1x |
 
-**Caching:**
+**Caching (historical, January 2026):**
 
 | Implementation | GetOrAdd P95 |
 |----------------|--------------|
 | ConcurrentDictionary | 19 ns |
 | ConcurrentLru | 90 ns |
 | ConcurrentLfu | 124 ns |
+
+The fixed scan has twice as many keys as cache slots. After warm-up the dictionary can hold every key. See the [paired cache measurements](cache-policy/README.md) for hit rates, lookup costs and contention with BitFaster 2.6.1.
 
 **Memory Pooling:**
 
@@ -255,13 +257,16 @@ High-performance packages should be adopted when measurements justify:
 
 ### BitFaster.Caching
 
-| Integration Point | Trigger Condition | Current | Replace With |
-|-------------------|-------------------|---------|--------------|
-| StepExecutionLedger | Cache miss > 10% AND memory pressure | ConcurrentDictionary | ConcurrentLru |
-| BeliefStore | Belief count > 1000 | ConcurrentDictionary | ConcurrentLfu |
-| VectorSearch | Repeated query rate > 30% | None | ConcurrentLru |
+Use the [cache probe results](cache-policy/README.md) to judge lookup costs together with the cost of losing an entry. The following settings are from #733.
 
-**Baseline finding:** ConcurrentDictionary is 5-7x faster for simple operations, but BitFaster provides necessary eviction policies for bounded caches.
+| Site | Policy | Guidance |
+|---|---|---|
+| Server scopes and started runs | LRU, 65,536 each | Keep a bound. LRU adapts better to a moving working set. Include repeated database and workflow work when costing misses. |
+| Embedding L1 | W-TinyLFU, thread pool | Thread-pool maintenance reduced caller time in the probe. Keep async coalescing and measure queue pressure and request latency under load. |
+| Step ledger | W-TinyLFU, one-hour default write expiry | LRU reduced hit and expiry costs. LFU retained more entries on scans. Use measured step recomputation costs and real access traces to decide. |
+| Belief store | LRU with removal events | Retain LRU for moving keys and removal notifications. A change must preserve index cleanup. |
+
+The earlier VectorSearch proposal (consider LRU above 30% repeated queries) remains untested by this probe.
 
 ### MemoryPack
 
@@ -274,6 +279,8 @@ High-performance packages should be adopted when measurements justify:
 **Baseline finding:** MemoryPack is 3-6x faster than System.Text.Json. Recommend adoption for serialization hot paths.
 
 ### CommunityToolkit.HighPerformance
+
+Superseded on 2026-12-29: product code rents through `PooledArrayLease<T>` and `PooledByteBufferWriter` of `src/Shared/Buffers/` (U-21), and no product project references the toolkit. The table records the plan of the first baseline. The toolkit stays in the comparative benchmark only.
 
 | Integration Point | Trigger Condition | Current | Replace With |
 |-------------------|-------------------|---------|--------------|

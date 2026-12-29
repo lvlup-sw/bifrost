@@ -4,8 +4,6 @@
 // </copyright>
 // =============================================================================
 
-using MemoryPack;
-
 namespace Bifrost.Orchestration.Ledgers;
 
 /// <summary>
@@ -21,8 +19,7 @@ namespace Bifrost.Orchestration.Ledgers;
 /// The progress ledger is analyzed for loop detection and used for checkpointing.
 /// </para>
 /// </remarks>
-[MemoryPackable]
-public partial record ProgressEntry
+public record ProgressEntry
 {
     /// <summary>
     /// Gets the unique identifier for this entry.

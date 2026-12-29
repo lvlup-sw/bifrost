@@ -53,6 +53,64 @@ public sealed partial class BifrostServerTests
         await Assert.That(new NpgsqlConnectionStringBuilder(source.ConnectionString).MaxPoolSize).IsEqualTo(expected);
     }
 
+    /// <summary>U-17 survives eviction even if the worker can no longer evaluate the start.</summary>
+    [Test]
+    public async Task EvictedStartReturnsItsStoredRunAndRejectsChangedContentWhenEvaluationFails()
+    {
+        const string tenant = "tenant-replay";
+        await using var db = await PrivateDatabase.CreateAsync(ConnectionOrSkip());
+        int evaluations = 0;
+        await using var worker = await StartLoopbackHttp2AppAsync(endpoints =>
+            endpoints.MapPost("/bifrost/v1/bindings:evaluate", async (HttpContext http) =>
+            {
+                var batch = await JsonSerializer.DeserializeAsync<BindingEvaluateBatchRequestV1>(http.Request.Body, WireOptions, http.RequestAborted)
+                    ?? throw new InvalidOperationException("Expected a batch.");
+                var item = batch.Items.Single();
+                bool first = Interlocked.Increment(ref evaluations) == 1;
+                var result = new BindingEvaluateResultV1
+                {
+                    ItemId = item.ItemId,
+                    Succeeded = first,
+                    ErrorMessage = first ? null : "Worker unavailable",
+                    Continuation = first ? new SpeculativeContinuationV1
+                    {
+                        ExpectedRunRevision = 0,
+                        NextState = item.CurrentState ?? throw new InvalidOperationException("Expected a start state."),
+                        NextNode = null,
+                        LoopIterations = new Dictionary<string, int>(StringComparer.Ordinal),
+                    }
+                    : null,
+                };
+                return Results.Json(new BindingEvaluateBatchResponseV1 { ProtocolVersion = "1.0", Results = [result] }, WireOptions);
+            }));
+        await using var server = await StartServerHostAsync(db.ConnectionString, worker.BaseUri);
+        var runtime = server.App.Services.GetRequiredService<ServerWorkflowRuntime>();
+        var request = new ServerWorkflowStartRequest
+        {
+            WorkflowName = "evicted-flow",
+            Scope = "original",
+            OperationKey = "start",
+            InitialState = MakeStateEnvelope(JsonSerializer.SerializeToElement(new { count = 1 })),
+        };
+        var original = await runtime.StartWorkflowAsync(tenant, request);
+        await Assert.That(runtime.KnowsStartedWorkflowRun(tenant, request)).IsTrue();
+        for (int i = 0; i < 2 * ServerWorkflowRuntime.MaxRememberedScopes; i++)
+        {
+            runtime.RememberStartedWorkflowRun(tenant, request.WorkflowName, request.WorkflowVersion, $"other-{i}");
+        }
+
+        await Assert.That(runtime.KnowsStartedWorkflowRun(tenant, request)).IsFalse();
+        var changed = request with { InitialState = MakeStateEnvelope(JsonSerializer.SerializeToElement(new { count = 2 })) };
+        await Assert.That(async () => await runtime.StartWorkflowAsync(tenant, changed)).Throws<DeploymentConflictException>();
+        var replay = await runtime.StartWorkflowAsync(tenant, request);
+        await Assert.That(replay.RunId).IsEqualTo(original.RunId);
+        await Assert.That(replay.Status).IsEqualTo(original.Status);
+        await Assert.That(runtime.KnowsStartedWorkflowRun(tenant, request)).IsTrue();
+        await Assert.That(evaluations).IsEqualTo(3);
+        await Assert.That(async () => await runtime.StartWorkflowAsync(tenant, request with { Scope = "new" }))
+            .Throws<InvalidOperationException>().WithMessageContaining("Worker unavailable");
+    }
+
     [Test]
     public async Task ServerExecutesTwoStepWorkflowSignalsQueriesAndAttachesOverHttp2()
     {

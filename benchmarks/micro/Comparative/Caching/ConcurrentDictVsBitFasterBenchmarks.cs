@@ -8,13 +8,14 @@ using System.Collections.Concurrent;
 
 using BenchmarkDotNet.Attributes;
 
-using BitFaster.Caching.Lfu;
-using BitFaster.Caching.Lru;
+using Bifrost.Caching;
+
+using BitFaster.Caching;
 
 namespace Bifrost.Benchmarks.Comparative.Caching;
 
 /// <summary>
-/// Compares ConcurrentDictionary with BitFaster lock-free cache implementations.
+/// Compares ConcurrentDictionary with the bounded caches that <see cref="BoundedCache"/> builds for the product.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -33,8 +34,8 @@ public class ConcurrentDictVsBitFasterBenchmarks
     private const int KeyRange = 2000; // Some keys will miss to simulate real workload
 
     private ConcurrentDictionary<string, CacheEntry> _concurrentDict = null!;
-    private ConcurrentLru<string, CacheEntry> _concurrentLru = null!;
-    private ConcurrentLfu<string, CacheEntry> _concurrentLfu = null!;
+    private ICache<string, CacheEntry> _concurrentLru = null!;
+    private ICache<string, CacheEntry> _concurrentLfu = null!;
     private string[] _keys = null!;
     private int _keyIndex;
 
@@ -49,8 +50,8 @@ public class ConcurrentDictVsBitFasterBenchmarks
     public void Setup()
     {
         _concurrentDict = new ConcurrentDictionary<string, CacheEntry>();
-        _concurrentLru = new ConcurrentLru<string, CacheEntry>(CacheCapacity);
-        _concurrentLfu = new ConcurrentLfu<string, CacheEntry>(CacheCapacity);
+        _concurrentLru = BoundedCache.Lru<string, CacheEntry>(CacheCapacity);
+        _concurrentLfu = BoundedCache.Lfu<string, CacheEntry>(CacheCapacity);
 
         var random = new Random(42);
         _keys = new string[KeyRange];

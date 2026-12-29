@@ -14,9 +14,8 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 
 #if !BIFROST_ANALYZER
+using Bifrost.Caching;
 using BitFaster.Caching;
-using BitFaster.Caching.Lfu;
-using BitFaster.Caching.Scheduler;
 #endif
 
 #if BIFROST_ANALYZER
@@ -47,20 +46,10 @@ public static class ScheduleOccurrenceCalculator
 #if !BIFROST_ANALYZER
     internal const int MaxCachedExpressions = 4096;
     private static readonly ICache<string, TimeZoneInfo> TimeZoneCache =
-        new ConcurrentLfuBuilder<string, TimeZoneInfo>()
-            .WithConcurrencyLevel(Environment.ProcessorCount)
-            .WithCapacity(MaxCachedExpressions)
-            .WithScheduler(new ForegroundScheduler())
-            .WithKeyComparer(StringComparer.Ordinal)
-            .Build();
+        BoundedCache.Lfu<string, TimeZoneInfo>(MaxCachedExpressions, StringComparer.Ordinal);
 
     private static readonly ICache<string, CachedCron> CronCache =
-        new ConcurrentLfuBuilder<string, CachedCron>()
-            .WithConcurrencyLevel(Environment.ProcessorCount)
-            .WithCapacity(MaxCachedExpressions)
-            .WithScheduler(new ForegroundScheduler())
-            .WithKeyComparer(StringComparer.Ordinal)
-            .Build();
+        BoundedCache.Lfu<string, CachedCron>(MaxCachedExpressions, StringComparer.Ordinal);
 
     internal static int CachedCronCount => CronCache.Count;
 
