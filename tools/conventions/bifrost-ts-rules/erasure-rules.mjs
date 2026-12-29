@@ -1,11 +1,12 @@
 /**
  * BFT000 for a type erasure. The typed rules read the static type of a value, so a value that gets a wider
  * or a structural type leaves their sight. A stream, a session or an abort signal must not get a type that
- * is not of the same kind and still gives access to what a rule watches: by a cast, by an annotated variable
- * or class field, or as an argument of a function of this repository. `any`, `unknown`, `object` and `{}`
- * give such access through a later cast. A type that offers none of the watched members stays legal, as does
- * a type parameter without a constraint, which keeps the type of its argument. A canonical owner may take any
- * value, because the rules do not apply inside it.
+ * is not of the same kind and still gives access to what a rule watches: by a cast, by an annotated variable,
+ * class field or parameter default, by an assignment, by a declared return type, or as an argument of a
+ * function of this repository. `any`, `unknown`, `object` and `{}` give such access through a later cast. A
+ * type that offers none of the watched members stays legal, as does a type that holds a type parameter
+ * without a constraint, which keeps the type of its value. A canonical owner may take any argument, because
+ * the rules do not apply inside it.
  */
 import { owners } from "./owners.mjs";
 import { moduleLevelName, unwrap } from "./syntax.mjs";
@@ -28,11 +29,11 @@ const watched = new Map([
 /** The guarded types that an argument must keep. Bytes pass to many parameters of type `unknown` with no risk. */
 const argumentKinds = ["readable", "http2Stream", "http2Session", "abortSignal", "bufferConstructor"];
 
-/** BFT000 for a cast, or for an annotated variable or class field. */
+/** BFT000 for a cast, or for an annotated variable, class field or parameter default. */
 export function guardedTypeErasure(context, node) {
   const { ts, facts } = context;
-  const assigned = ts.isVariableDeclaration(node) || ts.isPropertyDeclaration(node);
-  const source = assigned ? node.initializer : node.expression;
+  const cast = ts.isAsExpression(node) || ts.isTypeAssertionExpression(node);
+  const source = cast ? node.expression : node.initializer;
   if (node.type === undefined || source === undefined) {
     return;
   }
@@ -42,6 +43,71 @@ export function guardedTypeErasure(context, node) {
     return;
   }
   report(context, node, `Giving '${value.getText()}' the type '${node.type.getText()}'`);
+}
+
+/** BFT000 for an assignment that gives a variable or a property a wider type than the value has. */
+export function assignmentErasure(context, node) {
+  const { ts, facts } = context;
+  const operator = node.operatorToken.kind;
+  if (!assignments(ts).includes(operator) || evolves(context, node.left)) {
+    return;
+  }
+  const value = unwrap(ts, node.right);
+  const target = facts.checker.getTypeAtLocation(node.left);
+  if (!erases(facts, facts.checker.getTypeAtLocation(value), target, [...watched.keys()])) {
+    return;
+  }
+  report(context, node, `Assigning '${value.getText()}' to '${node.left.getText()}'`);
+}
+
+/** The operators that store their right operand. */
+function assignments(ts) {
+  const kind = ts.SyntaxKind;
+  return [
+    kind.EqualsToken,
+    kind.QuestionQuestionEqualsToken,
+    kind.BarBarEqualsToken,
+    kind.AmpersandAmpersandEqualsToken,
+  ];
+}
+
+/** True for a variable without a type and a first value: the compiler follows the type of what it receives. */
+function evolves(context, target) {
+  const { ts, facts } = context;
+  if (!ts.isIdentifier(target)) return false;
+  const declaration = facts.checker.getSymbolAtLocation(target)?.valueDeclaration;
+  if (declaration === undefined || !ts.isVariableDeclaration(declaration) || declaration.type !== undefined) {
+    return false;
+  }
+  const first = declaration.initializer?.getText();
+  return first === undefined || first === "null" || first === "undefined";
+}
+
+/** BFT000 for a `return` in a function with a declared return type. */
+export function returnErasure(context, node) {
+  const { ts } = context;
+  if (node.expression === undefined) return;
+  const callable = ts.findAncestor(node.parent, (item) => ts.isFunctionLike(item));
+  checkReturned(context, callable, node.expression);
+}
+
+/** BFT000 for the expression body of an arrow function with a declared return type. */
+export function arrowBodyErasure(context, node) {
+  if (context.ts.isBlock(node.body)) return;
+  checkReturned(context, node, node.body);
+}
+
+/** Compares one returned expression with the return type of its function; `async` compares what it resolves to. */
+function checkReturned(context, callable, expression) {
+  const { ts, facts } = context;
+  if (callable?.type === undefined || callable.asteriskToken !== undefined) return;
+  const value = unwrap(ts, expression);
+  const later = (ts.getCombinedModifierFlags(callable) & ts.ModifierFlags.Async) !== 0;
+  const resolved = (type) => (later ? (facts.checker.getAwaitedType(type) ?? type) : type);
+  const source = resolved(facts.checker.getTypeAtLocation(value));
+  const target = resolved(facts.checker.getTypeFromTypeNode(callable.type));
+  if (!erases(facts, source, target, [...watched.keys()])) return;
+  report(context, expression, `Returning '${value.getText()}' as '${callable.type.getText()}'`);
 }
 
 /** BFT000 for an argument whose parameter, in a function of this repository, has an erasing type. */
@@ -105,13 +171,30 @@ function report(context, node, what) {
 
 /** True when a value of the source type loses a guarded kind, and keeps access to it, in the target type. */
 function erases(facts, source, target, kinds) {
-  const { ts, checker } = facts;
-  const free = (target.flags & ts.TypeFlags.TypeParameter) !== 0;
-  if (free && checker.getBaseConstraintOfType(target) === undefined) {
+  if (holdsFreeParameter(facts, target)) {
     return false;
   }
   const lost = kinds.filter((kind) => typeIs(facts, source, kind) && !typeIs(facts, target, kind));
   return lost.length > 0 && (isBlank(facts, target) || lost.some((kind) => offers(facts, target, kind)));
+}
+
+/**
+ * True when the type is a type parameter without a constraint, or a union or intersection with one as a part,
+ * as `T | undefined`, `T | PromiseLike<T>` and `NoInfer<T>` are.
+ */
+function holdsFreeParameter(facts, type) {
+  const { ts, checker } = facts;
+  if ((type.flags & ts.TypeFlags.Substitution) !== 0) {
+    return holdsFreeParameter(facts, type.baseType);
+  }
+  if (type.isUnionOrIntersection()) {
+    return type.types.some((part) => holdsFreeParameter(facts, part));
+  }
+  if ((type.flags & ts.TypeFlags.TypeParameter) === 0) {
+    return false;
+  }
+  const constraint = checker.getBaseConstraintOfType(type);
+  return constraint === undefined || (constraint.flags & ts.TypeFlags.Unknown) !== 0;
 }
 
 /** True for `any`, `unknown`, `object`, `{}` and `Object`, and for a union whose parts share no member. */
@@ -137,10 +220,35 @@ function offers(facts, type, kind) {
 /** True for an async iterable whose values are not bytes, so `for await` over it is no longer a stream read. */
 function iteratesUnknownValues(facts, type) {
   const { checker } = facts;
-  const iterable = checker.getPropertiesOfType(type).some((member) => member.getName().startsWith("__@asyncIterator"));
-  if (!iterable) {
+  const member = checker
+    .getPropertiesOfType(type)
+    .find((property) => property.getName().startsWith("__@asyncIterator"));
+  if (member === undefined) {
     return false;
   }
-  const [value] = checker.getTypeArguments(type);
-  return value === undefined || !typeIs(facts, value, "bytes");
+  const iterator = returned(facts, checker.getTypeOfSymbol(member));
+  const next = iterator === undefined ? undefined : checker.getPropertyOfType(iterator, "next");
+  const promised = next === undefined ? undefined : returned(facts, checker.getTypeOfSymbol(next));
+  const result = promised === undefined ? undefined : checker.getAwaitedType(promised);
+  return result === undefined || !yieldsOnlyBytes(facts, result);
+}
+
+/** Gives the return type of the first call signature of a method type, or `undefined`. */
+function returned(facts, type) {
+  return facts.checker.getNonNullableType(type).getCallSignatures()[0]?.getReturnType();
+}
+
+/** True when the value of each result that is not the final one is bytes. */
+function yieldsOnlyBytes(facts, result) {
+  const { checker } = facts;
+  const parts = result.isUnion() ? result.types : [result];
+  const yielded = parts.filter((part) => !isFinalResult(facts, part));
+  const values = yielded.map((part) => checker.getPropertyOfType(part, "value"));
+  return values.every((value) => value !== undefined && typeIs(facts, checker.getTypeOfSymbol(value), "bytes"));
+}
+
+/** True for the result that ends an iteration, whose `done` is `true`. */
+function isFinalResult(facts, part) {
+  const done = facts.checker.getPropertyOfType(part, "done");
+  return done !== undefined && facts.checker.typeToString(facts.checker.getTypeOfSymbol(done)) === "true";
 }

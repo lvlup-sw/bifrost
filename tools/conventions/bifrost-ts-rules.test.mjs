@@ -170,6 +170,69 @@ describe("BFT000 SuppressionAndEnrollmentGuard", () => {
     assert.deepEqual(typedIds(legal), []);
   });
 
+  it("keeps a generic parameter, alone or in a union, and a named iterable of bytes", () => {
+    const legal = `
+      import type { ServerHttp2Stream } from "node:http2";
+      interface ByteSource extends AsyncIterable<Buffer> {}
+      function keep<T>(value?: T) { return value; }
+      function settle<T>(value: T | PromiseLike<T>) { return value; }
+      function pinned<T>(first: T, second: NoInfer<T>) { return [first, second]; }
+      export function good<T>(stream: ServerHttp2Stream, signal: AbortSignal) {
+        const source: ByteSource = stream;
+        const cast = signal as T | undefined;
+        return [keep(signal), settle(stream), pinned(signal, signal), source, cast];
+      }
+    `;
+    assert.deepEqual(typedIds(legal), []);
+    const broken = `
+      import type { ServerHttp2Stream } from "node:http2";
+      interface Lines extends AsyncIterable<string> {}
+      export function bad(stream: ServerHttp2Stream) {
+        const lines: Lines = stream;
+        const direct: AsyncIterable<any> = stream;
+        return [lines, direct];
+      }
+    `;
+    assert.deepEqual(typedIds(broken), ["BFT000", "BFT000"]);
+  });
+
+  it("rejects the same widening by assignment, by a return type and by a parameter default", () => {
+    const broken = `
+      import type { ServerHttp2Stream } from "node:http2";
+      import type { EventEmitter } from "node:events";
+      export function assign(stream: ServerHttp2Stream, holder: { target?: EventTarget }, signal: AbortSignal) {
+        let emitter: EventEmitter;
+        emitter = stream;
+        holder.target ??= signal;
+        return emitter;
+      }
+      export function hide(stream: ServerHttp2Stream): EventEmitter { return stream; }
+      export const arrow = (signal: AbortSignal): EventTarget => signal;
+      export async function later(signal: AbortSignal): Promise<unknown> { return signal; }
+      export function fallback(stream: ServerHttp2Stream, emitter: EventEmitter = stream) { return emitter; }
+    `;
+    assert.deepEqual(typedIds(broken), Array(6).fill("BFT000"));
+    const legal = `
+      import type { ServerHttp2Stream } from "node:http2";
+      import type { Readable } from "node:stream";
+      export function assign(stream: ServerHttp2Stream, signal: AbortSignal) {
+        let source: Readable;
+        source = stream;
+        let found;
+        found = signal;
+        let last = null;
+        last = signal;
+        return [source, found, last];
+      }
+      export function same(stream: ServerHttp2Stream): Readable { return stream; }
+      export const aborted = (signal: AbortSignal): boolean => signal.aborted;
+      export async function later(signal: AbortSignal): Promise<AbortSignal> { return signal; }
+      export function generic<T>(value: T): T | undefined { return value; }
+      export function fallback(signal: AbortSignal, other: AbortSignal = signal) { return other; }
+    `;
+    assert.deepEqual(typedIds(legal), []);
+  });
+
   it("fails on malformed input and handles directives across every line terminator", () => {
     const malformed = checkScript("bad.mjs", "export function unfinished( {");
     assert.ok(malformed.some((finding) => finding.id === "BFT000" && finding.clause === "syntax"));
