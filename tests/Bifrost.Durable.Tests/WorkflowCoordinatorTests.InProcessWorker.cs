@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
 
+using Bifrost.Postgres;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 
@@ -69,7 +70,7 @@ public sealed partial class WorkflowCoordinatorTests
                 attempt with { EffectId = Guid.NewGuid() },
             })
             {
-                Assert.Throws<InvalidOperationException>(() => WorkflowEffectClaim.FromAttempt(other));
+                ProcessOther(other);
             }
 
             var intent = SupervisorEffectPlan.Create(attempt.EffectId, "first") with { ReplayWindow = TimeSpan.Zero };
@@ -110,9 +111,10 @@ public sealed partial class WorkflowCoordinatorTests
                      WHERE i.tenant = $1 AND i.work_id = $2
                      GROUP BY i.lease_id, i.lease_expires_at
                     """);
-                query.Parameters.AddWithValue(owner.Address.Tenant);
-                query.Parameters.AddWithValue(owner.WorkId);
-                query.Parameters.AddWithValue(presented.LeaseId);
+                PgParamBuilder.For(query.Parameters)
+                    .Text(owner.Address.Tenant)
+                    .Uuid(owner.WorkId)
+                    .Uuid(presented.LeaseId);
                 await using var row = await query.ExecuteReaderAsync(ct);
                 await Assert.That(await row.ReadAsync(ct)).IsTrue();
                 frames.Add([row.GetBoolean(0) ? 1 : 0, row.GetBoolean(1) ? 1 : 0,
@@ -125,6 +127,11 @@ public sealed partial class WorkflowCoordinatorTests
         finally
         {
             finish.TrySetResult(27);
+        }
+
+        static void ProcessOther(JobAttemptContext other)
+        {
+            Assert.Throws<InvalidOperationException>(() => WorkflowEffectClaim.FromAttempt(other));
         }
     }
 
@@ -320,11 +327,13 @@ public sealed partial class WorkflowCoordinatorTests
             Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllDataAndRecorded,
             ActivityStopped = activity =>
             {
-                if (activity.OperationName == "bifrost.durable.in_process.execute" && activity.StatusDescription == nameof(InvalidOperationException))
+                if (activity.OperationName != "bifrost.durable.in_process.execute" || activity.StatusDescription != nameof(InvalidOperationException))
                 {
-                    spans.Enqueue(activity);
-                    faulted.TrySetResult();
+                    return;
                 }
+
+                spans.Enqueue(activity);
+                faulted.TrySetResult();
             },
         };
         ActivitySource.AddActivityListener(listener);

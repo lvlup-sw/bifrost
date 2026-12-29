@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using Bifrost.Client;
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow.Scheduling;
+using Bifrost.Postgres;
 using Bifrost.Server;
 using Bifrost.Services.Scheduling;
 using Npgsql;
@@ -16,7 +17,7 @@ public sealed partial class ScheduleJournalTests
     public async Task PodTimingIsTraceable()
     {
         static NpgsqlDataSource Pod(string pod) =>
-            NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(AllocationConnectionString) { ApplicationName = pod }.ConnectionString);
+            BifrostNpgsqlDataSourceDefaults.CreatePooled(new NpgsqlConnectionStringBuilder(AllocationConnectionString) { ApplicationName = pod }.ConnectionString);
         await using var a = Pod("pod-a");
         await using var b = Pod("pod-b");
         var scheduler = new PostgresWorkflowScheduleJournal(a);
@@ -32,10 +33,11 @@ public sealed partial class ScheduleJournalTests
         {
             var lease = await fixture.StartAsync(scheduler, name);
             var receipt = ((await fixture.Bindings.DeliverAsync(publisher, lease, now, Lease)) ?? throw new InvalidOperationException("Expected non-null value.")).Receipt ?? throw new InvalidOperationException("Expected non-null value.");
-            await using var connection = await a.OpenConnectionAsync();
+            await using var connectionScope = await WorkflowConnectionScope.OpenAsync(a);
+            var connection = connectionScope.Connection;
             await using var tx = await connection.BeginTransactionAsync();
             await Assert.That(await new PostgresAllocator().ClaimAsync(tx, fixture.Tenant, receipt.WorkId, Lease)).IsNotNull();
-            await tx.CommitAsync();
+            await FencedCommit.CommitOnceAsync(tx);
             var record = await client.ObserveAsync(new() { View = "Occurrence", Id = lease.Occurrence.Id, Service = fixture.ServiceKey });
             await Assert.That(record.WorkId).IsEqualTo(receipt.WorkId.ToString("D"));
             await Assert.That(record.OccurrenceId).IsEqualTo(lease.Occurrence.Id);

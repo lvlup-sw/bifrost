@@ -1,3 +1,4 @@
+using Bifrost.Postgres;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -26,9 +27,9 @@ public sealed partial class ScheduleJournalTests
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         var ct = timeout.Token;
         string database = "bifrost_migration_" + Guid.NewGuid().ToString("N");
-        await using (var bootstrap = new NpgsqlConnection(AllocationConnectionString))
+        await using (var bootstrapScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(AllocationConnectionString, ct))
         {
-            await bootstrap.OpenAsync(ct);
+            var bootstrap = bootstrapScope.Connection;
             await using var create = new NpgsqlCommand(Bifrost.Tests.Shared.AsyncResourceStack.CreateDatabaseSql(database), bootstrap);
             await create.ExecuteNonQueryAsync(ct);
         }
@@ -46,9 +47,9 @@ public sealed partial class ScheduleJournalTests
             await host.Services.MigrateBifrostWorkflowStorageAsync(ct);
             await host.Services.MigrateBifrostWorkflowStorageAsync(ct);
 
-            await using (var check = new NpgsqlConnection(connectionString))
+            await using (var checkScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(connectionString, ct))
             {
-                await check.OpenAsync(ct);
+                var check = checkScope.Connection;
                 await using var transaction = await check.BeginTransactionAsync(ct);
                 var plan = await SchemaMigrator.PlanAsync("scheduler", transaction, ct);
                 await Assert.That(plan.State).IsEqualTo("current");
@@ -61,9 +62,9 @@ public sealed partial class ScheduleJournalTests
         }
         finally
         {
-            await using var bootstrap = new NpgsqlConnection(AllocationConnectionString);
-            await bootstrap.OpenAsync(CancellationToken.None);
-            await using var drop = new NpgsqlCommand($"DROP DATABASE IF EXISTS {database} WITH (FORCE)", bootstrap);
+            await using var bootstrapScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(AllocationConnectionString, CancellationToken.None);
+            var bootstrap = bootstrapScope.Connection;
+            await using var drop = new NpgsqlCommand($"DROP DATABASE IF EXISTS {PgIdentifier.Quote(database)} WITH (FORCE)", bootstrap);
             await drop.ExecuteNonQueryAsync(CancellationToken.None);
         }
     }

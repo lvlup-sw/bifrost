@@ -34,34 +34,7 @@ public sealed partial class WorkflowCoordinatorTests
         {
             await File.WriteAllBytesAsync(requestFile, request, ct);
             var address = app.Urls.Single();
-            Guid? committed;
-            using (var producer = StartProducer("producer-fixture", "enqueue", dbFile, address, requestFile, "--foreground"))
-            {
-                var stdout = producer.StandardOutput.ReadToEndAsync(ct);
-                var stderr = producer.StandardError.ReadToEndAsync(ct);
-                try
-                {
-                    var exited = producer.WaitForExitAsync(ct);
-                    if (await Task.WhenAny(boundary.Reached, exited).WaitAsync(ct) == exited)
-                    {
-                        throw new InvalidOperationException($"The producer exited before reaching admission. {await stdout} {await stderr}");
-                    }
-
-                    await boundary.Reached.WaitAsync(ct);
-                    await Assert.That(await ReadProducerSqliteAsync(sqlite, "SELECT InvocationId FROM Documents", ct))
-                        .IsEqualTo(visit.InvocationId.ToString("N"));
-                    await Assert.That(await ReadProducerSqliteAsync(sqlite, "SELECT count(*) FROM Documents WHERE WorkId IS NOT NULL", ct))
-                        .IsEqualTo(0L);
-                    await Assert.That(await ReadProducerSqliteAsync(sqlite, "SELECT status FROM wolverine_incoming_envelopes", ct))
-                        .IsEqualTo("Incoming");
-                    committed = (await fixture.FindReceiptAsync(visit))?.WorkId;
-                    await Assert.That(committed.HasValue).IsEqualTo(afterCommit);
-                }
-                finally
-                {
-                    await KillProducerAsync(producer);
-                }
-            }
+            var committed = await CrashAfterAdmissionAsync(address);
 
             using var restarted = StartProducer("producer-fixture", "run", dbFile, address);
             try
@@ -77,15 +50,12 @@ public sealed partial class WorkflowCoordinatorTests
 
                 var work = TestValue.Required(await fixture.FindReceiptAsync(visit));
                 await Assert.That(await pending).IsEqualTo(work.WorkId.ToString("N"));
-                if (committed is { } original)
-                {
-                    await Assert.That(work.WorkId).IsEqualTo(original);
-                }
+                await AssertReplayedWorkIdAsync(committed, work);
 
                 await Assert.That(await fixture.CountIntentsAsync(run)).IsEqualTo(1L);
                 var requests = boundary.Requests.ToArray();
                 await Assert.That(requests.Length).IsGreaterThanOrEqualTo(2);
-                await Assert.That(requests.All(body => body.AsSpan().SequenceEqual(request))).IsTrue();
+                await AssertIdenticalRequestsAsync(request, requests);
             }
             finally
             {
@@ -96,6 +66,49 @@ public sealed partial class WorkflowCoordinatorTests
         {
             await app.StopAsync(CancellationToken.None);
             scratch.Delete(recursive: true);
+        }
+
+        async Task<Guid?> CrashAfterAdmissionAsync(string address)
+        {
+            using var producer = StartProducer("producer-fixture", "enqueue", dbFile, address, requestFile, "--foreground");
+            var stdout = producer.StandardOutput.ReadToEndAsync(ct);
+            var stderr = producer.StandardError.ReadToEndAsync(ct);
+            try
+            {
+                var exited = producer.WaitForExitAsync(ct);
+                if (await Task.WhenAny(boundary.Reached, exited).WaitAsync(ct) == exited)
+                {
+                    throw new InvalidOperationException($"The producer exited before reaching admission. {await stdout} {await stderr}");
+                }
+
+                await boundary.Reached.WaitAsync(ct);
+                await Assert.That(await ReadProducerSqliteAsync(sqlite, "SELECT InvocationId FROM Documents", ct))
+                    .IsEqualTo(visit.InvocationId.ToString("N"));
+                await Assert.That(await ReadProducerSqliteAsync(sqlite, "SELECT count(*) FROM Documents WHERE WorkId IS NOT NULL", ct))
+                    .IsEqualTo(0L);
+                await Assert.That(await ReadProducerSqliteAsync(sqlite, "SELECT status FROM wolverine_incoming_envelopes", ct))
+                    .IsEqualTo("Incoming");
+                var committed = (await fixture.FindReceiptAsync(visit))?.WorkId;
+                await Assert.That(committed.HasValue).IsEqualTo(afterCommit);
+                return committed;
+            }
+            finally
+            {
+                await KillProducerAsync(producer);
+            }
+        }
+
+        static async ValueTask AssertIdenticalRequestsAsync(byte[] request, byte[][] requests)
+        {
+            await Assert.That(requests.All(body => body.AsSpan().SequenceEqual(request))).IsTrue();
+        }
+
+        static async ValueTask AssertReplayedWorkIdAsync(Guid? committed, Allocation.AllocationReceipt work)
+        {
+            if (committed is { } original)
+            {
+                await Assert.That(work.WorkId).IsEqualTo(original);
+            }
         }
     }
 
@@ -115,6 +128,23 @@ public sealed partial class WorkflowCoordinatorTests
         string requestFile = Path.Combine(scratch.FullName, "issued-visit.json");
         var sqlite = new SqliteConnectionStringBuilder { DataSource = dbFile, Pooling = false }.ToString();
         try
+        {
+            await HandleWriteAllBytesAsync(ct, fixture, visit, app, dbFile, requestFile, sqlite);
+        }
+        finally
+        {
+            await app.StopAsync(CancellationToken.None);
+            scratch.Delete(recursive: true);
+        }
+
+        static async ValueTask HandleWriteAllBytesAsync(
+            CancellationToken ct,
+            Fixture fixture,
+            Execution.Continuation.DispatchIntent visit,
+            Microsoft.AspNetCore.Builder.WebApplication app,
+            string dbFile,
+            string requestFile,
+            string sqlite)
         {
             await File.WriteAllBytesAsync(requestFile, WireJson.Serialize(ToWire(visit)), ct);
             using var producer = StartProducer("other-actor-fixture", "enqueue", dbFile, app.Urls.Single(), requestFile, "--foreground");
@@ -143,14 +173,14 @@ public sealed partial class WorkflowCoordinatorTests
                         var count = await ReadProducerSqliteAsync(sqlite, """
                             SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'wolverine_dead_letters'
                             """, token);
-                        if (count is 1L &&
-                            await ReadProducerSqliteAsync(sqlite, "SELECT count(*) FROM wolverine_dead_letters", token) is 1L)
+                        if (!(count is 1L &&
+                            await ReadProducerSqliteAsync(sqlite, "SELECT count(*) FROM wolverine_dead_letters", token) is 1L))
                         {
-                            deadLettered = true;
-                            return true;
+                            return false;
                         }
 
-                        return false;
+                        deadLettered = true;
+                        return true;
                     },
                     TimeSpan.FromMinutes(1),
                     ct);
@@ -169,11 +199,6 @@ public sealed partial class WorkflowCoordinatorTests
             {
                 await KillProducerAsync(producer);
             }
-        }
-        finally
-        {
-            await app.StopAsync(CancellationToken.None);
-            scratch.Delete(recursive: true);
         }
     }
 

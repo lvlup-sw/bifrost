@@ -1,3 +1,4 @@
+using Bifrost.Postgres;
 using Microsoft.Extensions.DependencyInjection;
 
 using Bifrost.Durable.Allocation;
@@ -143,17 +144,18 @@ public sealed partial class WorkflowCoordinatorTests
         var topology = relaxedOnePerTenant.RelaxedPriority!.Bind();
         await using (var ensure = fixture.Database.CreateCommand(PostgresAllocator.EnsurePoolShardsSql))
         {
-            ensure.Parameters.AddWithValue(fixture.PhysicalPool);
-            ensure.Parameters.AddWithValue(1);
-            ensure.Parameters.AddWithValue(relaxedOnePerTenant.Pool);
-            ensure.Parameters.AddWithValue(relaxedOnePerTenant.PerTenant);
-            ensure.Parameters.AddWithValue(0);
-            ensure.Parameters.AddWithValue(0);
-            ensure.Parameters.AddWithValue(relaxedOnePerTenant.OrderingIdentity);
-            ensure.Parameters.AddWithValue(RelaxedDispatchTopology.AlgorithmVersion);
-            ensure.Parameters.AddWithValue(topology.SizingInput);
-            ensure.Parameters.AddWithValue(topology.ExplicitSizing);
-            ensure.Parameters.AddWithValue(topology.StripeCount);
+            PgParamBuilder.For(ensure.Parameters)
+                .Text(fixture.PhysicalPool)
+                .Int(1)
+                .Int(relaxedOnePerTenant.Pool)
+                .Int(relaxedOnePerTenant.PerTenant)
+                .Int(0)
+                .Int(0)
+                .Text(relaxedOnePerTenant.OrderingIdentity)
+                .Int(RelaxedDispatchTopology.AlgorithmVersion)
+                .Int(topology.SizingInput)
+                .Bool(topology.ExplicitSizing)
+                .Int(topology.StripeCount);
             await ensure.ExecuteNonQueryAsync(ct);
         }
 
@@ -170,17 +172,19 @@ public sealed partial class WorkflowCoordinatorTests
         var grantPid = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
         var grantTask = Task.Run(async () =>
         {
-            await using var grantConn = await fixture.Database.OpenConnectionAsync(ct);
+            await using var grantConnScope = await WorkflowConnectionScope.OpenAsync(fixture.Database, ct);
+            var grantConn = grantConnScope.Connection;
             grantPid.TrySetResult(grantConn.ProcessID);
             await using var grant = new Npgsql.NpgsqlCommand(PostgresAllocator.GrantRelaxedShardSql, grantConn);
-            grant.Parameters.AddWithValue(fixture.PhysicalPool);
-            grant.Parameters.AddWithValue(0);
-            grant.Parameters.AddWithValue(4);
-            grant.Parameters.AddWithValue(0);
-            grant.Parameters.AddWithValue(TimeSpan.FromHours(1));
-            grant.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Interval, DBNull.Value);
-            grant.Parameters.AddWithValue(true);
-            grant.Parameters.AddWithValue(BatchLease);
+            PgParamBuilder.For(grant.Parameters)
+                .Text(fixture.PhysicalPool)
+                .Int(0)
+                .Int(4)
+                .Int(0)
+                .Interval(TimeSpan.FromHours(1))
+                .Interval(null)
+                .Bool(true)
+                .Interval(BatchLease);
             int rows = 0;
             await using var reader = await grant.ExecuteReaderAsync(ct);
             while (await reader.ReadAsync(ct))
@@ -201,14 +205,14 @@ public sealed partial class WorkflowCoordinatorTests
                 {
                     await using var lockCheck = fixture.Database.CreateCommand(
                         "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE pid = $1 AND NOT granted)");
-                    lockCheck.Parameters.AddWithValue(pid);
-                    if (await lockCheck.ExecuteScalarAsync(token) is true)
+                    PgParamBuilder.For(lockCheck.Parameters).Int(pid);
+                    if (await lockCheck.ExecuteScalarAsync(token) is not true)
                     {
-                        blocked = true;
-                        return true;
+                        return false;
                     }
 
-                    return false;
+                    blocked = true;
+                    return true;
                 },
                 TimeSpan.FromSeconds(5),
                 waitDeadline.Token);
@@ -231,8 +235,9 @@ public sealed partial class WorkflowCoordinatorTests
 
         await using var cmd = fixture.Database.CreateCommand(
             "SELECT coalesce(sum(active_count), 0)::integer FROM bifrost_allocation.pool_shard_key WHERE pool = $1 AND tenant = $2");
-        cmd.Parameters.AddWithValue(fixture.PhysicalPool);
-        cmd.Parameters.AddWithValue("tenant-test");
+        PgParamBuilder.For(cmd.Parameters)
+            .Text(fixture.PhysicalPool)
+            .Text("tenant-test");
         var activeCount = Convert.ToInt32(await cmd.ExecuteScalarAsync(ct));
         await Assert.That(activeCount).IsEqualTo(1);
 
@@ -248,13 +253,13 @@ public sealed partial class WorkflowCoordinatorTests
             {
                 await fixture.Supervisor.AdvanceAsync(claim, token);
                 var launch = (await SqlSupervisorAndBatchStore.LoadLaunchAsync(fixture.Documents, launchId, token))!;
-                if (launch.Phase == SupervisorLaunchPhase.Closed)
+                if (launch.Phase != SupervisorLaunchPhase.Closed)
                 {
-                    closed = launch;
-                    return true;
+                    return false;
                 }
 
-                return false;
+                closed = launch;
+                return true;
             },
             TimeSpan.FromMinutes(1),
             ct);
@@ -268,9 +273,10 @@ public sealed partial class WorkflowCoordinatorTests
         await SqlSupervisorAndBatchStore.StoreLaunchAsync(fixture.Documents, launch with { RetryAt = due }, ct);
         await using var command = fixture.Database.CreateCommand(
             "UPDATE bifrost_allocation.intent SET supervisor_retry_at = $3 WHERE tenant = $1 AND work_id = $2");
-        command.Parameters.AddWithValue(launch.Request.Address.Tenant);
-        command.Parameters.AddWithValue(launch.WorkId);
-        command.Parameters.AddWithValue(due);
+        PgParamBuilder.For(command.Parameters)
+            .Text(launch.Request.Address.Tenant)
+            .Uuid(launch.WorkId)
+            .TimestampTz(due);
         await command.ExecuteNonQueryAsync(ct);
     }
 
@@ -281,8 +287,9 @@ public sealed partial class WorkflowCoordinatorTests
     {
         await using var command = fixture.Database.CreateCommand(
             "SELECT supervisor_retry_at FROM bifrost_allocation.intent WHERE tenant = $1 AND work_id = $2");
-        command.Parameters.AddWithValue(claim.Address.Tenant);
-        command.Parameters.AddWithValue(claim.WorkId);
+        PgParamBuilder.For(command.Parameters)
+            .Text(claim.Address.Tenant)
+            .Uuid(claim.WorkId);
         var value = await command.ExecuteScalarAsync(ct);
         return value is DBNull ? null : value;
     }

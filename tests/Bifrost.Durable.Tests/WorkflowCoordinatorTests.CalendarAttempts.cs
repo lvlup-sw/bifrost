@@ -70,7 +70,7 @@ public sealed partial class WorkflowCoordinatorTests
             else
             {
                 var invalid = changed with { AttemptRetry = Retry.UpTo(4) };
-                await Assert.That(async () => await journal.ReplaceAsync(version, invalid, ct)).Throws<ArgumentException>();
+                await VerifyExerciseCalendarAttemptsAsync(ct, journal, version, invalid);
                 var unchanged = (await journal.ReadScheduleAsync(scope, ct)) ?? throw new InvalidOperationException("Expected non-null value.");
                 await Assert.That(unchanged.Schedule.Definition.Generation).IsEqualTo(1L);
                 await Assert.That(unchanged.Schedule.AttemptRetry).IsEqualTo(calendar.AttemptRetry);
@@ -134,6 +134,15 @@ public sealed partial class WorkflowCoordinatorTests
             await Assert.That(deadline).IsGreaterThanOrEqualTo(earliest);
             await Assert.That(deadline).IsLessThanOrEqualTo(DateTimeOffset.UtcNow.Add(duration).AddMilliseconds(1));
             return claim;
+        }
+
+        static async ValueTask VerifyExerciseCalendarAttemptsAsync(
+            CancellationToken ct,
+            PostgresWorkflowScheduleJournal journal,
+            ScheduleVersion version,
+            WorkflowSchedule invalid)
+        {
+            await Assert.That(async () => await journal.ReplaceAsync(version, invalid, ct)).Throws<ArgumentException>();
         }
     }
 }

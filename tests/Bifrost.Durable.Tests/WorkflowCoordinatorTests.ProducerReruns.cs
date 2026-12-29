@@ -1,4 +1,5 @@
 using Bifrost.Contracts;
+using Bifrost.Postgres;
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
 using Bifrost.Builders;
@@ -39,7 +40,7 @@ public sealed partial class WorkflowCoordinatorTests
         var operatorAccess = new ProducerRepeatAccess();
         var runner = new SupervisorRunner { LoseResponse = false };
         var plan = new FixtureRerunEffectPlan();
-        await using var db = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(ConnectionVariable)!);
+        await using var db = BifrostNpgsqlDataSourceDefaults.CreatePooled(Environment.GetEnvironmentVariable(ConnectionVariable)!);
         await new PostgresWorkflowScheduleJournal(db).InitializeAsync(ct);
         await using var fixture = await Fixture.StartAsync(service: compiled, physicalPool: pool, allocationLimits: new() { Pool = 4, PerTenant = 4 },
             effects: true, effectPlan: plan, rerunAccess: new FixtureRerunAccess(), supervisedRunner: runner,

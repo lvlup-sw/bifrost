@@ -14,6 +14,7 @@ using Bifrost.Durable.Workflow;
 using Bifrost.Durable.Workflow.Supervisor;
 using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
+using Bifrost.Postgres;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
 using Microsoft.Extensions.DependencyInjection;
@@ -120,9 +121,9 @@ public sealed partial class WorkflowCoordinatorTests
             WorkflowRunIdentity txRun;
 
             await using (var clientScope = host.Services.CreateAsyncScope())
-            await using (var conn = new NpgsqlConnection(baseConn))
+            await using (var connScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(baseConn, ct))
             {
-                await conn.OpenAsync(ct);
+                var conn = connScope.Connection;
                 await using var tx = await conn.BeginTransactionAsync(ct);
                 var client = clientScope.ServiceProvider.GetRequiredService<DurableWorkflowClient>();
                 var (startRes, postCommit) = await client.StartWorkflowAsync(handle, 5, deliveryKey, tx, ct);
@@ -136,7 +137,7 @@ public sealed partial class WorkflowCoordinatorTests
                 {
                     ActivationId = accepted.Receipt.ActivationId,
                 };
-                await tx.CommitAsync(ct);
+                await FencedCommit.CommitOnceAsync(tx, ct);
                 await postCommit.AfterCommitAsync();
             }
 
@@ -305,7 +306,7 @@ public sealed partial class WorkflowCoordinatorTests
 
             var inputs = Inputs(DateTimeOffset.UtcNow.AddMinutes(30));
 
-            await using var inspectSource = NpgsqlDataSource.Create(baseConn);
+            await using var inspectSource = BifrostNpgsqlDataSourceDefaults.CreatePooled(baseConn);
             foreach (var (workflowKey, initialState, tag, expectedOutcome, expectedState, expectedNodes) in cases)
             {
                 string scope = $"diff-{tag}-{Guid.NewGuid():N}";
@@ -327,10 +328,7 @@ public sealed partial class WorkflowCoordinatorTests
                     kernelRun.Workflow.Version,
                     kernelRun.Scope,
                     ct);
-                string[] kernelNodes = checkpoints
-                    .OrderBy(c => c.Revision)
-                    .Select(c => c.NodeKey)
-                    .ToArray();
+                var kernelNodes = ProcessCases(checkpoints);
 
                 await Assert.That(kernelNodes.SequenceEqual(expectedNodes)).IsTrue()
                     .Because($"case '{tag}' kernel step sequence must be [{string.Join(",", expectedNodes)}] (got [{string.Join(",", kernelNodes)}])");
@@ -339,6 +337,16 @@ public sealed partial class WorkflowCoordinatorTests
         finally
         {
             await DropCarrierSchemasAsync(kernelSchema);
+        }
+
+        static string[] ProcessCases(IReadOnlyList<StoredKernelCheckpointRow> checkpoints)
+        {
+            string[] kernelNodes = checkpoints
+                .OrderBy(c => c.Revision)
+                .Select(c => c.NodeKey)
+                .ToArray();
+
+            return kernelNodes;
         }
     }
 
@@ -352,6 +360,19 @@ public sealed partial class WorkflowCoordinatorTests
         var compiled = CompileThreeStepWorkflow();
 
         try
+        {
+            await HandleStartKernelClientHostAsync(ct, schema, baseConn, compiled);
+        }
+        finally
+        {
+            await DropCarrierSchemasAsync(schema);
+        }
+
+        static async ValueTask HandleStartKernelClientHostAsync(
+            CancellationToken ct,
+            string schema,
+            string baseConn,
+            CompiledService compiled)
         {
             await using var docHost = await StartKernelClientHostAsync(
                 compiled,
@@ -399,16 +420,16 @@ public sealed partial class WorkflowCoordinatorTests
             var docConflictOnKernel = (WorkflowStartResult.Rejected)await docClient.StartWorkflowAsync(handle, 777, dkKernelFirst, ct);
             await Assert.That(docConflictOnKernel.Reason).IsEqualTo(JobStartFailure.Conflict);
 
-            await using (var conn = new NpgsqlConnection(baseConn))
+            await using (var connScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(baseConn, ct))
             {
-                await conn.OpenAsync(ct);
+                var conn = connScope.Connection;
                 await using (var txReplay = await conn.BeginTransactionAsync(ct))
                 {
                     var (txRes, txCommit) = await docClient.StartWorkflowAsync(handle, 20, dkKernelFirst, txReplay, ct);
                     var txAccepted = (WorkflowStartResult.Accepted)txRes;
                     await Assert.That(txAccepted.Replayed).IsTrue();
                     await Assert.That(txAccepted.Receipt.FirstInvocation).IsEqualTo(kernelFirstRes.Receipt.FirstInvocation);
-                    await txReplay.CommitAsync(ct);
+                    await FencedCommit.CommitOnceAsync(txReplay, ct);
                     await txCommit.AfterCommitAsync();
                 }
 
@@ -440,10 +461,6 @@ public sealed partial class WorkflowCoordinatorTests
                 await Assert.ThrowsAsync<WorkflowStartConflictException>(() =>
                     kernelHost.Coordinator.StartAsync(sharedRun, Json(9999), raceInputs, ct));
             }
-        }
-        finally
-        {
-            await DropCarrierSchemasAsync(schema);
         }
     }
 

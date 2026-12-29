@@ -1,6 +1,7 @@
 using Bifrost.AspNetCore;
 using Bifrost.Client;
 using Bifrost.Contracts;
+using Bifrost.Postgres;
 using Npgsql;
 using Bifrost.Durable.Workflow.Scheduling;
 using Bifrost.Execution.Scheduling;
@@ -30,7 +31,7 @@ public sealed partial class WorkflowCoordinatorTests
         WorkflowSchedule Calendar(string tenant, string key) => new(new(service, tenant, key),
             new(key, 1, new("export", 1), CadenceDefinition.Every(TimeSpan.FromMinutes(1)), "UTC", MissedOccurrencePolicy.Skip, null,
                 new("project", [PlatformSchemas.Occurrence], "job-input")), new string('a', 64), now, TimeSpan.FromMinutes(2), TimeSpan.FromMinutes(5));
-        await using var db = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(ConnectionVariable)!);
+        await using var db = BifrostNpgsqlDataSourceDefaults.CreatePooled(Environment.GetEnvironmentVariable(ConnectionVariable)!);
         IWorkflowScheduleAdministration store = durable ? new PostgresWorkflowScheduleJournal(db) : new InMemoryWorkflowScheduleJournal();
         if (store is PostgresWorkflowScheduleJournal postgres) await postgres.InitializeAsync(ct);
         foreach (var (tenant, key) in new[] { ("tenant-b", "every"), ("tenant-test", "every"), ("tenant-a", "second"), ("tenant-a", "every"), ("tenant-a", "secret") })

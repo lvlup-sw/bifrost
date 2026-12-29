@@ -127,33 +127,7 @@ public sealed partial class WorkflowCoordinatorTests
                 {
                     string step = $"send-{i}";
                     _ = await attempt.RunAsync(step, new OperationDependency("supplier"), FixtureFairnessJson.Default.Int32,
-                        async signal =>
-                        {
-                            sends.Enqueue((attempt.EffectId, step, await DatabaseNowAsync(clock ?? throw new InvalidOperationException())));
-                            if (input == 3)
-                            {
-                                unrelated.TrySetResult();
-                                return 3;
-                            }
-
-                            var live = Interlocked.Increment(ref active);
-                            if (live > 2) Interlocked.Increment(ref violations);
-                            if (live == 2) overlap.TrySetResult();
-                            try
-                            {
-                                if (i == 0)
-                                {
-                                    await Task.WhenAll(unrelated.Task, overlap.Task).WaitAsync(signal);
-                                }
-
-                                await Task.Delay(TimeSpan.FromMilliseconds(i == 0 ? 1050 : 150), signal);
-                                return input;
-                            }
-                            finally
-                            {
-                                Interlocked.Decrement(ref active);
-                            }
-                        }, Schema, ct);
+                        signal => SendAsync(attempt.EffectId, input, step, i, signal), Schema, ct);
                 }
 
                 return input;
@@ -205,6 +179,34 @@ public sealed partial class WorkflowCoordinatorTests
 
                 current = await supervisor.ClaimAsync(current.Address, current.WorkId, token)
                     ?? throw new InvalidOperationException("Expected a due deferred claim.");
+            }
+        }
+
+        async ValueTask<int> SendAsync(Guid effectId, int input, string step, int index, CancellationToken signal)
+        {
+            sends.Enqueue((effectId, step, await DatabaseNowAsync(clock ?? throw new InvalidOperationException())));
+            if (input == 3)
+            {
+                unrelated.TrySetResult();
+                return 3;
+            }
+
+            var live = Interlocked.Increment(ref active);
+            if (live > 2) Interlocked.Increment(ref violations);
+            if (live == 2) overlap.TrySetResult();
+            try
+            {
+                if (index == 0)
+                {
+                    await Task.WhenAll(unrelated.Task, overlap.Task).WaitAsync(signal);
+                }
+
+                await Task.Delay(TimeSpan.FromMilliseconds(index == 0 ? 1050 : 150), signal);
+                return input;
+            }
+            finally
+            {
+                Interlocked.Decrement(ref active);
             }
         }
     }

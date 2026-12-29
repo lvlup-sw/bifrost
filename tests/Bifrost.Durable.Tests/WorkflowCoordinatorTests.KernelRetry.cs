@@ -14,6 +14,7 @@ using Bifrost.Durable.Workflow.Effects;
 using Bifrost.Durable.Workflow.Supervisor;
 using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
+using Bifrost.Postgres;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
 using Bifrost.Services.Routes;
@@ -110,6 +111,16 @@ internal sealed class FluentRetryWorkflow : Workflow<KernelRetryOrder>
     ];
 }
 
+internal static class RecoveryBindings
+{
+    [Binding("retry.fallback.succeeded")]
+    public static KernelRetryOrder Success(KernelRetryOrder state, int result) => state with { Value = result, Status = "recovered" };
+
+    [Binding("retry.fallback.failed")]
+    public static KernelRetryOrder Failure(KernelRetryOrder state, DispatchFailure failure) =>
+        state with { Status = "fallback-failed", FailureReason = failure.Detail };
+}
+
 internal sealed class ImperativeRetryWorkflow : IWorkflow<KernelRetryOrder>
 {
     [DurableBody("imperative-retry", 1, "kernel.retry.order.v1")]
@@ -139,16 +150,14 @@ internal sealed class ImperativeRetryWorkflow : IWorkflow<KernelRetryOrder>
                         KernelRetryCatalog.Execute,
                         state.Value,
                         state.Deadline,
-                        onSuccess: static (s, r) => s with { Value = r, Status = "recovered" },
-                        onFailure: static (s, f) => s with { Status = "fallback-failed", FailureReason = f.Detail },
+                        onSuccess: RecoveryBindings.Success,
+                        onFailure: RecoveryBindings.Failure,
                         policy: new(Retry: new RetryPolicy(2, TimeSpan.Zero)));
                     return workflow.Finish("recovered-end", state);
                 }
-                else
-                {
-                    state = workflow.Step("record-failure", state with { Status = "failure-recorded" });
-                    return workflow.Finish("terminal-fail", state);
-                }
+
+                state = workflow.Step("record-failure", state with { Status = "failure-recorded" });
+                return workflow.Finish("terminal-fail", state);
         }
 
         if (workflow.Decide("route-after-primary", state.Value >= 100))
@@ -357,7 +366,7 @@ public sealed partial class WorkflowCoordinatorTests
 
         try
         {
-            await using var source = new NpgsqlDataSourceBuilder(connectionString).ApplyBifrostDefaults().Build();
+            await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(connectionString);
             using var host = BuildKernelRetryHost(
                 source,
                 prefix,
@@ -384,8 +393,9 @@ public sealed partial class WorkflowCoordinatorTests
 
             WorkflowRunIdentity kernelTxIdentity;
             await using (var txScope = host.Services.CreateAsyncScope())
-            await using (var conn = await source.OpenConnectionAsync(ct))
+            await using (var connScope = await WorkflowConnectionScope.OpenAsync(source, ct))
             {
+                var conn = connScope.Connection;
                 await using var tx = await conn.BeginTransactionAsync(ct);
                 var rawClient = txScope.ServiceProvider.GetRequiredService<DurableWorkflowClient>();
                 string deliveryKey = "kernel-caller-tx-" + Guid.NewGuid().ToString("N");
@@ -405,7 +415,7 @@ public sealed partial class WorkflowCoordinatorTests
                 {
                     ActivationId = accepted.Receipt.ActivationId,
                 };
-                await tx.CommitAsync(ct);
+                await FencedCommit.CommitOnceAsync(tx, ct);
                 await postCommit.AfterCommitAsync();
                 var client = txScope.ServiceProvider.GetRequiredService<IWorkflowRunClient>();
                 var run = await client.GetRunAsync(handle, DurableWorkflowRuns.Identifier(kernelTxIdentity, handle, deliveryKey), ct);
@@ -448,8 +458,9 @@ public sealed partial class WorkflowCoordinatorTests
 
             WorkflowRunIdentity txRunIdentity;
             await using (var txScope = fallbackHost.Services.CreateAsyncScope())
-            await using (var conn = await source.OpenConnectionAsync(ct))
+            await using (var connScope = await WorkflowConnectionScope.OpenAsync(source, ct))
             {
+                var conn = connScope.Connection;
                 await using var tx = await conn.BeginTransactionAsync(ct);
                 var rawClient = txScope.ServiceProvider.GetRequiredService<DurableWorkflowClient>();
                 string deliveryKey = "caller-tx-" + Guid.NewGuid().ToString("N");
@@ -469,7 +480,7 @@ public sealed partial class WorkflowCoordinatorTests
                 {
                     ActivationId = accepted.Receipt.ActivationId,
                 };
-                await tx.CommitAsync(ct);
+                await FencedCommit.CommitOnceAsync(tx, ct);
                 await postCommit.AfterCommitAsync();
                 var client = txScope.ServiceProvider.GetRequiredService<IWorkflowRunClient>();
                 var run = await client.GetRunAsync(handle, DurableWorkflowRuns.Identifier(txRunIdentity, handle, deliveryKey), ct);
@@ -500,13 +511,15 @@ public sealed partial class WorkflowCoordinatorTests
             await Assert.That(fallbackLaunches).IsEqualTo(0)
                 .Because("caller-transaction retries run in-place on the workflow kernel while SupervisorPollingService remains dormant");
 
-            await using (var checkConn = await source.OpenConnectionAsync(ct))
+            await using (var checkConnScope = await WorkflowConnectionScope.OpenAsync(source, ct))
             {
+                var checkConn = checkConnScope.Connection;
                 await using var txKernelCmd = new NpgsqlCommand(
                     "SELECT count(*) FROM bifrost_server.workflow_run WHERE tenant = $1 AND scope = $2",
                     checkConn);
-                txKernelCmd.Parameters.AddWithValue(tenant);
-                txKernelCmd.Parameters.AddWithValue(txRunIdentity.Scope);
+                PgParamBuilder.For(txKernelCmd.Parameters)
+                    .Text(tenant)
+                    .Text(txRunIdentity.Scope);
                 await Assert.That((long)(await txKernelCmd.ExecuteScalarAsync(ct))!).IsEqualTo(1L);
             }
 
@@ -542,11 +555,36 @@ public sealed partial class WorkflowCoordinatorTests
         string prefix1 = "p" + Guid.NewGuid().ToString("N");
         try
         {
+            await VerifyRestartDuringRetryAsync(useWorkflowKernel, ct, handle, connectionString, tenant, prefix1);
+        }
+        finally
+        {
+            await DropCarrierSchemasAsync(prefix1);
+        }
+
+        string prefix2 = "p" + Guid.NewGuid().ToString("N");
+        try
+        {
+            await VerifyRestartAfterFinalAttemptAsync(useWorkflowKernel, ct, handle, connectionString, tenant, prefix2);
+        }
+        finally
+        {
+            await DropCarrierSchemasAsync(prefix2);
+        }
+
+        static async ValueTask VerifyRestartDuringRetryAsync(
+            bool useWorkflowKernel,
+            CancellationToken ct,
+            WorkflowHandle<KernelRetryOrder> handle,
+            string connectionString,
+            string tenant,
+            string prefix1)
+        {
             var host1Entered = new TaskCompletionSource<Guid>(TaskCreationOptions.RunContinuationsAsynchronously);
             var host2Effects = new ConcurrentQueue<(int Input, Guid EffectId)>();
             WorkflowRunId runId1;
 
-            await using (var source1 = new NpgsqlDataSourceBuilder(connectionString).ApplyBifrostDefaults().Build())
+            await using (var source1 = BifrostNpgsqlDataSourceDefaults.CreatePooled(connectionString))
             {
                 using (var host1 = BuildKernelRetryHost(
                     source1,
@@ -556,13 +594,7 @@ public sealed partial class WorkflowCoordinatorTests
                     new FixtureRerunEffectPlan(),
                     async (_, input, ctx, token) =>
                     {
-                        if (input == 11)
-                        {
-                            host1Entered.TrySetResult(ctx.EffectId);
-                            await Bifrost.Tests.Shared.DeterministicLatch.WaitUntilCanceledAsync(token);
-                        }
-
-                        return input + 10;
+                        return await TrySetResultAsync(host1Entered, input, ctx, token);
                     }))
                 {
                     await host1.Services.MigrateBifrostWorkflowStorageAsync(ct);
@@ -608,21 +640,69 @@ public sealed partial class WorkflowCoordinatorTests
                 await Assert.That(primaryOnHost2.Length).IsEqualTo(1);
                 await Assert.That(primaryOnHost2[0].EffectId).IsEqualTo(attempt1Effect);
             }
-        }
-        finally
-        {
-            await DropCarrierSchemasAsync(prefix1);
+
+            static async ValueTask<int> TrySetResultAsync(
+                TaskCompletionSource<Guid> host1Entered,
+                int input,
+                JobAttemptContext ctx,
+                CancellationToken token)
+            {
+                if (input == 11)
+                {
+                    host1Entered.TrySetResult(ctx.EffectId);
+                    await Bifrost.Tests.Shared.DeterministicLatch.WaitUntilCanceledAsync(token);
+                }
+
+                return input + 10;
+            }
         }
 
-        string prefix2 = "p" + Guid.NewGuid().ToString("N");
-        try
+        static async ValueTask VerifyRestartAfterFinalAttemptAsync(
+            bool useWorkflowKernel,
+            CancellationToken ct,
+            WorkflowHandle<KernelRetryOrder> handle,
+            string connectionString,
+            string tenant,
+            string prefix2)
         {
             int primaryInvocations = 0;
             int fallbackInvocations = 0;
             var enteredFinalAttempt = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
             WorkflowRunId runId2;
 
-            await using (var source2 = new NpgsqlDataSourceBuilder(connectionString).ApplyBifrostDefaults().Build())
+            async ValueTask<int> InterruptFinalAttemptAsync(IServiceProvider _, int input, JobAttemptContext attempt, CancellationToken token)
+            {
+                if (input == 21)
+                {
+                    int n = Interlocked.Increment(ref primaryInvocations);
+                    if (n < 3)
+                    {
+                        throw new InvalidOperationException($"attempt-{n}-transient");
+                    }
+
+                    enteredFinalAttempt.TrySetResult(true);
+                    await Bifrost.Tests.Shared.DeterministicLatch.WaitUntilCanceledAsync(token);
+                }
+
+                Interlocked.Increment(ref fallbackInvocations);
+                return input + 10;
+            }
+
+            ValueTask<int> RecoverAfterRestartAsync(IServiceProvider _, int input, JobAttemptContext attempt, CancellationToken token)
+            {
+                if (input == 21)
+                {
+                    Interlocked.Increment(ref primaryInvocations);
+                }
+                else
+                {
+                    Interlocked.Increment(ref fallbackInvocations);
+                }
+
+                return ValueTask.FromResult(input + 10);
+            }
+
+            await using (var source2 = BifrostNpgsqlDataSourceDefaults.CreatePooled(connectionString))
             {
                 using (var host1 = BuildKernelRetryHost(
                     source2,
@@ -630,23 +710,7 @@ public sealed partial class WorkflowCoordinatorTests
                     tenant,
                     useWorkflowKernel,
                     new FixtureRerunEffectPlan(),
-                    async (_, input, _, token) =>
-                    {
-                        if (input == 21)
-                        {
-                            int n = Interlocked.Increment(ref primaryInvocations);
-                            if (n < 3)
-                            {
-                                throw new InvalidOperationException($"attempt-{n}-transient");
-                            }
-
-                            enteredFinalAttempt.TrySetResult(true);
-                            await Bifrost.Tests.Shared.DeterministicLatch.WaitUntilCanceledAsync(token);
-                        }
-
-                        Interlocked.Increment(ref fallbackInvocations);
-                        return input + 10;
-                    }))
+                    InterruptFinalAttemptAsync))
                 {
                     await host1.Services.MigrateBifrostWorkflowStorageAsync(ct);
                     await host1.StartAsync(ct);
@@ -668,19 +732,7 @@ public sealed partial class WorkflowCoordinatorTests
                     tenant,
                     useWorkflowKernel,
                     new FixtureRerunEffectPlan(),
-                    (_, input, _, _) =>
-                    {
-                        if (input == 21)
-                        {
-                            Interlocked.Increment(ref primaryInvocations);
-                        }
-                        else
-                        {
-                            Interlocked.Increment(ref fallbackInvocations);
-                        }
-
-                        return ValueTask.FromResult(input + 10);
-                    }))
+                    RecoverAfterRestartAsync))
                 {
                     await host2.StartAsync(ct);
                     await using var scope = host2.Services.CreateAsyncScope();
@@ -700,10 +752,6 @@ public sealed partial class WorkflowCoordinatorTests
                     .Because("reclaiming an expired lease after final attempt MaxAttempts settles without executing an MaxAttempts + 1 attempt");
                 await Assert.That(Volatile.Read(ref fallbackInvocations)).IsEqualTo(1);
             }
-        }
-        finally
-        {
-            await DropCarrierSchemasAsync(prefix2);
         }
     }
 
@@ -799,58 +847,56 @@ public sealed partial class WorkflowCoordinatorTests
         var principal = new RemoteJobPrincipal { TenantId = tenant, ActorId = "producer" };
         var jobKey = new JobKeyV1("kernel-retry-proof", "execute", 1);
 
+        IHost? builtHost = null;
+        async ValueTask<int> ExecuteWithTransientFailuresAsync(IServiceProvider services, int input, JobAttemptContext ctx, CancellationToken token)
+        {
+            RecordDispatchedNode(executedStepNodes, seenStepEffects, input, ctx);
+            if (input != 100)
+            {
+                return input + 20;
+            }
+
+            seenPrimaryEffects.Enqueue(ctx.EffectId);
+            seenPrimaryWorkIds.Enqueue(ctx.WorkId);
+            seenPrimaryAttemptIds.Enqueue(ctx.AttemptId);
+            int memoized = await ctx.RunAsync(
+                "primary-memo",
+                FixtureFairnessJson.Default.Int32,
+                _ =>
+                {
+                    Interlocked.Increment(ref memoSubstepExecutions);
+                    return ValueTask.FromResult(input + 10);
+                },
+                schemaId: Schema,
+                cancellationToken: token);
+
+            int current = Interlocked.Increment(ref primaryAttempts);
+            if (current <= transientFailures)
+            {
+                throw new InvalidOperationException($"transient-primary-{current}");
+            }
+
+            if (useWorkflowKernel && builtHost is not null)
+            {
+                await using var probeScope = builtHost.Services.CreateAsyncScope();
+                var probeHistory = probeScope.ServiceProvider.GetRequiredService<IRemoteJobAttemptHistory>();
+                var livePage = (await probeHistory.FindAttemptHistoryAsync(principal, jobKey, ctx.WorkId, 0, 20, token))!;
+                liveKernelPrimaryAttempts = livePage.Entries.Count();
+            }
+
+            return memoized;
+        }
+
         try
         {
-            await using var source = new NpgsqlDataSourceBuilder(connectionString).ApplyBifrostDefaults().Build();
-            IHost? builtHost = null;
+            await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(connectionString);
             using var host = BuildKernelRetryHost(
                 source,
                 prefix,
                 tenant,
                 useWorkflowKernel,
                 new FixtureRerunEffectPlan(),
-                async (_, input, ctx, token) =>
-                {
-                    if (seenStepEffects.TryAdd(ctx.EffectId, 1))
-                    {
-                        executedStepNodes.Enqueue(input == 100 ? "primary" : "secondary");
-                    }
-
-                    if (input == 100)
-                    {
-                        seenPrimaryEffects.Enqueue(ctx.EffectId);
-                        seenPrimaryWorkIds.Enqueue(ctx.WorkId);
-                        seenPrimaryAttemptIds.Enqueue(ctx.AttemptId);
-                        int memoized = await ctx.RunAsync(
-                            "primary-memo",
-                            FixtureFairnessJson.Default.Int32,
-                            _ =>
-                            {
-                                Interlocked.Increment(ref memoSubstepExecutions);
-                                return ValueTask.FromResult(input + 10);
-                            },
-                            schemaId: Schema,
-                            cancellationToken: token);
-
-                        int current = Interlocked.Increment(ref primaryAttempts);
-                        if (current <= transientFailures)
-                        {
-                            throw new InvalidOperationException($"transient-primary-{current}");
-                        }
-
-                        if (useWorkflowKernel && builtHost is not null)
-                        {
-                            await using var probeScope = builtHost.Services.CreateAsyncScope();
-                            var probeHistory = probeScope.ServiceProvider.GetRequiredService<IRemoteJobAttemptHistory>();
-                            var livePage = (await probeHistory.FindAttemptHistoryAsync(principal, jobKey, ctx.WorkId, 0, 20, token))!;
-                            liveKernelPrimaryAttempts = livePage.Entries.Count();
-                        }
-
-                        return memoized;
-                    }
-
-                    return input + 20;
-                });
+                ExecuteWithTransientFailuresAsync);
             builtHost = host;
 
             await host.Services.MigrateBifrostWorkflowStorageAsync(ct);
@@ -876,23 +922,7 @@ public sealed partial class WorkflowCoordinatorTests
 
             if (useWorkflowKernel)
             {
-                var history = await started.Run.ReadHistoryAsync(cancellationToken: ct).ToListAsync(ct);
-                (string Kind, string Node)[] expected =
-                [
-                    ("WorkflowStarted", handle.Workflow),
-                    .. Enumerable.Repeat(("StepDispatched", "primary"), transientFailures + 1),
-                    ("StepDispatched", "secondary"),
-                    ("WorkflowSucceeded", handle.Workflow),
-                ];
-                await Assert.That(history.Select(u => (u.Kind, u.Node))).IsEquivalentTo(
-                    expected, TUnit.Assertions.Enums.CollectionOrdering.Matching);
-                await Assert.That(history.Select(u => u.Cursor.Sequence)).IsEquivalentTo(
-                    Enumerable.Range(1, expected.Length).Select(static n => (long)n), TUnit.Assertions.Enums.CollectionOrdering.Matching);
-                var page = (await host.Services.GetRequiredService<WorkflowHistoryReader>().ReadAsync(
-                    tenant, started.Receipt.Scope, await ReadRunIdAsync(source, tenant, started.Receipt.Scope, ct), 0, 256, ct))!;
-                await Assert.That(page.Entries.Where(static entry => entry.Node == "primary").Select(static entry => entry.Attempt))
-                    .IsEquivalentTo(Enumerable.Range(1, transientFailures + 1).Select(static n => (int?)n),
-                        TUnit.Assertions.Enums.CollectionOrdering.Matching);
+                await AssertRetryHistoryAsync(transientFailures, ct, tenant, handle, source, host, started);
             }
 
             int docPrimaryV1 = 0;
@@ -906,12 +936,7 @@ public sealed partial class WorkflowCoordinatorTests
                 var attemptHistoryV2 = scope.ServiceProvider.GetRequiredService<IRemoteJobAttemptHistoryV2>();
                 var v1Page = (await attemptHistoryV1.FindAttemptHistoryAsync(principal, jobKey, settledWorkId, 0, 20, ct))!;
                 var v2Page = (await attemptHistoryV2.FindAttemptHistoryV2Async(principal, jobKey, settledWorkId, 0, 20, ct))!;
-                if (transientFailures > 0)
-                {
-                    await Assert.That(settledWorkId).IsNotEqualTo(workIds[0]);
-                    var prior = await attemptHistoryV2.FindAttemptHistoryV2Async(principal, jobKey, workIds[0], 0, 20, ct);
-                    await Assert.That(prior?.Entries.Count()).IsEqualTo(transientFailures + 2);
-                }
+                await VerifyRunTransientRetryParityArmAsync(transientFailures, ct, principal, jobKey, workIds, settledWorkId, attemptHistoryV2);
 
                 kernelSecondaryV1 = v1Page.Entries.Count();
                 kernelSecondaryV2 = v2Page.Entries.Count();
@@ -947,6 +972,65 @@ public sealed partial class WorkflowCoordinatorTests
         {
             await DropCarrierSchemasAsync(prefix);
         }
+
+        static void RecordDispatchedNode(
+            ConcurrentQueue<string> executedStepNodes,
+            ConcurrentDictionary<Guid, byte> seenStepEffects,
+            int input,
+            JobAttemptContext ctx)
+        {
+            if (seenStepEffects.TryAdd(ctx.EffectId, 1))
+            {
+                executedStepNodes.Enqueue(input == 100 ? "primary" : "secondary");
+            }
+        }
+
+        static async ValueTask AssertRetryHistoryAsync(
+            int transientFailures,
+            CancellationToken ct,
+            string tenant,
+            WorkflowHandle<KernelRetryOrder> handle,
+            NpgsqlDataSource source,
+            IHost host,
+            WorkflowStartResult<KernelRetryOrder>.Accepted started)
+        {
+            var history = await started.Run.ReadHistoryAsync(cancellationToken: ct).ToListAsync(ct);
+            (string Kind, string Node)[] expected =
+            [
+                ("WorkflowStarted", handle.Workflow),
+                .. Enumerable.Repeat(("StepDispatched", "primary"), transientFailures + 1),
+                ("StepDispatched", "secondary"),
+                ("WorkflowSucceeded", handle.Workflow),
+            ];
+            await Assert.That(history.Select(u => (u.Kind, u.Node))).IsEquivalentTo(
+                expected, TUnit.Assertions.Enums.CollectionOrdering.Matching);
+            await Assert.That(history.Select(u => u.Cursor.Sequence)).IsEquivalentTo(
+                Enumerable.Range(1, expected.Length).Select(static n => (long)n), TUnit.Assertions.Enums.CollectionOrdering.Matching);
+            var page = (await host.Services.GetRequiredService<WorkflowHistoryReader>().ReadAsync(
+                tenant, started.Receipt.Scope, await ReadRunIdAsync(source, tenant, started.Receipt.Scope, ct), 0, 256, ct))!;
+            await Assert.That(page.Entries.Where(static entry => entry.Node == "primary").Select(static entry => entry.Attempt))
+                .IsEquivalentTo(Enumerable.Range(1, transientFailures + 1).Select(static n => (int?)n),
+                    TUnit.Assertions.Enums.CollectionOrdering.Matching);
+        }
+
+        static async ValueTask VerifyRunTransientRetryParityArmAsync(
+            int transientFailures,
+            CancellationToken ct,
+            RemoteJobPrincipal principal,
+            JobKeyV1 jobKey,
+            Guid[] workIds,
+            Guid settledWorkId,
+            IRemoteJobAttemptHistoryV2 attemptHistoryV2)
+        {
+            if (transientFailures <= 0)
+            {
+                return;
+            }
+
+            await Assert.That(settledWorkId).IsNotEqualTo(workIds[0]);
+            var prior = await attemptHistoryV2.FindAttemptHistoryV2Async(principal, jobKey, workIds[0], 0, 20, ct);
+            await Assert.That(prior?.Entries.Count()).IsEqualTo(transientFailures + 2);
+        }
     }
 
     private static async Task<ExhaustionArmObservation> RunExhaustionOrFinalFailureArmAsync(
@@ -969,44 +1053,43 @@ public sealed partial class WorkflowCoordinatorTests
         Guid primaryEffect = Guid.Empty;
         Guid primaryWorkId = Guid.Empty;
 
+        ValueTask<int> ExecuteWithFallbackAsync(IServiceProvider _, int input, JobAttemptContext ctx, CancellationToken token)
+        {
+            RecordDispatchedNode(executedStepNodes, seenStepEffects, input, ctx);
+
+            if (input == 21)
+            {
+                primaryEffect = ctx.EffectId;
+                primaryWorkId = ctx.WorkId;
+                Interlocked.Increment(ref primaryAttempts);
+                if (finalFailureMessage is not null)
+                {
+                    throw new NonRetryableJobException(finalFailureMessage);
+                }
+
+                throw new InvalidOperationException("exhausted-primary");
+            }
+
+            fallbackEffects.Enqueue(ctx.EffectId);
+            int fb = Interlocked.Increment(ref fallbackAttempts);
+            if (finalFailureMessage is null && fb == 1)
+            {
+                throw new InvalidOperationException("transient-fallback-once");
+            }
+
+            return ValueTask.FromResult(input + 10);
+        }
+
         try
         {
-            await using var source = new NpgsqlDataSourceBuilder(connectionString).ApplyBifrostDefaults().Build();
+            await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(connectionString);
             using var host = BuildKernelRetryHost(
                 source,
                 prefix,
                 tenant,
                 useWorkflowKernel,
                 new FixtureRerunEffectPlan(),
-                (_, input, ctx, _) =>
-                {
-                    if (seenStepEffects.TryAdd(ctx.EffectId, 1))
-                    {
-                        executedStepNodes.Enqueue(input == 21 ? "primary" : "fallback");
-                    }
-
-                    if (input == 21)
-                    {
-                        primaryEffect = ctx.EffectId;
-                        primaryWorkId = ctx.WorkId;
-                        Interlocked.Increment(ref primaryAttempts);
-                        if (finalFailureMessage is not null)
-                        {
-                            throw new NonRetryableJobException(finalFailureMessage);
-                        }
-
-                        throw new InvalidOperationException("exhausted-primary");
-                    }
-
-                    fallbackEffects.Enqueue(ctx.EffectId);
-                    int fb = Interlocked.Increment(ref fallbackAttempts);
-                    if (finalFailureMessage is null && fb == 1)
-                    {
-                        throw new InvalidOperationException("transient-fallback-once");
-                    }
-
-                    return ValueTask.FromResult(input + 10);
-                });
+                ExecuteWithFallbackAsync);
 
             await host.Services.MigrateBifrostWorkflowStorageAsync(ct);
             await host.StartAsync(ct);
@@ -1063,28 +1146,7 @@ public sealed partial class WorkflowCoordinatorTests
                 var attemptHistoryV2 = scope.ServiceProvider.GetRequiredService<IRemoteJobAttemptHistoryV2>();
                 var v1 = (await attemptHistory.FindAttemptHistoryAsync(principal, jobKey, settledWorkId, 0, 20, ct))!;
                 var v2 = (await attemptHistoryV2.FindAttemptHistoryV2Async(principal, jobKey, settledWorkId, 0, 20, ct))!;
-                if (!recoverOnFailure)
-                {
-                    attemptHistoryCountV1 = v1.Entries.Count();
-                    await Assert.That(v2.Entries.Count()).IsEqualTo(attemptHistoryCountV1 + 1);
-                }
-                else
-                {
-                    int expectedFallbackAttempts = finalFailureMessage is null ? 2 : 1;
-                    await Assert.That(v1.Entries.Count()).IsEqualTo(expectedFallbackAttempts);
-                    await Assert.That(v2.Entries.Count()).IsEqualTo(expectedFallbackAttempts + 1);
-                    var persistedPrimaryAttempts = await EmbeddedWorkflowKernelStore.ReadKernelAttemptTimestampsAsync(
-                        source,
-                        tenant,
-                        primaryWorkId,
-                        ct);
-                    if (finalFailureMessage is not null)
-                    {
-                        await Assert.That(persistedPrimaryAttempts.Count).IsEqualTo(0);
-                    }
-
-                    attemptHistoryCountV1 = Math.Max(1, persistedPrimaryAttempts.Count);
-                }
+                attemptHistoryCountV1 = await VerifyKernelAttemptsAsync(source, v1.Entries.Count(), v2.Entries.Count());
             }
             else
             {
@@ -1117,6 +1179,42 @@ public sealed partial class WorkflowCoordinatorTests
         {
             await DropCarrierSchemasAsync(prefix);
         }
+
+        async Task<int> VerifyKernelAttemptsAsync(NpgsqlDataSource source, int v1Count, int v2Count)
+        {
+            if (!recoverOnFailure)
+            {
+                await Assert.That(v2Count).IsEqualTo(v1Count + 1);
+                return v1Count;
+            }
+
+            int expectedFallbackAttempts = finalFailureMessage is null ? 2 : 1;
+            await Assert.That(v1Count).IsEqualTo(expectedFallbackAttempts);
+            await Assert.That(v2Count).IsEqualTo(expectedFallbackAttempts + 1);
+            var persistedPrimaryAttempts = await EmbeddedWorkflowKernelStore.ReadKernelAttemptTimestampsAsync(
+                source,
+                tenant,
+                primaryWorkId,
+                ct);
+            if (finalFailureMessage is not null)
+            {
+                await Assert.That(persistedPrimaryAttempts.Count).IsEqualTo(0);
+            }
+
+            return Math.Max(1, persistedPrimaryAttempts.Count);
+        }
+
+        static void RecordDispatchedNode(
+            ConcurrentQueue<string> executedStepNodes,
+            ConcurrentDictionary<Guid, byte> seenStepEffects,
+            int input,
+            JobAttemptContext ctx)
+        {
+            if (seenStepEffects.TryAdd(ctx.EffectId, 1))
+            {
+                executedStepNodes.Enqueue(input == 21 ? "primary" : "fallback");
+            }
+        }
     }
 
     private static async Task<ReviewArmObservation> RunEffectPlanQuarantineArmAsync(
@@ -1135,7 +1233,7 @@ public sealed partial class WorkflowCoordinatorTests
 
         try
         {
-            await using var source = new NpgsqlDataSourceBuilder(connectionString).ApplyBifrostDefaults().Build();
+            await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(connectionString);
             using var host = BuildKernelRetryHost(
                 source,
                 prefix,
@@ -1168,16 +1266,20 @@ public sealed partial class WorkflowCoordinatorTests
             await Bifrost.Tests.Shared.DeterministicLatch.PollUntilAsync(
                 async token =>
                 {
-                    if (Volatile.Read(ref invocations) >= 1)
+                    if (Volatile.Read(ref invocations) < 1)
                     {
-                        Guid lookupWorkId = useWorkflowKernel
-                            ? await TryResolveKernelWorkIdOrEmptyAsync(source, tenant, started.Receipt, token)
-                            : capturedWorkId;
-                        if (lookupWorkId != Guid.Empty)
-                        {
-                            status = await statusByWorkId.FindStatusByWorkIdAsync(principal, jobKey, lookupWorkId, token);
-                        }
+                        return false;
                     }
+
+                    Guid lookupWorkId = useWorkflowKernel
+                        ? await TryResolveKernelWorkIdOrEmptyAsync(source, tenant, started.Receipt, token)
+                        : capturedWorkId;
+                    if (lookupWorkId == Guid.Empty)
+                    {
+                        return false;
+                    }
+
+                    status = await statusByWorkId.FindStatusByWorkIdAsync(principal, jobKey, lookupWorkId, token);
 
                     return status?.State == JobStateV1.ReviewRequired;
                 },
@@ -1218,7 +1320,8 @@ public sealed partial class WorkflowCoordinatorTests
         Guid workId,
         CancellationToken ct)
     {
-        await using var conn = await source.OpenConnectionAsync(ct);
+        await using var connScope = await WorkflowConnectionScope.OpenAsync(source, ct);
+        var conn = connScope.Connection;
         await using var cmd = new NpgsqlCommand(
             """
             SELECT count(*) FILTER (WHERE kind <> 3)::integer,
@@ -1226,8 +1329,9 @@ public sealed partial class WorkflowCoordinatorTests
             FROM bifrost_allocation.read_attempt_journal($1, $2)
             """,
             conn);
-        cmd.Parameters.AddWithValue(tenant);
-        cmd.Parameters.AddWithValue(workId);
+        PgParamBuilder.For(cmd.Parameters)
+            .Text(tenant)
+            .Uuid(workId);
         await using var reader = await cmd.ExecuteReaderAsync(ct);
         await reader.ReadAsync(ct);
         return (reader.GetInt32(0), reader.GetInt32(1));
@@ -1239,12 +1343,14 @@ public sealed partial class WorkflowCoordinatorTests
         Guid workId,
         CancellationToken ct)
     {
-        await using var conn = await source.OpenConnectionAsync(ct);
+        await using var connScope = await WorkflowConnectionScope.OpenAsync(source, ct);
+        var conn = connScope.Connection;
         await using var cmd = new NpgsqlCommand(
             "SELECT outcome_kind FROM bifrost_allocation.intent WHERE tenant = $1 AND work_id = $2",
             conn);
-        cmd.Parameters.AddWithValue(tenant);
-        cmd.Parameters.AddWithValue(workId);
+        PgParamBuilder.For(cmd.Parameters)
+            .Text(tenant)
+            .Uuid(workId);
         short raw = Convert.ToInt16(await cmd.ExecuteScalarAsync(ct));
         return (AllocationOutcomeKind)raw switch
         {
@@ -1274,7 +1380,8 @@ public sealed partial class WorkflowCoordinatorTests
         WorkflowStartReceipt receipt,
         CancellationToken ct)
     {
-        await using var conn = await source.OpenConnectionAsync(ct);
+        await using var connScope = await WorkflowConnectionScope.OpenAsync(source, ct);
+        var conn = connScope.Connection;
         await using var cmd = new NpgsqlCommand(
             """
             SELECT active_work_id
@@ -1282,10 +1389,11 @@ public sealed partial class WorkflowCoordinatorTests
             WHERE tenant = $1 AND workflow_name = $2 AND workflow_version = $3 AND scope = $4
             """,
             conn);
-        cmd.Parameters.AddWithValue(tenant);
-        cmd.Parameters.AddWithValue(receipt.Workflow);
-        cmd.Parameters.AddWithValue(receipt.Version);
-        cmd.Parameters.AddWithValue(receipt.Scope);
+        PgParamBuilder.For(cmd.Parameters)
+            .Text(tenant)
+            .Text(receipt.Workflow)
+            .Int(receipt.Version)
+            .Text(receipt.Scope);
         return await cmd.ExecuteScalarAsync(ct) is Guid g ? g : Guid.Empty;
     }
 
@@ -1306,11 +1414,12 @@ public sealed partial class WorkflowCoordinatorTests
             martenDocs += await query.Query<WorkflowResultDocument>().CountAsync(ct);
         }
 
-        await using var conn = await source.OpenConnectionAsync(ct);
+        await using var connScope = await WorkflowConnectionScope.OpenAsync(source, ct);
+        var conn = connScope.Connection;
         await using var intentCmd = new NpgsqlCommand(
             "SELECT count(*) FROM bifrost_allocation.intent WHERE pool = $1",
             conn);
-        intentCmd.Parameters.AddWithValue(prefix);
+        PgParamBuilder.For(intentCmd.Parameters).Text(prefix);
         long intentRows = (long)(await intentCmd.ExecuteScalarAsync(ct))!;
 
         _ = useWorkflowKernel;
@@ -1330,7 +1439,7 @@ public sealed partial class WorkflowCoordinatorTests
             ORDER BY revision ASC
             """,
             conn);
-        cpCmd.Parameters.AddWithValue(kernelRow.RunId);
+        PgParamBuilder.For(cpCmd.Parameters).Uuid(kernelRow.RunId);
         var nodes = new List<string>();
         await using (var reader = await cpCmd.ExecuteReaderAsync(ct))
         {
@@ -1451,6 +1560,29 @@ public sealed partial class WorkflowCoordinatorTests
             MaxPoolSize = 160,
         }.ConnectionString;
 
+        var failedOnceEffects = new ConcurrentDictionary<Guid, byte>();
+        long dispatchCounter = 0;
+
+        ValueTask<int> ExecuteWithFailureRateAsync(IServiceProvider _, int input, JobAttemptContext ctx, CancellationToken token)
+        {
+            if (failureRatePercent > 0 && failedOnceEffects.TryAdd(ctx.EffectId, 1))
+            {
+                long ordinal = Interlocked.Increment(ref dispatchCounter) - 1;
+                bool shouldFail = failureRatePercent switch
+                {
+                    5 => ordinal % 20 == 0,
+                    25 => ordinal % 4 == 0,
+                    _ => (ordinal % 100) < failureRatePercent,
+                };
+                if (shouldFail)
+                {
+                    throw new InvalidOperationException("bench-transient-first-attempt");
+                }
+            }
+
+            return ValueTask.FromResult(input + 10);
+        }
+
         try
         {
             await ExecuteAsync(cellConn, "CREATE EXTENSION IF NOT EXISTS pg_stat_statements;");
@@ -1487,16 +1619,13 @@ public sealed partial class WorkflowCoordinatorTests
                     Pending = new() { Pool = 2048, PerTenant = 2048 },
                 })]);
 
-            var failedOnceEffects = new ConcurrentDictionary<Guid, byte>();
-            long dispatchCounter = 0;
-
-            await using var source = new NpgsqlDataSourceBuilder(cellConn).ApplyBifrostDefaults().Build();
+            await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(cellConn);
             using var host = Host.CreateDefaultBuilder()
                 .ConfigureLogging(logging => logging.ClearProviders())
                 .UseWolverine(options =>
                 {
                     options.Services.AddSingleton<IDurableWorkflowStartPolicy, KernelTestAllowAllStartPolicy>();
-                    options.Services.AddScoped(_ => new RemoteJobPrincipal { TenantId = tenant, ActorId = "author" });
+                    RegisterBenchPrincipal(tenant, options);
                     options.Services.AddSingleton<IDurableResultReader>(new FixtureBindings(service.Coordinator));
                     options.Services.AddSingleton<IWorkerEffectPlan>(new FixtureRerunEffectPlan());
                     options.Services.AddBifrostJournalWorkerEffectReconciliation();
@@ -1510,25 +1639,7 @@ public sealed partial class WorkflowCoordinatorTests
                             routes,
                             NewSupervisorLimits(),
                             new() { Interval = TimeSpan.FromMilliseconds(20), MaxOwned = slotCount, ScanBatch = slotCount })
-                        .Bind(KernelRetryCatalog.Jobs.ExecuteV1, (_, input, ctx, _) =>
-                        {
-                            if (failureRatePercent > 0 && failedOnceEffects.TryAdd(ctx.EffectId, 1))
-                            {
-                                long ordinal = Interlocked.Increment(ref dispatchCounter) - 1;
-                                bool shouldFail = failureRatePercent switch
-                                {
-                                    5 => ordinal % 20 == 0,
-                                    25 => ordinal % 4 == 0,
-                                    _ => (ordinal % 100) < failureRatePercent,
-                                };
-                                if (shouldFail)
-                                {
-                                    throw new InvalidOperationException("bench-transient-first-attempt");
-                                }
-                            }
-
-                            return ValueTask.FromResult(input + 10);
-                        });
+                        .Bind(KernelRetryCatalog.Jobs.ExecuteV1, ExecuteWithFailureRateAsync);
                 })
                 .Build();
 
@@ -1542,7 +1653,8 @@ public sealed partial class WorkflowCoordinatorTests
             Interlocked.Exchange(ref dispatchCounter, 0);
             failedOnceEffects.Clear();
 
-            await using var observerConn = await source.OpenConnectionAsync(ct);
+            await using var observerConnScope = await WorkflowConnectionScope.OpenAsync(source, ct);
+            var observerConn = observerConnScope.Connection;
             uint dbOid;
             await using (var oidCmd = new NpgsqlCommand("SELECT oid FROM pg_database WHERE datname = current_database()", observerConn))
             {
@@ -1551,7 +1663,7 @@ public sealed partial class WorkflowCoordinatorTests
 
             await using (var resetCmd = new NpgsqlCommand("SELECT pg_stat_statements_reset(0, $1::oid, 0)", observerConn))
             {
-                resetCmd.Parameters.AddWithValue((long)dbOid);
+                PgParamBuilder.For(resetCmd.Parameters).BigInt((long)dbOid);
                 await resetCmd.ExecuteNonQueryAsync(ct);
             }
 
@@ -1568,7 +1680,7 @@ public sealed partial class WorkflowCoordinatorTests
             long walBytes;
             await using (var walAfterCmd = new NpgsqlCommand("SELECT pg_wal_lsn_diff(pg_current_wal_insert_lsn(), $1::pg_lsn)::bigint", observerConn))
             {
-                walAfterCmd.Parameters.AddWithValue(beforeWal);
+                PgParamBuilder.For(walAfterCmd.Parameters).Text(beforeWal);
                 walBytes = (long)(await walAfterCmd.ExecuteScalarAsync(ct))!;
             }
 
@@ -1607,8 +1719,9 @@ public sealed partial class WorkflowCoordinatorTests
                 """,
                 observerConn))
             {
-                countCmd.Parameters.AddWithValue(schemas.Documents);
-                countCmd.Parameters.AddWithValue(prefix);
+                PgParamBuilder.For(countCmd.Parameters)
+                    .Text(schemas.Documents)
+                    .Text(prefix);
                 await using var r = await countCmd.ExecuteReaderAsync(ct);
                 await r.ReadAsync(ct);
                 kernelRunRows = r.GetInt64(0);
@@ -1644,7 +1757,12 @@ public sealed partial class WorkflowCoordinatorTests
             await ExecuteAsync(
                 adminConn,
                 $"SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '{dbName}' AND pid <> pg_backend_pid();");
-            await ExecuteAsync(adminConn, $"DROP DATABASE IF EXISTS \"{dbName}\"");
+            await ExecuteAsync(adminConn, $"DROP DATABASE IF EXISTS {PgIdentifier.Quote(dbName)}");
+        }
+
+        static void RegisterBenchPrincipal(string tenant, WolverineOptions options)
+        {
+            options.Services.AddScoped(_ => new RemoteJobPrincipal { TenantId = tenant, ActorId = "author" });
         }
     }
 
@@ -1660,7 +1778,9 @@ public sealed partial class WorkflowCoordinatorTests
     {
         using var producers = new SemaphoreSlim(producerCount, producerCount);
         int nextIndex = -1;
-        await Task.WhenAll(Enumerable.Range(0, Math.Min(slotCount, runCount)).Select(async _ =>
+        await Task.WhenAll(Enumerable.Range(0, Math.Min(slotCount, runCount)).Select(_ => RunLaneAsync()));
+
+        async Task RunLaneAsync()
         {
             await using var scope = host.Services.CreateAsyncScope();
             var client = scope.ServiceProvider.GetRequiredService<IWorkflowRunClient>();
@@ -1689,7 +1809,7 @@ public sealed partial class WorkflowCoordinatorTests
                     throw new InvalidOperationException($"Benchmark run {tag}-{index} did not succeed.");
                 }
             }
-        }));
+        }
     }
 
     internal sealed record KernelRetryBenchCellResult(

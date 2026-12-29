@@ -8,6 +8,7 @@ using Bifrost.Durable.Workflow.Supervisor;
 using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
 using Bifrost.Execution.Portable;
+using Bifrost.Postgres;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
 using Microsoft.Extensions.DependencyInjection;
@@ -71,7 +72,7 @@ public sealed partial class WorkflowCoordinatorTests
             await Assert.That(await SignalRowsAsync(tenant)).IsEqualTo(string.Empty);
             await Assert.That((await host.ReadRunOrKernelAsync(run))!.NextNode).IsEqualTo("wait");
 
-            await using var source = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(ConnectionVariable)!);
+            await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(Environment.GetEnvironmentVariable(ConnectionVariable)!);
             var kernel = new WaitProtocolKernel(source, host.Documents.Options.DatabaseSchemaName, host.PhysicalPool);
             var stored = (await kernel.ApplyWaitInputsAsync(
                 [
@@ -118,12 +119,12 @@ public sealed partial class WorkflowCoordinatorTests
     /// <summary>Gives each signal row of a tenant as <c>delivery=consumed/disposition</c>, in delivery order.</summary>
     private static async Task<string> SignalRowsAsync(string tenant)
     {
-        await using var source = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(ConnectionVariable)!);
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(Environment.GetEnvironmentVariable(ConnectionVariable)!);
         await using var command = source.CreateCommand("""
             SELECT COALESCE(string_agg(deduplication_id || '=' || consumed || '/' || disposition, ',' ORDER BY deduplication_id), '')
             FROM bifrost_server.workflow_signal WHERE tenant = $1
             """);
-        command.Parameters.AddWithValue(tenant);
+        PgParamBuilder.For(command.Parameters).Text(tenant);
         return (string)(await command.ExecuteScalarAsync())!;
     }
 

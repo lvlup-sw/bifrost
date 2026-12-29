@@ -1,3 +1,4 @@
+using Bifrost.Postgres;
 using Npgsql;
 
 using Bifrost.Durable.Workflow.Effects;
@@ -12,8 +13,8 @@ public sealed partial class WorkflowCoordinatorTests
     [RecoveryRuntimeTests.IndependentRecoveryRequired]
     public async Task ProtectedExternalSendSurvivesAnOmissionFromBothTheProviderCensusAndRestoredWorkload()
     {
-        await using var workload = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(ConnectionVariable) ?? throw new InvalidOperationException("Expected non-null value."));
-        await using var control = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("BIFROST_RECOVERY_CONTROL_TEST_CONN") ?? throw new InvalidOperationException("Expected non-null value."));
+        await using var workload = BifrostNpgsqlDataSourceDefaults.CreatePooled(Environment.GetEnvironmentVariable(ConnectionVariable) ?? throw new InvalidOperationException("Expected non-null value."));
+        await using var control = BifrostNpgsqlDataSourceDefaults.CreatePooled(Environment.GetEnvironmentVariable("BIFROST_RECOVERY_CONTROL_TEST_CONN") ?? throw new InvalidOperationException("Expected non-null value."));
         var gate = new PostgresRecoveryRuntimeGate(control, workload, new EffectRevocationAuthority());
         var epoch = await gate.InitializeAsync($"effect-sends-{Guid.NewGuid():N}");
         await using var fixture = await Fixture.StartAsync(effects: true, recovery: new(gate, epoch));
@@ -45,11 +46,12 @@ public sealed partial class WorkflowCoordinatorTests
             WHERE installation = $1 AND effect_id = $2 AND work_id = $3
               AND first_send_at = $4 AND replay_until = $5
             """);
-        query.Parameters.AddWithValue(epoch.Installation);
-        query.Parameters.AddWithValue(latest.Id);
-        query.Parameters.AddWithValue(workId);
-        query.Parameters.AddWithValue(TestValue.Required(original.FirstSendAt));
-        query.Parameters.AddWithValue(TestValue.Required(original.ReplayUntil));
+        PgParamBuilder.For(query.Parameters)
+            .Text(epoch.Installation)
+            .Uuid(latest.Id)
+            .Uuid(workId)
+            .TimestampTz(TestValue.Required(original.FirstSendAt))
+            .TimestampTz(TestValue.Required(original.ReplayUntil));
         var revisions = (long[])((await query.ExecuteScalarAsync()) ?? throw new InvalidOperationException("Expected non-null value."));
         await Assert.That(revisions).IsEquivalentTo(new[] { original.LastSendRevision ?? throw new InvalidOperationException("Expected non-null value."), latest.LastSendRevision ?? throw new InvalidOperationException("Expected non-null value.") });
 

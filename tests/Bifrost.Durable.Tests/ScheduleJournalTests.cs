@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Diagnostics.Metrics;
 using System.Text.Json;
 
+using Bifrost.Postgres;
 using Npgsql;
 
 using Bifrost.Durable.Allocation;
@@ -31,7 +32,7 @@ public sealed partial class ScheduleJournalTests
     public async Task RecoveryQuarantinesAcknowledgedIngressMissingFromTheRestoredWorkload()
     {
         await using var source = DataSource();
-        await using var control = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("BIFROST_RECOVERY_CONTROL_TEST_CONN")!);
+        await using var control = BifrostNpgsqlDataSourceDefaults.CreatePooled(Environment.GetEnvironmentVariable("BIFROST_RECOVERY_CONTROL_TEST_CONN")!);
         var gate = new PostgresRecoveryRuntimeGate(control, source, new ScheduleRevocationAuthority());
         var original = await gate.InitializeAsync($"schedule-receipts-{Guid.NewGuid():N}");
         var journal = new PostgresWorkflowScheduleJournal(source, recovery: new(gate, original));
@@ -51,8 +52,9 @@ public sealed partial class ScheduleJournalTests
             WHERE installation = $1 AND scope = $2 AND mutation = 0 AND disposition = 1
             """))
         {
-            unknown.Parameters.AddWithValue(original.Installation);
-            unknown.Parameters.AddWithValue(retainedScope.Scope);
+            PgParamBuilder.For(unknown.Parameters)
+                .Text(original.Installation)
+                .Text(retainedScope.Scope);
             await Assert.That(await unknown.ExecuteNonQueryAsync()).IsEqualTo(1);
         }
 
@@ -62,18 +64,20 @@ public sealed partial class ScheduleJournalTests
 
         Guid lostPermit;
         Guid lostOperation;
-        await using var restored = await source.OpenConnectionAsync();
+        await using var restoredScope = await WorkflowConnectionScope.OpenAsync(source);
+        var restored = restoredScope.Connection;
         await using (var rewind = await restored.BeginTransactionAsync())
         {
             await using var schedule = new NpgsqlCommand("DELETE FROM bifrost_schedule.schedule WHERE tenant = $1", restored, rewind);
-            schedule.Parameters.AddWithValue(lostScope.Tenant);
+            PgParamBuilder.For(schedule.Parameters).Text(lostScope.Tenant);
             await Assert.That(await schedule.ExecuteNonQueryAsync()).IsEqualTo(1);
             await using var receipt = new NpgsqlCommand("""
                 DELETE FROM bifrost_allocation.ingress_receipt WHERE installation = $1 AND scope = $2
                 RETURNING permit_id, operation_id
                 """, restored, rewind);
-            receipt.Parameters.AddWithValue(original.Installation);
-            receipt.Parameters.AddWithValue(lostScope.Scope);
+            PgParamBuilder.For(receipt.Parameters)
+                .Text(original.Installation)
+                .Text(lostScope.Scope);
             await using (var row = await receipt.ExecuteReaderAsync())
             {
                 await Assert.That(await row.ReadAsync()).IsTrue();
@@ -81,7 +85,7 @@ public sealed partial class ScheduleJournalTests
                 lostOperation = row.GetGuid(1);
             }
 
-            await rewind.CommitAsync();
+            await FencedCommit.CommitOnceAsync(rewind);
         }
 
         var kept = await gate.ReconcileScopeAsync(current, retainedScope, await EvidenceAsync(retainedScope, "retained"));
@@ -454,14 +458,15 @@ public sealed partial class ScheduleJournalTests
         var route = new DurableJobRoute(Digest, Job, $"pool-{Guid.NewGuid():N}", new() { Pool = 1, PerTenant = 1 });
         var payload = JsonSerializer.SerializeToElement("immutable input");
 
-        await using var owner = await source.OpenConnectionAsync();
+        await using var ownerScope = await WorkflowConnectionScope.OpenAsync(source);
+        var owner = ownerScope.Connection;
         var blocker = new AllocationRequest(spec.Scope.Tenant, "blocker", 1, Guid.NewGuid(), route.Pool, "busy", "{}", now.AddMinutes(5));
         await using (var seed = await owner.BeginTransactionAsync())
         {
             await allocator.SetGenerationAsync(seed, blocker.Tenant, blocker.Scope, 1);
             await allocator.RecordIntentAsync(seed, blocker);
             await Assert.That((await allocator.AdmitAsync(seed, blocker, route.Limits)).Status).IsEqualTo(AdmissionStatus.Accepted);
-            await seed.CommitAsync();
+            await FencedCommit.CommitOnceAsync(seed);
         }
 
         var rejectOnFull = ScheduleAt(now) with { RejectOnFull = true };
@@ -490,7 +495,7 @@ public sealed partial class ScheduleJournalTests
             var receipt = await allocator.FindReceiptAsync(free, blocker.Tenant, blocker.Scope, blocker.Pool, blocker.OperationKey);
             await allocator.DecideAsync(free, blocker.Tenant, receipt!.WorkId,
                 new(Guid.NewGuid(), 0, "operator", "free capacity", new(AllocationOutcomeKind.Cancelled, Reason: "free capacity")));
-            await free.CommitAsync();
+            await FencedCommit.CommitOnceAsync(free);
         }
 
         var retry = (await replacement.ClaimAsync(spec.Scope.Service, now + Lease, Lease))!;
@@ -508,7 +513,7 @@ public sealed partial class ScheduleJournalTests
             var eligible = await allocator.PreviewReceiptPruningAsync(sweep, spec.Scope.Tenant, route.Pool, 100);
             foreach (var candidate in eligible)
                 await allocator.PruneReceiptAsync(sweep, spec.Scope.Tenant, candidate);
-            await sweep.CommitAsync();
+            await FencedCommit.CommitOnceAsync(sweep);
             await Assert.That(await ReadScalarAsync(source, "SELECT work_id FROM bifrost_allocation.intent WHERE invocation_id = $1", invocation)).IsNull();
             var retained = await journal.ReadOccurrenceAsync(spec.Scope, id);
             await Assert.That(retained!.Status).IsEqualTo(WorkflowOccurrenceStatus.Pending);
@@ -609,7 +614,7 @@ public sealed partial class ScheduleJournalTests
     public async Task ProtectedDeliveryFencesAnOldEpochAndKeepsTheExactScheduleScope()
     {
         await using var source = DataSource();
-        await using var control = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("BIFROST_RECOVERY_CONTROL_TEST_CONN") ?? throw new InvalidOperationException("Expected non-null value."));
+        await using var control = BifrostNpgsqlDataSourceDefaults.CreatePooled(Environment.GetEnvironmentVariable("BIFROST_RECOVERY_CONTROL_TEST_CONN") ?? throw new InvalidOperationException("Expected non-null value."));
         var gate = new PostgresRecoveryRuntimeGate(control, source, new ScheduleRevocationAuthority());
         var epoch = await gate.InitializeAsync($"schedule-{Guid.NewGuid():N}");
         var journal = new PostgresWorkflowScheduleJournal(source, recovery: new(gate, epoch));
@@ -648,12 +653,13 @@ public sealed partial class ScheduleJournalTests
             SELECT count(*) FROM bifrost_recovery_control.permit WHERE installation = $1 AND epoch = $2
                 AND tenant = $3 AND scope = $4 AND operation_id = $5 AND mutation = $6 AND disposition = 1
             """);
-        permit.Parameters.AddWithValue(replacement.Installation);
-        permit.Parameters.AddWithValue(replacement.Value);
-        permit.Parameters.AddWithValue(scope.Tenant);
-        permit.Parameters.AddWithValue(scope.Scope);
-        permit.Parameters.AddWithValue(original);
-        permit.Parameters.AddWithValue((short)RecoveryMutation.Claim);
+        PgParamBuilder.For(permit.Parameters)
+            .Text(replacement.Installation)
+            .BigInt(replacement.Value)
+            .Text(scope.Tenant)
+            .Text(scope.Scope)
+            .Uuid(original)
+            .SmallInt((short)RecoveryMutation.Claim);
         await Assert.That((long)((await permit.ExecuteScalarAsync()) ?? throw new InvalidOperationException("Expected non-null value."))).IsEqualTo(1L);
     }
 
@@ -662,7 +668,7 @@ public sealed partial class ScheduleJournalTests
     public async Task ProtectedWakeBatchContinuesPastAnEntireQuarantinedPage()
     {
         await using var source = DataSource();
-        await using var control = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("BIFROST_RECOVERY_CONTROL_TEST_CONN") ?? throw new InvalidOperationException("Expected non-null value."));
+        await using var control = BifrostNpgsqlDataSourceDefaults.CreatePooled(Environment.GetEnvironmentVariable("BIFROST_RECOVERY_CONTROL_TEST_CONN") ?? throw new InvalidOperationException("Expected non-null value."));
         var gate = new PostgresRecoveryRuntimeGate(control, source, new ScheduleRevocationAuthority());
         var original = await gate.InitializeAsync($"scope-waker-{Guid.NewGuid():N}");
         var limits = new WorkflowScheduleLimits { SchedulesPerTenant = 68 };
@@ -725,7 +731,7 @@ public sealed partial class ScheduleJournalTests
     public async Task ProtectedPollerPagesPastQuarantinedClaimsAndExpirations()
     {
         await using var source = DataSource();
-        await using var control = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("BIFROST_RECOVERY_CONTROL_TEST_CONN") ?? throw new InvalidOperationException("Expected non-null value."));
+        await using var control = BifrostNpgsqlDataSourceDefaults.CreatePooled(Environment.GetEnvironmentVariable("BIFROST_RECOVERY_CONTROL_TEST_CONN") ?? throw new InvalidOperationException("Expected non-null value."));
         var gate = new PostgresRecoveryRuntimeGate(control, source, new ScheduleRevocationAuthority());
         var original = await gate.InitializeAsync($"scope-poller-{Guid.NewGuid():N}");
         var limits = new WorkflowScheduleLimits { PendingPerTenant = 162 };
@@ -782,8 +788,9 @@ public sealed partial class ScheduleJournalTests
             SELECT scope, operation_id, mutation FROM bifrost_recovery_control.permit
             WHERE installation = $1 AND epoch = $2 AND disposition = 1 ORDER BY mutation
             """);
-        permits.Parameters.AddWithValue(current.Installation);
-        permits.Parameters.AddWithValue(current.Value);
+        PgParamBuilder.For(permits.Parameters)
+            .Text(current.Installation)
+            .BigInt(current.Value);
         await using var rows = await permits.ExecuteReaderAsync();
         foreach (var (schedule, id, mutation) in new[]
         {
@@ -834,12 +841,12 @@ public sealed partial class ScheduleJournalTests
 
     private static string AllocationConnectionString => Environment.GetEnvironmentVariable("BIFROST_ALLOCATION_TEST_CONN") ?? throw new InvalidOperationException("Expected non-null value.");
 
-    private static NpgsqlDataSource DataSource() => NpgsqlDataSource.Create(AllocationConnectionString);
+    private static NpgsqlDataSource DataSource() => BifrostNpgsqlDataSourceDefaults.CreatePooled(AllocationConnectionString);
 
     private static async Task<object?> ReadScalarAsync(NpgsqlDataSource source, string sql, object parameter)
     {
         await using var command = source.CreateCommand(sql);
-        command.Parameters.AddWithValue(parameter);
+        PgParamBuilder.For(command.Parameters).Dynamic(parameter);
         var value = await command.ExecuteScalarAsync();
         return value is DBNull ? null : value;
     }

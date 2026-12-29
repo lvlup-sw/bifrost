@@ -8,6 +8,7 @@ using System.Collections.Concurrent;
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Hosting;
 using Bifrost.Durable.Workflow.Kernel;
+using Bifrost.Postgres;
 using Bifrost.Schema;
 using Npgsql;
 using static Bifrost.Durable.Workflow.Kernel.WorkflowKernel;
@@ -221,7 +222,7 @@ public sealed partial class WorkflowKernelWaitInputTests
             {
                 return brokenLockOrder
                     ? await CrossedSqlAsync(
-                        source, reversed ? "kt.apply_wait_inputs_reversed" : "bifrost_server.apply_wait_inputs_v1", firstRun, firstVisit, secondRun, secondVisit, decision, deadline.Token)
+                        source, reversed ? PgIdentifier.Qualify("kt", "apply_wait_inputs_reversed") : PgIdentifier.Qualify("bifrost_server", "apply_wait_inputs_v1"), firstRun, firstVisit, secondRun, secondVisit, decision, deadline.Token)
                     : await CrossedKernelAsync(new ProbeKernel(source), firstRun, firstVisit, secondRun, secondVisit, decision, wait, deadline.Token);
             }
             catch (PostgresException exception)
@@ -235,10 +236,10 @@ public sealed partial class WorkflowKernelWaitInputTests
         Task<string> callB = Call(sourceB, low, lowVisit, high, highVisit, 710_000, reversed: false);
         await bench.WaitUntilAsync("waiter-b", blockers => blockers.Length > 0, callB, deadline.Token);
 
-        await holdLow.Transaction.CommitAsync(deadline.Token);
+        await FencedCommit.CommitOnceAsync(holdLow.Transaction, deadline.Token);
         await bench.WaitUntilAsync("waiter-a", blockers => blockers.Contains(holdHigh.ProcessId), callA, deadline.Token);
         await bench.WaitUntilAsync("waiter-b", blockers => blockers.Length > 0 && !blockers.Contains(holdLow.ProcessId), callB, deadline.Token);
-        await holdHigh.Transaction.CommitAsync(deadline.Token);
+        await FencedCommit.CommitOnceAsync(holdHigh.Transaction, deadline.Token);
 
         string[] outcomes = [await callA, await callB];
         if (brokenLockOrder)
@@ -270,7 +271,7 @@ public sealed partial class WorkflowKernelWaitInputTests
             "UPDATE bifrost_server.workflow_approval SET status = 'Approved', decision_id = $1, actor = 'amy', decided_at = clock_timestamp() WHERE approval_id = $2",
             U(800_001),
             savedVisit.Value);
-        await bench.WaitForDatabaseTimeAsync("SELECT max(timeout_at) FROM bifrost_server.workflow_approval");
+        await bench.WaitForDatabaseTimeAsync("SELECT clock_timestamp() > max(timeout_at) FROM bifrost_server.workflow_approval");
 
         var results = await bench.Kernel.ApplyWaitInputsAsync(
             [
@@ -633,7 +634,7 @@ public sealed partial class WorkflowKernelWaitInputTests
         var instant = new DateTimeOffset(2030, 1, 2, 3, 4, 5, TimeSpan.FromHours(2));
         WaitRegistrationResult registered = await bench.Kernel.RegisterWaitAsync(
             bench.Registration(recorded, WaitTarget.Sleep(VisitId.From(U(recorded.N + 5)), WaitDeadline.At(instant)), "nap"), CancellationToken.None);
-        await bench.WaitForDatabaseTimeAsync("SELECT timeout_at FROM bifrost_server.workflow_approval WHERE scope = 'x'");
+        await bench.WaitForDatabaseTimeAsync("SELECT clock_timestamp() > timeout_at FROM bifrost_server.workflow_approval WHERE scope = 'x'");
         VisitId nap = VisitId.From(U(run.N + 6));
         var options = new WaitInputBatchOptions();
 
@@ -1002,7 +1003,7 @@ public sealed partial class WorkflowKernelWaitInputTests
             cancellationToken));
 
     private static async Task<string> CrossedSqlAsync(
-        NpgsqlDataSource source, string function, RunIds firstRun, VisitId firstVisit, RunIds secondRun, VisitId secondVisit, int decision, CancellationToken cancellationToken)
+        NpgsqlDataSource source, QualifiedPgObject function, RunIds firstRun, VisitId firstVisit, RunIds secondRun, VisitId secondVisit, int decision, CancellationToken cancellationToken)
     {
         await using var command = source.CreateCommand($"""
             SELECT string_agg(o_code::text, ',' ORDER BY o_ord)
@@ -1011,12 +1012,13 @@ public sealed partial class WorkflowKernelWaitInputTests
                 ARRAY['Approved', 'Approved'], p_next_status => ARRAY['Completed', 'Completed'], p_state => ARRAY['{"s":3}', '{"s":3}'],
                 p_wait => true)
             """);
-        command.Parameters.AddWithValue(firstRun.Key.Scope);
-        command.Parameters.AddWithValue(secondRun.Key.Scope);
-        command.Parameters.AddWithValue(firstVisit.Value);
-        command.Parameters.AddWithValue(secondVisit.Value);
-        command.Parameters.AddWithValue(U(decision).ToString("D"));
-        command.Parameters.AddWithValue(U(decision + 1).ToString("D"));
+        PgParamBuilder.For(command.Parameters)
+            .Text(firstRun.Key.Scope)
+            .Text(secondRun.Key.Scope)
+            .Uuid(firstVisit.Value)
+            .Uuid(secondVisit.Value)
+            .Text(U(decision).ToString("D"))
+            .Text(U(decision + 1).ToString("D"));
         return await command.ExecuteScalarAsync(cancellationToken) as string ?? string.Empty;
     }
 
@@ -1151,16 +1153,16 @@ public sealed partial class WorkflowKernelWaitInputTests
     }
 
     /// <summary>A session that holds row locks in an open transaction until the test commits it or disposes it.</summary>
-    private sealed class Holder(NpgsqlConnection connection, NpgsqlTransaction transaction) : IAsyncDisposable
+    private sealed class Holder(WorkflowConnectionScope scope, NpgsqlTransaction transaction) : IAsyncDisposable
     {
         public NpgsqlTransaction Transaction => transaction;
 
-        public int ProcessId => connection.ProcessID;
+        public int ProcessId => scope.Connection.ProcessID;
 
         public async ValueTask DisposeAsync()
         {
+            await using var owner = scope;
             await transaction.DisposeAsync();
-            await connection.DisposeAsync();
         }
     }
 
@@ -1179,7 +1181,7 @@ public sealed partial class WorkflowKernelWaitInputTests
             this.adminConnectionString = adminConnectionString;
             this.connectionString = connectionString;
             this.name = name;
-            this.observer = NpgsqlDataSource.Create(connectionString);
+            this.observer = BifrostNpgsqlDataSourceDefaults.CreatePooled(connectionString);
             this.Exchanges = ExchangeCounter.Open(new NpgsqlConnectionStringBuilder(connectionString) { ApplicationName = "kernel" }.ConnectionString);
             this.kernelSource = this.Exchanges.DataSource;
             this.Kernel = new ProbeKernel(this.kernelSource);
@@ -1204,9 +1206,9 @@ public sealed partial class WorkflowKernelWaitInputTests
 
             string name = $"bifrost_wi_{Guid.NewGuid():N}";
             string admin = new NpgsqlConnectionStringBuilder(baseConnection) { Database = "postgres" }.ConnectionString;
-            await using (var connection = new NpgsqlConnection(admin))
+            await using (var connectionScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(admin))
             {
-                await connection.OpenAsync();
+                var connection = connectionScope.Connection;
                 await using var create = new NpgsqlCommand(Bifrost.Tests.Shared.AsyncResourceStack.CreateDatabaseSql(name), connection);
                 await create.ExecuteNonQueryAsync();
             }
@@ -1214,50 +1216,60 @@ public sealed partial class WorkflowKernelWaitInputTests
             var bench = new Bench(admin, new NpgsqlConnectionStringBuilder(baseConnection) { Database = name }.ConnectionString, name);
             try
             {
-                await using (var connection = await bench.observer.OpenConnectionAsync())
-                {
-                    await using (var transaction = await connection.BeginTransactionAsync())
-                    {
-                        await new PostgresAllocator().InitializeAsync(transaction, CancellationToken.None);
-                        await transaction.CommitAsync();
-                    }
-
-                    foreach (string store in (string[])["effects", "workflow"])
-                    {
-                        await using var transaction = await connection.BeginTransactionAsync();
-                        await SchemaMigrator.ApplyAsync(store, SchemaMigrator.CurrentTarget(store), transaction, CancellationToken.None);
-                        await transaction.CommitAsync();
-                    }
-                }
-
-                await bench.ExecuteAsync(Fixture);
-                await using (var warm = await bench.kernelSource.OpenConnectionAsync())
-                {
-                    await using var ping = new NpgsqlCommand("SELECT 1", warm);
-                    await ping.ExecuteScalarAsync();
-                }
-
-                return bench;
+                return await ProcessWorkflowConnectionScopeAsync(bench);
             }
             catch
             {
                 await bench.DisposeAsync();
                 throw;
             }
+
+            static async ValueTask<Bench> ProcessWorkflowConnectionScopeAsync(Bench bench)
+            {
+                await using (var connectionScope = await WorkflowConnectionScope.OpenAsync(bench.observer))
+                {
+                    var connection = connectionScope.Connection;
+                    await using (var transaction = await connection.BeginTransactionAsync())
+                    {
+                        await new PostgresAllocator().InitializeAsync(transaction, CancellationToken.None);
+                        await FencedCommit.CommitOnceAsync(transaction);
+                    }
+
+                    foreach (string store in (string[])["effects", "workflow"])
+                    {
+                        await using var transaction = await connection.BeginTransactionAsync();
+                        await SchemaMigrator.ApplyAsync(store, SchemaMigrator.CurrentTarget(store), transaction, CancellationToken.None);
+                        await FencedCommit.CommitOnceAsync(transaction);
+                    }
+                }
+
+                await bench.ExecuteAsync(Fixture);
+                await using (var warmScope = await WorkflowConnectionScope.OpenAsync(bench.kernelSource))
+                {
+                    var warm = warmScope.Connection;
+                    await using var ping = new NpgsqlCommand("SELECT 1", warm);
+                    await ping.ExecuteScalarAsync();
+                }
+
+                return bench;
+            }
         }
 
         public NpgsqlDataSource NewSource(string applicationName) =>
-            NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(this.connectionString) { ApplicationName = applicationName }.ConnectionString);
+            BifrostNpgsqlDataSourceDefaults.CreatePooled(new NpgsqlConnectionStringBuilder(this.connectionString) { ApplicationName = applicationName }.ConnectionString);
 
-        public async Task ExecuteAsync(string sql, params object[] arguments)
+        public Task ExecuteAsync(string sql, params object[] arguments) =>
+            this.ExecuteAsync(sql, CancellationToken.None, arguments);
+
+        public async Task ExecuteAsync(string sql, CancellationToken cancellationToken, params object[] arguments)
         {
             await using var command = this.observer.CreateCommand(sql);
             foreach (object argument in arguments)
             {
-                command.Parameters.AddWithValue(argument);
+                PgParamBuilder.For(command.Parameters).Dynamic(argument);
             }
 
-            await command.ExecuteNonQueryAsync();
+            await command.ExecuteNonQueryAsync(cancellationToken);
         }
 
         public async Task<string> TextAsync(string sql, params object[] arguments)
@@ -1265,7 +1277,7 @@ public sealed partial class WorkflowKernelWaitInputTests
             await using var command = this.observer.CreateCommand(sql);
             foreach (object argument in arguments)
             {
-                command.Parameters.AddWithValue(argument);
+                PgParamBuilder.For(command.Parameters).Dynamic(argument);
             }
 
             return await command.ExecuteScalarAsync() as string ?? string.Empty;
@@ -1317,15 +1329,23 @@ public sealed partial class WorkflowKernelWaitInputTests
 
         public async Task<Holder> HoldAsync(string sql)
         {
-            NpgsqlConnection connection = await this.observer.OpenConnectionAsync();
-            NpgsqlTransaction transaction = await connection.BeginTransactionAsync();
-            await using var command = new NpgsqlCommand(sql, connection, transaction);
-            if (await command.ExecuteScalarAsync() is null)
+            var scope = await WorkflowConnectionScope.OpenAsync(this.observer);
+            try
             {
-                throw new InvalidOperationException("The holder locked no row, so the case proves nothing.");
-            }
+                var transaction = await scope.Connection.BeginTransactionAsync();
+                await using var command = new NpgsqlCommand(sql, scope.Connection, transaction);
+                if (await command.ExecuteScalarAsync() is null)
+                {
+                    throw new InvalidOperationException("The holder locked no row, so the case proves nothing.");
+                }
 
-            return new Holder(connection, transaction);
+                return new Holder(scope, transaction);
+            }
+            catch
+            {
+                await scope.DisposeAsync();
+                throw;
+            }
         }
 
         /// <summary>
@@ -1340,7 +1360,7 @@ public sealed partial class WorkflowKernelWaitInputTests
                     WHERE a.application_name = $1 AND a.datname = current_database() AND a.state = 'active'
                     LIMIT 1), '{}'::integer[])
                 """);
-            command.Parameters.AddWithValue(applicationName);
+            PgParamBuilder.For(command.Parameters).Text(applicationName);
             while (!reached((int[])(await command.ExecuteScalarAsync(cancellationToken))!))
             {
                 if (call.IsCompleted)
@@ -1352,11 +1372,11 @@ public sealed partial class WorkflowKernelWaitInputTests
             }
         }
 
-        /// <summary>Returns when the database clock passed the instant that <paramref name="instantSql"/> selects.</summary>
-        public async Task WaitForDatabaseTimeAsync(string instantSql)
+        /// <summary>Returns when <paramref name="dueSql"/> observes a deadline in the past.</summary>
+        public async Task WaitForDatabaseTimeAsync(string dueSql)
         {
             using var deadline = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(30)));
-            await using var command = this.observer.CreateCommand($"SELECT clock_timestamp() > ({instantSql})");
+            await using var command = this.observer.CreateCommand(dueSql);
             while (await command.ExecuteScalarAsync(deadline.Token) is not true)
             {
                 await Task.Delay(20, deadline.Token);
@@ -1367,9 +1387,9 @@ public sealed partial class WorkflowKernelWaitInputTests
         {
             await this.Exchanges.DisposeAsync();
             await this.observer.DisposeAsync();
-            await using var connection = new NpgsqlConnection(this.adminConnectionString);
-            await connection.OpenAsync();
-            await using var drop = new NpgsqlCommand($"DROP DATABASE IF EXISTS \"{this.name}\" WITH (FORCE)", connection);
+            await using var connectionScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(this.adminConnectionString);
+            var connection = connectionScope.Connection;
+            await using var drop = new NpgsqlCommand($"DROP DATABASE IF EXISTS {PgIdentifier.Quote(this.name)} WITH (FORCE)", connection);
             await drop.ExecuteNonQueryAsync();
         }
     }

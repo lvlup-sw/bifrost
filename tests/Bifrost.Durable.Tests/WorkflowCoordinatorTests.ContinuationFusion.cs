@@ -290,7 +290,7 @@ public sealed partial class WorkflowCoordinatorTests
             configureProducer: services =>
             {
                 services.AddSingleton(role);
-                services.AddSingleton(new DurableCompletionBatch(new DurableCompletionBatchOptions { MaxBatchSize = 8 }));
+                services.AddSingleton(static _ => new DurableCompletionBatch(new DurableCompletionBatchOptions { MaxBatchSize = 8 }));
             });
 
         var deadline = DateTimeOffset.UtcNow.AddMinutes(5);

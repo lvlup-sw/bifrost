@@ -1,5 +1,6 @@
 using System.Text.Json;
 
+using Bifrost.Postgres;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -39,7 +40,7 @@ public sealed partial class ScheduleJournalTests
     public async Task HostedRetentionArchivesOnlyAuthorizedBatchesAndStopsAtTheRecoveryFence()
     {
         await using var source = DataSource();
-        await using var control = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("BIFROST_RECOVERY_CONTROL_TEST_CONN") ?? throw new InvalidOperationException("Expected non-null value."));
+        await using var control = BifrostNpgsqlDataSourceDefaults.CreatePooled(Environment.GetEnvironmentVariable("BIFROST_RECOVERY_CONTROL_TEST_CONN") ?? throw new InvalidOperationException("Expected non-null value."));
         using var deadline = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(30)));
         var ct = deadline.Token;
         var gate = new PostgresRecoveryRuntimeGate(control, source, new ScheduleRevocationAuthority());
@@ -182,7 +183,7 @@ public sealed partial class ScheduleJournalTests
         async Task ExecuteFixtureAsync(string sql, string id)
         {
             await using var command = source.CreateCommand(sql);
-            command.Parameters.AddWithValue(id);
+            PgParamBuilder.For(command.Parameters).Text(id);
             await Assert.That(await command.ExecuteNonQueryAsync(ct)).IsEqualTo(1);
         }
     }

@@ -5,6 +5,7 @@ using Bifrost.Durable.Workflow;
 using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
 
+using Bifrost.Postgres;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Npgsql;
@@ -25,7 +26,7 @@ public sealed partial class WorkflowCoordinatorTests
         string poolName = "cbwait-" + Guid.NewGuid().ToString("N")[..8];
         const string workflowKey = "fluent-active-signal";
         string baseConn = Environment.GetEnvironmentVariable(ConnectionVariable)!;
-        await using var source = new NpgsqlDataSourceBuilder(baseConn).ApplyBifrostDefaults().Build();
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(baseConn);
 
         using var host = BuildSignalApprovalHost(
             source,

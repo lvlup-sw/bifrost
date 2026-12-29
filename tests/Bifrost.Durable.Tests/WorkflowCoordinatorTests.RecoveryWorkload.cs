@@ -1,3 +1,4 @@
+using Bifrost.Postgres;
 using Npgsql;
 
 using Bifrost.Durable.Allocation;
@@ -13,8 +14,8 @@ public sealed partial class WorkflowCoordinatorTests
     [RecoveryRuntimeTests.IndependentRecoveryRequired]
     public async Task ProtectedOutcomeRequiresItsExactReceiptAfterRewind()
     {
-        await using var workload = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(ConnectionVariable)!);
-        await using var control = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("BIFROST_RECOVERY_CONTROL_TEST_CONN")!);
+        await using var workload = BifrostNpgsqlDataSourceDefaults.CreatePooled(Environment.GetEnvironmentVariable(ConnectionVariable)!);
+        await using var control = BifrostNpgsqlDataSourceDefaults.CreatePooled(Environment.GetEnvironmentVariable("BIFROST_RECOVERY_CONTROL_TEST_CONN")!);
         var gate = new PostgresRecoveryRuntimeGate(control, workload, new EffectRevocationAuthority());
         var original = await gate.InitializeAsync($"workload-receipts-{Guid.NewGuid():N}");
         await using var fixture = await Fixture.StartAsync(recovery: new(gate, original), dispatcherOnly: true);
@@ -35,10 +36,11 @@ public sealed partial class WorkflowCoordinatorTests
               AND mutation = 2 AND workload_receipt AND disposition = 1
             RETURNING id
             """);
-        uncertain.Parameters.AddWithValue(original.Installation);
-        uncertain.Parameters.AddWithValue(scope.Tenant);
-        uncertain.Parameters.AddWithValue(scope.Scope);
-        uncertain.Parameters.AddWithValue(intent.InvocationId);
+        PgParamBuilder.For(uncertain.Parameters)
+            .Text(original.Installation)
+            .Text(scope.Tenant)
+            .Text(scope.Scope)
+            .Uuid(intent.InvocationId);
         var permit = (Guid)(await uncertain.ExecuteScalarAsync())!;
 
         await gate.PauseClaimsAsync(original);
@@ -51,7 +53,7 @@ public sealed partial class WorkflowCoordinatorTests
         await using var corrupt = workload.CreateCommand("""
             UPDATE bifrost_allocation.workload_receipt SET mutation = 1 WHERE permit_id = $1
             """);
-        corrupt.Parameters.AddWithValue(permit);
+        PgParamBuilder.For(corrupt.Parameters).Uuid(permit);
         await Assert.That(await corrupt.ExecuteNonQueryAsync()).IsEqualTo(1);
         var changed = await ReconcileAsync("changed-mutation");
         await Assert.That(changed.Cleared).IsFalse();
@@ -60,7 +62,7 @@ public sealed partial class WorkflowCoordinatorTests
         await using var rewind = workload.CreateCommand("""
             DELETE FROM bifrost_allocation.workload_receipt WHERE permit_id = $1
             """);
-        rewind.Parameters.AddWithValue(permit);
+        PgParamBuilder.For(rewind.Parameters).Uuid(permit);
         await Assert.That(await rewind.ExecuteNonQueryAsync()).IsEqualTo(1);
 
         var missing = await ReconcileAsync("missing");

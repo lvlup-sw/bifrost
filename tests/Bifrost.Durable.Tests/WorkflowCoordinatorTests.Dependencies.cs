@@ -24,6 +24,11 @@ public sealed partial class WorkflowCoordinatorTests
         services.AddBifrostWorkerDrain(TimeSpan.FromSeconds(1));
         await Assert.ThrowsAsync<ArgumentException>(() => Task.FromResult(
             services.AddBifrostWorkerDependency("invalid identity", (_, _) => Task.FromResult<string?>(null))));
+
+        void RegisterDependency(IServiceCollection collection) =>
+            collection.AddBifrostWorkerDrain(TimeSpan.FromSeconds(1))
+                .AddBifrostWorkerDependency("inventory", (_, ct) => ready.Task.WaitAsync(ct));
+
         try
         {
             await using var producer = await Fixture.StartAsync(providerSchema: schema, supervisedRunner: runner,
@@ -33,9 +38,7 @@ public sealed partial class WorkflowCoordinatorTests
             var work = original.WorkId;
             await producer.ExpireLeaseAsync(original);
             await using var host = await Fixture.StartAsync(providerSchema: schema, supervisedRunner: runner,
-                supervisedLimits: limits, terminalFirst: true, configureProducer: collection =>
-                    collection.AddBifrostWorkerDrain(TimeSpan.FromSeconds(1))
-                        .AddBifrostWorkerDependency("inventory", (_, ct) => ready.Task.WaitAsync(ct)));
+                supervisedLimits: limits, terminalFirst: true, configureProducer: RegisterDependency);
             var supervisor = host.Supervisor;
             runner.VerifyAuthority = supervisor.VerifyLaunchAuthorityAsync;
             var drain = host.Services.GetRequiredService<DurableWorkerDrain>();
