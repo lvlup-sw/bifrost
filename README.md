@@ -9,13 +9,15 @@
 [![Publish NuGet](https://img.shields.io/github/actions/workflow/status/lvlup-sw/bifrost/publish.yml?label=publish)](https://github.com/lvlup-sw/bifrost/actions/workflows/publish.yml)
 [![License: BSL 1.1 / Apache-2.0](https://img.shields.io/badge/License-BSL%201.1%20%2F%20Apache--2.0-007ec6)](LICENSE)
 
-Bifrost queues background jobs, handles retries, and saves workflow progress in PostgreSQL. Run it inside your .NET app or deploy Bifrost.Server with independent workers.
+**Bifrost lets you run durable jobs and workflows with just your .NET app and PostgreSQL.** You write the steps in C#. Bifrost queues the work, handles retries, and saves progress so a workflow can pick up where it left off after a crash or a deployment.
 
-- **Limit work per tenant.** Give customers a fair turn even when one submits a large batch.
-- **Wait for a payment or approval.** A paused workflow frees its worker and keeps its deadline across restarts.
-- **Run AI agents in parallel.** Keep messages in order within each conversation.
+- **Queue background jobs** and limit how many each customer can run at once.
+- **Pause a workflow** for a payment, a deadline, or a human decision without tying up a worker.
+- **Run AI agents** across many conversations in parallel while keeping each session's messages in order.
 
-[Install](#install) · [Try it without a database](#example) · [Documentation](https://lvlup-sw.github.io/bifrost/) · [Benchmarks](#benchmarks)
+Suppose a reviewer has 24 hours to approve an order export. If your app restarts 23 hours later, the reviewer still has one hour left.
+
+[Install](#install) | [Try it without a database](#example) | [Documentation](https://lvlup-sw.github.io/bifrost/) | [Benchmarks](#benchmarks)
 
 ## Cap concurrent work with a bounded pool
 
