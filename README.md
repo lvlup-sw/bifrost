@@ -17,9 +17,7 @@ Run Bifrost as a library inside your .NET app or deploy Bifrost.Server as a mana
 - **Pause a workflow** for a payment, a deadline, or a human decision without tying up a worker.
 - **Run AI agents** across many conversations in parallel while keeping each session's messages in order.
 
-Suppose a reviewer has 24 hours to approve an order export. If your app restarts 23 hours later, the reviewer still has one hour left.
-
-[Install](#install) | [Try it without a database](#example) | [Documentation](https://lvlup-sw.github.io/bifrost/) | [Benchmarks](#benchmarks)
+[Install](#install) | [Try it without a database](#example) | [Documentation and benchmarks](https://bifrost.lvlup.software/)
 
 ## Cap concurrent work with a bounded pool
 
@@ -103,7 +101,7 @@ To test recovery across processes, [reopen a saved run with PostgreSQL](docs/src
 
 ## Benchmarks
 
-These charts show the **v4.1.0 baseline** from December 16, 2026. The [baseline report](docs/architecture/benchmarks/2026-12-16-v4.1.0-t2-baseline.md) includes the raw data and test conditions. The [benchmark site](https://bifrost.lvlup.software/) lets you explore the results.
+These charts show the **v4.1.0 baseline** from December 16, 2026. The [baseline report](docs/architecture/benchmarks/2026-12-16-v4.1.0-t2-baseline.md) includes the raw data and test conditions.
 
 ### Workflow throughput
 
