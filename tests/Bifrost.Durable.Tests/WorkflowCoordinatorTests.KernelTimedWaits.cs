@@ -15,6 +15,7 @@ using Bifrost.Durable.Workflow.Kernel;
 using Bifrost.Durable.Workflow.Supervisor;
 using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
+using Bifrost.Postgres;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
 using Bifrost.Services.Routes;
@@ -299,22 +300,7 @@ public sealed partial class WorkflowCoordinatorTests
                 await host1.StopAsync(ct);
             }
 
-            await using (var release = source.CreateCommand(
-                """
-                WITH due AS (
-                    UPDATE bifrost_server.workflow_timer SET due_at = clock_timestamp()
-                    WHERE timer_id = $3 AND status = 'Pending'
-                )
-                UPDATE bifrost_server.workflow_queue SET not_before = clock_timestamp()
-                WHERE tenant = $1 AND scope = $2 AND invocation_id = $3 AND queue_kind = 2
-                  AND not_before > clock_timestamp()
-                """))
-            {
-                release.Parameters.AddWithValue(tenant);
-                release.Parameters.AddWithValue(receipt.Scope);
-                release.Parameters.AddWithValue(cooldownTicket);
-                await Assert.That(await release.ExecuteNonQueryAsync(ct)).IsEqualTo(1);
-            }
+            await Assert.That(await MakeCooldownDueAsync(source, tenant, receipt.Scope, cooldownTicket, ct)).IsEqualTo(1);
 
             using (var host2 = BuildKernelTimedWaitHost(
                 source,
@@ -354,6 +340,38 @@ public sealed partial class WorkflowCoordinatorTests
         {
             await DropCarrierSchemasAsync(prefix);
         }
+    }
+
+    /// <summary>Makes the timer of one sleeping run due with its queue row, and returns the number of queue rows that became due.</summary>
+    private static async Task<int> MakeCooldownDueAsync(NpgsqlDataSource source, string tenant, string scope, Guid ticket, CancellationToken cancellationToken)
+    {
+        Action<PgParamBuilder> ofTicket = bind => bind.Uuid("ticket", ticket);
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(source, cancellationToken);
+        return await RunGatedFixtureWrite.RunAsync(
+            connectionScope.Connection,
+            tenant,
+            scope,
+            [
+                new(
+                    RunGatedTable.Timer,
+                    $"""
+                    UPDATE bifrost_server.workflow_timer AS t SET due_at = @past
+                    FROM {RunGatedFixtureWrite.Held}
+                    WHERE (t.tenant, t.workflow_name, t.workflow_version, t.scope) = (@tenant, held.workflow_name, held.workflow_version, held.scope)
+                      AND t.timer_id = @ticket AND t.status = 'Pending'
+                    """,
+                    ofTicket),
+                new(
+                    RunGatedTable.Queue,
+                    $"""
+                    UPDATE bifrost_server.workflow_queue AS q SET not_before = @past
+                    FROM {RunGatedFixtureWrite.Held}
+                    WHERE (q.tenant, q.workflow_name, q.workflow_version, q.scope) = (@tenant, held.workflow_name, held.workflow_version, held.scope)
+                      AND q.invocation_id = @ticket AND q.queue_kind = 2 AND q.not_before > @past
+                    """,
+                    ofTicket),
+            ],
+            cancellationToken);
     }
 
     [Test]
@@ -718,25 +736,16 @@ public sealed partial class WorkflowCoordinatorTests
             return runs;
         }
 
-        /// <summary>Makes each open timer of the tenant due with its queue row, in one statement.</summary>
+        /// <summary>
+        /// Makes each open timer of the tenant due with its queue row, in one commit. The write holds the run rows first, as
+        /// the kernel does, so it cannot deadlock with a sweep of the host.
+        /// </summary>
         public Task<int> MakeDueAsync() => this.MakeDueAsync(this.Host.Database);
 
         public async Task<int> MakeDueAsync(NpgsqlDataSource source, string? pool = null)
         {
-            await using var command = source.CreateCommand(
-                """
-                WITH past AS (SELECT clock_timestamp() - interval '1 second' AS at),
-                timers AS (UPDATE bifrost_server.workflow_timer AS t SET due_at = past.at FROM past WHERE t.tenant = $1 AND t.status = 'Pending'),
-                signals AS (UPDATE bifrost_server.workflow_signal_cursor AS c SET timeout_at = past.at FROM past WHERE c.tenant = $1 AND c.status = 'Pending'),
-                approvals AS (UPDATE bifrost_server.workflow_approval AS a SET timeout_at = past.at FROM past WHERE a.tenant = $1 AND a.status = 'Pending'),
-                due AS (
-                    UPDATE bifrost_server.workflow_queue AS q SET not_before = past.at, pool = COALESCE($2, q.pool) FROM past
-                    WHERE q.tenant = $1 AND q.queue_kind IN (2, 4, 5) RETURNING 1)
-                SELECT count(*)::integer FROM due
-                """);
-            command.Parameters.AddWithValue(this.Tenant);
-            command.Parameters.Add(new NpgsqlParameter<string?> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text, TypedValue = pool });
-            return (int)(await command.ExecuteScalarAsync())!;
+            await using var connectionScope = await WorkflowConnectionScope.OpenAsync(source);
+            return await RunGatedFixtureWrite.MakeWaitsDueAsync(connectionScope.Connection, this.Tenant, pool: pool);
         }
 
         public Task SweepAsync() =>

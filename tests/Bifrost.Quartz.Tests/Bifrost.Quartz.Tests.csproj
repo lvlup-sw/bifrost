@@ -1,8 +1,10 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <IsTestProject>true</IsTestProject>
+    <BifrostUseCoreBuffers>true</BifrostUseCoreBuffers>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../Shared/AsyncResourceStack.Postgres.cs" Link="AsyncResourceStack.Postgres.cs" />
     <EmbeddedResource Include="Fixtures/BifrostQuartzBridge.sql" />
     <EmbeddedResource Include="Fixtures/BifrostPortableSchedule.sql" />
     <EmbeddedResource Include="Fixtures/BifrostPortableDelivery.sql" />
@@ -13,4 +15,5 @@
     <ProjectReference Include="..\..\src\Bifrost.Quartz\Bifrost.Quartz.csproj" />
     <ProjectReference Include="..\..\src\Bifrost.Testing\Bifrost.Testing.csproj" />
   </ItemGroup>
+  <Import Project="../../src/Shared/Postgres/Consumer.props" />
 </Project>

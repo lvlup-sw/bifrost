@@ -7,15 +7,18 @@ version=${2:?Pass the exact candidate package version}
 root=$(git rev-parse --show-toplevel)
 scratch=$(mktemp -d)
 trap 'rm -rf -- "$scratch"' EXIT
+cp "$root/Directory.Packages.props" "$scratch/"
 for role in Quartz Durable; do
     name="Bifrost.$role.Tests"
     mkdir "$scratch/$name"
     cp "$root/tests/installed-schema/Archive.csproj.in" "$scratch/$name/$name.csproj"
-    cp "$root/tests/Shared/AsyncResourceStack.cs" "$scratch/$name/"
+    cp "$root"/tests/Shared/AsyncResourceStack{,.Postgres}.cs "$scratch/$name/"
 done
 quartz="$scratch/Bifrost.Quartz.Tests"
 durable="$scratch/Bifrost.Durable.Tests"
-cp "$root/eng/Bifrost.Analyzers/Markers/TestConventionMarkers.cs" "$root/tests/Shared/DeterministicLatch.cs" "$quartz/"
+dotnet msbuild "$root/eng/packaging/StagePostgresConsumer.targets" -nologo \
+    -p:ConsumerDirectory="$quartz" -p:IsTestProject=true -p:BifrostUseCoreBuffers=true
+cp "$root/tests/Shared/DeterministicLatch.cs" "$quartz/"
 cp "$root"/tests/Bifrost.Quartz.Tests/*.cs "$quartz/"
 cp -r "$root/tests/Bifrost.Quartz.Tests/Fixtures" "$quartz/"
 cp "$root/tests/Shared/AsyncResourceStack.WebApp.cs" "$durable/"

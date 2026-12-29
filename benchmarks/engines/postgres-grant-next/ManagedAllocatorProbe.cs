@@ -15,7 +15,7 @@ using BenchmarkDotNet.Toolchains.InProcess.Emit;
 
 using Bifrost.Contracts;
 
-using Marten;
+using Bifrost.Postgres;
 
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -29,8 +29,6 @@ using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
-
-using Wolverine.Runtime;
 
 namespace Bifrost.Durable.Benchmarks;
 
@@ -49,7 +47,7 @@ public class ManagedAllocatorProbe : IDisposable
     private NpgsqlConnection? connection;
     private PostgresAllocator allocator = null!;
     private DurableOutcomeWriter outcomeWriter = null!;
-    private IDocumentSession visitDocumentSession = null!;
+    private VisitAndResultSession visitDocumentSession = null!;
     private DurableStandaloneJobStore standaloneStore = null!;
     private RemoteJobPrincipal samplePrincipal = null!;
     private JobKeyV1 sampleJobKey = null!;
@@ -77,6 +75,10 @@ public class ManagedAllocatorProbe : IDisposable
     private Guid sampleLeaseId;
     private Guid sampleDecisionId;
     private AllocationOutcome sampleSucceeded = null!;
+
+    private LoopbackPgServer Server => this.server ?? throw new InvalidOperationException("Run GlobalSetupAsync before measuring.");
+    private NpgsqlDataSource PooledDataSource => this.pooledDataSource ?? throw new InvalidOperationException("Run GlobalSetupAsync before measuring.");
+    private NpgsqlConnection Connection => this.connection ?? throw new InvalidOperationException("Run GlobalSetupAsync before measuring.");
 
     public static async Task<int> Main(string[] args)
     {
@@ -168,14 +170,18 @@ public class ManagedAllocatorProbe : IDisposable
         this.request4KiB = this.request103B with { Payload = this.rawJson4KiB };
         byte[] request103Fingerprint = CallFingerprint(this.request103B);
 
-        this.keyedExactLimits = new AllocationLimits(32, 16)
+        this.keyedExactLimits = new AllocationLimits
         {
-            FairnessKey = new DurableFairnessLimits(2048, 8),
+            Pool = 32,
+            PerTenant = 16,
+            FairnessKey = new DurableFairnessLimits { Pending = 2048, Concurrency = 8 },
         };
 
-        this.keyedRelaxedLimits = new AllocationLimits(32, 16)
+        this.keyedRelaxedLimits = new AllocationLimits
         {
-            FairnessKey = new DurableFairnessLimits(2048, 8),
+            Pool = 32,
+            PerTenant = 16,
+            FairnessKey = new DurableFairnessLimits { Pending = 2048, Concurrency = 8 },
             RelaxedPriority = new DurableRelaxedPriority(4, 16),
         };
 
@@ -211,7 +217,7 @@ public class ManagedAllocatorProbe : IDisposable
             ServerCompatibilityMode = ServerCompatibilityMode.NoTypeLoading,
             NoResetOnClose = true,
         };
-        this.dataSource = NpgsqlDataSource.Create(csb.ConnectionString);
+        this.dataSource = BifrostNpgsqlDataSourceDefaults.CreatePooled(csb.ConnectionString);
         var pooledCsb = new NpgsqlConnectionStringBuilder(csb.ConnectionString)
         {
             Pooling = true,
@@ -219,24 +225,13 @@ public class ManagedAllocatorProbe : IDisposable
             MinPoolSize = 0,
             MaxAutoPrepare = 0,
         };
-        this.pooledDataSource = NpgsqlDataSource.Create(pooledCsb.ConnectionString);
-        await using (var warm0 = await this.pooledDataSource.OpenConnectionAsync())
-        await using (var warm1 = await this.pooledDataSource.OpenConnectionAsync())
+        this.pooledDataSource = BifrostNpgsqlDataSourceDefaults.CreatePooled(pooledCsb.ConnectionString);
+        await using (var warm0Scope = await WorkflowConnectionScope.OpenAsync(this.pooledDataSource))
+        await using (var warm1Scope = await WorkflowConnectionScope.OpenAsync(this.pooledDataSource))
         {
         }
 
-        this.connection = await this.dataSource.OpenConnectionAsync();
-
-        var serviceProvider = Substitute.For<IServiceProvider>();
-        var wolverineRuntime = Substitute.For<IWolverineRuntime>();
-        wolverineRuntime.Services.Returns(serviceProvider);
-        var documentStore = Substitute.For<IDocumentStore>();
-        var transactions = new WorkflowTransactions(
-            this.dataSource,
-            documentStore,
-            wolverineRuntime,
-            NullLogger<WorkflowTransactions>.Instance);
-        this.outcomeWriter = new DurableOutcomeWriter(transactions, this.allocator, new AcceptAllResultReader());
+        this.connection = await WorkflowConnectionScope.OpenRetainedAsync(this.dataSource);
 
         var route = new DurableJobRoute(new string('a', 64), jobVersionKey, Pool, this.keyedRelaxedLimits);
         var visitDoc = new WorkflowVisitDocument(
@@ -246,9 +241,14 @@ public class ManagedAllocatorProbe : IDisposable
         {
             Origin = new StandaloneOrigin(new JobStartKeyV1(1, this.sampleJobKey, "delivery-1"), "actor-bench", "{}"),
         };
-        this.visitDocumentSession = Substitute.For<IDocumentSession>();
-        this.visitDocumentSession.LoadAsync<WorkflowVisitDocument>(invocationId, Arg.Any<CancellationToken>())
-            .Returns(Task.FromResult<WorkflowVisitDocument?>(visitDoc));
+        var documentStore = new VisitAndResultStore("bench", new VisitFixture(visitDoc));
+        this.visitDocumentSession = documentStore.LightweightSession();
+        var transactions = new WorkflowTransactions(
+            this.dataSource,
+            documentStore,
+            Substitute.For<IServiceProvider>(),
+            NullLogger<WorkflowTransactions>.Instance);
+        this.outcomeWriter = new DurableOutcomeWriter(transactions, this.allocator, new AcceptAllResultReader());
 
         this.standaloneStore = new DurableStandaloneJobStore(
             transactions,
@@ -264,9 +264,19 @@ public class ManagedAllocatorProbe : IDisposable
             TimeSpan.FromMinutes(5));
     }
 
+    private sealed class VisitFixture(WorkflowVisitDocument visit) : VisitAndResultStore.ITestRecordOverride
+    {
+        public T? TryLoad<T>(string key, Guid guidId) where T : class =>
+            guidId == visit.Id ? visit as T : null;
+
+        public void Store(string kind, string key, Guid guidId, object? entity, bool deleted) =>
+            throw new InvalidOperationException("The allocation probe rolls back all pending writes.");
+    }
+
     [GlobalCleanup]
     public void Dispose()
     {
+        this.visitDocumentSession?.Dispose();
         this.connection?.Dispose();
         this.pooledDataSource?.Dispose();
         this.dataSource?.Dispose();
@@ -327,9 +337,9 @@ public class ManagedAllocatorProbe : IDisposable
     [Benchmark]
     public async Task<long> WorkDispatcher_Exact_Drain256_Batch32()
     {
-        this.server!.RemainingBatchGrants = 256;
+        this.Server.RemainingBatchGrants = 256;
         await using var dispatcher = new PostgresWorkDispatcher(
-            this.pooledDataSource!,
+            this.PooledDataSource,
             Pool,
             this.keyedExactLimits,
             (_, _) => ValueTask.FromResult(this.sampleSucceeded),
@@ -348,9 +358,9 @@ public class ManagedAllocatorProbe : IDisposable
     [Benchmark]
     public async Task<long> WorkDispatcher_ShardedRelaxed_Drain256_Shards2()
     {
-        this.server!.RemainingBatchGrants = 256;
+        this.Server.RemainingBatchGrants = 256;
         await using var dispatcher = new PostgresWorkDispatcher(
-            this.pooledDataSource!,
+            this.PooledDataSource,
             Pool,
             this.keyedRelaxedLimits,
             (_, _) => ValueTask.FromResult(this.sampleSucceeded),
@@ -370,9 +380,9 @@ public class ManagedAllocatorProbe : IDisposable
     [Benchmark]
     public async Task<long> WorkDispatcher_ShardedRelaxed_Drain1024_Shards2()
     {
-        this.server!.RemainingBatchGrants = 1024;
+        this.Server.RemainingBatchGrants = 1024;
         await using var dispatcher = new PostgresWorkDispatcher(
-            this.pooledDataSource!,
+            this.PooledDataSource,
             Pool,
             this.keyedRelaxedLimits,
             (_, _) => ValueTask.FromResult(this.sampleSucceeded),
@@ -392,27 +402,31 @@ public class ManagedAllocatorProbe : IDisposable
     [Benchmark]
     public Task<IReadOnlyList<AllocatedWorkGrant>> GrantBatch_32()
     {
-        this.server!.RemainingBatchGrants = 32;
-        return this.allocator.GrantBatchAsync(this.connection!, Pool, 32, this.keyedRelaxedLimits, TimeSpan.FromMinutes(5));
+        this.Server.RemainingBatchGrants = 32;
+        return this.allocator.GrantBatchAsync(this.Connection, Pool, 32, this.keyedRelaxedLimits, TimeSpan.FromMinutes(5));
     }
 
     [Benchmark]
     public Task<IReadOnlyList<AppliedOutcomeItem>> CompleteBatch_32() =>
-        this.allocator.CompleteBatchAsync(this.connection!, this.completions32);
+        this.allocator.CompleteBatchAsync(this.Connection, this.completions32);
 
     [Benchmark]
     public Task<AllocationHandoffResult> HandoffBatch_32()
     {
-        this.server!.RemainingBatchGrants = 32;
+        this.Server.RemainingBatchGrants = 32;
         return this.allocator.HandoffBatchAsync(
-            this.connection!, this.completions32, Pool, 32, this.keyedRelaxedLimits, TimeSpan.FromMinutes(5));
+            this.Connection, this.completions32, Pool, 32, this.keyedRelaxedLimits, TimeSpan.FromMinutes(5));
     }
 
+    /// <remarks>
+    /// Each iteration starts from the same awaiting-outcome visit. The transaction never commits.
+    /// </remarks>
     [Benchmark]
     public async Task<OutcomeResult> OutcomeWriter_DecideInTx_4KiB()
     {
-        this.server!.OutcomeResultIs4KiB = true;
-        await using var tx = await this.connection!.BeginTransactionAsync();
+        this.visitDocumentSession.EjectAllPendingChanges();
+        this.Server.OutcomeResultIs4KiB = true;
+        await using var tx = await this.Connection.BeginTransactionAsync();
         await using var ctx = new WorkflowTransactionContext(
             tx,
             this.visitDocumentSession,
@@ -433,18 +447,18 @@ public class ManagedAllocatorProbe : IDisposable
     [Benchmark]
     public async Task<GenerationAdvanceResult> AdvanceGeneration_Gen1()
     {
-        await using var tx = await this.connection!.BeginTransactionAsync();
+        await using var tx = await this.Connection.BeginTransactionAsync();
         return await this.allocator.AdvanceGenerationAsync(tx, Tenant, Scope, 1);
     }
 
     [Benchmark]
     public async Task<IntentStatus> RecordWorkflowIntent_WarmPool()
     {
-        await using var tx = await this.connection!.BeginTransactionAsync();
+        await using var tx = await this.Connection.BeginTransactionAsync();
         return await this.allocator.RecordWorkflowIntentAsync(
             tx,
             this.request103B,
-            new WorkflowPendingLimits(256, 256),
+            new WorkflowPendingLimits { Pool = 256, PerTenant = 256 },
             5,
             this.keyedRelaxedLimits,
             CancellationToken.None);
@@ -453,8 +467,8 @@ public class ManagedAllocatorProbe : IDisposable
     [Benchmark]
     public async Task<AdmissionResult> GrantNext_Accepted()
     {
-        this.server!.Saturated = false;
-        await using var tx = await this.connection!.BeginTransactionAsync();
+        this.Server.Saturated = false;
+        await using var tx = await this.Connection.BeginTransactionAsync();
         var (_, result) = await this.allocator.GrantNextWorkflowAsync(
             tx,
             Pool,
@@ -467,8 +481,8 @@ public class ManagedAllocatorProbe : IDisposable
     [Benchmark]
     public async Task<AdmissionResult> GrantNext_Saturated_Full()
     {
-        this.server!.Saturated = true;
-        await using var tx = await this.connection!.BeginTransactionAsync();
+        this.Server.Saturated = true;
+        await using var tx = await this.Connection.BeginTransactionAsync();
         var (_, result) = await this.allocator.GrantNextWorkflowAsync(
             tx,
             Pool,
@@ -481,8 +495,8 @@ public class ManagedAllocatorProbe : IDisposable
     [Benchmark]
     public async Task<AdmissionResult> AdmitWorkflow_Deferred_Full()
     {
-        this.server!.Saturated = true;
-        await using var tx = await this.connection!.BeginTransactionAsync();
+        this.Server.Saturated = true;
+        await using var tx = await this.Connection.BeginTransactionAsync();
         return await this.allocator.AdmitWorkflowAsync(
             tx,
             this.request103B,
@@ -494,8 +508,8 @@ public class ManagedAllocatorProbe : IDisposable
     [Benchmark]
     public async Task<OutcomeResult> CompleteAsync_Applied()
     {
-        this.server!.OutcomeResultIs4KiB = false;
-        await using var tx = await this.connection!.BeginTransactionAsync();
+        this.Server.OutcomeResultIs4KiB = false;
+        await using var tx = await this.Connection.BeginTransactionAsync();
         return await this.allocator.CompleteAsync(
             tx,
             Tenant,
@@ -507,7 +521,7 @@ public class ManagedAllocatorProbe : IDisposable
     [Benchmark]
     public async Task<OutcomeResult> RequestStopAsync_Unleased()
     {
-        await using var tx = await this.connection!.BeginTransactionAsync();
+        await using var tx = await this.Connection.BeginTransactionAsync();
         return await this.allocator.RequestStopAsync(
             tx,
             Tenant,
@@ -521,7 +535,7 @@ public class ManagedAllocatorProbe : IDisposable
     [Benchmark]
     public async Task CloseScheduledPending_Count16()
     {
-        await using var tx = await this.connection!.BeginTransactionAsync();
+        await using var tx = await this.Connection.BeginTransactionAsync();
         await PostgresAllocator.CloseScheduledPendingAsync(tx, this.scheduled16, CancellationToken.None);
     }
 
@@ -745,10 +759,11 @@ public class ManagedAllocatorProbe : IDisposable
         GC.WaitForPendingFinalizers();
         GC.Collect();
 
-        this.server!.ResetCounters();
+        var loopback = this.Server;
+        loopback.ResetCounters();
         await action();
-        long rtsSingle = Math.Max(0, this.server.QueryRoundTrips - txOverheadRts);
-        long wireTxSingle = this.server.BytesReceivedFromClient;
+        long rtsSingle = Math.Max(0, loopback.QueryRoundTrips - txOverheadRts);
+        long wireTxSingle = loopback.BytesReceivedFromClient;
 
         var samples = new double[iterations];
         long allocStart = GC.GetTotalAllocatedBytes(precise: true);
@@ -860,6 +875,7 @@ public class ManagedAllocatorProbe : IDisposable
         private readonly CancellationTokenSource cts = new();
         private readonly Task acceptLoop;
         private readonly AllocationRequest sampleRequest;
+        private readonly string sampleFairnessKey;
         private readonly byte[] sampleFingerprint;
         private readonly Guid sampleWorkId;
         private readonly string digest103B;
@@ -885,6 +901,7 @@ public class ManagedAllocatorProbe : IDisposable
             string digest4KiB)
         {
             this.sampleRequest = sampleRequest;
+            this.sampleFairnessKey = sampleRequest.FairnessKey ?? throw new ArgumentException("The keyed probe needs a fairness key.", nameof(sampleRequest));
             this.sampleFingerprint = sampleFingerprint;
             this.sampleWorkId = sampleWorkId;
             this.digest103B = digest103B;
@@ -1148,97 +1165,148 @@ public class ManagedAllocatorProbe : IDisposable
                     continue;
                 }
 
-                if (msgType == (byte)'P')
-                {
-                    string stmtName = ReadNullTerminated(payload, 0, out int idx);
-                    string sql = ReadNullTerminated(payload, idx, out int oidIdx);
-                    int paramCount = oidIdx + 2 <= payload.Length
-                        ? BinaryPrimitives.ReadInt16BigEndian(payload.AsSpan(oidIdx, 2))
-                        : 0;
-                    int[] paramOids = paramCount > 0 ? new int[paramCount] : [];
-                    for (int k = 0; k < paramCount; k++)
-                    {
-                        int rawOid = BinaryPrimitives.ReadInt32BigEndian(payload.AsSpan(oidIdx + 2 + (k * 4), 4));
-                        paramOids[k] = rawOid == 0 ? OidText : rawOid;
-                    }
+                txState = await this.DispatchWireMessageAsync(msgType, payload, statements, portals, txState, outBuf, stream, ct);
+            }
+        }
 
-                    statements[stmtName] = new StatementSpec(sql, paramOids);
-                    WriteSimpleFrame(outBuf, (byte)'1');
-                }
-                else if (msgType == (byte)'B')
-                {
-                    string portalName = ReadNullTerminated(payload, 0, out int idx);
-                    string stmtName = ReadNullTerminated(payload, idx, out int fmtIdx);
-                    int numFmt = BinaryPrimitives.ReadInt16BigEndian(payload.AsSpan(fmtIdx, 2));
-                    int valIdx = fmtIdx + 2 + (numFmt * 2);
-                    int numParams = BinaryPrimitives.ReadInt16BigEndian(payload.AsSpan(valIdx, 2));
-                    var boundParams = numParams > 0 ? new byte[]?[numParams] : [];
-                    int cursor = valIdx + 2;
-                    for (int p = 0; p < numParams; p++)
-                    {
-                        int pLen = BinaryPrimitives.ReadInt32BigEndian(payload.AsSpan(cursor, 4));
-                        cursor += 4;
-                        if (pLen >= 0)
-                        {
-                            boundParams[p] = payload.AsSpan(cursor, pLen).ToArray();
-                            cursor += pLen;
-                        }
-                    }
-
-                    string sql = statements.TryGetValue(stmtName, out var stmt) ? stmt.Sql : string.Empty;
-                    portals[portalName] = new PortalSpec(sql, boundParams);
-                    WriteSimpleFrame(outBuf, (byte)'2');
-                }
-                else if (msgType == (byte)'D')
-                {
-                    byte target = payload[0];
-                    string name = ReadNullTerminated(payload, 1, out _);
-                    string sql;
-                    if (target == (byte)'S')
-                    {
-                        var stmt = statements.TryGetValue(name, out var s) ? s : new StatementSpec(string.Empty, []);
-                        WriteParamDescription(outBuf, stmt.ParamOids);
-                        sql = stmt.Sql;
-                    }
-                    else
-                    {
-                        sql = portals.TryGetValue(name, out var p) ? p.Sql : string.Empty;
-                    }
-
-                    var spec = this.ResolveQuery(sql, [], ref txState, executePhase: false);
-                    if (spec.Oids.Length == 0)
-                    {
-                        WriteSimpleFrame(outBuf, (byte)'n');
-                    }
-                    else
-                    {
-                        WriteRowDescription(outBuf, spec.Oids);
-                    }
-                }
-                else if (msgType == (byte)'E')
-                {
-                    string portalName = ReadNullTerminated(payload, 0, out _);
-                    var portal = portals.TryGetValue(portalName, out var p) ? p : new PortalSpec(string.Empty, []);
-                    var spec = this.ResolveQuery(portal.Sql, portal.Params, ref txState, executePhase: true);
-                    foreach (var row in spec.Rows)
-                    {
-                        WriteDataRow(outBuf, row);
-                    }
-
-                    WriteCommandComplete(outBuf, spec.Tag);
-                }
-                else if (msgType == (byte)'C')
-                {
+        private async Task<byte> DispatchWireMessageAsync(
+            byte msgType,
+            byte[] payload,
+            Dictionary<string, StatementSpec> statements,
+            Dictionary<string, PortalSpec> portals,
+            byte txState,
+            List<byte> outBuf,
+            NetworkStream stream,
+            CancellationToken ct)
+        {
+            switch (msgType)
+            {
+                case (byte)'P':
+                    HandleParseMessage(payload, statements, outBuf);
+                    return txState;
+                case (byte)'B':
+                    HandleBindMessage(payload, statements, portals, outBuf);
+                    return txState;
+                case (byte)'D':
+                    return this.HandleDescribeMessage(payload, statements, portals, txState, outBuf);
+                case (byte)'E':
+                    return this.HandleExecuteMessage(payload, portals, txState, outBuf);
+                case (byte)'C':
                     WriteSimpleFrame(outBuf, (byte)'3');
-                }
-                else if (msgType == (byte)'S')
-                {
+                    return txState;
+                case (byte)'S':
                     WriteReady(outBuf, txState);
                     Interlocked.Increment(ref this.queryRoundTrips);
                     await this.SendAsync(stream, outBuf, ct);
                     outBuf.Clear();
-                }
+                    return txState;
+                default:
+                    return txState;
             }
+        }
+
+        private static void HandleParseMessage(
+            byte[] payload,
+            Dictionary<string, StatementSpec> statements,
+            List<byte> outBuf)
+        {
+            string stmtName = ReadNullTerminated(payload, 0, out int idx);
+            string sql = ReadNullTerminated(payload, idx, out int oidIdx);
+            int paramCount = oidIdx + 2 <= payload.Length
+                ? BinaryPrimitives.ReadInt16BigEndian(payload.AsSpan(oidIdx, 2))
+                : 0;
+            int[] paramOids = paramCount > 0 ? new int[paramCount] : [];
+            for (int k = 0; k < paramCount; k++)
+            {
+                int rawOid = BinaryPrimitives.ReadInt32BigEndian(payload.AsSpan(oidIdx + 2 + (k * 4), 4));
+                paramOids[k] = rawOid == 0 ? OidText : rawOid;
+            }
+
+            statements[stmtName] = new StatementSpec(sql, paramOids);
+            WriteSimpleFrame(outBuf, (byte)'1');
+        }
+
+        private static void HandleBindMessage(
+            byte[] payload,
+            Dictionary<string, StatementSpec> statements,
+            Dictionary<string, PortalSpec> portals,
+            List<byte> outBuf)
+        {
+            string portalName = ReadNullTerminated(payload, 0, out int idx);
+            string stmtName = ReadNullTerminated(payload, idx, out int fmtIdx);
+            int numFmt = BinaryPrimitives.ReadInt16BigEndian(payload.AsSpan(fmtIdx, 2));
+            int valIdx = fmtIdx + 2 + (numFmt * 2);
+            int numParams = BinaryPrimitives.ReadInt16BigEndian(payload.AsSpan(valIdx, 2));
+            var boundParams = numParams > 0 ? new byte[]?[numParams] : [];
+            int cursor = valIdx + 2;
+            for (int p = 0; p < numParams; p++)
+            {
+                int pLen = BinaryPrimitives.ReadInt32BigEndian(payload.AsSpan(cursor, 4));
+                cursor += 4;
+                if (pLen < 0)
+                {
+                    continue;
+                }
+
+                boundParams[p] = payload.AsSpan(cursor, pLen).ToArray();
+                cursor += pLen;
+            }
+
+            string sql = statements.TryGetValue(stmtName, out var stmt) ? stmt.Sql : string.Empty;
+            portals[portalName] = new PortalSpec(sql, boundParams);
+            WriteSimpleFrame(outBuf, (byte)'2');
+        }
+
+        private byte HandleDescribeMessage(
+            byte[] payload,
+            Dictionary<string, StatementSpec> statements,
+            Dictionary<string, PortalSpec> portals,
+            byte txState,
+            List<byte> outBuf)
+        {
+            byte target = payload[0];
+            string name = ReadNullTerminated(payload, 1, out _);
+            string sql;
+            if (target == (byte)'S')
+            {
+                var stmt = statements.TryGetValue(name, out var s) ? s : new StatementSpec(string.Empty, []);
+                WriteParamDescription(outBuf, stmt.ParamOids);
+                sql = stmt.Sql;
+            }
+            else
+            {
+                sql = portals.TryGetValue(name, out var p) ? p.Sql : string.Empty;
+            }
+
+            var spec = this.ResolveQuery(sql, [], ref txState, executePhase: false);
+            if (spec.Oids.Length == 0)
+            {
+                WriteSimpleFrame(outBuf, (byte)'n');
+            }
+            else
+            {
+                WriteRowDescription(outBuf, spec.Oids);
+            }
+
+            return txState;
+        }
+
+        private byte HandleExecuteMessage(
+            byte[] payload,
+            Dictionary<string, PortalSpec> portals,
+            byte txState,
+            List<byte> outBuf)
+        {
+            string portalName = ReadNullTerminated(payload, 0, out _);
+            var portal = portals.TryGetValue(portalName, out var p) ? p : new PortalSpec(string.Empty, []);
+            var spec = this.ResolveQuery(portal.Sql, portal.Params, ref txState, executePhase: true);
+            foreach (var row in spec.Rows)
+            {
+                WriteDataRow(outBuf, row);
+            }
+
+            WriteCommandComplete(outBuf, spec.Tag);
+            return txState;
         }
 
         private async Task SendAsync(NetworkStream stream, List<byte> bytes, CancellationToken ct)
@@ -1248,6 +1316,10 @@ public class ManagedAllocatorProbe : IDisposable
             await stream.WriteAsync(arr, ct);
         }
 
+        /// <remarks>
+        /// The allocator inserts under the generation lock and returns zero for a fresh intent. The fused first outcome includes
+        /// the invocation after the five journal columns.
+        /// </remarks>
         private RowSpec ResolveQuery(string sql, byte[]?[] boundParams, ref byte txState, bool executePhase)
         {
             if (executePhase)
@@ -1414,6 +1486,12 @@ public class ManagedAllocatorProbe : IDisposable
                 return new RowSpec([], [], "DELETE 1");
             }
 
+            if (sql.Contains("INSERT INTO bifrost_allocation.intent", StringComparison.Ordinal))
+            {
+                this.IsRecordIntentLookup = false;
+                return new RowSpec([OidInt8], [[EncodeInt8(0L)]], "SELECT 1");
+            }
+
             if (sql.Contains("SELECT generation FROM bifrost_allocation.generation", StringComparison.Ordinal))
             {
                 return new RowSpec([OidInt8], [[EncodeInt8(1L)]], "SELECT 1");
@@ -1424,6 +1502,27 @@ public class ManagedAllocatorProbe : IDisposable
                 return new RowSpec(
                     [OidInt8, OidInt2, OidText, OidText, OidTimestampTz, OidInt8, OidUuid],
                     [[null, null, null, null, null, EncodeInt8(1L), EncodeUuid(this.sampleWorkId)]],
+                    "SELECT 1");
+            }
+
+            if (sql.Contains("revised.invocation_id FROM revised", StringComparison.Ordinal))
+            {
+                int[] oids = [OidInt8, OidInt2, OidText, OidText, OidTimestampTz, OidUuid];
+                if (!executePhase)
+                {
+                    return new RowSpec(oids, [], "SELECT 0");
+                }
+
+                return new RowSpec(
+                    oids,
+                    [[
+                        EncodeInt8(1L),
+                        boundParams[2],
+                        boundParams[3] is { Length: > 0 } reference ? reference : null,
+                        boundParams[4] is { Length: > 0 } reason ? reason : null,
+                        EncodeTimestamp(this.sampleRequest.Deadline.UtcDateTime.AddMinutes(-4)),
+                        EncodeUuid(this.sampleRequest.InvocationId),
+                    ]],
                     "SELECT 1");
             }
 
@@ -1462,12 +1561,6 @@ public class ManagedAllocatorProbe : IDisposable
                     "SELECT 1");
             }
 
-            if (sql.Contains("INSERT INTO bifrost_allocation.intent", StringComparison.Ordinal))
-            {
-                this.IsRecordIntentLookup = false;
-                return new RowSpec([], [], "INSERT 0 1");
-            }
-
             if (sql.Contains("SELECT clock_timestamp() >= $9,", StringComparison.Ordinal))
             {
                 return new RowSpec(
@@ -1476,8 +1569,8 @@ public class ManagedAllocatorProbe : IDisposable
                     "SELECT 1");
             }
 
-            if (sql.Contains("SELECT (SELECT count(*) FROM (", StringComparison.Ordinal)
-                && sql.Contains("LIMIT $9) AS open_rows) >= $9", StringComparison.Ordinal))
+            if (sql.Contains("SELECT (p.active_count", StringComparison.Ordinal)
+                && sql.Contains("LIMIT $9) AS open_rows)) >= $9", StringComparison.Ordinal))
             {
                 return new RowSpec([OidBool], [[EncodeBool(this.Saturated)]], "SELECT 1");
             }
@@ -1520,7 +1613,7 @@ public class ManagedAllocatorProbe : IDisposable
                     [OidText, OidText, OidText, OidInt8, OidUuid],
                     [[
                         EncodeText(this.sampleRequest.Tenant),
-                        EncodeText(this.sampleRequest.FairnessKey!),
+                        EncodeText(this.sampleFairnessKey),
                         EncodeText(this.sampleRequest.Scope),
                         EncodeInt8(this.sampleRequest.Generation),
                         EncodeUuid(this.sampleRequest.InvocationId),
@@ -1535,7 +1628,7 @@ public class ManagedAllocatorProbe : IDisposable
                     [OidTimestampTz, OidText, OidText, OidText, OidBytea, OidTimestampTz, OidBool],
                     [[
                         EncodeTimestamp(this.sampleRequest.Deadline.UtcDateTime),
-                        EncodeText(this.sampleRequest.FairnessKey!),
+                        EncodeText(this.sampleFairnessKey),
                         EncodeText(this.sampleRequest.Pool),
                         EncodeText(this.sampleRequest.OperationKey),
                         this.sampleFingerprint,
@@ -1550,7 +1643,7 @@ public class ManagedAllocatorProbe : IDisposable
                 this.IsRecordIntentLookup = false;
                 return new RowSpec(
                     [OidTimestampTz, OidText],
-                    [[EncodeTimestamp(this.sampleRequest.Deadline.UtcDateTime), EncodeText(this.sampleRequest.FairnessKey!)]],
+                    [[EncodeTimestamp(this.sampleRequest.Deadline.UtcDateTime), EncodeText(this.sampleFairnessKey)]],
                     "SELECT 1");
             }
 
@@ -1568,7 +1661,7 @@ public class ManagedAllocatorProbe : IDisposable
                     "SELECT 1");
             }
 
-            if (sql.Contains("SELECT count(*) < $3 AND count(*) FILTER", StringComparison.Ordinal))
+            if (sql.Contains("SELECT COALESCE(sum(weight) FILTER (WHERE counts_pool), 0) < $3", StringComparison.Ordinal))
             {
                 return new RowSpec(
                     [OidBool, OidBool, OidBool, OidBool],

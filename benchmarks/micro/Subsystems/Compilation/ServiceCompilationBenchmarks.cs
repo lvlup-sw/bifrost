@@ -287,7 +287,7 @@ public class ServiceCompilationBenchmarks
                     Request: new BindingReference($"{prefix}.req", [stateSchema], job.InputSchema),
                     Operation: new BindingReference($"{prefix}.op", [stateSchema], PlatformSchemas.OperationKey),
                     Deadline: new BindingReference($"{prefix}.dl", [stateSchema], PlatformSchemas.Instant)),
-                Retry: new RetryPolicy(3, TimeSpan.FromSeconds(1)),
+                Retry: new RetryPolicy(job.Recovery == JobRecovery.Idempotent ? 3 : 1, TimeSpan.FromSeconds(1)),
                 Timeout: TimeSpan.FromSeconds(30)));
 
             nodes.Add(new NodeDefinition(

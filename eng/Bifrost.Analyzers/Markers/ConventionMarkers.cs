@@ -6,7 +6,13 @@
 
 #nullable enable
 
+#if BIFROST_SCHEMA_LOCAL
+namespace Bifrost.Schema.Conventions;
+#elif BIFROST_WIRE_CONTRACTS
+namespace Bifrost.Contracts.Conventions;
+#else
 namespace Bifrost.Conventions;
+#endif
 
 /// <summary>
 /// Marks a type as a closed outcome (U-19). BFI009 rejects a discard, <c>default</c> or
@@ -50,6 +56,24 @@ internal sealed class CanonicalTransitionAttribute : System.Attribute
 /// </summary>
 [System.AttributeUsage(System.AttributeTargets.Class | System.AttributeTargets.Struct, Inherited = false)]
 internal sealed class MustScopeResourceAttribute : System.Attribute
+{
+}
+
+/// <summary>
+/// Marks a zero-allocation RAII struct or canonical resource wrapper that is permitted to encapsulate
+/// paired setup/teardown <c>try / finally</c> ceremony on behalf of domain callers (BFI026).
+/// </summary>
+[System.AttributeUsage(System.AttributeTargets.Class | System.AttributeTargets.Struct, Inherited = false)]
+internal sealed class ResourcePrimitiveAttribute : System.Attribute
+{
+}
+
+/// <summary>
+/// Marks a canonical retry policy struct or driver that owns transient fault classification and
+/// <see cref="System.TimeProvider"/>-driven backoff (BFI020, BFI026).
+/// </summary>
+[System.AttributeUsage(System.AttributeTargets.Class | System.AttributeTargets.Struct, Inherited = false)]
+internal sealed class RetryPolicyAttribute : System.Attribute
 {
 }
 

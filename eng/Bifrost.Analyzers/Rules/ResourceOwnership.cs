@@ -1,0 +1,501 @@
+// =============================================================================
+// <copyright file="ResourceOwnership.cs" company="Levelup Software">
+// Copyright (c) Levelup Software. All rights reserved.
+// </copyright>
+// =============================================================================
+
+using System;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
+using Bifrost.Analyzers.Shared;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Microsoft.CodeAnalysis.Diagnostics;
+using Microsoft.CodeAnalysis.Operations;
+
+namespace Bifrost.Analyzers.Rules;
+
+/// <summary>
+/// Checks ownership at the acquisition, including the result of an await. Task implements IDisposable for its
+/// optional wait handle. Awaiting a task never transfers ownership of the task itself. Its result is checked
+/// independently, including after ConfigureAwait. A service resolved from a dependency injection container
+/// remains owned by the container.
+/// </summary>
+internal sealed class ResourceOwnership
+{
+    private const string MustScopeAttribute = "Bifrost.Conventions.MustScopeResourceAttribute";
+    private readonly BfiSymbolCache symbols;
+    private readonly HashSet<string> required;
+    private readonly INamedTypeSymbol? asyncDisposable;
+    private readonly ConcurrentDictionary<ITypeSymbol, bool> scoped = new(SymbolEqualityComparer.Default);
+    private readonly ConcurrentDictionary<IMethodSymbol, bool> borrowed = new(SymbolEqualityComparer.Default);
+    private readonly RuleReporter reporter;
+    private readonly string entryPoint;
+
+    /// <summary>Initializes a new instance of the <see cref="ResourceOwnership"/> class.</summary>
+    /// <param name="symbols">The type cache for this compilation.</param>
+    /// <param name="required">Additional resources without a disposable interface.</param>
+    /// <param name="reporter">The diagnostic reporter.</param>
+    /// <param name="entryPoint">The suggested scope or transfer.</param>
+    public ResourceOwnership(BfiSymbolCache symbols, HashSet<string> required, RuleReporter reporter, string entryPoint)
+    {
+        this.symbols = symbols;
+        this.required = required;
+        this.asyncDisposable = symbols.Type("System.IAsyncDisposable");
+        this.reporter = reporter;
+        this.entryPoint = entryPoint;
+    }
+
+    /// <summary>Checks one construction, factory call, or awaited result.</summary>
+    /// <param name="context">The acquisition.</param>
+    public void Check(OperationAnalysisContext context)
+    {
+        var operation = context.Operation;
+        if (operation.IsImplicit || operation.Type is not { } type || !this.NeedsScope(type)
+            || this.Transferred(operation, context) || this.IsBorrowed(operation, context)
+            || ResourceTransfer.TryProve(operation, context.ContainingSymbol))
+        {
+            return;
+        }
+
+        this.reporter.Report(
+            context.ReportDiagnostic,
+            BfiCatalog.ReservationAndConnectionScope,
+            operation.Syntax.GetLocation(),
+            type.Name,
+            context.ContainingSymbol?.Name ?? "caller",
+            this.entryPoint);
+    }
+
+    private bool IsBorrowed(IOperation operation, OperationAnalysisContext context)
+    {
+        if (operation is IAwaitOperation awaited && awaited.Type?.Name == "IScheduler")
+        {
+            return IsHostedScheduler(awaited);
+        }
+
+        if (operation is not IInvocationOperation invocation)
+        {
+            return false;
+        }
+
+        return IsBorrowedService(invocation)
+            || this.IsDictionaryRead(invocation.TargetMethod)
+            || this.IsOptionsReceiver(invocation.TargetMethod, context)
+            || ReturnsReceiver(invocation)
+            || IsAtomicRead(invocation.TargetMethod)
+            || this.IsBorrowingHelper(invocation.TargetMethod.OriginalDefinition, context);
+    }
+
+    // Only the two-argument BCL lookup is a pure dictionary read. The fallback overload can return
+    // a freshly acquired resource and an unrelated extension may create a value even on a missing key.
+    private bool IsDictionaryRead(IMethodSymbol method)
+    {
+        if (method.Name != "GetValueOrDefault" || !method.IsExtensionMethod || method.Arity != 2
+            || method.Parameters.Length != 2 || !method.DeclaringSyntaxReferences.IsEmpty
+            || !SymbolEqualityComparer.Default.Equals(method.ContainingAssembly, this.symbols.Dictionary?.ContainingAssembly)
+            || !BfiSymbolCache.IsOriginal(method.ContainingType, this.symbols.Type("System.Collections.Generic.CollectionExtensions")))
+        {
+            return false;
+        }
+
+        var signature = method.OriginalDefinition;
+        return signature.Parameters[0].Type is INamedTypeSymbol { Arity: 2 } dictionary
+            && BfiSymbolCache.IsOriginal(dictionary, this.symbols.Type("System.Collections.Generic.IReadOnlyDictionary`2"))
+            && SymbolEqualityComparer.Default.Equals(dictionary.TypeArguments[0], signature.TypeParameters[0])
+            && SymbolEqualityComparer.Default.Equals(dictionary.TypeArguments[1], signature.TypeParameters[1])
+            && SymbolEqualityComparer.Default.Equals(signature.Parameters[1].Type, signature.TypeParameters[0])
+            && SymbolEqualityComparer.Default.Equals(signature.ReturnType, signature.TypeParameters[1]);
+    }
+
+    // Quartz creates one scheduler per factory. The host shuts it down after all hosted jobs stop.
+    private static bool IsHostedScheduler(IAwaitOperation awaited)
+    {
+        var source = RoslynUnwrap.BuiltInConversions(awaited.Operation);
+        if (source is IInvocationOperation { TargetMethod.Name: "ConfigureAwait", Instance: { } task })
+        {
+            source = RoslynUnwrap.BuiltInConversions(task);
+        }
+
+        return source is IInvocationOperation { TargetMethod: { Name: "GetScheduler" or "LookupScheduler" } method }
+            && method.ContainingType.TypeKind == TypeKind.Interface
+            && TypeNames.FullName(method.ContainingType) == "Quartz.ISchedulerFactory"
+            && awaited.Type is INamedTypeSymbol scheduler && TypeNames.FullName(scheduler) == "Quartz.IScheduler";
+    }
+
+    // Wolverine's configuration calls borrow the host's options. For source extensions require a single
+    // return of the original, unmodified receiver, including chains of calls to another such extension.
+    private bool IsOptionsReceiver(IMethodSymbol method, OperationAnalysisContext context)
+    {
+        if (!IsOptionsExtension(method))
+        {
+            return false;
+        }
+
+        if (this.borrowed.TryGetValue(method, out var known))
+        {
+            return known;
+        }
+
+        return this.borrowed.GetOrAdd(method, ReturnsOriginalOptions(method, context));
+    }
+
+    private static bool IsOptionsExtension(IMethodSymbol method) =>
+        method.IsExtensionMethod && !method.Parameters.IsEmpty
+        && method.ReturnType.Name == "WolverineOptions"
+        && SymbolEqualityComparer.Default.Equals(method.ReturnType, method.Parameters[0].Type)
+        && method.ReturnType is INamedTypeSymbol options && TypeNames.FullName(options) == "Wolverine.WolverineOptions";
+
+    private static bool ReturnsOriginalOptions(IMethodSymbol method, OperationAnalysisContext context)
+    {
+        var visited = new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default);
+        while (visited.Add(method.OriginalDefinition))
+        {
+            if (method.Name == "UseRuntimeCompilation" && method.Parameters.Length == 1
+                && method.ContainingAssembly.Name == "Wolverine.RuntimeCompilation"
+                && method.DeclaringSyntaxReferences.IsEmpty
+                && TypeNames.FullName(method.ContainingType) == "Wolverine.RuntimeCompilationExtensions")
+            {
+                return true;
+            }
+
+            var returned = OptionsReturn(method, context);
+            if (IsReceiverParameter(returned, method))
+            {
+                return true;
+            }
+
+            if (returned is not IInvocationOperation inner || !IsOptionsExtension(inner.TargetMethod)
+                || !IsReceiverParameter(OptionsReceiver(inner), method))
+            {
+                return false;
+            }
+
+            method = inner.TargetMethod;
+        }
+
+        return false;
+    }
+
+    private static IOperation? OptionsReceiver(IInvocationOperation invocation)
+    {
+        foreach (var argument in invocation.Arguments)
+        {
+            if (argument.Parameter?.Ordinal == 0)
+            {
+                return argument.Value;
+            }
+        }
+
+        return invocation.Instance;
+    }
+
+    private static bool IsReceiverParameter(IOperation? operation, IMethodSymbol method) =>
+        operation is not null && RoslynUnwrap.BuiltInConversions(operation) is IParameterReferenceOperation parameter
+            && SymbolEqualityComparer.Default.Equals(parameter.Parameter, method.Parameters[0]);
+
+    private static IOperation? OptionsReturn(IMethodSymbol method, OperationAnalysisContext context)
+    {
+        var token = context.CancellationToken;
+        if (!SymbolEqualityComparer.Default.Equals(method.ContainingAssembly, context.Compilation.Assembly)
+            || RoslynSymbols.SingleDeclaration(method, token) is not MethodDeclarationSyntax declaration)
+        {
+            return null;
+        }
+
+        var model = context.Compilation.GetSemanticModel(declaration.SyntaxTree);
+        var expression = declaration.ExpressionBody?.Expression;
+        if (expression is not null &&
+            (model.AnalyzeDataFlow(expression) is not { Succeeded: true } expressionFlow ||
+                expressionFlow.WrittenInside.Contains(method.Parameters[0], SymbolEqualityComparer.Default)))
+        {
+            return null;
+        }
+
+        if (declaration.Body is { } block)
+        {
+            if (model.AnalyzeControlFlow(block) is not { Succeeded: true, ReturnStatements.Length: 1 } flow
+                || flow.ReturnStatements[0] is not ReturnStatementSyntax onlyReturn
+                || model.AnalyzeDataFlow(block) is not { Succeeded: true } data
+                || data.WrittenInside.Contains(method.Parameters[0], SymbolEqualityComparer.Default))
+            {
+                return null;
+            }
+
+            expression = onlyReturn.Expression;
+        }
+
+        return expression is null ? null : model.GetOperation(expression, token);
+    }
+
+    // A helper forwarding its caller's DI lookup or transaction connection never creates a second owner.
+    // Require the defining source and the actual receiver: a name, convention or return type is insufficient.
+    private bool IsBorrowingHelper(IMethodSymbol method, OperationAnalysisContext context)
+    {
+        if (!method.IsStatic || method.IsAsync || method.Parameters.IsEmpty ||
+            !SymbolEqualityComparer.Default.Equals(method.ContainingAssembly, context.Compilation.Assembly))
+        {
+            return false;
+        }
+
+        if (this.borrowed.TryGetValue(method, out var known))
+        {
+            return known;
+        }
+
+        return this.borrowed.GetOrAdd(method, ForwardsBorrowedValue(method, context));
+    }
+
+    private static bool ForwardsBorrowedValue(IMethodSymbol method, OperationAnalysisContext context)
+    {
+        var token = context.CancellationToken;
+        if (RoslynSymbols.SingleDeclaration(method, token) is not MethodDeclarationSyntax declaration)
+        {
+            return false;
+        }
+
+        var model = context.Compilation.GetSemanticModel(declaration.SyntaxTree);
+        ExpressionSyntax? expression = declaration.ExpressionBody?.Expression;
+        if (declaration.Body is { } block)
+        {
+            var statements = block.Statements;
+            expression = statements.Count switch
+            {
+                1 when statements[0] is ReturnStatementSyntax result => result.Expression,
+                2 when statements[0] is ExpressionStatementSyntax guard && statements[1] is ReturnStatementSyntax result
+                    && model.GetOperation(guard.Expression, token) is IInvocationOperation { TargetMethod.Name: "ThrowIfNull" } call
+                    && TypeNames.FullName(call.TargetMethod.ContainingType) == "System.ArgumentNullException" => result.Expression,
+                _ => null,
+            };
+        }
+
+        if (expression is null || model.GetOperation(expression, token) is not { } operation)
+        {
+            return false;
+        }
+
+        var value = RoslynUnwrap.BuiltInConversions(operation);
+        if (value is ICoalesceOperation coalesce && RoslynUnwrap.BuiltInConversions(coalesce.WhenNull) is IThrowOperation)
+        {
+            value = RoslynUnwrap.BuiltInConversions(coalesce.Value);
+        }
+
+        return value switch
+        {
+            IInvocationOperation service when IsBorrowedService(service) =>
+                IsParameter(service.Instance ?? (service.Arguments.IsEmpty ? null : service.Arguments[0].Value)),
+            IPropertyReferenceOperation { Property.Name: "Connection" } property =>
+                IsParameter(property.Instance) && TypeNames.FullName(property.Property.ContainingType) is
+                    "Npgsql.NpgsqlTransaction" or "System.Data.Common.DbTransaction",
+            _ => false,
+        };
+    }
+
+    private static bool IsParameter(IOperation? operation) =>
+        operation is not null && RoslynUnwrap.BuiltInConversions(operation) is IParameterReferenceOperation;
+
+    private static bool IsAtomicRead(IMethodSymbol method) =>
+        method.Name switch
+        {
+            "Read" => TypeNames.FullName(method.ContainingType) == "System.Threading.Volatile",
+            "Exchange" or "CompareExchange" => TypeNames.FullName(method.ContainingType) == "System.Threading.Interlocked",
+            _ => false,
+        };
+
+    /// <summary>These APIs return their receiver. The receiver itself still has to reach an owner.</summary>
+    private static bool ReturnsReceiver(IInvocationOperation call) =>
+        call.Instance is not null && (call.TargetMethod.Name switch
+        {
+            "EnsureSuccessStatusCode" => TypeNames.FullName(call.TargetMethod.ContainingType) == "System.Net.Http.HttpResponseMessage",
+            "SetTag" or "AddTag" or "SetStatus" or "AddBaggage" or "SetBaggage" or "AddEvent" or "AddException"
+                or "SetStartTime" or "SetEndTime" or "SetParentId" or "Start" or "SetIdFormat" =>
+                TypeNames.FullName(call.TargetMethod.ContainingType) == "System.Diagnostics.Activity",
+            _ => false,
+        });
+
+    private static bool IsBorrowedService(IOperation operation) =>
+        operation is IInvocationOperation
+        {
+            TargetMethod:
+            {
+                Name: "GetRequiredService" or "GetService" or "GetRequiredKeyedService" or "GetKeyedService",
+                ContainingType: { } provider,
+            },
+        }
+        && TypeNames.FullName(provider) is
+            "Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions"
+            or "Microsoft.Extensions.DependencyInjection.ServiceProviderKeyedServiceExtensions"
+            or "Microsoft.Extensions.DependencyInjection.ServiceProvider"
+            or "Microsoft.Extensions.AI.ChatClientExtensions"
+            or "System.IServiceProvider";
+
+    private bool NeedsScope(ITypeSymbol type)
+    {
+        if (type.SpecialType is not (SpecialType.None or SpecialType.System_IDisposable)
+            || type.TypeKind is TypeKind.Array or TypeKind.Enum or TypeKind.Error or TypeKind.Delegate)
+        {
+            return false;
+        }
+
+        return this.scoped.TryGetValue(type, out var result)
+            ? result
+            : this.scoped.GetOrAdd(type, this.Classify(type));
+    }
+
+    private bool Classify(ITypeSymbol type)
+    {
+        var effective = RoslynSymbols.UnwrapNullable(type) ?? type;
+        if (effective is ITypeParameterSymbol parameter)
+        {
+            return this.RequiresScopedTypeArgument(parameter, new HashSet<ITypeParameterSymbol>(SymbolEqualityComparer.Default));
+        }
+
+        if (effective is not INamedTypeSymbol named)
+        {
+            return false;
+        }
+
+        var definition = named.OriginalDefinition;
+        if (BfiSymbolCache.IsOriginal(definition, this.symbols.Task) || BfiSymbolCache.IsOriginal(definition, this.symbols.TaskOfT))
+        {
+            return false;
+        }
+
+        return definition.Name == "SlotReservation"
+            || TypeNames.Attribute(definition, MustScopeAttribute) is not null
+            || TypeNames.Attribute(definition, "Bifrost.Contracts.Conventions.MustScopeResourceAttribute") is not null
+            || TypeNames.Attribute(definition, "Bifrost.Schema.Conventions.MustScopeResourceAttribute") is not null
+            || TypeNames.Attribute(definition, "Bifrost.Generators.Conventions.MustScopeResourceAttribute") is not null
+            || (this.required.Count != 0 && this.required.Contains(TypeNames.FullName(definition)));
+    }
+
+    // AllInterfaces omits directly constrained interfaces on a type parameter. Follow type-parameter
+    // constraints as well, guarding against cycles while the user's generic declaration is incomplete.
+    private bool RequiresScopedTypeArgument(ITypeParameterSymbol parameter, HashSet<ITypeParameterSymbol> visited)
+    {
+        if (!visited.Add(parameter))
+        {
+            return false;
+        }
+
+        foreach (var constraint in parameter.ConstraintTypes)
+        {
+            if (constraint is ITypeParameterSymbol other ? this.RequiresScopedTypeArgument(other, visited) : this.NeedsScope(constraint))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private bool IsDisposable(ITypeSymbol type)
+    {
+        if (this.IsInterface(type))
+        {
+            return true;
+        }
+
+        foreach (var candidate in type.AllInterfaces)
+        {
+            if (this.IsInterface(candidate))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private bool IsInterface(ITypeSymbol type) =>
+        type.SpecialType == SpecialType.System_IDisposable || BfiSymbolCache.IsOriginal(type, this.asyncDisposable);
+
+    private bool Transferred(IOperation value, OperationAnalysisContext context)
+    {
+        var current = value;
+        while (true)
+        {
+            if (CarriesValue(current))
+            {
+                current = current.Parent!;
+                continue;
+            }
+
+            if (current.Parent is not IArgumentOperation { Parameter.Ordinal: 0, Parent: IInvocationOperation call }
+                || !this.IsOptionsReceiver(call.TargetMethod, context))
+            {
+                break;
+            }
+
+            current = call;
+        }
+
+        return current.Parent switch
+        {
+            IReturnOperation or IArgumentOperation or IUsingDeclarationOperation => true,
+            IUsingOperation scope => scope.Resources == current,
+            IForEachLoopOperation loop => loop.Collection == current && IsDisposableEnumerator(value.Type),
+            IAssignmentOperation { Target: IParameterReferenceOperation { Parameter.RefKind: RefKind.Out } } => true,
+            IFieldInitializerOperation initializer => this.OwnedBy(initializer.InitializedFields[0]),
+            IPropertyInitializerOperation initializer => this.OwnedBy(initializer.InitializedProperties[0]),
+            IAssignmentOperation { Target: IMemberReferenceOperation member } => this.OwnedBy(member.Member),
+            IAssignmentOperation
+            {
+                Target: IArrayElementReferenceOperation
+                {
+                    ArrayReference: IFieldReferenceOperation { Field: { DeclaredAccessibility: Accessibility.Private } field },
+                },
+            } => this.OwnedBy(field),
+            IInvocationOperation { TargetMethod.Name: "Dispose" or "DisposeAsync", Instance: var receiver } => receiver == current,
+            _ => false,
+        };
+    }
+
+    private bool OwnedBy(ISymbol member)
+    {
+        if (member.IsStatic || member.ContainingType is not { } owner)
+        {
+            return false;
+        }
+
+        if (this.IsDisposable(owner))
+        {
+            return true;
+        }
+
+        return owner.ContainingType is { } outer && this.IsDisposable(outer)
+            && UniversalLifecycleAndRetryCeremonyRule.IsPrimitive(outer);
+    }
+
+    private static bool IsDisposableEnumerator(ITypeSymbol? type)
+    {
+        if (type is not { IsValueType: true })
+        {
+            return false;
+        }
+
+        foreach (var contract in type.AllInterfaces)
+        {
+            if (contract.SpecialType == SpecialType.System_Collections_IEnumerator)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool CarriesValue(IOperation value) =>
+        value.Parent switch
+        {
+            IConversionOperation or IParenthesizedOperation or ICoalesceOperation or ITupleOperation => true,
+            IConditionalOperation condition => condition.WhenTrue == value || condition.WhenFalse == value,
+            IConditionalAccessOperation access => access.WhenNotNull == value
+                || (access.WhenNotNull is IInvocationOperation call && ReturnsReceiver(call)),
+            IInvocationOperation invocation => invocation.Instance == value && ReturnsReceiver(invocation),
+            ISwitchExpressionArmOperation arm => arm.Value == value,
+            ISwitchExpressionOperation => value is ISwitchExpressionArmOperation,
+            IVariableInitializerOperation or IVariableDeclaratorOperation or IVariableDeclarationOperation or IVariableDeclarationGroupOperation => true,
+            _ => false,
+        };
+}

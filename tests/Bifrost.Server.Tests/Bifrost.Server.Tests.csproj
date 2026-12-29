@@ -7,9 +7,11 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <Compile Include="../Shared/AsyncResourceStack.Postgres.cs" Link="AsyncResourceStack.Postgres.cs" />
     <Compile Include="../Shared/TestTiming.cs" Link="TestTiming.cs" />
     <Compile Include="../Shared/ExchangeCounter.cs" Link="ExchangeCounter.cs" />
     <Compile Include="../Shared/RollbackEvidence.cs" Link="RollbackEvidence.cs" />
+    <Compile Include="../Shared/RunGatedFixtureWrite.cs" Link="RunGatedFixtureWrite.cs" />
     <Compile Include="../Shared/LockWaitHarness.cs" Link="LockWaitHarness.cs" />
     <Compile Include="../Shared/LockWaitFollower.cs" Link="LockWaitFollower.cs" />
     <Compile Include="../Shared/LockWaitWorkloadRole.cs" Link="LockWaitWorkloadRole.cs" />
