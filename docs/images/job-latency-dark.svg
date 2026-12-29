@@ -1,26 +1,26 @@
 <svg viewBox="0 0 1280 524" width="1280" height="524" role="img" aria-labelledby="job-latency-dark-title job-latency-dark-desc" xmlns="http://www.w3.org/2000/svg">
-  <title id="job-latency-dark-title">Job latency under steady arrivals</title>
-  <desc id="job-latency-dark-desc">Job p99 in milliseconds at 100, 1,000 and 4,000 jobs/s. Bifrost.Server 6.57, 8.95, 42.89. Restate .NET 6.89, 10.85, 130.33. DBOS Go 1,012.55, 1,089.51, 1,576.58.</desc>
+  <title id="job-latency-dark-title">Bifrost v4.1.0 baseline · Job latency under steady arrivals</title>
+  <desc id="job-latency-dark-desc">Bifrost v4.1.0 baseline. Job p99 in milliseconds at 100, 1,000 and 4,000 jobs/s. Bifrost.Server 6.57, 8.95, 42.89. Restate .NET 6.89, 10.85, 130.33. DBOS Go 1,012.56, 1,089.51, 1,576.58.</desc>
   <style>
     .paper { fill: #1B2550; }
-    .tt { font: 600 20px Georgia, serif; fill: #FCF9F4; letter-spacing: -0.015em; }
-    .kicker { font: 700 11px "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace; fill: #ED8236; letter-spacing: 0.12em; }
+    .tt { font: 600 23px Georgia, serif; fill: #FCF9F4; letter-spacing: -0.015em; }
+    .kicker { font: 700 13px "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace; fill: #ED8236; letter-spacing: 0.12em; }
     .hair { stroke: #4A5690; stroke-width: 1; }
     .grid { stroke: rgba(252,249,244,0.08); stroke-width: 0.8; }
     .axis { stroke: rgba(252,249,244,0.30); stroke-width: 1; }
-    .rl { font: 700 15px "Figtree", ui-sans-serif, system-ui, -apple-system, sans-serif; fill: #FCF9F4; text-anchor: end; }
-    .rs { font: 11px "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace; fill: #C9CDE0; text-anchor: end; }
-    .tick { font: 11px "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace; fill: #8F97BD; text-anchor: middle; }
-    .axt { font: 600 11px "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace; fill: #8F97BD; text-anchor: middle; letter-spacing: 0.12em; }
-    .val { font: 600 13px "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace; fill: #C9CDE0; }
-    .val-f { font: 700 13px "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace; fill: #ED8236; }
+    .rl { font: 700 16px "Figtree", ui-sans-serif, system-ui, -apple-system, sans-serif; fill: #FCF9F4; text-anchor: end; }
+    .rs { font: 12px "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace; fill: #C9CDE0; text-anchor: end; }
+    .tick { font: 13px "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace; fill: #C9CDE0; text-anchor: middle; }
+    .axt { font: 600 13px "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace; fill: #C9CDE0; text-anchor: middle; letter-spacing: 0.12em; }
+    .val { font: 600 15px "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace; fill: #C9CDE0; }
+    .val-f { font: 700 15px "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace; fill: #ED8236; }
     .b-focal { fill: #ED8236; stroke: #ED8236; stroke-width: 1; }
     .b-tint { fill: rgba(237,130,54,0.18); stroke: #ED8236; stroke-width: 1.2; }
     .b-other { fill: rgba(201,205,224,0.16); stroke: #C9CDE0; stroke-width: 1; }
     .big { font: 600 40px Georgia, serif; fill: #FCF9F4; letter-spacing: -0.02em; }
     .big-acc { font: 600 40px Georgia, serif; fill: #ED8236; letter-spacing: -0.02em; }
     .bl { font: 12px "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace; fill: #C9CDE0; }
-    .src { font: 12px "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace; fill: #C9CDE0; }
+    .src { font: 14px "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace; fill: #C9CDE0; }
     .lvlup-body { fill: #FAF7F2; }
     .lvlup-shade { fill: #E2DACD; }
     .lvlup-wing { fill: #E45A22; }
@@ -34,14 +34,14 @@
 
   <rect class="paper" width="1280" height="524"/>
 
-  <!-- Masthead: Bifrost mark, title, BIFROST BY LVLUP kicker, lvlup Split-Wing mark -->
+  <!-- Masthead: Bifrost mark, title, baseline date, lvlup Split-Wing mark -->
   <g transform="translate(16, 12) scale(0.25)">
     <rect width="128" height="128" rx="28" fill="#212E5E"/>
     <path fill="#ED8236" d="M 16.2 47.2 Q 64 31.2 111.8 47.2 Q 114.5 48.1 113.5 50.8 L 111.8 56.6 Q 111.0 59.2 108.3 58.3 Q 64 43.6 19.7 58.3 Q 17.0 59.2 16.2 56.6 L 14.5 50.8 Q 13.5 48.1 16.2 47.2 Z"/>
     <path fill="#FCF9F4" fill-rule="evenodd" d="M 15 66.5 Q 15 64.2 17.2 63.5 Q 64 48.5 110.8 63.5 Q 113 64.2 113 66.5 L 113 97.5 Q 113 101 109.5 101 L 97.5 101 Q 94.2 101 93.7 97.8 C 89 72, 39 72, 34.3 97.8 Q 33.8 101 30.5 101 L 18.5 101 Q 15 101 15 97.5 Z M 24.5 70.2 Q 34 66.8 44 64.8 L 44 75.5 C 36.2 78.5, 29.5 83.8, 24.5 90.5 Z M 103.5 70.2 Q 94 66.8 84 64.8 L 84 75.5 C 91.8 78.5, 98.5 83.8, 103.5 90.5 Z"/>
   </g>
   <text class="tt" x="60" y="35">Job latency under steady arrivals</text>
-  <text class="kicker" x="1232" y="32" text-anchor="end">BIFROST BY LVLUP</text>
+  <text class="kicker" x="1232" y="32" text-anchor="end">BIFROST v4.1.0 BASELINE · 16 DEC 2026</text>
   <g transform="translate(1242, 16) scale(0.34375)">
     <path class="lvlup-body" d="M14.23 40.23L7.77 33.77Q6 32 7.77 30.23L15.73 22.27Q17.5 20.5 19.27 22.27L38.23 41.23Q40 43 40 45.5L40 55.5Q40 58 37.5 58L26.5 58Q24 58 24 55.5L24 36.5Q24 34 22.23 35.77L17.77 40.23Q16 42 14.23 40.23Z"/>
     <path class="lvlup-wing" d="M23.77 14.23L30.23 7.77Q32 6 33.77 7.77L56.23 30.23Q58 32 56.23 33.77L49.77 40.23Q48 42 46.23 40.23L23.77 17.77Q22 16 23.77 14.23Z"/>
@@ -99,14 +99,14 @@
   <circle cx="827.6" cy="183" r="7" fill="#212E5E" stroke="#C9CDE0" stroke-width="2.5"/>
   <circle cx="889.0" cy="183" r="7" fill="#C9CDE0" stroke="#C9CDE0" stroke-width="2.5"/>
   <text class="val" x="1110" y="188" text-anchor="end">509.56</text>
-  <text class="val" x="1220" y="188" text-anchor="end">1,012.55</text>
+  <text class="val" x="1220" y="188" text-anchor="end">1,012.56</text>
   <line class="hair" x1="32" y1="207" x2="1248" y2="207"/>
   <text class="tt" x="42" y="269">1,000</text>
   <text class="rl" x="307" y="236">Bifrost.Server</text>
   <path d="M414.8 231H466.0" stroke="#ED8236" stroke-width="4"/>
   <circle cx="414.8" cy="231" r="7" fill="#212E5E" stroke="#ED8236" stroke-width="2.5"/>
   <circle cx="466.0" cy="231" r="7" fill="#ED8236" stroke="#ED8236" stroke-width="2.5"/>
-  <text class="val-f" x="1110" y="236" text-anchor="end">5.04</text>
+  <text class="val-f" x="1110" y="236" text-anchor="end">5.05</text>
   <text class="val-f" x="1220" y="236" text-anchor="end">8.95</text>
   <text class="rl" x="307" y="268">Restate .NET</text>
   <path d="M428.0 263H483.3" stroke="#C9CDE0" stroke-width="4"/>
@@ -138,8 +138,8 @@
   <path d="M902.7 407H928.6" stroke="#C9CDE0" stroke-width="4"/>
   <circle cx="902.7" cy="407" r="7" fill="#212E5E" stroke="#C9CDE0" stroke-width="2.5"/>
   <circle cx="928.6" cy="407" r="7" fill="#C9CDE0" stroke="#C9CDE0" stroke-width="2.5"/>
-  <text class="val" x="1110" y="412" text-anchor="end">1,179.62</text>
+  <text class="val" x="1110" y="412" text-anchor="end">1,179.63</text>
   <text class="val" x="1220" y="412" text-anchor="end">1,576.58</text>
   <line class="hair" x1="16" y1="484" x2="1264" y2="484"/>
-  <text class="src" x="16" y="508">December 16, 2026 (v4.1.0). Median of 5 rounds from scheduled arrival to durable completion. All three engines kept up at all three rates.</text>
+  <text class="src" x="16" y="508">Median of 5 rounds from scheduled arrival to durable completion. All three engines kept up at each rate.</text>
 </svg>
