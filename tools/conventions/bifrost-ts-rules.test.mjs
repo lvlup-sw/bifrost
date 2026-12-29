@@ -196,6 +196,32 @@ describe("BFT000 SuppressionAndEnrollmentGuard", () => {
     assert.deepEqual(typedIds(broken), ["BFT000", "BFT000"]);
   });
 
+  it("compares each part of a union or intersection that stands beside a free type parameter", () => {
+    const broken = `
+      import type { ServerHttp2Stream } from "node:http2";
+      import type { EventEmitter } from "node:events";
+      function watch<T>(source: T | EventEmitter) { return source; }
+      export function hide<T>(stream: ServerHttp2Stream, signal: AbortSignal): unknown[] {
+        const first: EventEmitter | T = stream;
+        const second = stream as T & EventEmitter;
+        const third = (): T | EventTarget => signal;
+        return [watch(stream), first, second, third];
+      }
+    `;
+    assert.deepEqual(typedIds(broken), Array(4).fill("BFT000"));
+    const legal = `
+      import type { ServerHttp2Stream } from "node:http2";
+      function keep<T>(value: T | undefined) { return value; }
+      function settle<T>(value: T | PromiseLike<T>) { return value; }
+      function present<T>(value: NonNullable<T>) { return value; }
+      export function good<T>(stream: ServerHttp2Stream, signal: AbortSignal) {
+        const same = signal as T & {};
+        return [keep(signal), settle(stream), present(signal), same];
+      }
+    `;
+    assert.deepEqual(typedIds(legal), []);
+  });
+
   it("rejects the same widening by assignment, by a return type and by a parameter default", () => {
     const broken = `
       import type { ServerHttp2Stream } from "node:http2";

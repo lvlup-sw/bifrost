@@ -4,9 +4,11 @@
  * is not of the same kind and still gives access to what a rule watches: by a cast, by an annotated variable,
  * class field or parameter default, by an assignment, by a declared return type, or as an argument of a
  * function of this repository. `any`, `unknown`, `object` and `{}` give such access through a later cast. A
- * type that offers none of the watched members stays legal, as does a type that holds a type parameter
- * without a constraint, which keeps the type of its value. A canonical owner may take any argument, because
- * the rules do not apply inside it.
+ * type that offers none of the watched members stays legal. A type parameter without a constraint keeps the
+ * type of its value, so it is left out of the comparison, and each other part of a union is still compared.
+ * In an intersection such as `T & EventEmitter`, the body that holds the value sees only the members of
+ * `EventEmitter`, so that part is compared too; `T & {}` adds no member and stays legal. A canonical owner may
+ * take any argument, because the rules do not apply inside it.
  */
 import { owners } from "./owners.mjs";
 import { moduleLevelName, unwrap } from "./syntax.mjs";
@@ -171,30 +173,62 @@ function report(context, node, what) {
 
 /** True when a value of the source type loses a guarded kind, and keeps access to it, in the target type. */
 function erases(facts, source, target, kinds) {
-  if (holdsFreeParameter(facts, target)) {
+  const parts = visibleParts(facts, target);
+  const kept = (kind) => parts.some((part) => typeIs(facts, part, kind));
+  const lost = kinds.filter((kind) => typeIs(facts, source, kind) && !kept(kind));
+  if (lost.length === 0 || parts.length === 0) {
     return false;
   }
-  const lost = kinds.filter((kind) => typeIs(facts, source, kind) && !typeIs(facts, target, kind));
-  return lost.length > 0 && (isBlank(facts, target) || lost.some((kind) => offers(facts, target, kind)));
+  const reached = (kind) => parts.some((part) => offers(facts, part, kind));
+  return parts.some((part) => isBlank(facts, part)) || lost.some(reached);
 }
 
 /**
- * True when the type is a type parameter without a constraint, or a union or intersection with one as a part,
- * as `T | undefined`, `T | PromiseLike<T>` and `NoInfer<T>` are.
+ * The parts of a target type through which a value can be used. A type parameter without a constraint, also
+ * under `NoInfer`, and a primitive or nullish type give no such part.
  */
-function holdsFreeParameter(facts, type) {
+function visibleParts(facts, type) {
+  const { ts } = facts;
+  if ((type.flags & ts.TypeFlags.Substitution) !== 0) {
+    return visibleParts(facts, type.baseType);
+  }
+  if (type.isUnion()) {
+    return type.types.flatMap((part) => visibleParts(facts, part));
+  }
+  if (type.isIntersection()) {
+    return intersectionParts(facts, type);
+  }
+  return isFreeParameter(facts, type) || isPrimitive(ts, type) ? [] : [type];
+}
+
+/** Without a free parameter an intersection is one part; beside one, only a part that adds members counts. */
+function intersectionParts(facts, type) {
+  const named = type.types.filter((part) => !isFreeParameter(facts, part));
+  if (named.length === type.types.length) {
+    return [type];
+  }
+  return named.filter((part) => !isBlank(facts, part));
+}
+
+/** True for a type parameter whose constraint is absent or is `unknown`. */
+function isFreeParameter(facts, type) {
   const { ts, checker } = facts;
   if ((type.flags & ts.TypeFlags.Substitution) !== 0) {
-    return holdsFreeParameter(facts, type.baseType);
-  }
-  if (type.isUnionOrIntersection()) {
-    return type.types.some((part) => holdsFreeParameter(facts, part));
+    return isFreeParameter(facts, type.baseType);
   }
   if ((type.flags & ts.TypeFlags.TypeParameter) === 0) {
     return false;
   }
   const constraint = checker.getBaseConstraintOfType(type);
   return constraint === undefined || (constraint.flags & ts.TypeFlags.Unknown) !== 0;
+}
+
+/** True for a type that cannot hold a stream, a session or a signal. */
+function isPrimitive(ts, type) {
+  const flags = ts.TypeFlags;
+  const nullish = flags.Undefined | flags.Null | flags.Void;
+  const scalar = flags.StringLike | flags.NumberLike | flags.BigIntLike | flags.BooleanLike | flags.ESSymbolLike;
+  return (type.flags & (nullish | scalar)) !== 0;
 }
 
 /** True for `any`, `unknown`, `object`, `{}` and `Object`, and for a union whose parts share no member. */
