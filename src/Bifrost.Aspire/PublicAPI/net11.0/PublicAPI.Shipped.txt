@@ -51,7 +51,6 @@ Bifrost.Aspire.BifrostServerResource.BifrostServerResource(string! name) -> void
 Bifrost.Aspire.BifrostServerResource.ConnectionStringExpression.get -> Aspire.Hosting.ApplicationModel.ReferenceExpression!
 Bifrost.Aspire.BifrostServerResource.Http2Endpoint.get -> Aspire.Hosting.ApplicationModel.EndpointReference!
 Bifrost.Aspire.BifrostServerResource.ManagementEndpoint.get -> Aspire.Hosting.ApplicationModel.EndpointReference!
-const Bifrost.Aspire.BifrostAspireExtensions.ActivitySourceNames = "Bifrost.AspNetCore,Bifrost.Client,Bifrost.Durable,Bifrost.Agents.AgentFramework,Bifrost.Steps,Bifrost.Server,Bifrost.Server.Sdk" -> string!
 const Bifrost.Aspire.BifrostAspireExtensions.DefaultServerImage = "ghcr.io/lvlup-sw/bifrost-server" -> string!
 const Bifrost.Aspire.BifrostAspireExtensions.DeploymentIdVariable = "BIFROST_DEPLOYMENT_ID" -> string!
 const Bifrost.Aspire.BifrostAspireExtensions.HandlerAdvertiseUrlVariable = "BIFROST_HANDLER_ADVERTISE_URL" -> string!
@@ -72,3 +71,4 @@ static Bifrost.Aspire.BifrostAspireExtensions.AddBifrostServer(this Aspire.Hosti
 static Bifrost.Aspire.BifrostAspireExtensions.WithBifrostServer<TDestination>(this Aspire.Hosting.ApplicationModel.IResourceBuilder<TDestination>! builder, Aspire.Hosting.ApplicationModel.IResourceBuilder<Aspire.Hosting.Dotnet.DotnetProjectResource!>! server, string? deploymentId = null) -> Aspire.Hosting.ApplicationModel.IResourceBuilder<TDestination>!
 static Bifrost.Aspire.BifrostAspireExtensions.WithBifrostServer<TDestination>(this Aspire.Hosting.ApplicationModel.IResourceBuilder<TDestination>! builder, Aspire.Hosting.ApplicationModel.IResourceBuilder<Bifrost.Aspire.BifrostServerResource!>! server, string? deploymentId = null) -> Aspire.Hosting.ApplicationModel.IResourceBuilder<TDestination>!
 static Bifrost.Aspire.BifrostInstallationExtensions.AddBifrostInstallation(this Aspire.Hosting.IDistributedApplicationBuilder! builder, string! name, Bifrost.Aspire.BifrostInstallationProjects! projects, System.Action<Bifrost.Aspire.BifrostInstallationOptions!>? configure = null) -> Bifrost.Aspire.BifrostInstallation!
+const Bifrost.Aspire.BifrostAspireExtensions.ActivitySourceNames = "Bifrost.AspNetCore,Bifrost.Client,Bifrost.Durable,Bifrost.Durable.Producer,Bifrost.Agents.AgentFramework,Bifrost.Steps,Bifrost.Server,Bifrost.Server.Sdk" -> string!

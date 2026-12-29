@@ -1,12 +1,1 @@
 #nullable enable
-*REMOVED*Bifrost.AspNetCore.ILegacyWorkStatusAliasResolver
-*REMOVED*Bifrost.AspNetCore.ILegacyWorkStatusAliasResolver.ResolveAsync(Bifrost.AspNetCore.JobHttpPrincipal! principal, string! alias, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<Bifrost.AspNetCore.LegacyWorkStatusTarget?>
-*REMOVED*Bifrost.AspNetCore.LegacyWorkStatusTarget
-*REMOVED*Bifrost.AspNetCore.LegacyWorkStatusTarget.Job.get -> Bifrost.Contracts.JobKeyV1!
-*REMOVED*Bifrost.AspNetCore.LegacyWorkStatusTarget.Job.init -> void
-*REMOVED*Bifrost.AspNetCore.LegacyWorkStatusTarget.LegacyWorkStatusTarget(Bifrost.Contracts.JobKeyV1! Job, string! PhysicalPool) -> void
-*REMOVED*Bifrost.AspNetCore.LegacyWorkStatusTarget.PhysicalPool.get -> string!
-*REMOVED*Bifrost.AspNetCore.LegacyWorkStatusTarget.PhysicalPool.init -> void
-*REMOVED*static Bifrost.AspNetCore.JobHttpEndpoints.MapBifrostLegacyWorkAudit(this Microsoft.AspNetCore.Routing.IEndpointRouteBuilder! endpoints) -> Microsoft.AspNetCore.Routing.RouteGroupBuilder!
-*REMOVED*static Bifrost.AspNetCore.JobHttpEndpoints.MapBifrostLegacyWorkStatus(this Microsoft.AspNetCore.Routing.IEndpointRouteBuilder! endpoints) -> Microsoft.AspNetCore.Routing.RouteGroupBuilder!
-*REMOVED*static Bifrost.AspNetCore.JobHttpEndpoints.MapBifrostLegacyWorkStopAudit(this Microsoft.AspNetCore.Routing.IEndpointRouteBuilder! endpoints) -> Microsoft.AspNetCore.Routing.RouteGroupBuilder!

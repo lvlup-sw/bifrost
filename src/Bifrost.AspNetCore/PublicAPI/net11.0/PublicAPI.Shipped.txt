@@ -4,8 +4,6 @@ Bifrost.AspNetCore.IJobAdmissionStore.FindReceiptAsync(Bifrost.AspNetCore.JobHtt
 Bifrost.AspNetCore.IJobAdmissionStore.SubmitAsync(Bifrost.AspNetCore.JobHttpPrincipal! principal, Bifrost.Contracts.JobRequestV1! request, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<Bifrost.AspNetCore.JobHttpAdmission!>
 Bifrost.AspNetCore.IJobHttpPrincipalResolver
 Bifrost.AspNetCore.IJobHttpPrincipalResolver.Resolve(System.Security.Claims.ClaimsPrincipal! principal) -> Bifrost.AspNetCore.JobHttpPrincipal?
-Bifrost.AspNetCore.ILegacyWorkStatusAliasResolver
-Bifrost.AspNetCore.ILegacyWorkStatusAliasResolver.ResolveAsync(Bifrost.AspNetCore.JobHttpPrincipal! principal, string! alias, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<Bifrost.AspNetCore.LegacyWorkStatusTarget?>
 Bifrost.AspNetCore.ILocalWorkManagementAccess
 Bifrost.AspNetCore.ILocalWorkManagementAccess.Allows(Bifrost.Execution.RemoteJobPrincipal! principal, Bifrost.Contracts.JobKeyV1! job, string! pool, Bifrost.AspNetCore.LocalManagementOperation operation, string? scope, Bifrost.Execution.LocalWorkSnapshot? work) -> bool
 Bifrost.AspNetCore.IScheduleOperatorAccess
@@ -42,12 +40,6 @@ Bifrost.AspNetCore.JobHttpPrincipal.ActorId.init -> void
 Bifrost.AspNetCore.JobHttpPrincipal.TenantId.get -> string!
 Bifrost.AspNetCore.JobHttpPrincipal.TenantId.init -> void
 Bifrost.AspNetCore.JobHttpRegistration
-Bifrost.AspNetCore.LegacyWorkStatusTarget
-Bifrost.AspNetCore.LegacyWorkStatusTarget.Job.get -> Bifrost.Contracts.JobKeyV1!
-Bifrost.AspNetCore.LegacyWorkStatusTarget.Job.init -> void
-Bifrost.AspNetCore.LegacyWorkStatusTarget.LegacyWorkStatusTarget(Bifrost.Contracts.JobKeyV1! Job, string! PhysicalPool) -> void
-Bifrost.AspNetCore.LegacyWorkStatusTarget.PhysicalPool.get -> string!
-Bifrost.AspNetCore.LegacyWorkStatusTarget.PhysicalPool.init -> void
 Bifrost.AspNetCore.LocalManagementOperation
 Bifrost.AspNetCore.LocalManagementOperation.Audit = 5 -> Bifrost.AspNetCore.LocalManagementOperation
 Bifrost.AspNetCore.LocalManagementOperation.Count = 2 -> Bifrost.AspNetCore.LocalManagementOperation
@@ -107,9 +99,6 @@ static Bifrost.AspNetCore.JobHttpEndpoints.MapBifrostEffectFreeReruns(this Micro
 static Bifrost.AspNetCore.JobHttpEndpoints.MapBifrostEffectReviews(this Microsoft.AspNetCore.Routing.IEndpointRouteBuilder! endpoints) -> Microsoft.AspNetCore.Routing.RouteGroupBuilder!
 static Bifrost.AspNetCore.JobHttpEndpoints.MapBifrostExternalReruns(this Microsoft.AspNetCore.Routing.IEndpointRouteBuilder! endpoints) -> Microsoft.AspNetCore.Routing.RouteGroupBuilder!
 static Bifrost.AspNetCore.JobHttpEndpoints.MapBifrostImportedWorkStop(this Microsoft.AspNetCore.Routing.IEndpointRouteBuilder! endpoints) -> Microsoft.AspNetCore.Routing.RouteGroupBuilder!
-static Bifrost.AspNetCore.JobHttpEndpoints.MapBifrostLegacyWorkAudit(this Microsoft.AspNetCore.Routing.IEndpointRouteBuilder! endpoints) -> Microsoft.AspNetCore.Routing.RouteGroupBuilder!
-static Bifrost.AspNetCore.JobHttpEndpoints.MapBifrostLegacyWorkStatus(this Microsoft.AspNetCore.Routing.IEndpointRouteBuilder! endpoints) -> Microsoft.AspNetCore.Routing.RouteGroupBuilder!
-static Bifrost.AspNetCore.JobHttpEndpoints.MapBifrostLegacyWorkStopAudit(this Microsoft.AspNetCore.Routing.IEndpointRouteBuilder! endpoints) -> Microsoft.AspNetCore.Routing.RouteGroupBuilder!
 static Bifrost.AspNetCore.JobHttpEndpoints.MapBifrostScheduleOperator(this Microsoft.AspNetCore.Routing.IEndpointRouteBuilder! endpoints) -> Microsoft.AspNetCore.Builder.IEndpointConventionBuilder!
 static Bifrost.AspNetCore.JobHttpEndpoints.MapBifrostWorkActionAudit(this Microsoft.AspNetCore.Routing.IEndpointRouteBuilder! endpoints) -> Microsoft.AspNetCore.Routing.RouteGroupBuilder!
 static Bifrost.AspNetCore.JobHttpEndpoints.MapBifrostWorkRerunLineage(this Microsoft.AspNetCore.Routing.IEndpointRouteBuilder! endpoints) -> Microsoft.AspNetCore.Routing.RouteGroupBuilder!
