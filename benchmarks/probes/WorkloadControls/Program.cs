@@ -45,29 +45,42 @@ foreach (var (mode, window, tenants) in new[] { ("empty", 1, 1), ("saturated", 1
         GC.Collect();
         long bytes = GC.GetTotalAllocatedBytes(true);
         var watch = Stopwatch.StartNew();
-        long next = Stopwatch.GetTimestamp();
-        for (int j = 0; j < Count; j += window)
-        {
-            for (int k = 0; k < window; k++)
-            {
-                int i = j + k;
-                starts[i] = paced ? WaitForSlot(ref next) : Stopwatch.GetTimestamp();
-                tasks[k] = host.TryDispatch(job, requests[i]).Ticket!.Completion;
-            }
-
-            await Task.WhenAll(tasks);
-        }
-
+        await RunWindowedPassAsync(host, job, requests, tasks, starts, window, paced);
         watch.Stop();
         long allocated = GC.GetTotalAllocatedBytes(true) - bytes;
         if (pass < 2) continue;
         Array.Sort(latency);
-        double Percentile(int pct) => 1e6 * latency[Count * pct / 100] / Stopwatch.Frequency;
         string queue = paced ? "hot-500k" : mode;
         Console.WriteLine($"{args[0]},{args[1]},{Seed},{queue},{Count},{Count / watch.Elapsed.TotalSeconds:F1}," +
-            $"{Percentile(50):F2},{Percentile(95):F2},{Percentile(99):F2},{allocated / (double)Count:F1}");
+            $"{Percentile(latency, 50):F2},{Percentile(latency, 95):F2},{Percentile(latency, 99):F2},{allocated / (double)Count:F1}");
     }
 }
+
+static async Task RunWindowedPassAsync(
+    LocalDispatcher host,
+    TypedJob<int, int> job,
+    LocalDispatchRequest<int>[] requests,
+    Task<int>[] tasks,
+    long[] starts,
+    int window,
+    bool paced)
+{
+    long next = Stopwatch.GetTimestamp();
+    for (int j = 0; j < Count; j += window)
+    {
+        for (int k = 0; k < window; k++)
+        {
+            int i = j + k;
+            starts[i] = paced ? WaitForSlot(ref next) : Stopwatch.GetTimestamp();
+            tasks[k] = host.TryDispatch(job, requests[i]).Ticket!.Completion;
+        }
+
+        await Task.WhenAll(tasks);
+    }
+}
+
+static double Percentile(long[] samples, int pct) =>
+    1e6 * samples[Count * pct / 100] / Stopwatch.Frequency;
 
 static long WaitForSlot(ref long next)
 {

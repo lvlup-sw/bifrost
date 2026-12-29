@@ -54,6 +54,24 @@ internal static class RevisionTwoRoles
         var roles = new SortedDictionary<string, object>(StringComparer.Ordinal);
         foreach (var (suffix, policy) in Policies)
         {
+            ProcessPolicies(root, runtime, framework, owners, roles, suffix, policy);
+        }
+
+        var contract = Field(Assets(wire), "project");
+        Require(!Entries(Field(Field(Field(contract, "restore"), "frameworks"), framework)["projectReferences"]).Any(), "Wire contracts reference a source project");
+        Require(Entries(Field(Field(contract, "frameworks"), framework)["dependencies"]).All(p => (string?)p.Value?["suppressParent"] == "All"),
+            "Wire contracts have a public package dependency");
+        return JsonSerializer.Serialize(roles, new JsonSerializerOptions { WriteIndented = true });
+
+        void ProcessPolicies(
+            string? root,
+            JsonObject runtime,
+            string framework,
+            Dictionary<string, string> owners,
+            SortedDictionary<string, object> roles,
+            string suffix,
+            Policy policy)
+        {
             var id = Prefix + suffix;
             var packages = new SortedDictionary<string, string>(StringComparer.Ordinal);
             var uses = new SortedSet<string>(StringComparer.Ordinal);
@@ -82,10 +100,12 @@ internal static class RevisionTwoRoles
                 foreach (var (path, _) in Entries(Field(Field(Field(project, "restore"), "frameworks"), framework)["projectReferences"]))
                 {
                     Require(owners.TryGetValue(Absolute(path), out var owner), $"{component} references unowned project {path}");
-                    if (owner != id)
+                    if (owner == id)
                     {
-                        uses.Add(owner!);
+                        continue;
                     }
+
+                    uses.Add(owner!);
                 }
 
                 frameworks.UnionWith(Entries(settings["frameworkReferences"]).Select(pair => pair.Key));
@@ -103,12 +123,6 @@ internal static class RevisionTwoRoles
 
             roles.Add(id, new { frameworks, packages, uses });
         }
-
-        var contract = Field(Assets(wire), "project");
-        Require(!Entries(Field(Field(Field(contract, "restore"), "frameworks"), framework)["projectReferences"]).Any(), "Wire contracts reference a source project");
-        Require(Entries(Field(Field(contract, "frameworks"), framework)["dependencies"]).All(p => (string?)p.Value?["suppressParent"] == "All"),
-            "Wire contracts have a public package dependency");
-        return JsonSerializer.Serialize(roles, new JsonSerializerOptions { WriteIndented = true });
     }
 
     private static JsonNode Field(JsonNode? node, string name) =>

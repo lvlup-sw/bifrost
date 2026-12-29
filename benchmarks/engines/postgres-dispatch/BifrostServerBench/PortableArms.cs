@@ -14,8 +14,10 @@ using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
+using Bifrost.Buffers;
 using Bifrost.Contracts.Generated;
 using Bifrost.Durable.Hosting;
+using Bifrost.Postgres;
 using Bifrost.Server;
 using Bifrost.Server.Sdk;
 using Bifrost.Services.Compilation;
@@ -62,7 +64,7 @@ internal static partial class Program
     // The placement experiment has its own matched runner. Keep portable-all's published cohort stable.
     private static readonly string[] PlacementArmNames = ["localjobs", "signednode", "fetchworker"];
 
-    private static readonly string PortableShapeDigest = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(PortableShape)));
+    private static readonly string PortableShapeDigest = Utf8Sha256.HexLower(PortableShape);
 
     private static bool IsPortableArm(string mode) =>
         PortableArmNames.Contains(mode, StringComparer.OrdinalIgnoreCase) ||
@@ -91,7 +93,7 @@ internal static partial class Program
 
             if (Environment.GetEnvironmentVariable("BIFROST_BENCH_WARM_MODE") is "resident" or "on-demand")
             {
-                await using var source = NpgsqlDataSource.Create(harnessConn);
+                await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(harnessConn);
                 await ServerWorkflowRuntime.InitializeStorageAsync(source);
             }
 
@@ -111,11 +113,7 @@ internal static partial class Program
             await registry.RegisterDeploymentAsync(BenchTenant, new ServerRegisterDeploymentRequest { DeploymentId = "bench-portable-worker", BaseUri = workerUri });
             if (arm == "localjobs")
             {
-                server.App.Services.GetRequiredService<HttpStepExecutor>().InProcessHandler = static (request, _, input) =>
-                {
-                    int count = (input ?? throw new InvalidOperationException("Missing job input.")).GetProperty("count").GetInt32();
-                    return (PortableResult(request.Executable.Job.Name == "add" ? count + 1 : count * 2), null);
-                };
+                server.App.Services.GetRequiredService<HttpStepExecutor>().InProcessHandler = ExecutePortableLocalJob;
             }
 
             await PublishPortableProgramAsync(server.BaseUri);
@@ -183,43 +181,23 @@ internal static partial class Program
         }
     }
 
+    private static (JsonElement Result, SpeculativeContinuationV1? Continuation) ExecutePortableLocalJob(
+        Bifrost.Durable.Workflow.StepExecutionRequest request,
+        StepContinuationContextV1? continuation,
+        JsonElement? input)
+    {
+        int count = (input ?? throw new InvalidOperationException("Missing job input.")).GetProperty("count").GetInt32();
+        return (PortableResult(request.Executable.Job.Name == "add" ? count + 1 : count * 2), null);
+    }
+
     /// <summary>Starts <paramref name="count"/> runs, does what the arm asks of the client, and waits until <paramref name="expectedTotal"/> runs have succeeded.</summary>
     /// <remarks>The server refuses a signal while another transaction holds the run, so the client sends it again.</remarks>
     private static async Task DrivePortableRunsAsync(
         ServerWorkflowRuntime runtime, string harnessConn, string workflow, string arm, string prefix, int count, int expectedTotal)
     {
-        int next = -1;
-        await Task.WhenAll(Enumerable.Range(0, WorkflowProducers).Select(_ => Task.Run(async () =>
-        {
-            for (int i = Interlocked.Increment(ref next); i < count; i = Interlocked.Increment(ref next))
-            {
-                string scope = string.Create(CultureInfo.InvariantCulture, $"{prefix}-{i}");
-                await runtime.StartWorkflowAsync(BenchTenant, new ServerWorkflowStartRequest
-                {
-                    WorkflowName = workflow,
-                    WorkflowVersion = 1,
-                    Scope = scope,
-                    InitialState = PortableState(0),
-                });
-                for (bool sent = arm != "signal"; !sent;)
-                {
-                    try
-                    {
-                        await runtime.SignalWorkflowAsync(
-                            BenchTenant,
-                            workflow,
-                            1,
-                            scope,
-                            new ServerWorkflowSignalRequest { SignalName = "go", DeduplicationId = "go-" + scope, Payload = new { count = 1, tags = Array.Empty<int>() } });
-                        sent = true;
-                    }
-                    catch (InvalidOperationException refused) when (refused.Message.Contains(SuiteClient.Busy, StringComparison.Ordinal))
-                    {
-                        await Task.Delay(10);
-                    }
-                }
-            }
-        })));
+        var cursor = new System.Runtime.CompilerServices.StrongBox<int>(-1);
+        await Task.WhenAll(Enumerable.Range(0, WorkflowProducers)
+            .Select(_ => Task.Run(() => DrivePortableProducerAsync(runtime, workflow, arm, prefix, count, cursor))));
 
         using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(10));
         Task settled = WaitWorkflowsSucceededAsync(harnessConn, expectedTotal, timeout.Token);
@@ -231,30 +209,64 @@ internal static partial class Program
         await settled;
     }
 
+    private static async Task DrivePortableProducerAsync(
+        ServerWorkflowRuntime runtime,
+        string workflow,
+        string arm,
+        string prefix,
+        int count,
+        System.Runtime.CompilerServices.StrongBox<int> cursor)
+    {
+        for (int i = Interlocked.Increment(ref cursor.Value); i < count; i = Interlocked.Increment(ref cursor.Value))
+        {
+            string scope = string.Create(CultureInfo.InvariantCulture, $"{prefix}-{i}");
+            await runtime.StartWorkflowAsync(BenchTenant, new ServerWorkflowStartRequest
+            {
+                WorkflowName = workflow,
+                WorkflowVersion = 1,
+                Scope = scope,
+                InitialState = PortableState(0),
+            });
+            if (arm == "signal")
+            {
+                await SendPortableGoSignalWithRetryAsync(runtime, workflow, scope);
+            }
+        }
+    }
+
+    private static async Task SendPortableGoSignalWithRetryAsync(ServerWorkflowRuntime runtime, string workflow, string scope)
+    {
+        var request = new ServerWorkflowSignalRequest
+        {
+            SignalName = "go",
+            DeduplicationId = "go-" + scope,
+            Payload = new { count = 1, tags = Array.Empty<int>() },
+        };
+        while (true)
+        {
+            try
+            {
+                await runtime.SignalWorkflowAsync(BenchTenant, workflow, 1, scope, request);
+                return;
+            }
+            catch (InvalidOperationException refused) when (refused.Message.Contains(SuiteClient.Busy, StringComparison.Ordinal))
+            {
+                await Task.Delay(10);
+            }
+        }
+    }
+
     /// <summary>Decides the pending approvals of the runs with the prefix, in batches, until each run has had one decision or all runs have settled.</summary>
     private static async Task DecidePortableApprovalsAsync(
         ServerWorkflowRuntime runtime, string harnessConn, string prefix, int count, Task settled, CancellationToken cancellationToken)
     {
         var grants = new HashSet<string>(StringComparer.Ordinal) { PortableApproveGrant };
         int decided = 0;
-        await using var connection = new NpgsqlConnection(harnessConn);
-        await connection.OpenAsync(cancellationToken);
+        await using var connectionScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(harnessConn, cancellationToken);
+        var connection = connectionScope.Connection;
         while (decided < count && !settled.IsCompleted)
         {
-            var pending = new List<Guid>();
-            await using (var read = new NpgsqlCommand(
-                CommentPrefix + "SELECT approval_id FROM bifrost_server.workflow_approval WHERE tenant = $1 AND status = 'Pending' AND scope LIKE $2 LIMIT 256",
-                connection))
-            {
-                read.Parameters.AddWithValue(BenchTenant);
-                read.Parameters.AddWithValue(prefix + "-%");
-                await using var reader = await read.ExecuteReaderAsync(cancellationToken);
-                while (await reader.ReadAsync(cancellationToken))
-                {
-                    pending.Add(reader.GetGuid(0));
-                }
-            }
-
+            List<Guid> pending = await ReadPendingPortableApprovalsAsync(connection, prefix, cancellationToken);
             if (pending.Count == 0)
             {
                 await Task.Delay(5, cancellationToken);
@@ -269,15 +281,36 @@ internal static partial class Program
         }
     }
 
+    private static async Task<List<Guid>> ReadPendingPortableApprovalsAsync(
+        NpgsqlConnection connection,
+        string prefix,
+        CancellationToken cancellationToken)
+    {
+        var pending = new List<Guid>();
+        await using var read = new NpgsqlCommand(
+            CommentPrefix + "SELECT approval_id FROM bifrost_server.workflow_approval WHERE tenant = $1 AND status = 'Pending' AND scope LIKE $2 LIMIT 256",
+            connection);
+        Bifrost.Postgres.PgParamBuilder.For(read.Parameters)
+            .Text(BenchTenant)
+            .Text(prefix + "-%");
+        await using var reader = await read.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            pending.Add(reader.GetGuid(0));
+        }
+
+        return pending;
+    }
+
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Security", "CA2100:Review SQL queries for security vulnerabilities", Justification = "CommentPrefix is a compile-time constant.")]
     private static async Task<long> CountPortableRunsAsync(string harnessConn, string? status)
     {
-        await using var conn = new NpgsqlConnection(harnessConn);
-        await conn.OpenAsync();
+        await using var connScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(harnessConn);
+        var conn = connScope.Connection;
         await using var cmd = new NpgsqlCommand(
             CommentPrefix + "SELECT count(*) FROM bifrost_server.workflow_run WHERE $1::text IS NULL OR status = $1", conn);
-        cmd.Parameters.AddWithValue(status is null ? DBNull.Value : status);
-        return (long)(await cmd.ExecuteScalarAsync())!;
+        Bifrost.Postgres.PgParamBuilder.For(cmd.Parameters).Text(status);
+        return Convert.ToInt64(await cmd.ExecuteScalarAsync(), CultureInfo.InvariantCulture);
     }
 
     private static StateEnvelopeV1 PortableState(int count)
@@ -314,27 +347,31 @@ internal static partial class Program
             kestrel.Listen(IPAddress.Loopback, 0, listen =>
             {
                 listen.Protocols = HttpProtocols.Http2;
-                if (tlsCertificate is not null)
+                if (tlsCertificate is null)
                 {
-                    string thumbprint = serverClientCertificate!.Thumbprint;
-                    listen.UseHttps(new HttpsConnectionAdapterOptions
-                    {
-                        ServerCertificate = tlsCertificate,
-                        ClientCertificateMode = ClientCertificateMode.RequireCertificate,
-                        ClientCertificateValidation = (certificate, _, _) => string.Equals(certificate.Thumbprint, thumbprint, StringComparison.OrdinalIgnoreCase),
-                    });
+                    return;
                 }
+
+                string thumbprint = (serverClientCertificate ?? throw new InvalidOperationException("Missing server client certificate.")).Thumbprint;
+                listen.UseHttps(new HttpsConnectionAdapterOptions
+                {
+                    ServerCertificate = tlsCertificate,
+                    ClientCertificateMode = ClientCertificateMode.RequireCertificate,
+                    ClientCertificateValidation = (certificate, _, _) => string.Equals(certificate.Thumbprint, thumbprint, StringComparison.OrdinalIgnoreCase),
+                });
             });
         });
         builder.Services.AddBifrostHandlerSdk(
             sdk =>
             {
                 sdk.DeploymentName = "bench-portable-worker";
-                if (serverClientCertificate is not null)
+                if (serverClientCertificate is null)
                 {
-                    sdk.RequireClientCertificate = true;
-                    sdk.AllowedClientCertificateThumbprints.Add(serverClientCertificate.Thumbprint);
+                    return;
                 }
+
+                sdk.RequireClientCertificate = true;
+                sdk.AllowedClientCertificateThumbprints.Add(serverClientCertificate.Thumbprint);
             },
             registry => registry
                 .AddJobContract(PortableContract("add"))
@@ -384,12 +421,14 @@ internal static partial class Program
                 opts.FetchHandler = new FetchHandlerBinding { Address = workerOrigin, Tenant = BenchTenant, DeploymentName = "bench-fetch", Jobs = [PortableContract("add"), PortableContract("twice")] };
             }
 
-            if (workerCertificate is not null && serverClientCertificate is not null && workerOrigin is not null)
+            if (workerCertificate is null || serverClientCertificate is null || workerOrigin is null)
             {
-                opts.AllowedHandlerAddresses.Add(workerOrigin.GetLeftPart(UriPartial.Authority));
-                opts.HandlerClientCertificate = serverClientCertificate;
-                opts.HandlerTrustedRootCertificates.Add(X509CertificateLoader.LoadCertificate(workerCertificate.RawData));
+                return;
             }
+
+            opts.AllowedHandlerAddresses.Add(workerOrigin.GetLeftPart(UriPartial.Authority));
+            opts.HandlerClientCertificate = serverClientCertificate;
+            opts.HandlerTrustedRootCertificates.Add(X509CertificateLoader.LoadCertificate(workerCertificate.RawData));
         });
         if (Environment.GetEnvironmentVariable("BIFROST_BENCH_WARM_MODE") == "on-demand")
         {

@@ -8,6 +8,9 @@ using System.Buffers;
 
 using BenchmarkDotNet.Attributes;
 
+using Bifrost.Buffers;
+using Bifrost.Conventions;
+
 using CommunityToolkit.HighPerformance.Buffers;
 
 namespace Bifrost.Benchmarks.Comparative.Pooling;
@@ -26,6 +29,7 @@ namespace Bifrost.Benchmarks.Comparative.Pooling;
 /// </para>
 /// </remarks>
 [MemoryDiagnoser]
+[ResourcePrimitive]
 public class ArrayPoolVsSpanOwnerBenchmarks
 {
     private const int BufferSize = 4096;
@@ -84,26 +88,17 @@ public class ArrayPoolVsSpanOwnerBenchmarks
     // Simulate some work
 
     /// <summary>
-    /// ArrayPool: rent and return from shared pool.
+    /// Rent from the shared array pool through the scoped Bifrost lease.
     /// </summary>
     /// <returns>Sum of array elements.</returns>
     [Benchmark]
     public int ArrayPool_RentReturn()
     {
-        var buffer = ArrayPool<byte>.Shared.Rent(BufferSize);
-        try
-        {
-            buffer[0] = 1;
-            buffer[BufferSize - 1] = 2;
-            return buffer[0] + buffer[BufferSize - 1];
-        }
-        finally
-        {
-            ArrayPool<byte>.Shared.Return(buffer);
-        }
+        using var buffer = PooledArrayLease<byte>.Rent(BufferSize);
+        buffer[0] = 1;
+        buffer[BufferSize - 1] = 2;
+        return buffer[0] + buffer[BufferSize - 1];
     }
-
-    // Simulate some work
 
     /// <summary>
     /// SpanOwner: convenient wrapper with automatic disposal.

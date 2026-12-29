@@ -99,7 +99,14 @@ internal static class SuiteCommand
     /// <param name="args">The full command line of the driver.</param>
     /// <param name="arms">The arms of this driver by arm name. A cell with another arm fails the command before the first cell runs.</param>
     /// <param name="effective">Reports the applied limits for <c>suite-probe</c>.</param>
-    public static async Task<int> RunAsync(string[] args, IReadOnlyDictionary<string, SuiteArm> arms, Func<BenchProfile, SuiteEffective> effective)
+    public static Task<int> RunAsync(string[] args, IReadOnlyDictionary<string, SuiteArm> arms, Func<BenchProfile, SuiteEffective> effective) =>
+        RunWithAsyncLimitsAsync(args, arms, profile => Task.FromResult(effective(profile)));
+
+    /// <summary>Runs the command for a driver that must release a resource after it reads the limits. The exit code is the same.</summary>
+    /// <param name="args">The full command line of the driver.</param>
+    /// <param name="arms">The arms of this driver by arm name.</param>
+    /// <param name="effective">Reports the applied limits for <c>suite-probe</c>.</param>
+    public static async Task<int> RunWithAsyncLimitsAsync(string[] args, IReadOnlyDictionary<string, SuiteArm> arms, Func<BenchProfile, Task<SuiteEffective>> effective)
     {
         try
         {
@@ -117,17 +124,7 @@ internal static class SuiteCommand
 
             if (args[0] == "suite-run")
             {
-                await using var rows = new StreamWriter(options["--out"]) { AutoFlush = true, NewLine = "\n" };
-                await rows.WriteLineAsync(string.Join(',', SuiteRow.Columns));
-                foreach (SuiteCell cell in cells)
-                {
-                    await Console.Error.WriteLineAsync($"suite-run {cell}");
-                    SuiteRow row = await InTimeAsync(new SuiteContext(profile, store, cell), arms[cell.Arm].Run);
-                    cell.CheckParamsUsed(profile);
-                    await rows.WriteLineAsync(row.ToCsv());
-                }
-
-                return 0;
+                return await RunSuiteCellsAsync(options["--out"], profile, store, cells, arms);
             }
 
             SuitePayload.VerifyVectors();
@@ -142,7 +139,7 @@ internal static class SuiteCommand
                 passed &= verdict.StepBarrierVerified;
             }
 
-            await File.WriteAllTextAsync(options["--out"], Verdicts(profile, effective(profile), verdicts).ToJsonString() + "\n");
+            await File.WriteAllTextAsync(options["--out"], Verdicts(profile, await effective(profile), verdicts).ToJsonString() + "\n");
             return passed ? 0 : 1;
         }
         catch (Exception fault)
@@ -150,6 +147,26 @@ internal static class SuiteCommand
             await Console.Error.WriteLineAsync($"{args[0]} failed: {fault}");
             return 1;
         }
+    }
+
+    private static async Task<int> RunSuiteCellsAsync(
+        string outputPath,
+        BenchProfile profile,
+        SuiteSettings store,
+        SuiteCell[] cells,
+        IReadOnlyDictionary<string, SuiteArm> arms)
+    {
+        await using var rows = new StreamWriter(outputPath) { AutoFlush = true, NewLine = "\n" };
+        await rows.WriteLineAsync(string.Join(',', SuiteRow.Columns));
+        foreach (SuiteCell cell in cells)
+        {
+            await Console.Error.WriteLineAsync($"suite-run {cell}");
+            SuiteRow row = await InTimeAsync(new SuiteContext(profile, store, cell), arms[cell.Arm].Run);
+            cell.CheckParamsUsed(profile);
+            await rows.WriteLineAsync(row.ToCsv());
+        }
+
+        return 0;
     }
 
     /// <summary>

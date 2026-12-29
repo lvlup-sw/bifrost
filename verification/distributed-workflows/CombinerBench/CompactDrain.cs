@@ -1,3 +1,4 @@
+using Bifrost.Postgres;
 using Npgsql;
 using NpgsqlTypes;
 
@@ -6,32 +7,29 @@ using NpgsqlTypes;
 internal sealed class CompactDrain(NpgsqlConnection db) : IAsyncDisposable
 {
     private readonly NpgsqlCommand command = new("SELECT compact_drain($1,$2,$3,$4,$5)", db);
-    private int[] attempts = [];
 
     internal async Task PrepareAsync()
     {
-        command.Parameters.Add(new NpgsqlParameter<int[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer });
-        command.Parameters.Add(new NpgsqlParameter<int[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer });
-        command.Parameters.Add(new NpgsqlParameter<int> { NpgsqlDbType = NpgsqlDbType.Integer });
-        command.Parameters.Add(new NpgsqlParameter<long> { NpgsqlDbType = NpgsqlDbType.Bigint });
-        command.Parameters.Add(new NpgsqlParameter<int> { NpgsqlDbType = NpgsqlDbType.Integer });
+        var parameters = PgParamBuilder.For(command.Parameters);
+        parameters.AddReusableColumn<int>(NpgsqlDbType.Integer);
+        parameters.AddReusableColumn<int>(NpgsqlDbType.Integer);
+        parameters.AddReusable(NpgsqlDbType.Integer, 0);
+        parameters.AddReusable(NpgsqlDbType.Bigint, 0L);
+        parameters.AddReusable(NpgsqlDbType.Integer, 0);
         await command.PrepareAsync();
     }
 
     internal async Task CommitAsync(int[] ids, int term, long version, int next)
     {
-        if (attempts.Length != ids.Length)
+        var parameters = PgParamBuilder.For(command.Parameters);
+        using var source = PooledUnnestColumn<int>.WrapBorrowed(ids);
+        using var keys = parameters.BindColumn(0, source);
+        using var attempts = parameters.BindColumn<int>(1, source.Count);
+        for (int i = 0; i < source.Count; i++)
         {
-            attempts = new int[ids.Length];
+            attempts[i] = checked(keys[i] + 100);
         }
 
-        for (int i = 0; i < ids.Length; i++)
-        {
-            attempts[i] = checked(ids[i] + 100);
-        }
-
-        Set(0, ids);
-        Set(1, attempts);
         Set(2, term);
         Set(3, version);
         Set(4, next);

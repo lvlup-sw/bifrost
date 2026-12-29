@@ -11,6 +11,8 @@ using Bifrost.Infrastructure.ExecutionLedgers;
 
 using BenchmarkDotNet.Attributes;
 
+using MemoryPack;
+
 namespace Bifrost.Benchmarks.Subsystems.StepExecution;
 
 /// <summary>
@@ -84,8 +86,8 @@ public class CacheAllocationBenchmarks
     /// </list>
     /// </para>
     /// <para>
-    /// Note: The current implementation uses JSON deserialization which allocates.
-    /// This benchmark documents the baseline for future optimization.
+    /// The ledger deserializes a MemoryPack payload on each cache hit.
+    /// This benchmark measures the resulting allocations.
     /// </para>
     /// </remarks>
     [Benchmark(Description = "Cache Hit - Steady State (target: 0B)")]
@@ -104,7 +106,8 @@ public class CacheAllocationBenchmarks
 /// <remarks>
 /// A slightly more complex record type to measure realistic serialization overhead.
 /// </remarks>
-public sealed record AllocationTestResult
+[MemoryPackable]
+public sealed partial record AllocationTestResult
 {
     /// <summary>
     /// Gets or sets the identifier.

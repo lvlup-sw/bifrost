@@ -291,9 +291,13 @@ internal sealed record RestateWorkload(Func<int, long, object> Input, Func<int, 
     {
         bool faulty = run % profile.Int("contract.retry.fault_every") == 0;
         ExpectedRun expected = new ExpectedRun(run).Step("reserve", 1000 + run);
-        return faulty && entry == "saga-compensate"
-            ? expected.FailedStep("charge", profile.Int("contract.terminal.max_attempts")).Step("release", -(1000 + run)).Returns(-(1000 + run))
-            : expected.Step("charge", 2000 + run, attempts: faulty && entry == "saga-retry" ? 2 : 1).Step("fulfill", 3000 + run).Returns(3000 + run);
+        if (faulty && entry == "saga-compensate")
+        {
+            return expected.FailedStep("charge", profile.Int("contract.terminal.max_attempts")).Step("release", -(1000 + run)).Returns(-(1000 + run));
+        }
+
+        int attempts = faulty && entry == "saga-retry" ? 2 : 1;
+        return expected.Step("charge", 2000 + run, attempts: attempts).Step("fulfill", 3000 + run).Returns(3000 + run);
     }
 
     private static RestateWorkload Tenants(BenchProfile profile, SuiteCell cell)
@@ -304,8 +308,18 @@ internal sealed record RestateWorkload(Func<int, long, object> Input, Func<int, 
         {
             QuietRuns = quiet,
             Delay = ("work", cell.Int("handler_delay_ms")),
-            Scope = run => run >= RestateCell.WarmUpBase ? $"warm-{run % tenants}" : run >= quiet ? "noisy" : $"quiet-{run % tenants}",
+            Scope = run => ResolveTenantScope(run, quiet, tenants),
         };
+    }
+
+    private static string ResolveTenantScope(int run, int quiet, int tenants)
+    {
+        if (run >= RestateCell.WarmUpBase)
+        {
+            return $"warm-{run % tenants}";
+        }
+
+        return run >= quiet ? "noisy" : $"quiet-{run % tenants}";
     }
 
     private static string Payload(BenchProfile profile, SuiteCell cell, int run) =>

@@ -5,12 +5,11 @@
 // =============================================================================
 
 using System.Collections.Immutable;
-using System.Security.Cryptography;
-using System.Text;
 using System.Text.Json;
 
 using BenchmarkDotNet.Attributes;
 
+using Bifrost.Buffers;
 using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
 using Bifrost.Services;
@@ -272,7 +271,7 @@ public class ContinuationAndPlannerBenchmarks
     }
 
     private static string Digest(string value) =>
-        Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(value)));
+        Utf8Sha256.HexLower(value);
 
     private sealed class BenchmarkBindings : IActivatedContinuationBindings
     {

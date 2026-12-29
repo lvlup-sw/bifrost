@@ -6,12 +6,11 @@
 
 using System.Collections.Immutable;
 using System.Reflection;
-using System.Security.Cryptography;
-using System.Text;
 using System.Text.Json;
 
 using BenchmarkDotNet.Attributes;
 
+using Bifrost.Buffers;
 using Bifrost.Durable.Workflow;
 using Bifrost.Execution.Continuation;
 using Bifrost.Services;
@@ -47,8 +46,7 @@ public class ForkJoinPlanningBenchmarks
     [GlobalSetup]
     public void Setup()
     {
-        using var seedDoc = JsonDocument.Parse("""{"batchId":"batch-7721","items":16,"region":"us-east-1","total":1024}""");
-        this.seedState = seedDoc.RootElement.Clone();
+        this.seedState = DetachedJson.ParseElement("""{"batchId":"batch-7721","items":16,"region":"us-east-1","total":1024}""");
 
         this.enterImmediateFork2 = BuildImmediateForkInvoker(armCount: 2, this.seedState, out _, out _);
         this.enterImmediateFork8 = BuildImmediateForkInvoker(armCount: 8, this.seedState, out var table8, out var join8);
@@ -166,8 +164,8 @@ public class ForkJoinPlanningBenchmarks
         var fixtures = ImmutableArray.CreateBuilder<KernelForkArmOutcome>(armCount);
         for (int i = 0; i < armCount; i++)
         {
-            using var armDoc = JsonDocument.Parse($$"""{"armIndex":{{i}},"delta":{{(i + 1) * 10}},"status":"ready"}""");
-            fixtures.Add(new KernelForkArmOutcome(fork.Arms[i].Label, armDoc.RootElement.Clone(), "succeeded"));
+            var armElement = DetachedJson.ParseElement($$"""{"armIndex":{{i}},"delta":{{(i + 1) * 10}},"status":"ready"}""");
+            fixtures.Add(new KernelForkArmOutcome(fork.Arms[i].Label, armElement, "succeeded"));
         }
 
         var arms = fixtures.MoveToImmutable();
@@ -244,7 +242,7 @@ public class ForkJoinPlanningBenchmarks
     }
 
     private static string Digest(string value) =>
-        Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(value)));
+        Utf8Sha256.HexLower(value);
 
     private void SetupSuspendedEightArmFork()
     {

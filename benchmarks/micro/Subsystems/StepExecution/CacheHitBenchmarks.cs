@@ -11,6 +11,8 @@ using Bifrost.Infrastructure.ExecutionLedgers;
 
 using BenchmarkDotNet.Attributes;
 
+using MemoryPack;
+
 namespace Bifrost.Benchmarks.Subsystems.StepExecution;
 
 /// <summary>
@@ -131,7 +133,8 @@ public class CacheHitBenchmarks
 /// <remarks>
 /// Simple record type used to measure serialization overhead in cache operations.
 /// </remarks>
-public sealed record TestCacheResult
+[MemoryPackable]
+public sealed partial record TestCacheResult
 {
     /// <summary>
     /// Gets or sets the identifier.

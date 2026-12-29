@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Text.Json;
 
+using Bifrost.Postgres;
 using Npgsql;
 
 using Bifrost.Durable.Allocation;
@@ -49,11 +50,11 @@ internal static partial class Program
             settings.Pooling = true;
             settings.MaxPoolSize = 6;
             settings.ApplicationName = "idle-dispatch";
-            await using var source = NpgsqlDataSource.Create(settings.ConnectionString);
+            await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(settings.ConnectionString);
             await SeedAndWarmAsync(source, harness, "default", "Fifo", 2, seedBench: false);
             var limits = BuildLimits("default", "Fifo", HostedWarmupJobs + 2);
-            await using var producer = new NpgsqlConnection(harness);
-            await producer.OpenAsync(token);
+            await using var producerScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(harness, token);
+            var producer = producerScope.Connection;
             await using var submit = await CreatePreparedProducerCommandAsync(producer, "Fifo", limits);
             await using var silent = await CreatePreparedProducerCommandAsync(producer, "Fifo", limits, notify: false);
             Guid[] ids = [Guid.NewGuid(), Guid.NewGuid()];

@@ -16,6 +16,7 @@
   </PropertyGroup>
   <Import Project="../Shared/Suite.props" />
   <ItemGroup>
+    <Compile Include="../../../../src/Shared/Buffers/PooledArrayLease.cs" Link="Shared/PooledArrayLease.cs" />
     <PackageReference Include="TickerQ" Version="10.3.0" />
     <PackageReference Include="TickerQ.EntityFrameworkCore" Version="10.3.0" />
     <PackageReference Include="Hangfire.Core" Version="1.8.25" />
@@ -24,4 +25,6 @@
     <PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL" Version="10.0.3" />
     <PackageReference Include="Restate.Sdk" Version="0.5.0" />
   </ItemGroup>
+  <Import Project="../../../../src/Shared/Postgres/Consumer.props" />
+  <Import Project="../../../../src/Shared/Buffers/Utf8Sha256.props" />
 </Project>

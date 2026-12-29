@@ -1,9 +1,8 @@
 using System.Collections.Concurrent;
-using System.Security.Cryptography;
-using System.Text;
 
 using Microsoft.Extensions.DependencyInjection;
 
+using Bifrost.Buffers;
 using Bifrost.Contracts;
 using Bifrost.Durable.Workflow;
 using Bifrost.Durable.Workflow.Supervisor;
@@ -74,13 +73,15 @@ internal sealed class SignalWork(bool early) : SuiteBWork
     public override async Task StartAsync(SuiteHost host, string scope, int run, DateTimeOffset due)
     {
         await host.StartRunAsync(SuiteBService.Workflows.SignalV1, new SignalState(run, host.Deadline, 0, 0), scope);
-        if (early)
+        if (!early)
         {
-            while (await SendAsync(host, scope, run) is DurableSignalDeliveryStatus.Ignored)
-            {
-                Interlocked.Add(ref _resends, scope.StartsWith(SuiteDriver.Run, StringComparison.Ordinal) ? 1 : 0);
-                await Task.Delay(host.Cell.Load.ClientPollMs);
-            }
+            return;
+        }
+
+        while (await SendAsync(host, scope, run) is DurableSignalDeliveryStatus.Ignored)
+        {
+            Interlocked.Add(ref _resends, scope.StartsWith(SuiteDriver.Run, StringComparison.Ordinal) ? 1 : 0);
+            await Task.Delay(host.Cell.Load.ClientPollMs);
         }
     }
 
@@ -163,5 +164,5 @@ internal sealed class ApprovalWork : SuiteBWork
     }
 
     /// <summary>The engine needs a UUID, so the name <c>decision-i</c> gives one.</summary>
-    private static Guid DecisionId(int run) => new(SHA256.HashData(Encoding.UTF8.GetBytes($"decision-{run}")).AsSpan(0, 16));
+    private static Guid DecisionId(int run) => Utf8Sha256.DeterministicGuid($"decision-{run}");
 }

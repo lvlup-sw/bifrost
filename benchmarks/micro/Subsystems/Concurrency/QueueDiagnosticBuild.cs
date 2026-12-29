@@ -22,39 +22,7 @@ internal static class QueueDiagnosticBuild
 
         if (unbuffered)
         {
-            var table = Path.Combine(repo, "docs/benchmarks/data/api-unbuffered-performance-2026-10-28/experiments.json");
-            using var variants = JsonDocument.Parse(File.ReadAllBytes(table));
-            var input = Path.Combine(before, "SubQueue.cs");
-            CheckHash(input, variants.RootElement.GetProperty("current"));
-            foreach (var name in new[] { "current", "unbuffered-inline", "unbuffered-noinline", "direct", "cold" })
-            {
-                var output = Directory.CreateDirectory(Path.Combine(root, name + "-sources")).FullName;
-                foreach (var file in Directory.EnumerateFiles(before, "*.cs"))
-                {
-                    File.Copy(file, Path.Combine(output, Path.GetFileName(file)), overwrite: true);
-                }
-
-                var metadata = variants.RootElement.GetProperty(name);
-                var patch = metadata.GetProperty("patch").GetString()!;
-                var target = Path.Combine(output, "SubQueue.cs");
-                if (patch.Length > 0)
-                {
-                    var patchFile = Path.Combine(output, "variant.patch");
-                    File.WriteAllText(patchFile, patch, new UTF8Encoding(false));
-                    var patchStart = new ProcessStartInfo("patch") { UseShellExecute = false, WorkingDirectory = output };
-                    foreach (var arg in new[] { "--batch", "--fuzz=0", "--silent", "-i", patchFile, target })
-                    {
-                        patchStart.ArgumentList.Add(arg);
-                    }
-
-                    await RunAsync(patchStart, Stream.Null);
-                }
-
-                CheckHash(target, metadata);
-                await BuildProjectAsync(repo, "tools/queue-validation/Validation.csproj", output, Path.Combine(root, name));
-                progress.WriteLine("built " + name);
-            }
-
+            await BuildUnbufferedVariantsAsync(repo, root, before, progress);
             return;
         }
 
@@ -69,6 +37,58 @@ internal static class QueueDiagnosticBuild
             start.Environment["DOTNET_JitStdOutFile"] = Path.Combine(root, $"jit-confirm-{name}.txt");
             await RunAsync(start, Stream.Null);
         }
+    }
+
+    private static async Task BuildUnbufferedVariantsAsync(string repo, string root, string before, TextWriter progress)
+    {
+        var table = Path.Combine(repo, "docs/benchmarks/data/api-unbuffered-performance-2026-10-28/experiments.json");
+        using var variants = JsonDocument.Parse(File.ReadAllBytes(table));
+        var input = Path.Combine(before, "SubQueue.cs");
+        CheckHash(input, variants.RootElement.GetProperty("current"));
+        foreach (var name in new[] { "current", "unbuffered-inline", "unbuffered-noinline", "direct", "cold" })
+        {
+            await BuildUnbufferedVariantAsync(repo, root, before, variants.RootElement, name, progress);
+        }
+    }
+
+    private static async Task BuildUnbufferedVariantAsync(
+        string repo,
+        string root,
+        string before,
+        JsonElement variantsRoot,
+        string name,
+        TextWriter progress)
+    {
+        var output = Directory.CreateDirectory(Path.Combine(root, name + "-sources")).FullName;
+        foreach (var file in Directory.EnumerateFiles(before, "*.cs"))
+        {
+            File.Copy(file, Path.Combine(output, Path.GetFileName(file)), overwrite: true);
+        }
+
+        var metadata = variantsRoot.GetProperty(name);
+        var patch = metadata.GetProperty("patch").GetString() ?? throw new InvalidDataException($"Missing patch for {name}.");
+        var target = Path.Combine(output, "SubQueue.cs");
+        if (patch.Length > 0)
+        {
+            await ApplyPatchAsync(output, patch, target);
+        }
+
+        CheckHash(target, metadata);
+        await BuildProjectAsync(repo, "tools/queue-validation/Validation.csproj", output, Path.Combine(root, name));
+        progress.WriteLine("built " + name);
+    }
+
+    private static async Task ApplyPatchAsync(string output, string patch, string target)
+    {
+        var patchFile = Path.Combine(output, "variant.patch");
+        File.WriteAllText(patchFile, patch, new UTF8Encoding(false));
+        var patchStart = new ProcessStartInfo("patch") { UseShellExecute = false, WorkingDirectory = output };
+        foreach (var arg in new[] { "--batch", "--fuzz=0", "--silent", "-i", patchFile, target })
+        {
+            patchStart.ArgumentList.Add(arg);
+        }
+
+        await RunAsync(patchStart, Stream.Null);
     }
 
     private static void CheckHash(string file, JsonElement metadata)

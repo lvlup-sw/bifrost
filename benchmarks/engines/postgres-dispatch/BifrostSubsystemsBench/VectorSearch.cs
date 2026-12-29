@@ -2,6 +2,8 @@ using System.Diagnostics;
 using System.Numerics.Tensors;
 using System.Text.RegularExpressions;
 
+using Bifrost.Numerics;
+using Bifrost.Postgres;
 using Npgsql;
 
 using PostgresDispatchBench;
@@ -79,8 +81,8 @@ internal sealed partial class VectorSearch(bool filtered, Func<VectorStore, Sear
     private static async Task<double> CensusAsync(
         VectorStore store, VectorData data, int documents, (float[] Vector, string? Category)[] inputs, SearchResult[] results, long scansBefore, string[] warmUpSettings)
     {
-        await using var connection = new NpgsqlConnection(store.Database.Harness);
-        await connection.OpenAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(store.Database.Harness);
+        var connection = connectionScope.Connection;
         await using (var scans = new NpgsqlCommand(IndexScans, connection))
         {
             SuiteCensus.Equal($"scans of {VectorStore.Index}", inputs.Length, (long)(await scans.ExecuteScalarAsync())! - scansBefore);
@@ -110,7 +112,7 @@ internal sealed partial class VectorSearch(bool filtered, Func<VectorStore, Sear
         double similarity = result.Similarities[position];
         return document.Text != stored[document.Id].Text
             || (input.Category is not null && document.Category != input.Category)
-            || Math.Abs(similarity - TensorPrimitives.CosineSimilarity(input.Vector, stored[document.Id].Embedding)) > SimilarityTolerance
+            || Math.Abs(similarity - (float)VectorMath.CosineSimilarity(input.Vector, stored[document.Id].Embedding)) > SimilarityTolerance
             || (position > 0 && similarity > result.Similarities[position - 1]);
     }
 
@@ -120,11 +122,11 @@ internal sealed partial class VectorSearch(bool filtered, Func<VectorStore, Sear
     /// replace the one constant of the search by a number.</summary>
     private static async Task<List<(string Sql, long Calls)>> StatementsAsync(SuiteDatabase database)
     {
-        await using var connection = new NpgsqlConnection(database.Monitor);
-        await connection.OpenAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(database.Monitor);
+        var connection = connectionScope.Connection;
         await using var command = new NpgsqlCommand(
             "SELECT s.query, s.calls FROM pg_stat_statements s JOIN pg_database d ON d.oid = s.dbid WHERE d.datname = $1", connection);
-        command.Parameters.AddWithValue(database.Name);
+        Bifrost.Postgres.PgParamBuilder.For(command.Parameters).Text(database.Name);
         await using NpgsqlDataReader reader = await command.ExecuteReaderAsync();
         List<(string, long)> statements = [];
         while (await reader.ReadAsync())

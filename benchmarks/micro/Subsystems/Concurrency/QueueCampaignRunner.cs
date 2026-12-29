@@ -71,43 +71,53 @@ internal static class QueueCampaignRunner
         {
             for (var block = 0; block < round.Blocks; block++)
             {
-                for (var slot = 0; slot < round.Variants.Length; slot++)
-                {
-                    var variant = round.Variants[slot];
-                    var file = $"{campaign.FilePrefix}{round.Mode}-{block}-{slot}-{variant}.txt";
-                    var dll = Path.Combine(root, campaign.VariantPrefix + variant, "Validation.dll");
-                    var start = new ProcessStartInfo("bash") { UseShellExecute = false, RedirectStandardOutput = true };
-                    foreach (var argument in new[] { "-c", "exec dotnet \"$@\" 2>&1", "queue-campaign", dll })
-                    {
-                        start.ArgumentList.Add(argument);
-                    }
-
-                    if (round.Mode != "perf")
-                    {
-                        start.ArgumentList.Add(round.Mode);
-                    }
-
-                    if (round.Mode.StartsWith("batch", StringComparison.Ordinal))
-                    {
-                        start.Environment["DOTNET_TieredCompilation"] = "0";
-                    }
-                    else
-                    {
-                        start.Environment.Remove("DOTNET_TieredCompilation");
-                    }
-
-                    using var transcript = File.Create(Path.Combine(output, file));
-                    using var process = Process.Start(start) ?? throw new IOException("Cannot start validation process.");
-                    await process.StandardOutput.BaseStream.CopyToAsync(transcript);
-                    await process.WaitForExitAsync();
-                    if (process.ExitCode != 0)
-                    {
-                        throw new InvalidDataException($"Validation exited {process.ExitCode}. See {Path.Combine(output, file)}.");
-                    }
-
-                    report.WriteLine(campaign.Output.Length == 0 ? file : $"{round.Mode} {block} {slot} {variant}");
-                }
+                await RunBlockAsync(root, output, campaign, round, block, report);
             }
         }
+    }
+
+    private static async Task RunBlockAsync(string root, string output, Campaign campaign, Round round, int block, TextWriter report)
+    {
+        for (var slot = 0; slot < round.Variants.Length; slot++)
+        {
+            await RunSlotAsync(root, output, campaign, round, block, slot, report);
+        }
+    }
+
+    private static async Task RunSlotAsync(string root, string output, Campaign campaign, Round round, int block, int slot, TextWriter report)
+    {
+        var variant = round.Variants[slot];
+        var file = $"{campaign.FilePrefix}{round.Mode}-{block}-{slot}-{variant}.txt";
+        var dll = Path.Combine(root, campaign.VariantPrefix + variant, "Validation.dll");
+        var start = new ProcessStartInfo("bash") { UseShellExecute = false, RedirectStandardOutput = true };
+        foreach (var argument in new[] { "-c", "exec dotnet \"$@\" 2>&1", "queue-campaign", dll })
+        {
+            start.ArgumentList.Add(argument);
+        }
+
+        if (round.Mode != "perf")
+        {
+            start.ArgumentList.Add(round.Mode);
+        }
+
+        if (round.Mode.StartsWith("batch", StringComparison.Ordinal))
+        {
+            start.Environment["DOTNET_TieredCompilation"] = "0";
+        }
+        else
+        {
+            start.Environment.Remove("DOTNET_TieredCompilation");
+        }
+
+        using var transcript = File.Create(Path.Combine(output, file));
+        using var process = Process.Start(start) ?? throw new IOException("Cannot start validation process.");
+        await process.StandardOutput.BaseStream.CopyToAsync(transcript);
+        await process.WaitForExitAsync();
+        if (process.ExitCode != 0)
+        {
+            throw new InvalidDataException($"Validation exited {process.ExitCode}. See {Path.Combine(output, file)}.");
+        }
+
+        report.WriteLine(campaign.Output.Length == 0 ? file : $"{round.Mode} {block} {slot} {variant}");
     }
 }
