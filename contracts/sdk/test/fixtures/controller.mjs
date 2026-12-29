@@ -2,6 +2,11 @@ import assert from "node:assert/strict";
 import { createHostController } from "../../dist/controller.js";
 import { createCloudflareHost, reserveFetchAttempt } from "../../dist/cloudflare.js";
 
+function page(copy, {prefix,limit,startAfter=""}) {
+  return new Map([...copy.keys()].filter(k=>k.startsWith(prefix)&&k>startAfter).sort().slice(0,limit)
+    .map(k=>[k,structuredClone(copy.get(k))]));
+}
+
 export function memory() {
   let data = new Map(), alarm = null, tail = Promise.resolve();
   return {
@@ -19,10 +24,7 @@ export function memory() {
           async get(key) { return structuredClone(copy.get(key)); },
           async put(key,value) { copy.set(key,structuredClone(value)); },
           async delete(key) { return copy.delete(key); },
-          async list({prefix,limit,startAfter=""}) {
-            return new Map([...copy.keys()].filter(k=>k.startsWith(prefix)&&k>startAfter).sort().slice(0,limit)
-              .map(k=>[k,structuredClone(copy.get(k))]));
-          },
+          async list(options) { return page(copy, options); },
           async getAlarm() { return at; },
           async setAlarm(value) { at = value; },
           async deleteAlarm() { at = null; },
@@ -90,10 +92,9 @@ export function fixture(cloud, storage, overrides={}) {
     ...common, transaction:fn=>storage.transaction(fn),
     running:()=>f.running, readWakePlan:()=>f.sample(),
     async ensureReady(generation,canStart) {
-      if (!f.running) {
-        assert.ok(await canStart());
-        f.start(generation);
-      }
+      if (f.running) return;
+      assert.ok(await canStart());
+      f.start(generation);
     },
     async forward(generation,key) { return f.forward(generation,key); },
     ...overrides,
@@ -320,7 +321,9 @@ export class RestartHost {
     if (action==="/accept") {
       assert.equal(await host.accept(event()),"accepted");
       await storage.deleteAlarm();
-    } else if (action==="/resume") {
+      return Response.json({starts:f.starts,forwards:f.reads});
+    }
+    if (action==="/resume") {
       assert.equal(await storage.getAlarm(),null);
       assert.equal(await host.accept(event()),"duplicate");
       assert.equal(await host.accept({...event(),body:new Uint8Array([9])}),"conflict");
@@ -329,7 +332,8 @@ export class RestartHost {
       assert.ok(ticket);
       assert.equal(await host.suspend(f.generation,ticket,3_600_000),true);
       return Response.json({starts:f.starts,forwards:f.reads,alarm:await storage.getAlarm()});
-    } else if (action==="/repair") {
+    }
+    if (action==="/repair") {
       const original = await storage.getAlarm();
       await storage.deleteAlarm();
       assert.equal(await host.accept(event()),"duplicate");
@@ -341,7 +345,8 @@ export class RestartHost {
       await host.probe();
       assert.equal(f.starts,0);
       return Response.json({original,due:this.due,alarm:await storage.getAlarm()});
-    } else if (action!=="/observe") throw new Error("Invalid restart step.");
+    }
+    if (action!=="/observe") throw new Error("Invalid restart step.");
     return Response.json({starts:f.starts,forwards:f.reads});
   }
 }

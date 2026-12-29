@@ -136,7 +136,16 @@ git -C "$merge" -c user.name=local-ci -c user.email=local-ci@localhost \
   merge --quiet --no-ff --no-edit -m 'Local tested merge' "$head" \
   || die "HEAD does not merge cleanly onto ${base_ref}; the PR build would fail the same way"
 merge_sha=$(git -C "$merge" rev-parse HEAD)
-git -C "$merge" diff --name-only "$base" "$merge_sha" >"$changed"
+# Admission considers both the old and the new path. Git may quote either one in a line-based diff.
+git -C "$merge" diff --name-only --no-renames -z "$base" "$merge_sha" >"$state/changed-files.nul"
+while IFS= read -r -d '' path; do
+  if [[ $path == *$'\n'* || $path == *$'\r'* ]]; then
+    # The agent's changed-files format cannot represent this path. Keep all steps as admission does.
+    run_all=true
+    continue
+  fi
+  printf '%s\n' "$path"
+done <"$state/changed-files.nul" >"$changed"
 note "Tested merge $merge_sha: $(wc -l <"$changed" | tr -d ' ') changed files against $base_ref"
 
 # 2. Parse the pipeline the way admission does.

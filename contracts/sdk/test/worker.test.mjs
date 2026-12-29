@@ -58,12 +58,11 @@ const checkCase = (entry, answer) => {
     assert.equal(frames.length, entry.expect.frames.length, `${entry.name}: ${answer.text}`);
     entry.expect.frames.forEach((expected, index) => assert.ok(matches(frames[index], expected), `${entry.name}: frame ${index} is ${JSON.stringify(frames[index])}`));
   }
-  if (entry.expect.jobs !== undefined) {
-    const manifest = JSON.parse(answer.text);
-    assert.deepEqual(manifest.jobs, entry.expect.jobs);
-    for (const capability of entry.expect.capabilities) assert.ok(manifest.capabilities.includes(capability), capability);
-    assert.equal(manifest.jobContracts.length, entry.expect.jobContracts);
-  }
+  if (entry.expect.jobs === undefined) return;
+  const manifest = JSON.parse(answer.text);
+  assert.deepEqual(manifest.jobs, entry.expect.jobs);
+  for (const capability of entry.expect.capabilities) assert.ok(manifest.capabilities.includes(capability), capability);
+  assert.equal(manifest.jobContracts.length, entry.expect.jobContracts);
 };
 
 /** Starts a worker for the duration of one test. */
@@ -259,6 +258,21 @@ test("a stream reset cancels the attempt and writes no terminal frame", async ()
   });
 });
 
+test("only a complete continue command takes precedence over a valid session execution", async () => {
+  const body = [
+    attempt({ kind: "extension" }),
+    attempt({ kind: "continue" }),
+    attempt({ kind: "continue", currentNode: "next", expectedRunRevision: 1 }),
+  ].join("\n");
+  await withWorker({ jobs: caseJobs() }, async (url) => {
+    const answer = await exchange(url, "POST", "/bifrost/v1/steps:session", { body });
+    assert.equal(answer.status, 200);
+    assert.deepEqual(answer.frames.map((frame) => frame.outcome), ["succeeded", "succeeded", "failed"]);
+    assert.equal(answer.frames[2].failureCode, "InvalidSessionCommand");
+    assert.match(answer.frames[2].failureMessage, /speculative continuation/);
+  });
+});
+
 test("a context of an ended attempt sends nothing on its session stream", async () => {
   let kept;
   const outcomes = [];
@@ -405,11 +419,9 @@ test("concurrent memo calls share one in-flight computation, clear failures, and
         await assert.rejects(
           context.memo("once", async () => {
             callsToCompute += 1;
-            if (failFirst) {
-              failFirst = false;
-              throw new Error("transient");
-            }
-            return 99;
+            if (!failFirst) return 99;
+            failFirst = false;
+            throw new Error("transient");
           }),
           /transient/,
         );
@@ -527,13 +539,13 @@ test("transport key validation rejects ambiguous or non-positive settings and tr
       resolve(new URL(`http://127.0.0.1:${addr.port}/`));
     });
   });
+  const jobs = [
+    {
+      contract: contractOf("memo-trunc"),
+      run: async (_, context) => context.memo("m1", () => 123),
+    },
+  ];
   try {
-    const jobs = [
-      {
-        contract: contractOf("memo-trunc"),
-        run: async (_, context) => context.memo("m1", () => 123),
-      },
-    ];
     await withWorker({ jobs, serverUrl }, async (url) => {
       const reply = await exchange(url, "POST", "/bifrost/v1/steps:execute", {
         body: attempt({ jobName: "memo-trunc" }),

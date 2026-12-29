@@ -123,15 +123,18 @@ const noisyNeighbor = {
   probe: { index: 1, groups: () => [["work"]] },
 };
 
+async function payloadStep(number, carry, delay) {
+  if (delay > 0) await sleep(delay);
+  return { step: number, payload: carry.payload };
+}
+
 const payloadMatrix = {
   input: (index, params, seed) => ({ payload: payload(params.payload_kind, seed, index, params.payload_bytes) }),
   async run({ data, body, last, params }) {
     let carry = { step: 0, payload: data.payload };
     for (let number = 1; number <= 3; number++) {
-      carry = await (number < 3 ? body : last)(`step-${number}`, async () => {
-        if (params.handler_delay_ms > 0) await sleep(params.handler_delay_ms);
-        return { step: number, payload: carry.payload };
-      });
+      carry = await (number < 3 ? body : last)(`step-${number}`, () =>
+        payloadStep(number, carry, params.handler_delay_ms));
     }
     return carry.step;
   },

@@ -44,14 +44,11 @@ export function explore(section: HTMLElement) {
     ];
     const warnings = new Set<string>();
     const visible = engines.filter((engine) => {
-      if (engine.cells.every((cell) => selected(cell) === null)) {
-        warnings.add(engine.name + ' did not report this metric.');
-        return false;
-      }
-      return true;
+      if (engine.cells.some((cell) => selected(cell) !== null)) return true;
+      warnings.add(engine.name + ' did not report this metric.');
+      return false;
     });
-    table.replaceChildren();
-    for (const engine of engines) {
+    const addRows = (engine: (typeof engines)[number]) => {
       engine.cells.forEach((cell, i) => {
         if (!all && i !== load) return;
         const m = cell.measurements[index];
@@ -74,7 +71,9 @@ export function explore(section: HTMLElement) {
         ];
         for (const text of entries) tr.insertCell().textContent = text;
       });
-    }
+    };
+    table.replaceChildren();
+    engines.forEach(addRows);
     const color = (i: number) => {
       const name = visible[i].name;
       if (name.startsWith('DBOS')) return palette.success;

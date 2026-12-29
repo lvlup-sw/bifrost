@@ -27,21 +27,23 @@ const pinnedSchemas = document => {
   return pinned;
 };
 
+function checkCanonicalCase(entry) {
+  if (entry.refusal !== undefined) {
+    refuses(() => canonicalProgram(sourceOf(entry)), entry.refusal, entry.id);
+    return;
+  }
+  assert.equal(entry.digest, sha256(entry.canonical), `${entry.id} states a digest of its own bytes`);
+  const program = canonicalProgram(sourceOf(entry));
+  assert.equal(program.text, entry.canonical, entry.id);
+  assert.equal(program.digest, entry.digest, entry.id);
+  assert.deepEqual(program.bytes, new TextEncoder().encode(entry.canonical), entry.id);
+  assert.equal(programDigest(program.bytes), entry.digest, entry.id);
+  assert.equal(canonicalProgram(program.bytes).text, program.text, `${entry.id} is a fixed point`);
+}
+
 test("each canonical case gives the bytes and the digest that it states, or its refusal", () => {
   assert.ok(cases.length >= 30);
-  for (const entry of cases) {
-    if (entry.refusal !== undefined) {
-      refuses(() => canonicalProgram(sourceOf(entry)), entry.refusal, entry.id);
-      continue;
-    }
-    assert.equal(entry.digest, sha256(entry.canonical), `${entry.id} states a digest of its own bytes`);
-    const program = canonicalProgram(sourceOf(entry));
-    assert.equal(program.text, entry.canonical, entry.id);
-    assert.equal(program.digest, entry.digest, entry.id);
-    assert.deepEqual(program.bytes, new TextEncoder().encode(entry.canonical), entry.id);
-    assert.equal(programDigest(program.bytes), entry.digest, entry.id);
-    assert.equal(canonicalProgram(program.bytes).text, program.text, `${entry.id} is a fixed point`);
-  }
+  for (const entry of cases) checkCanonicalCase(entry);
 });
 
 test("each shared format 4 fixture gives the bytes and the digest that it states", () => {
@@ -60,6 +62,22 @@ test("each shared format 4 fixture gives the bytes and the digest that it states
   }
 });
 
+function checkReferences(entry, pinned, programs) {
+  if (entry.root === "ServiceSchemaAdapterV4") {
+    for (const side of ["source", "target"]) {
+      assert.equal(entry.document[side].digest, pinned.get(entry.document[side].id), `${entry.name}: the ${side} schema is pinned`);
+    }
+  }
+  for (const migration of (entry.document.workflows ?? []).flatMap(workflow => workflow.migrations ?? [])) {
+    const source = programs.find(program => program.digest === migration.source.graphDigest);
+    assert.ok(source, `${entry.name}: the run migration names a fixture program`);
+    assert.ok(
+      source.document.workflows.some(workflow => JSON.stringify(workflow.key) === JSON.stringify(migration.source.workflow)),
+      `${entry.name}: the source program declares the source workflow`,
+    );
+  }
+}
+
 test("each digest inside a shared fixture is true", () => {
   const pinned = new Map();
   for (const entry of shared) {
@@ -69,21 +87,7 @@ test("each digest inside a shared fixture is true", () => {
     }
   }
   const programs = shared.filter(entry => entry.valid && entry.root === "ServiceDefinitionV4");
-  for (const entry of shared) {
-    if (entry.root === "ServiceSchemaAdapterV4") {
-      for (const side of ["source", "target"]) {
-        assert.equal(entry.document[side].digest, pinned.get(entry.document[side].id), `${entry.name}: the ${side} schema is pinned`);
-      }
-    }
-    for (const migration of (entry.document.workflows ?? []).flatMap(workflow => workflow.migrations ?? [])) {
-      const source = programs.find(program => program.digest === migration.source.graphDigest);
-      assert.ok(source, `${entry.name}: the run migration names a fixture program`);
-      assert.ok(
-        source.document.workflows.some(workflow => JSON.stringify(workflow.key) === JSON.stringify(migration.source.workflow)),
-        `${entry.name}: the source program declares the source workflow`,
-      );
-    }
-  }
+  for (const entry of shared) checkReferences(entry, pinned, programs);
   const broken = structuredClone(shared.find(entry => entry.document.schemas !== undefined).document);
   broken.schemas[0].digest = "0".repeat(64);
   assert.throws(() => pinnedSchemas(broken), "a false schema digest fails the check");

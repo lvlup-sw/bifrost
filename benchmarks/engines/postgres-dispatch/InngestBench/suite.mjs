@@ -259,14 +259,13 @@ class Workers {
     if (message.type === "gate") this.gates.push({ ...message, member });
     if (message.type === "waiting") this.waiting += message.runs.length;
     if (message.type === "dump") member.dump(message.handlers);
-    if (message.type === "returned") {
-      for (const [scope, index] of message.runs) {
-        const key = `${scope}/${index}`;
-        if (this.returned.has(key)) this.fail(new Error(`Run ${key} returned twice`));
-        this.returned.add(key);
-      }
-      this.onReturn(message.runs);
+    if (message.type !== "returned") return;
+    for (const [scope, index] of message.runs) {
+      const key = `${scope}/${index}`;
+      if (this.returned.has(key)) this.fail(new Error(`Run ${key} returned twice`));
+      this.returned.add(key);
     }
+    this.onReturn(message.runs);
   }
 
   /** User and system time of a process, at the 10 ms resolution of the kernel. */
@@ -418,6 +417,7 @@ class Cell {
       free += runs.length;
       for (const wake of waiting.splice(0, runs.length)) wake();
     };
+    const waitForSeat = () => new Promise(resolve => waiting.push(resolve));
     const timer = stop < Infinity && setTimeout(() => waiting.splice(0).forEach(wake => wake()), stop - now());
     await this.clients(async () => {
       while (now() < stop && this.sent.length < count) {
@@ -425,7 +425,7 @@ class Cell {
           free--;
           await this.send();
         } else {
-          await new Promise(resolve => waiting.push(resolve));
+          await waitForSeat();
         }
       }
       waiting.shift()?.();
@@ -514,12 +514,13 @@ class Cell {
   }
 
   async warmUp() {
+    const signalWarmRun = (_, i) => this.signal(i, "warm");
     for (const worker of this.workers.all.keys()) {
       this.workers.active = worker;
       await this.burst(this.params.warmup_runs, () => ({ due: now() + 1000 }), "warm", this.warm.length);
       if (this.workload.signal) {
         await this.parked(this.params.warmup_runs);
-        await Promise.all(Array.from({ length: this.params.warmup_runs }, (_, i) => this.signal(i, "warm")));
+        await Promise.all(Array.from({ length: this.params.warmup_runs }, signalWarmRun));
       }
       await this.drain();
     }
@@ -620,6 +621,7 @@ class Cell {
     const { workers, stack, workload: { hold } } = this;
     const takeovers = [];
     const replays = [];
+    const allReturned = () => this.sent.every((_, i) => workers.returned.has(`run/${i}`));
     for (let trial = 0; trial < trials; trial++) {
       const first = this.sent.length;
       await this.burst(depth, () => ({ victim: workers.active }), "run", first, depth);
@@ -631,7 +633,7 @@ class Cell {
       if (leases.length !== depth || leases.some(end => end <= killedAt)) throw new Error(`${leases.filter(end => end > killedAt).length} of ${depth} runs had a lease at the kill`);
       const survivors = this.sent.slice(first).filter((_, i) => workers.returned.has(`run/${first + i}`));
       if (survivors.length > 0) throw new Error(`${survivors.length} runs finished before the kill`);
-      await until(() => this.sent.every((_, i) => workers.returned.has(`run/${i}`)));
+      await until(allReturned);
       const resumed = await held();
       takeovers.push(Math.min(...resumed.map(entry => entry.at)) - killedAt);
       replays.push(...resumed.map(entry => entry.elapsed_ms));
@@ -757,8 +759,9 @@ function measure(cell, load, runs, handlers) {
   const entered = (i, name) => handlers.entries.get(`run/${i}/${name}`).at;
 
   if (cell.cell.load === "fixed") {
+    const overhead = (_, i) => (handlers.entries.get(`run/${i}/#code`).end - entered(i, "#code")) / params.turns;
     const [metric, values] = cell.cell.entry === "crash-takeover" ? ["takeover_ms", load.takeovers]
-      : ["overhead_ms", cell.workload.hold ? load.replays : sent.map((_, i) => (handlers.entries.get(`run/${i}/#code`).end - entered(i, "#code")) / params.turns)];
+      : ["overhead_ms", cell.workload.hold ? load.replays : sent.map(overhead)];
     return {
       units: values.length, window_s: ((runs.reduce((last, run) => Math.max(last, run.finished), 0) - load.start) / 1000).toFixed(3),
       ...latency(values), [metric]: summary(values).p50, work_verified: values.length >= params.min_samples,
@@ -832,6 +835,15 @@ async function within(cell, work) {
 /** The connections of the driver, of the query that names missing runs and of `psql` in compare.py. */
 const HARNESS_SESSIONS = 3;
 
+async function runAndClose(cell, work) {
+  try {
+    return await within(cell, work);
+  } finally {
+    await cell.workers.close();
+    await cell.stack.db.end();
+  }
+}
+
 /** Runs one cell. If the driver kills its worker, the handler entries go to a table of the store. */
 async function runCell(spec, store) {
   const workload = ARMS.get(spec.arm);
@@ -844,33 +856,28 @@ async function runCell(spec, store) {
   if (kills) await stack.sql("CREATE TABLE bench_entries (run integer NOT NULL, step text NOT NULL, worker integer NOT NULL, elapsed_ms float8 NOT NULL, at timestamptz NOT NULL DEFAULT clock_timestamp())");
   const workers = await Workers.start(spec, store, { log: kills, count });
   const cell = new Cell(spec, workload, stack, workers);
-  try {
-    return await within(cell, async () => {
-      await stack.limits(spec);
-      await cell.warmUp();
-      await stack.settle();
-      const before = { ...await stack.counters(), store_cpu_ms: await stack.cpuMs(), worker_cpu_ms: await workers.cpuMs() };
-      const load = await cell.load();
-      if (load.window) await sleep(Math.max(0, load.window.to - now()));
-      await cell.drain();
-      const cpu = { store_cpu_ms: await stack.cpuMs(), worker_cpu_ms: await workers.cpuMs() };
-      await cell.idle();
-      const handlers = await workers.dump(kills && await stack.sql("SELECT run, step, count(*)::int AS count FROM bench_entries GROUP BY run, step"));
-      await workers.close();
-      await stack.stopServer();
-      const after = { ...await stack.counters(), ...cpu };
-      if (kills) after.commits -= (await stack.sql("SELECT count(*)::int AS n FROM bench_entries"))[0].n;
-      const { runs, ...counted } = await cell.census(handlers);
-      const costs = Object.fromEntries(Object.keys(after).map(key => [`${key}_per_unit`, ((after[key] - before[key]) / cell.sent.length).toFixed(4)]));
-      return {
-        arm: spec.arm, entry: spec.entry, engine: "inngest", store: "redis+postgres", depth: spec.depth, variant: spec.variant, started: cell.sent.length,
-        ...costs, ...counted, peak_handlers: handlers.peak, ...measure(cell, load, runs, handlers), census_verified: true, profile_sha256: sha256,
-      };
-    });
-  } finally {
+  return runAndClose(cell, async () => {
+    await stack.limits(spec);
+    await cell.warmUp();
+    await stack.settle();
+    const before = { ...await stack.counters(), store_cpu_ms: await stack.cpuMs(), worker_cpu_ms: await workers.cpuMs() };
+    const load = await cell.load();
+    if (load.window) await sleep(Math.max(0, load.window.to - now()));
+    await cell.drain();
+    const cpu = { store_cpu_ms: await stack.cpuMs(), worker_cpu_ms: await workers.cpuMs() };
+    await cell.idle();
+    const handlers = await workers.dump(kills && await stack.sql("SELECT run, step, count(*)::int AS count FROM bench_entries GROUP BY run, step"));
     await workers.close();
-    await stack.db.end();
-  }
+    await stack.stopServer();
+    const after = { ...await stack.counters(), ...cpu };
+    if (kills) after.commits -= (await stack.sql("SELECT count(*)::int AS n FROM bench_entries"))[0].n;
+    const { runs, ...counted } = await cell.census(handlers);
+    const costs = Object.fromEntries(Object.keys(after).map(key => [`${key}_per_unit`, ((after[key] - before[key]) / cell.sent.length).toFixed(4)]));
+    return {
+      arm: spec.arm, entry: spec.entry, engine: "inngest", store: "redis+postgres", depth: spec.depth, variant: spec.variant, started: cell.sent.length,
+      ...costs, ...counted, peak_handlers: handlers.peak, ...measure(cell, load, runs, handlers), census_verified: true, profile_sha256: sha256,
+    };
+  });
 }
 
 /**
@@ -884,54 +891,51 @@ async function probeArm(spec, store) {
   await stack.settings(spec, false, HARNESS_SESSIONS);
   const workers = await Workers.start(spec, store, { count: 1, gated: true });
   const cell = new Cell(spec, workload, stack, workers);
+  return runAndClose(cell, async () => {
+    const { index } = workload.probe;
+    const applied = await stack.limits(spec);
+    await cell.send({ due: now() + 1000 }, "run", index);
+    const finish = async () => (await stack.sql("SELECT f.output FROM function_finishes f JOIN function_runs r USING (run_id) WHERE r.event_id = $1",
+      [Buffer.from(ulidHex(cell.sent[index].event), "hex")]))[0]?.output;
+    const expected = cell.expected(index);
+    const outputs = new Map([...expected.steps, ...(expected.child?.steps ?? [])].map(s => [s.name, s]));
+    const groups = workload.probe.groups(cell.params);
+    const passed = new Map();
+    let checked = 0;
+    for (const group of groups) {
+      await until(() => workers.gates.length >= group.length);
+      const gates = workers.gates.splice(0);
+      const names = gates.map(gate => gate.name).sort();
+      if (!isDeepStrictEqual(names, [...group].sort())) return { applied, verified: false, evidence: `${names} started, expected ${group}` };
+      const [{ runId }] = gates;
+      const stored = await stack.results(runId);
+      const before = passed.get(runId) ?? [];
+      const missing = before.filter(name => stored.get(createHash("sha1").update(name).digest("hex")) !== outputs.get(name).output);
+      if (missing.length > 0) return { applied, verified: false, evidence: `${group} started before the store had the result of ${missing}` };
+      checked += before.length;
+      passed.set(runId, [...before, ...group]);
+      const early = await releaseWhileFrozen(stack, workers, gates, finish);
+      if (early) return { applied, verified: false, evidence: `${early} while the store was frozen after ${group}` };
+      if (!workload.signal || group !== groups[0]) continue;
+      await cell.parked(1);
+      await cell.signal(index);
+    }
+    await until(async () => await finish() !== undefined);
+    if (await finish() !== JSON.stringify(expected.result)) return { applied, verified: false, evidence: `The run returned ${await finish()}` };
+    const cap = spec.entry === "noisy-neighbor" ? await probeTenantCap(cell, workers) : { verified: true, evidence: "" };
+    if (!cap.verified) return { applied, ...cap };
+    return { applied, verified: true, evidence: `${cap.evidence}${groups.length} freezes of the store stopped the run, ${checked} earlier results were stored before a step started` };
+  });
+}
+
+async function releaseWhileFrozen(stack, workers, gates, finish) {
+  await stack.container("pause", stack.containers.redis);
   try {
-    return await within(cell, async () => {
-      const { index } = workload.probe;
-      const applied = await stack.limits(spec);
-      await cell.send({ due: now() + 1000 }, "run", index);
-      const finish = async () => (await stack.sql("SELECT f.output FROM function_finishes f JOIN function_runs r USING (run_id) WHERE r.event_id = $1",
-        [Buffer.from(ulidHex(cell.sent[index].event), "hex")]))[0]?.output;
-      const expected = cell.expected(index);
-      const outputs = new Map([...expected.steps, ...(expected.child?.steps ?? [])].map(s => [s.name, s]));
-      const groups = workload.probe.groups(cell.params);
-      const passed = new Map();
-      let checked = 0;
-      for (const group of groups) {
-        await until(() => workers.gates.length >= group.length);
-        const gates = workers.gates.splice(0);
-        const names = gates.map(gate => gate.name).sort();
-        if (!isDeepStrictEqual(names, [...group].sort())) return { applied, verified: false, evidence: `${names} started, expected ${group}` };
-        const [{ runId }] = gates;
-        const stored = await stack.results(runId);
-        const before = passed.get(runId) ?? [];
-        const missing = before.filter(name => stored.get(createHash("sha1").update(name).digest("hex")) !== outputs.get(name).output);
-        if (missing.length > 0) return { applied, verified: false, evidence: `${group} started before the store had the result of ${missing}` };
-        checked += before.length;
-        passed.set(runId, [...before, ...group]);
-        let early;
-        await stack.container("pause", stack.containers.redis);
-        try {
-          for (const { gate, member } of gates) member.child.send({ type: "open", gate });
-          await sleep(contract.settle_ms);
-          early = [...workers.gates.map(gate => `${gate.name} started`), ...(await finish() === undefined ? [] : ["the run finished"])].join();
-        } finally {
-          await stack.container("unpause", stack.containers.redis);
-        }
-        if (early) return { applied, verified: false, evidence: `${early} while the store was frozen after ${group}` };
-        if (workload.signal && group === groups[0]) {
-          await cell.parked(1);
-          await cell.signal(index);
-        }
-      }
-      await until(async () => await finish() !== undefined);
-      if (await finish() !== JSON.stringify(expected.result)) return { applied, verified: false, evidence: `The run returned ${await finish()}` };
-      const cap = spec.entry === "noisy-neighbor" ? await probeTenantCap(cell, workers) : { verified: true, evidence: "" };
-      if (!cap.verified) return { applied, ...cap };
-      return { applied, verified: true, evidence: `${cap.evidence}${groups.length} freezes of the store stopped the run, ${checked} earlier results were stored before a step started` };
-    });
+    for (const { gate, member } of gates) member.child.send({ type: "open", gate });
+    await sleep(contract.settle_ms);
+    return [...workers.gates.map(gate => `${gate.name} started`), ...(await finish() === undefined ? [] : ["the run finished"])].join();
   } finally {
-    await workers.close();
-    await stack.db.end();
+    await stack.container("unpause", stack.containers.redis);
   }
 }
 
