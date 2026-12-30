@@ -35,24 +35,32 @@ internal sealed record WorkflowCodeFailure(Exception Exception, string Operation
 /// </summary>
 /// <typeparam name="T">The value type returned when workflow code succeeds.</typeparam>
 [Bifrost.Conventions.ClosedOutcome]
-internal abstract class WorkflowCodeOutcome<T>
+internal readonly struct WorkflowCodeOutcome<T>
 {
-    private WorkflowCodeOutcome()
+    private readonly T value;
+    private readonly WorkflowCodeFailure? failure;
+
+    private WorkflowCodeOutcome(T value, WorkflowCodeFailure? failure)
     {
+        this.value = value;
+        this.failure = failure;
     }
 
     /// <summary>Creates a successful workflow-code outcome.</summary>
     /// <param name="value">The value produced by workflow code.</param>
     /// <returns>The closed outcome.</returns>
-    internal static WorkflowCodeOutcome<T> Succeeded(T value) => new ValueCase(value);
+    internal static WorkflowCodeOutcome<T> Succeeded(T value) => new(value, null);
 
-    /// <summary>Creates a failed workflow-code outcome carrying its failure evidence.</summary>
+    /// <summary>
+    /// Creates a failed workflow-code outcome carrying its failure evidence. The default value slot is never read
+    /// because <see cref="Match{TResult}"/> and <see cref="Match{TState, TResult}"/> dispatch on a non-null failure.
+    /// </summary>
     /// <param name="failure">The captured program failure.</param>
     /// <returns>The closed outcome.</returns>
     internal static WorkflowCodeOutcome<T> Failed(WorkflowCodeFailure failure)
     {
         ArgumentNullException.ThrowIfNull(failure);
-        return new FailureCase(failure);
+        return new(default!, failure);
     }
 
     /// <summary>Handles both cases of the closed outcome.</summary>
@@ -64,7 +72,7 @@ internal abstract class WorkflowCodeOutcome<T>
     {
         ArgumentNullException.ThrowIfNull(onValue);
         ArgumentNullException.ThrowIfNull(onFailure);
-        return this.Select(onValue, onFailure);
+        return this.failure is null ? onValue(this.value) : onFailure(this.failure);
     }
 
     /// <summary>Handles both cases of the closed outcome while passing explicit state without capturing closures (U-21).</summary>
@@ -81,40 +89,7 @@ internal abstract class WorkflowCodeOutcome<T>
     {
         ArgumentNullException.ThrowIfNull(onValue);
         ArgumentNullException.ThrowIfNull(onFailure);
-        return this.Select(state, onValue, onFailure);
-    }
-
-    private protected abstract TResult Select<TResult>(
-        Func<T, TResult> onValue,
-        Func<WorkflowCodeFailure, TResult> onFailure);
-
-    private protected abstract TResult Select<TState, TResult>(
-        TState state,
-        Func<TState, T, TResult> onValue,
-        Func<TState, WorkflowCodeFailure, TResult> onFailure);
-
-    private sealed class ValueCase(T value) : WorkflowCodeOutcome<T>
-    {
-        private protected override TResult Select<TResult>(
-            Func<T, TResult> onValue,
-            Func<WorkflowCodeFailure, TResult> onFailure) => onValue(value);
-
-        private protected override TResult Select<TState, TResult>(
-            TState state,
-            Func<TState, T, TResult> onValue,
-            Func<TState, WorkflowCodeFailure, TResult> onFailure) => onValue(state, value);
-    }
-
-    private sealed class FailureCase(WorkflowCodeFailure failure) : WorkflowCodeOutcome<T>
-    {
-        private protected override TResult Select<TResult>(
-            Func<T, TResult> onValue,
-            Func<WorkflowCodeFailure, TResult> onFailure) => onFailure(failure);
-
-        private protected override TResult Select<TState, TResult>(
-            TState state,
-            Func<TState, T, TResult> onValue,
-            Func<TState, WorkflowCodeFailure, TResult> onFailure) => onFailure(state, failure);
+        return this.failure is null ? onValue(state, this.value) : onFailure(state, this.failure);
     }
 }
 
