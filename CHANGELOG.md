@@ -136,7 +136,7 @@ See the [consumer notice](docs/handoffs/2026-12-27-package-contents-consumer-upg
 
 ### P2 recovery and diagnostics
 
-- Start a queued child run or fork arm as soon as the host has a free place in its pool. The run waited for the next recovery sweep when a sweep found no free place while the idle dispatcher claimed work, or when a sweep used its last place and the steps then went on to a wait. A place that another host frees is still found by the recovery sweep.
+- Start a queued child run or fork arm as soon as the host or a peer host frees a place in its pool. The run waited for the next recovery sweep when a sweep found no free place while the idle dispatcher claimed work, when a sweep used its last place and the steps then went on to a wait, or when another host held the pool capacity. Releasing a row in `workflow_slot` now emits a conditional `bifrost_pool_wake` notification only when runnable rows are waiting in `workflow_queue`, and peers listen on their existing `PostgresWakeNotifier` session (#728).
 - Standalone jobs can commit logical duration receipts with their outcomes through `PostgresAllocator.CompleteAndCommitWithDurationAsync`.
 - Recovery partitions support automatic lease takeover, audited quarantine release and fenced definition promotion. Durable writers hold malformed results and uncertain external effects for review.
 - Hosts can configure a failure-code allowlist, attach local runner exceptions to diagnostics and replay pending notifications after a restart.

@@ -123,6 +123,7 @@ public sealed partial class ServerWorkflowRuntime
             AllocationLimits allocationLimits)
         {
             this.Name = name;
+            this.PlaceWakeKey = "__pool_place:" + name;
             this.Dispatcher = dispatcher;
             this.limits = new LaneLimits(pendingLimits, allocationLimits);
             this.Kernel = new ServerKernel(runtime, this)
@@ -137,6 +138,9 @@ public sealed partial class ServerWorkflowRuntime
 
         /// <summary>Gets the name of the pool.</summary>
         internal string Name { get; }
+
+        /// <summary>Gets the PostgreSQL wake payload key fired when a place in this pool frees while runs wait.</summary>
+        internal string PlaceWakeKey { get; }
 
         /// <summary>Gets the dispatcher of the pool. It runs the steps whose leases the pool grants.</summary>
         internal PostgresWorkDispatcher Dispatcher { get; }
