@@ -115,7 +115,6 @@ public class DeterministicChecksTests
         RegexOptions.CultureInvariant);
     private static readonly Regex PrimitiveParameterType = new(
         @"^(?:int|long|double|float|decimal|bool|string[!?]|System\.TimeSpan|System\.Guid)\??$", RegexOptions.CultureInvariant);
-    private static readonly Regex WithCancellationConfigureAwaitFalse = new(@"\.WithCancellation\([^)]*\)\s*\.ConfigureAwait\(\s*false\s*\)", RegexOptions.CultureInvariant);
 
     /// <summary>
     /// Every project under <c>src/</c> and <c>tests/</c> except the three that necessarily
@@ -965,10 +964,8 @@ public class DeterministicChecksTests
             : [];
 
     /// <summary>
-    /// Lvlup.Build injects <c>ConfigureAwait(false)</c> at compile time for plain <c>Task</c>,
-    /// <c>ValueTask</c>, and <c>IAsyncEnumerable</c> awaits; reject redundant source calls except
-    /// after <c>.WithCancellation(...)</c>, which returns a pre-configured awaitable the IL rewriter
-    /// intentionally leaves alone.
+    /// Lvlup.Build configures plain awaits and direct <c>WithCancellation</c> loops
+    /// to avoid capturing the synchronization context.
     /// </summary>
     [Test]
     public async Task NoRedundantConfigureAwaitFalseCalls()
@@ -977,13 +974,12 @@ public class DeterministicChecksTests
         var hits = RepoTree.Grep(files, ConfigureAwaitFalse)
             .Where(hit =>
                 !hit.Path.StartsWith("tests/Bifrost.Architecture.Tests/", StringComparison.Ordinal)
-                && !IsCommentLine(hit.Text)
-                && !WithCancellationConfigureAwaitFalse.IsMatch(hit.Text))
+                && !IsCommentLine(hit.Text))
             .ToList();
 
         await AssertNoHits(
             "ConfigureAwait",
-            "Lvlup.Build applies ConfigureAwait(false) at compile time; remove redundant .ConfigureAwait(false) calls (only keep after .WithCancellation(...))",
+            "Remove redundant .ConfigureAwait(false) calls. Keep the cancellation token on WithCancellation loops.",
             hits);
     }
 

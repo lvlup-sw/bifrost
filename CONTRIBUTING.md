@@ -50,10 +50,10 @@ We use StyleCop analyzers to enforce consistent code style across the codebase.
 ### Async continuations
 
 `Lvlup.Build` applies `ConfigureAwait(false)` to plain `Task` and `ValueTask`
-awaits during the build. Use plain awaits for those types and retain explicit
-capture where required. Keep `.ConfigureAwait(false)` on an async enumerable
-after `.WithCancellation(...)`. The configured enumerator's awaiters already
-carry a capture policy and the build rewriter leaves them alone.
+awaits. Starting in 2.1.0 it also handles iteration and disposal in
+`await foreach` loops directly over `source.WithCancellation(token)`.
+Keep the cancellation token and omit the trailing `.ConfigureAwait(false)`.
+Use `.ConfigureAwait(true)` when the loop needs the original context.
 
 ## Public API baselines
 

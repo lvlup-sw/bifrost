@@ -10,7 +10,7 @@
     <!-- Aspire.Hosting 17.0.1 still selects YamlDotNet 18.1.0 (GHSA-r5w3-c3gf-w53h). -->
     <PackageVersion Include="YamlDotNet" Version="18.1.2" />
     <!-- Build tooling -->
-    <PackageVersion Include="Lvlup.Build" Version="2.0.1" />
+    <PackageVersion Include="Lvlup.Build" Version="2.1.0" />
     <PackageVersion Include="System.IO.Hashing" Version="11.0.1" />
     <PackageVersion Include="System.Numerics.Tensors" Version="11.0.1" />
     <PackageVersion Include="System.Text.Json" Version="11.0.1" />
