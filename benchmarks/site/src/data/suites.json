@@ -2,7 +2,7 @@
  "schema": 1,
  "plan": {
   "profileSha256": "9d86c760925073e1d747199b69e393ddbf4a79319ee6f584c382f7584f2b2bf6",
-  "matrixSha256": "6468dd857bcbf38c372dc92f845d42fa8d588f7100cd677a0a2fbc55dea152d5",
+  "matrixSha256": "287d0f9a0d00059b6e9cea5d90f8733773782ec6bd4ee0c0604b8b265ceb896d",
   "floors": {
    "min_rounds": 5,
    "min_window_s": 10,
@@ -947,7 +947,7 @@
      {
       "arm": "bifrost-server-c1-tenant-cap-noisy-neighbor",
       "engine": "bifrost-server",
-      "role": "diagnostic",
+      "role": "ranked",
       "bucket": "http2-server"
      },
      {
