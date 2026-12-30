@@ -913,6 +913,11 @@ public sealed partial class ServerDeploymentRegistryTests
         var runtimeB = hostB.App.Services.GetRequiredService<ServerWorkflowRuntime>();
         using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(30));
 
+        if (!enableRecovery)
+        {
+            runtimeA.PlaceRecheckTimeout = TimeSpan.FromMinutes(1);
+        }
+
         await runtimeB.StartWorkflowAsync(PortableTenant, PortableStart("hold-flow", "peer-hold", count: 1));
         await holdEntered.Task.WaitAsync(limit.Token);
 
@@ -924,6 +929,8 @@ public sealed partial class ServerDeploymentRegistryTests
         }
 
         await Assert.That(await CountAsync(db.ConnectionString, QueueRows, PortableTenant)).IsGreaterThanOrEqualTo(1L);
+        long placeEpochBefore = runtimeA.ReadPlaceWakeEpoch();
+        long peerWakesBefore = runtimeA.PeerPlaceWakeCount;
 
         releaseHold.TrySetResult();
 
@@ -933,6 +940,12 @@ public sealed partial class ServerDeploymentRegistryTests
         await Assert.That(held.Status).IsEqualTo(ServerWorkflowRunStatus.Succeeded);
         await Assert.That(finished.Status).IsEqualTo(ServerWorkflowRunStatus.Succeeded).Because(await DecisionFailuresAsync(db.ConnectionString));
         await Assert.That(Volatile.Read(ref queuedStartedAt)).IsGreaterThan(0L);
+        if (!enableRecovery)
+        {
+            await Assert.That(runtimeA.ReadPlaceWakeEpoch()).IsGreaterThan(placeEpochBefore);
+            await Assert.That(runtimeA.PeerPlaceWakeCount).IsGreaterThan(peerWakesBefore);
+        }
+
         await AssertNothingIsHeldAsync(db.ConnectionString);
     }
 

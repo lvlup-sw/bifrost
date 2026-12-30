@@ -172,10 +172,102 @@ public sealed partial class WorkflowKernelWaitInputTests
 
         await Assert.That(wrongLease.Applied).IsFalse();
         await Assert.That(staleRevision.Applied).IsFalse();
+
+        await ExpireRunLeaseAsync(bench.ConnectionString, run.Key.Tenant, run.Key.Scope);
+        var expiredLease = await bench.Kernel.RecordNoProgressFaultAsync(
+            run.Key.Tenant,
+            kernelRun,
+            expectedRevision: 1,
+            NoProgressClaimKind.StepLease,
+            run.Claim.Work.Value,
+            run.Claim.Lease.Value,
+            queueKind: null,
+            "InvalidOperationException: expired-lease",
+            "first",
+            "inv",
+            faultLimit: 1,
+            CancellationToken.None);
+
+        await Assert.That(expiredLease.Applied).IsFalse();
         string state = await bench.TextAsync(
             "SELECT status || ':' || no_progress_faults FROM bifrost_server.workflow_run WHERE scope = $1",
             run.Key.Scope);
         await Assert.That(state).IsEqualTo("Running:0");
+    }
+
+    /// <summary>
+    /// A counted carrier run that reaches the turns-without-progress fault limit settles its intent
+    /// and lowers both <c>pool.active_count</c> and <c>pool_tenant_active</c>, while an expired carrier
+    /// lease cannot spend the no-progress budget.
+    /// </summary>
+    [Test]
+    public async Task CountedCarrierFaultLimitReleasesPoolCountAndRejectsExpiredLease()
+    {
+        await using var bench = await Bench.CreateAsync();
+        RunIds run = await bench.StartAsync("np-carrier-limit");
+        var kernelRun = new Run("flow", 1, run.Key.Scope, "dep", "digest", 1);
+        Guid carrierInvocationId = Guid.NewGuid();
+        Guid carrierWorkId = Guid.NewGuid();
+        Guid carrierLeaseId = Guid.NewGuid();
+        await SeedCountedCarrierAsync(
+            bench.ConnectionString,
+            run.Key.Tenant,
+            run.Key.Scope,
+            run.Claim.Work.Value,
+            carrierInvocationId,
+            carrierWorkId,
+            carrierLeaseId);
+
+        string beforeCounts = await bench.TextAsync(
+            """
+            SELECT p.active_count || ':' || COALESCE((SELECT ta.active_count FROM bifrost_allocation.pool_tenant_active ta WHERE ta.pool = 'p1' AND ta.tenant = $1), 0)
+            FROM bifrost_allocation.pool p WHERE p.pool = 'p1'
+            """,
+            run.Key.Tenant);
+        await Assert.That(beforeCounts).IsEqualTo("1:1");
+
+        var expiredCarrier = await bench.Kernel.RecordNoProgressFaultAsync(
+            run.Key.Tenant,
+            kernelRun,
+            expectedRevision: 1,
+            NoProgressClaimKind.CarrierLease,
+            carrierWorkId,
+            carrierLeaseId,
+            queueKind: null,
+            "InvalidOperationException: expired-carrier",
+            "first",
+            carrierInvocationId.ToString("D"),
+            faultLimit: 1,
+            CancellationToken.None);
+        await Assert.That(expiredCarrier.Applied).IsFalse();
+
+        await ExtendCarrierLeaseAsync(bench.ConnectionString, run.Key.Tenant, carrierWorkId);
+        var settled = await bench.Kernel.RecordNoProgressFaultAsync(
+            run.Key.Tenant,
+            kernelRun,
+            expectedRevision: 1,
+            NoProgressClaimKind.CarrierLease,
+            carrierWorkId,
+            carrierLeaseId,
+            queueKind: null,
+            "InvalidOperationException: carrier-fault",
+            "first",
+            carrierInvocationId.ToString("D"),
+            faultLimit: 1,
+            CancellationToken.None);
+        await Assert.That(settled.Applied).IsTrue();
+        await Assert.That(settled.MovedToReview).IsTrue();
+
+        string afterFacts = await bench.TextAsync(
+            """
+            SELECT wr.status || ':outcome=' || (SELECT i.outcome_kind FROM bifrost_allocation.intent i WHERE i.tenant = wr.tenant AND i.work_id = $2)
+                || ':pool=' || (SELECT active_count FROM bifrost_allocation.pool WHERE pool = 'p1')
+                || ':tenant=' || COALESCE((SELECT active_count FROM bifrost_allocation.pool_tenant_active WHERE pool = 'p1' AND tenant = wr.tenant), 0)
+            FROM bifrost_server.workflow_run wr WHERE wr.scope = $1
+            """,
+            run.Key.Scope,
+            carrierWorkId);
+        await Assert.That(afterFacts).IsEqualTo("ReviewRequired:outcome=1:pool=0:tenant=0");
     }
 
     /// <summary>
@@ -245,6 +337,85 @@ public sealed partial class WorkflowKernelWaitInputTests
             """,
             scope);
         await Assert.That(facts).IsEqualTo($"ReviewRequired:queue=0:kind={expectedInputKind}:reason=true");
+    }
+
+    private static async Task ExpireRunLeaseAsync(string connectionString, string tenant, string scope)
+    {
+        await using var connectionScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(connectionString);
+        await using var cmd = new NpgsqlCommand(
+            "UPDATE bifrost_server.workflow_run SET lease_expires_at = clock_timestamp() - interval '1 second' WHERE tenant = $1 AND scope = $2",
+            connectionScope.Connection);
+        PgParamBuilder.For(cmd.Parameters).Text(tenant).Text(scope);
+        _ = await cmd.ExecuteNonQueryAsync();
+    }
+
+    private static async Task SeedCountedCarrierAsync(
+        string connectionString,
+        string tenant,
+        string scope,
+        Guid directWorkId,
+        Guid invocationId,
+        Guid carrierWorkId,
+        Guid carrierLeaseId)
+    {
+        await using var connectionScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(connectionString);
+        await using var tx = await connectionScope.Connection.BeginTransactionAsync();
+        await using (var deleteSlot = new NpgsqlCommand("DELETE FROM bifrost_server.workflow_slot WHERE tenant = $1 AND work_id = $2", connectionScope.Connection, tx))
+        {
+            PgParamBuilder.For(deleteSlot.Parameters).Text(tenant).Uuid(directWorkId);
+            _ = await deleteSlot.ExecuteNonQueryAsync();
+        }
+
+        await using (var lower = new NpgsqlCommand("SELECT bifrost_server.lower_pool_counts_v1(ARRAY['p1'], ARRAY[$1])", connectionScope.Connection, tx))
+        {
+            PgParamBuilder.For(lower.Parameters).Text(tenant);
+            _ = await lower.ExecuteNonQueryAsync();
+        }
+
+        await using (var clearLease = new NpgsqlCommand("UPDATE bifrost_server.workflow_run SET active_work_id = NULL, lease_id = NULL, lease_expires_at = NULL WHERE tenant = $1 AND scope = $2", connectionScope.Connection, tx))
+        {
+            PgParamBuilder.For(clearLease.Parameters).Text(tenant).Text(scope);
+            _ = await clearLease.ExecuteNonQueryAsync();
+        }
+
+        await using (var ensureGen = new NpgsqlCommand("INSERT INTO bifrost_allocation.generation (tenant, scope, generation) VALUES ($1, $2, 1) ON CONFLICT DO NOTHING", connectionScope.Connection, tx))
+        {
+            PgParamBuilder.For(ensureGen.Parameters).Text(tenant).Text(scope);
+            _ = await ensureGen.ExecuteNonQueryAsync();
+        }
+
+        await using (var insertCarrier = new NpgsqlCommand(
+            """
+            INSERT INTO bifrost_allocation.intent
+                (tenant, invocation_id, scope, generation, pool, operation_key, request_fingerprint, payload, deadline,
+                 work_id, admitted_at, lease_id, lease_expires_at, ever_leased, fast_claim, fast_lease_id)
+            VALUES
+                ($1, $2, $3, 1, 'p1', 'carrier-op', sha256('c'::bytea), '{}', clock_timestamp() + interval '5 minutes',
+                 $4, clock_timestamp(), $5, clock_timestamp() - interval '1 second', true, true, $5)
+            """,
+            connectionScope.Connection,
+            tx))
+        {
+            PgParamBuilder.For(insertCarrier.Parameters)
+                .Text(tenant)
+                .Uuid(invocationId)
+                .Text(scope)
+                .Uuid(carrierWorkId)
+                .Uuid(carrierLeaseId);
+            _ = await insertCarrier.ExecuteNonQueryAsync();
+        }
+
+        await FencedCommit.CommitOnceAsync(tx);
+    }
+
+    private static async Task ExtendCarrierLeaseAsync(string connectionString, string tenant, Guid carrierWorkId)
+    {
+        await using var connectionScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(connectionString);
+        await using var cmd = new NpgsqlCommand(
+            "UPDATE bifrost_allocation.intent SET lease_expires_at = clock_timestamp() + interval '5 minutes' WHERE tenant = $1 AND work_id = $2",
+            connectionScope.Connection);
+        PgParamBuilder.For(cmd.Parameters).Text(tenant).Uuid(carrierWorkId);
+        _ = await cmd.ExecuteNonQueryAsync();
     }
 
     private static async Task SetQueueKindAsync(string connectionString, string tenant, string scope, short queueKind)

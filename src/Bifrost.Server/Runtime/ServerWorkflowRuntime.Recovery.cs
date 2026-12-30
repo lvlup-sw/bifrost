@@ -39,10 +39,25 @@ public sealed partial class ServerWorkflowRuntime
     private readonly ConcurrentDictionary<Guid, RecoveredGrant> activeRecoveredTasks = new();
     internal bool HasActiveRecovery => !this.activeRecoveredTasks.IsEmpty;
     internal TimeSpan CheckpointGrace => TimeSpan.FromMilliseconds(Math.Clamp(this.options.StepLeaseDuration.TotalMilliseconds, 250.0, 2000.0));
+    internal TimeSpan PlaceRecheckTimeout { get; set; } = PlaceRecheckInterval;
+    internal long PeerPlaceWakeCount => Volatile.Read(ref this.peerPlaceWakeCount);
 
+    private long peerPlaceWakeCount;
     private long nonFusedCheckpointWriteEpoch = 1;
     private long scannedNonFusedCheckpointEpoch;
     private long lastUnadmittedScanTicks = Stopwatch.GetTimestamp();
+
+    internal long ReadPlaceWakeEpoch()
+    {
+        var notifier = PostgresWakeNotifier.Shared(this.dataSource).Notifier;
+        long total = 0;
+        foreach (var lane in this.lanes)
+        {
+            total += notifier.ReadEpoch(lane.PlaceWakeKey);
+        }
+
+        return total;
+    }
 
     internal static Task<long> WaitForDispatcherCompletedCountAsync(
         PostgresWorkDispatcher dispatcher,
@@ -255,10 +270,18 @@ public sealed partial class ServerWorkflowRuntime
         return false;
     }
 
+    private enum QueuedClaimFollowUp
+    {
+        None,
+        MoreWorkReady,
+        LocalSlotsFull,
+        DatabaseCapacityBlocked,
+    }
+
     /// <summary>
     /// Claims the queued steps of one served pool, up to the free places of its dispatcher, with the limits of that pool,
-    /// and runs them on its dispatcher (DR-12). When the places — local or on a peer host — and not the queue ended the
-    /// claim, the next free place sweeps again.
+    /// and runs them on its dispatcher (DR-12). When a full page leaves local places free, the next sweep runs after
+    /// <see cref="PlaceSweepDelay"/>; when local or peer places ended the claim, the next free place sweeps again.
     /// </summary>
     private async Task DrainQueuedKernelRunsAsync(ServerPoolLane lane, CancellationToken cancellationToken)
     {
@@ -268,23 +291,34 @@ public sealed partial class ServerWorkflowRuntime
         }
 
         long placeEpoch = PostgresWakeNotifier.Shared(this.dataSource).Notifier.ReadEpoch(lane.PlaceWakeKey);
-        if (await this.ClaimQueuedKernelRunsAsync(lane, cancellationToken))
+        switch (await this.ClaimQueuedKernelRunsAsync(lane, cancellationToken))
         {
-            this.SweepWhenPlaceFrees(lane, placeEpoch);
+            case QueuedClaimFollowUp.MoreWorkReady:
+                lane.Kernel.EnsurePotentialQueuedWaiters();
+                this.ArmLocalWakeTimer(this.clock.GetUtcNow() + PlaceSweepDelay, notifyPeers: false);
+                break;
+            case QueuedClaimFollowUp.LocalSlotsFull:
+                this.SweepWhenPlaceFrees(lane, placeEpoch, waitForPeerWake: false);
+                break;
+            case QueuedClaimFollowUp.DatabaseCapacityBlocked:
+                this.SweepWhenPlaceFrees(lane, placeEpoch, waitForPeerWake: true);
+                break;
         }
     }
 
     /// <summary>Claims queued steps for the free places of the dispatcher and starts them.</summary>
     /// <returns>
-    /// True when the claim used each place that it had, had no local place, or found runnable queued rows still blocked by
-    /// another host's database capacity. False when the queue holds no runnable work.
+    /// The follow-up required: <see cref="QueuedClaimFollowUp.MoreWorkReady"/> when a full claim page leaves local places
+    /// free, <see cref="QueuedClaimFollowUp.LocalSlotsFull"/> when local places are exhausted,
+    /// <see cref="QueuedClaimFollowUp.DatabaseCapacityBlocked"/> when runnable queued rows remain blocked by another
+    /// host's database capacity, or <see cref="QueuedClaimFollowUp.None"/> when the queue has no runnable work.
     /// </returns>
-    private async Task<bool> ClaimQueuedKernelRunsAsync(ServerPoolLane lane, CancellationToken cancellationToken)
+    private async Task<QueuedClaimFollowUp> ClaimQueuedKernelRunsAsync(ServerPoolLane lane, CancellationToken cancellationToken)
     {
         int freeSlots = lane.Dispatcher.AvailableDirectSlots;
         if (freeSlots == 0)
         {
-            return true;
+            return QueuedClaimFollowUp.LocalSlotsFull;
         }
 
         int claimLimit = freeSlots < 0 ? 64 : Math.Min(64, freeSlots);
@@ -293,7 +327,7 @@ public sealed partial class ServerWorkflowRuntime
         {
             if (reservation.IsEmpty)
             {
-                return true;
+                return QueuedClaimFollowUp.LocalSlotsFull;
             }
 
             claimLimit = reservation.Count;
@@ -312,21 +346,24 @@ public sealed partial class ServerWorkflowRuntime
 
         if (claimed.Count >= claimLimit)
         {
-            return true;
+            return lane.Dispatcher.AvailableDirectSlots == 0
+                ? QueuedClaimFollowUp.LocalSlotsFull
+                : QueuedClaimFollowUp.MoreWorkReady;
         }
 
-        if (claimed.Count > 0 || !lane.Kernel.HasPotentialQueuedWaiters)
+        int waitersSnapshot = lane.Kernel.ReadPotentialQueuedWaiters();
+        if (claimed.Count > 0 || waitersSnapshot <= 0)
         {
-            return false;
+            return QueuedClaimFollowUp.None;
         }
 
         if (await lane.Kernel.HasRunnableQueuedWorkAsync(lane.Name, cancellationToken))
         {
-            return true;
+            return QueuedClaimFollowUp.DatabaseCapacityBlocked;
         }
 
-        lane.Kernel.ClearPotentialQueuedWaiters();
-        return false;
+        _ = lane.Kernel.TryClearPotentialQueuedWaiters(waitersSnapshot);
+        return QueuedClaimFollowUp.None;
 
         async ValueTask ProcessStepAsync(
             ServerPoolLane lane,
@@ -374,7 +411,7 @@ public sealed partial class ServerWorkflowRuntime
     /// watches the local dispatcher when local places are full, or the peer place-release notification on
     /// <see cref="PostgresWakeNotifier"/> when another host holds the pool capacity.
     /// </summary>
-    private void SweepWhenPlaceFrees(ServerPoolLane lane, long observedPlaceEpoch)
+    private void SweepWhenPlaceFrees(ServerPoolLane lane, long observedPlaceEpoch, bool waitForPeerWake)
     {
         if (!lane.Kernel.HasPotentialQueuedWaiters || !lane.TryBeginPlaceWait())
         {
@@ -382,18 +419,23 @@ public sealed partial class ServerWorkflowRuntime
         }
 
         if (!this.Detached.Run(
-            (Owner: this, Lane: lane, ObservedPlaceEpoch: observedPlaceEpoch),
-            static (state, _) => state.Owner.SweepAfterPlaceReleaseAsync(state.Lane, state.ObservedPlaceEpoch)))
+            (Owner: this, Lane: lane, ObservedPlaceEpoch: observedPlaceEpoch, WaitForPeerWake: waitForPeerWake),
+            static (state, _) => state.Owner.SweepAfterPlaceReleaseAsync(state.Lane, state.ObservedPlaceEpoch, state.WaitForPeerWake)))
         {
             lane.EndPlaceWait();
         }
     }
 
-    private async Task SweepAfterPlaceReleaseAsync(ServerPoolLane lane, long observedPlaceEpoch)
+    private async Task SweepAfterPlaceReleaseAsync(ServerPoolLane lane, long observedPlaceEpoch, bool waitForPeerWake)
     {
         CancellationToken stopToken = this.resources.StopToken;
-        bool wokenByPeer = await this.WaitForPlaceReleaseAsync(lane, observedPlaceEpoch, stopToken);
+        bool wokenByPeer = await this.WaitForPlaceReleaseAsync(lane, observedPlaceEpoch, waitForPeerWake, stopToken);
         lane.EndPlaceWait();
+        if (wokenByPeer)
+        {
+            Interlocked.Increment(ref this.peerPlaceWakeCount);
+        }
+
         if (!lane.Kernel.HasPotentialQueuedWaiters)
         {
             return;
@@ -403,19 +445,23 @@ public sealed partial class ServerWorkflowRuntime
         this.ArmLocalWakeTimer(wakeAt, notifyPeers: false);
     }
 
-    private async Task<bool> WaitForPlaceReleaseAsync(ServerPoolLane lane, long observedPlaceEpoch, CancellationToken stopToken)
+    private async Task<bool> WaitForPlaceReleaseAsync(
+        ServerPoolLane lane,
+        long observedPlaceEpoch,
+        bool waitForPeerWake,
+        CancellationToken stopToken)
     {
         if (stopToken.IsCancellationRequested || !lane.Kernel.HasPotentialQueuedWaiters)
         {
             return false;
         }
 
-        if (lane.Dispatcher.AvailableDirectSlots != 0)
+        if (waitForPeerWake && lane.Dispatcher.AvailableDirectSlots != 0)
         {
             return await PostgresWakeNotifier.Shared(this.dataSource).Notifier.WaitForWakeAsync(
                 lane.PlaceWakeKey,
                 observedPlaceEpoch,
-                PlaceRecheckInterval,
+                this.PlaceRecheckTimeout,
                 stopToken);
         }
 
@@ -423,7 +469,7 @@ public sealed partial class ServerWorkflowRuntime
                lane.Kernel.HasPotentialQueuedWaiters &&
                lane.Dispatcher.AvailableDirectSlots == 0)
         {
-            await lane.Dispatcher.WaitForDirectSlotReleaseAsync(PlaceRecheckInterval, stopToken);
+            await lane.Dispatcher.WaitForDirectSlotReleaseAsync(this.PlaceRecheckTimeout, stopToken);
         }
 
         return false;

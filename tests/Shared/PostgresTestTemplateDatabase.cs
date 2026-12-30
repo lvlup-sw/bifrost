@@ -197,16 +197,43 @@ internal static class PostgresTestTemplateDatabase
     {
         while (CreatedSchemaSlots.TryTake(out var slot))
         {
-            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-            await DropSlotSchemasByConnectionQuietlyAsync(slot.Connection, slot.Prefix, slot.Suffixes, cts.Token);
+            await DropSchemaSlotWithTimeoutAsync(slot);
         }
 
         while (CreatedTemplates.TryTake(out var item))
         {
-            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-            await DropQuietlyAsync(item.Admin, item.DatabaseName, cts.Token);
+            await DropTemplateWithTimeoutAsync(item);
         }
     }
+
+    private static async Task DropSchemaSlotWithTimeoutAsync((string Connection, string Prefix, string[] Suffixes) slot)
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        try
+        {
+            await DropSlotSchemasByConnectionQuietlyAsync(slot.Connection, slot.Prefix, slot.Suffixes, cts.Token);
+        }
+        catch (OperationCanceledException error)
+        {
+            ReportCleanupFailure("drop schema slot (timed out)", slot.Prefix, error);
+        }
+    }
+
+    private static async Task DropTemplateWithTimeoutAsync((string Admin, string DatabaseName) item)
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        try
+        {
+            await DropQuietlyAsync(item.Admin, item.DatabaseName, cts.Token);
+        }
+        catch (OperationCanceledException error)
+        {
+            ReportCleanupFailure("drop template database (timed out)", item.DatabaseName, error);
+        }
+    }
+
+    private static void ReportCleanupFailure(string operation, string target, Exception error) =>
+        Console.Error.WriteLine($"[PostgresTestTemplateDatabase] Failed to {operation} '{target}': {error.GetType().Name}: {error.Message}");
 
     private static string NormalizeConnectionString(string connectionString)
     {
@@ -235,7 +262,7 @@ internal static class PostgresTestTemplateDatabase
         }
         catch (Exception error) when (error is not OperationCanceledException)
         {
-            _ = error;
+            ReportCleanupFailure("clear schema slot tables", prefix, error);
             return false;
         }
     }
@@ -279,7 +306,7 @@ internal static class PostgresTestTemplateDatabase
         }
         catch (Exception error) when (error is not OperationCanceledException)
         {
-            _ = error;
+            ReportCleanupFailure("drop schema slot", prefix, error);
         }
     }
 
@@ -297,7 +324,7 @@ internal static class PostgresTestTemplateDatabase
         }
         catch (Exception error) when (error is not OperationCanceledException)
         {
-            _ = error;
+            ReportCleanupFailure("drop schema slot", prefix, error);
         }
     }
 
@@ -394,7 +421,7 @@ internal static class PostgresTestTemplateDatabase
         }
         catch (Exception error) when (error is not OperationCanceledException)
         {
-            _ = error;
+            ReportCleanupFailure("drop template database", databaseName, error);
         }
     }
 

@@ -2810,7 +2810,8 @@ internal sealed partial class EmbeddedWorkflowKernelService(
         WorkflowCodeFailure failure,
         WorkflowKernel.StepLeaseClaim? leaseClaim,
         WorkflowKernel.CarrierLeaseClaim? carrierClaim,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        NpgsqlTransaction? callerTransaction = null)
     {
         if (this.dataSource is null || this.documentStore is null)
         {
@@ -2852,11 +2853,11 @@ internal sealed partial class EmbeddedWorkflowKernelService(
             leaseClaim,
             review,
             review.SideRecords ?? [],
-            callerTransaction: null,
+            callerTransaction: callerTransaction,
             cancellationToken,
             carrierClaim: carrierClaim,
             carriers: this);
-        if (committed.Applied)
+        if (committed.Applied && callerTransaction is null)
         {
             EmbeddedWorkflowKernelStore.NotifyKernelAfterTransitionCommit(this, committed);
         }
@@ -4642,13 +4643,34 @@ internal sealed partial class EmbeddedWorkflowKernelService(
 
         var lease = await SupervisedGrantAllocator.ClaimSupervisedAsync(transaction, granted.Tenant, receipt.WorkId, duration, cancellationToken);
         if (lease is null ||
-            await poolKernel.TakeSupervisedGrantAsync(transaction, granted, receipt.WorkId, receipt.AdmittedAt, lease, cancellationToken) is not { } carried ||
-            this.ProjectSupervisedStep(new WorkflowKernel.SupervisedCarrier(carried.Step, carried.Selection, receipt.AdmittedAt), granted, receipt.WorkId) is not { } step)
+            await poolKernel.TakeSupervisedGrantAsync(transaction, granted, receipt.WorkId, receipt.AdmittedAt, lease, cancellationToken) is not { } carried)
         {
             return null;
         }
 
-        return (new SupervisedClaim(granted, receipt.WorkId, lease.LeaseId), step, lease.ExpiresAt);
+        var step = this.ProjectSupervisedStep(
+            new WorkflowKernel.SupervisedCarrier(carried.Step, carried.Selection, receipt.AdmittedAt),
+            granted,
+            receipt.WorkId,
+            out var reconstructionFailure);
+        if (step is not null)
+        {
+            return (new SupervisedClaim(granted, receipt.WorkId, lease.LeaseId), step, lease.ExpiresAt);
+        }
+
+        if (reconstructionFailure is not null)
+        {
+            _ = await this.CommitFailedReconstructionToReviewAsync(
+                poolKernel,
+                carried.Step,
+                reconstructionFailure,
+                leaseClaim: null,
+                carrierClaim: carried.Claim,
+                cancellationToken,
+                callerTransaction: transaction);
+        }
+
+        return null;
     }
 
     /// <summary>
@@ -4676,7 +4698,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
         }
 
         var carrier = await WorkflowKernel.ReadSupervisedCarrierAsync(transaction.Connection!, transaction, address, workId, lockRun, cancellationToken);
-        return carrier is null ? null : this.ProjectSupervisedStep(carrier, address, workId);
+        return carrier is null ? null : this.ProjectSupervisedStep(carrier, address, workId, out _);
     }
 
     internal async Task<KernelSupervisedStep?> ReadSupervisedStepAsync(SupervisedClaim claim, CancellationToken cancellationToken)
@@ -4688,7 +4710,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
 
         await using var connScope = await WorkflowConnectionScope.OpenAsync(this.dataSource, cancellationToken);
         var carrier = await WorkflowKernel.ReadSupervisedCarrierAsync(connScope.Connection, null, claim.Address, claim.WorkId, lockRun: false, cancellationToken);
-        return carrier is null ? null : this.ProjectSupervisedStep(carrier, claim.Address, claim.WorkId);
+        return carrier is null ? null : this.ProjectSupervisedStep(carrier, claim.Address, claim.WorkId, out _);
     }
 
     /// <summary>
@@ -4735,10 +4757,15 @@ internal sealed partial class EmbeddedWorkflowKernelService(
     /// does, and builds the view of its visit from the pinned choices. The intent of the step must be its own: the
     /// supervisor is a detached caller, so a carrier never rotates to a later step.
     /// </summary>
-    private KernelSupervisedStep? ProjectSupervisedStep(WorkflowKernel.SupervisedCarrier carrier, DispatchAddress address, Guid workId)
+    private KernelSupervisedStep? ProjectSupervisedStep(
+        WorkflowKernel.SupervisedCarrier carrier,
+        DispatchAddress address,
+        Guid workId,
+        out WorkflowCodeFailure? failure)
     {
+        failure = null;
         if (this.routes is null ||
-            this.TryReconstructRecoveredStepPayload(carrier.Step, out var payload, out _) != PayloadReconstructionStatus.Success ||
+            this.TryReconstructRecoveredStepPayload(carrier.Step, out var payload, out failure) != PayloadReconstructionStatus.Success ||
             payload is null ||
             payload.CompensationStaged is not null ||
             payload.Intent.Address != address)

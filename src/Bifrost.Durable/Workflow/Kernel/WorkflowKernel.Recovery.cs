@@ -30,7 +30,13 @@ internal abstract partial class WorkflowKernel
 
     internal void ClearPotentialTimedWaits() => Volatile.Write(ref this.pendingTimedWaits, 0);
 
-    internal void ClearPotentialQueuedWaiters() => Volatile.Write(ref this.pendingQueuedStarts, 0);
+    internal int ReadPotentialQueuedWaiters() => Volatile.Read(ref this.pendingQueuedStarts);
+
+    internal bool TryClearPotentialQueuedWaiters(int expected) =>
+        Interlocked.CompareExchange(ref this.pendingQueuedStarts, 0, expected) == expected;
+
+    internal void EnsurePotentialQueuedWaiters() =>
+        _ = Interlocked.CompareExchange(ref this.pendingQueuedStarts, 1, 0);
 
     internal void RecordQueuedStartsClaimed(int count)
     {

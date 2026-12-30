@@ -65,12 +65,16 @@ internal sealed class NoProgressFaultLimit : Microsoft.EntityFrameworkCore.Migra
                 v_loop_iterations jsonb;
                 v_active_work_id uuid;
                 v_lease_id uuid;
+                v_lease_expires_at timestamptz;
                 v_faults integer;
                 v_fault_rev integer;
                 v_slot_pool text;
                 v_has_carrier boolean := false;
+                v_intent_expires timestamptz;
                 v_i_rev integer;
                 v_i_fast boolean;
+                v_i_pool text;
+                v_i_counted boolean;
                 v_now timestamptz;
                 v_limit integer;
                 v_next_count integer;
@@ -81,10 +85,10 @@ internal sealed class NoProgressFaultLimit : Microsoft.EntityFrameworkCore.Migra
             BEGIN
                 SELECT wr.ctid, wr.run_id, wr.service_schema, wr.generation, wr.revision, wr.status,
                        wr.graph_digest, wr.current_node,
-                       wr.active_work_id, wr.lease_id, wr.no_progress_faults, wr.no_progress_revision
+                       wr.active_work_id, wr.lease_id, wr.lease_expires_at, wr.no_progress_faults, wr.no_progress_revision
                 INTO v_tid, v_run_id, v_service_schema, v_generation, v_revision, v_status,
                      v_graph_digest, v_current_node,
-                     v_active_work_id, v_lease_id, v_faults, v_fault_rev
+                     v_active_work_id, v_lease_id, v_lease_expires_at, v_faults, v_fault_rev
                 FROM bifrost_server.workflow_run AS wr
                 WHERE wr.tenant = p_tenant
                   AND wr.workflow_name = p_workflow_name
@@ -125,7 +129,7 @@ internal sealed class NoProgressFaultLimit : Microsoft.EntityFrameworkCore.Migra
                         RETURN;
                     END IF;
 
-                    PERFORM 1
+                    SELECT i.lease_expires_at INTO v_intent_expires
                     FROM bifrost_allocation.intent AS i
                     WHERE i.tenant = p_tenant
                       AND i.work_id = p_work_id
@@ -178,6 +182,12 @@ internal sealed class NoProgressFaultLimit : Microsoft.EntityFrameworkCore.Migra
                 END IF;
 
                 v_now := clock_timestamp();
+                IF (p_claim_kind = 0 AND (v_lease_expires_at IS NULL OR v_lease_expires_at <= v_now))
+                   OR (p_claim_kind = 3 AND (v_intent_expires IS NULL OR v_intent_expires <= v_now)) THEN
+                    RETURN QUERY SELECT false, false, 0;
+                    RETURN;
+                END IF;
+
                 v_limit := GREATEST(1, COALESCE(p_fault_limit, 5));
                 v_next_count := CASE
                     WHEN v_fault_rev = v_revision THEN v_faults + 1
@@ -211,13 +221,18 @@ internal sealed class NoProgressFaultLimit : Microsoft.EntityFrameworkCore.Migra
                         completed_at = CASE WHEN i.revision = 0 AND i.fast_claim AND i.fast_lease_id IS NOT NULL THEN v_now ELSE i.completed_at END,
                         outcome_reason = NULL
                     WHERE i.tenant = p_tenant AND i.work_id = p_work_id AND i.lease_id = p_lease_id AND i.outcome_kind IS NULL
-                    RETURNING i.revision, (i.fast_claim AND i.fast_lease_id IS NOT NULL)
-                    INTO v_i_rev, v_i_fast;
+                    RETURNING i.revision, (i.fast_claim AND i.fast_lease_id IS NOT NULL), i.pool,
+                              (i.work_id IS NOT NULL AND i.dispatch_shard IS NULL AND i.fast_claim AND i.fairness_key IS NULL)
+                    INTO v_i_rev, v_i_fast, v_i_pool, v_i_counted;
 
                     IF NOT (v_i_fast AND v_i_rev = 1) THEN
                         INSERT INTO bifrost_allocation.outcome
                             (tenant, work_id, revision, outcome_kind, result_reference, reason, lease_id, recorded_at)
                         VALUES (p_tenant, p_work_id, v_i_rev, 1, NULL, NULL, p_lease_id, v_now);
+                    END IF;
+
+                    IF v_i_counted THEN
+                        PERFORM bifrost_server.lower_pool_counts_v1(ARRAY[v_i_pool], ARRAY[p_tenant]);
                     END IF;
                 END IF;
 

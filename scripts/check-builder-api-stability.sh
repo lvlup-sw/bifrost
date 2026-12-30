@@ -85,8 +85,19 @@ check_project() {
   return 0
 }
 
+xml_escape() (
+  shopt -u patsub_replacement 2>/dev/null || true
+  value="$1"
+  value="${value//&/&amp;}"
+  value="${value//</&lt;}"
+  value="${value//>/&gt;}"
+  value="${value//\"/&quot;}"
+  value="${value//\'/&apos;}"
+  printf '%s' "${value}"
+)
+
 check_batch() {
-  local workdir slnx build_log project need_restore=0
+  local workdir slnx build_log project resolved escaped need_restore=0
   workdir="$(mktemp -d)"
   slnx="${workdir}/builder-api.slnx"
   build_log="${workdir}/build.log"
@@ -98,7 +109,14 @@ check_batch() {
       if [ ! -f "${project%/*}/obj/project.assets.json" ]; then
         need_restore=1
       fi
-      printf '  <Project Path="%s/%s" />\n' "$PWD" "${project}"
+      if ! resolved="$(realpath -- "${project}" 2>/dev/null)"; then
+        case "${project}" in
+          /*) resolved="${project}" ;;
+          *) resolved="${PWD}/${project}" ;;
+        esac
+      fi
+      escaped="$(xml_escape "${resolved}")"
+      printf '  <Project Path="%s" />\n' "${escaped}"
     done
     echo '</Solution>'
   } >"${slnx}"
