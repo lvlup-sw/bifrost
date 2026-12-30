@@ -839,7 +839,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
         BatchUpdateContinuationsUnnestSql.Replace(" SKIP LOCKED", string.Empty, StringComparison.Ordinal);
 
     private readonly Lock workflowPoolSlotGate = new();
-    private readonly Queue<PendingWorkflowStart> workflowStartQueue = new();
+    private readonly TenantRoundRobinStartQueue workflowStartQueue = new();
     private readonly Queue<PendingFusedTerminalStep> ordinaryTerminalQueue = new();
     private readonly Queue<PendingFusedTerminalStep> recoveryTerminalQueue = new();
     private readonly CompactHandoffBuffers compactHandoffBuffers = new();

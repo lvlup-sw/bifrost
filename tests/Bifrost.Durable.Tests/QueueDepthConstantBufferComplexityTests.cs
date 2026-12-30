@@ -103,6 +103,50 @@ public sealed class QueueDepthConstantBufferComplexityTests
         }
     }
 
+    [Test]
+    [NotInParallel]
+    public async Task QuietTenantClaimBehind5000CappedNoisyRunsStaysConstantBufferAndRotatesFairly(CancellationToken ct)
+    {
+        string baseConn = Environment.GetEnvironmentVariable(ConnectionVariable)!;
+        string suffix = Guid.NewGuid().ToString("N")[..12];
+        string pool = "tturn-" + suffix;
+        string serviceSchema = "tt_" + suffix;
+        string noisy = "a-noisy-" + suffix;
+        string quiet = "z-quiet-" + suffix;
+
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(baseConn);
+        await EnsureStoresAsync(source, ct);
+
+        try
+        {
+            await SeedPoolRowAsync(source, pool, poolPendingCap: 100_000, tenantPendingCap: 100_000, ct);
+            await SetActiveTenantCountAsync(source, pool, noisy, activeCount: 4, ct);
+
+            await SeedQueuedRunsWithRunsAsync(source, pool, noisy, serviceSchema, count: 64, offset: 0, ct);
+            await SeedQueuedRunsWithRunsAsync(source, pool, quiet, serviceSchema, count: 1, offset: 0, ct);
+            await AnalyzeTablesAsync(source, ct);
+
+            var (buffers64, claimed64) = await MeasureClaimQueuedBuffersAsync(source, pool, serviceSchema, poolCap: 16, tenantCap: 4, maxClaims: 4, ct);
+            await Assert.That(claimed64).IsEqualTo(quiet);
+
+            await SeedQueuedRunsWithRunsAsync(source, pool, noisy, serviceSchema, count: 5000 - 64, offset: 64, ct);
+            await AnalyzeTablesAsync(source, ct);
+
+            var (buffers5000, claimed5000) = await MeasureClaimQueuedBuffersAsync(source, pool, serviceSchema, poolCap: 16, tenantCap: 4, maxClaims: 4, ct);
+            await Assert.That(claimed5000).IsEqualTo(quiet);
+
+            double ratio = (double)buffers5000 / Math.Max(1L, buffers64);
+            await Assert.That(ratio).IsLessThanOrEqualTo(1.20)
+                .Because($"Claiming quiet tenant behind 5000 capped noisy rows must stay O(active_tenants) (D=64: {buffers64}, D=5000: {buffers5000}, ratio: {ratio:F2}x).");
+
+            await VerifyMultiTenantTurnRotationAsync(source, pool, serviceSchema, suffix, ct);
+        }
+        finally
+        {
+            await CleanupTurnPoolAsync(source, pool, serviceSchema, ct);
+        }
+    }
+
     private static async Task EnsureStoresAsync(NpgsqlDataSource source, CancellationToken ct)
     {
         await using var connScope = await WorkflowConnectionScope.OpenAsync(source, ct);
@@ -381,5 +425,179 @@ public sealed class QueueDepthConstantBufferComplexityTests
         await using var cmd = source.CreateCommand("DELETE FROM bifrost_server.workflow_run WHERE service_schema = $1");
         PgParamBuilder.For(cmd.Parameters).Text(serviceSchema);
         await cmd.ExecuteNonQueryAsync(ct);
+    }
+
+    private static async Task SetActiveTenantCountAsync(NpgsqlDataSource source, string pool, string tenant, int activeCount, CancellationToken ct)
+    {
+        await using var cmd = source.CreateCommand(
+            """
+            INSERT INTO bifrost_allocation.pool_tenant_active (pool, tenant, active_count)
+            VALUES ($1, $2, $3)
+            ON CONFLICT (pool, tenant) DO UPDATE SET active_count = EXCLUDED.active_count
+            """);
+        PgParamBuilder.For(cmd.Parameters).Text(pool).Text(tenant).Int(activeCount);
+        await cmd.ExecuteNonQueryAsync(ct);
+    }
+
+    private static async Task SeedQueuedRunsWithRunsAsync(
+        NpgsqlDataSource source,
+        string pool,
+        string tenant,
+        string serviceSchema,
+        int count,
+        int offset,
+        CancellationToken ct)
+    {
+        await using (var gen = source.CreateCommand(
+            """
+            INSERT INTO bifrost_allocation.generation (tenant, scope, generation)
+            SELECT $1, 'turn-' || $1 || '-' || g::text, 1
+            FROM generate_series($2, $3) AS g
+            ON CONFLICT DO NOTHING
+            """))
+        {
+            PgParamBuilder.For(gen.Parameters).Text(tenant).Int(offset + 1).Int(offset + count);
+            await gen.ExecuteNonQueryAsync(ct);
+        }
+
+        await using (var run = source.CreateCommand(
+            """
+            INSERT INTO bifrost_server.workflow_run (
+                tenant, workflow_name, workflow_version, scope, run_id,
+                deployment_id, graph_digest, generation, revision, status, current_node,
+                started_at, updated_at, service_schema, format
+            )
+            SELECT $1, 'turn_wf', 1, 'turn-' || $1 || '-' || g::text, gen_random_uuid(),
+                   'dep-1', 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+                   1, 1, 'Running', 'step1', clock_timestamp(), clock_timestamp(), $2, 0::smallint
+            FROM generate_series($3, $4) AS g
+            ON CONFLICT DO NOTHING
+            """))
+        {
+            PgParamBuilder.For(run.Parameters).Text(tenant).Text(serviceSchema).Int(offset + 1).Int(offset + count);
+            await run.ExecuteNonQueryAsync(ct);
+        }
+
+        await using (var q = source.CreateCommand(
+            """
+            INSERT INTO bifrost_server.workflow_queue
+                (pool, tenant, workflow_name, workflow_version, scope, invocation_id, queued_at, not_before, queue_kind)
+            SELECT $1, $2, 'turn_wf', 1, 'turn-' || $2 || '-' || g::text, gen_random_uuid(), clock_timestamp(), NULL, 0::smallint
+            FROM generate_series($3, $4) AS g
+            ON CONFLICT DO NOTHING
+            """))
+        {
+            PgParamBuilder.For(q.Parameters).Text(pool).Text(tenant).Int(offset + 1).Int(offset + count);
+            await q.ExecuteNonQueryAsync(ct);
+        }
+    }
+
+    private static async Task<(long Buffers, string? FirstClaimedTenant)> MeasureClaimQueuedBuffersAsync(
+        NpgsqlDataSource source,
+        string pool,
+        string serviceSchema,
+        int poolCap,
+        int tenantCap,
+        int maxClaims,
+        CancellationToken ct)
+    {
+        await using var connScope = await WorkflowConnectionScope.OpenAsync(source, ct);
+        var conn = connScope.Connection;
+        await using var tx = await conn.BeginTransactionAsync(ct);
+
+        const string claimSql = """
+            SELECT o_tenant
+            FROM bifrost_server.claim_queued_leases_v2(
+                $1::text, 100000::int, 100000::int, $2::int, $3::int, interval '30 seconds', $4::int, 'fifo:1', false, $5::text)
+            """;
+        string? claimedTenant;
+        await using (var claimCmd = new NpgsqlCommand(claimSql, conn, tx))
+        {
+            PgParamBuilder.For(claimCmd.Parameters).Text(pool).Int(poolCap).Int(tenantCap).Int(maxClaims).Text(serviceSchema);
+            claimedTenant = (string?)await claimCmd.ExecuteScalarAsync(ct);
+        }
+
+        await tx.RollbackAsync(ct);
+
+        await using var explainTx = await conn.BeginTransactionAsync(ct);
+        const string explainSql = """
+            EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
+            SELECT *
+            FROM bifrost_server.claim_queued_leases_v2(
+                $1::text, 100000::int, 100000::int, $2::int, $3::int, interval '30 seconds', $4::int, 'fifo:1', false, $5::text)
+            """;
+        string json;
+        await using (var explainCmd = new NpgsqlCommand(explainSql, conn, explainTx))
+        {
+            PgParamBuilder.For(explainCmd.Parameters).Text(pool).Int(poolCap).Int(tenantCap).Int(maxClaims).Text(serviceSchema);
+            json = (string)(await explainCmd.ExecuteScalarAsync(ct))!;
+        }
+
+        await explainTx.RollbackAsync(ct);
+        return (ExtractTotalSharedBuffers(json), claimedTenant);
+    }
+
+    private static async Task VerifyMultiTenantTurnRotationAsync(
+        NpgsqlDataSource source,
+        string pool,
+        string serviceSchema,
+        string suffix,
+        CancellationToken ct)
+    {
+        string rotPool = "rot-" + suffix;
+        string[] tenants = ["t-1-" + suffix, "t-2-" + suffix, "t-3-" + suffix];
+        try
+        {
+            await SeedPoolRowAsync(source, rotPool, poolPendingCap: 100_000, tenantPendingCap: 100_000, ct);
+            for (int i = 0; i < tenants.Length; i++)
+            {
+                await SeedQueuedRunsWithRunsAsync(source, rotPool, tenants[i], serviceSchema, count: 2, offset: 0, ct);
+            }
+
+            var claimedOrder = new List<string>(6);
+            for (int step = 0; step < 6; step++)
+            {
+                string? picked = await ClaimOneTenantCommitAsync(source, rotPool, serviceSchema, ct);
+                await Assert.That(picked).IsNotNull();
+                claimedOrder.Add(picked!);
+            }
+
+            await Assert.That(claimedOrder).IsEquivalentTo(
+                [tenants[0], tenants[1], tenants[2], tenants[0], tenants[1], tenants[2]],
+                TUnit.Assertions.Enums.CollectionOrdering.Matching);
+        }
+        finally
+        {
+            await CleanupTurnPoolAsync(source, rotPool, serviceSchema, ct);
+            _ = pool;
+        }
+    }
+
+    private static async Task<string?> ClaimOneTenantCommitAsync(NpgsqlDataSource source, string pool, string serviceSchema, CancellationToken ct)
+    {
+        await using var connScope = await WorkflowConnectionScope.OpenAsync(source, ct);
+        await using var tx = await connScope.BeginRepeatableAttemptAsync(System.Data.IsolationLevel.ReadCommitted, ct);
+        const string sql = """
+            SELECT o_tenant
+            FROM bifrost_server.claim_queued_leases_v2(
+                $1::text, 100000::int, 100000::int, 16::int, 4::int, interval '30 seconds', 1::int, 'fifo:1', false, $2::text)
+            """;
+        await using var cmd = new NpgsqlCommand(sql, connScope.Connection, tx.Transaction);
+        PgParamBuilder.For(cmd.Parameters).Text(pool).Text(serviceSchema);
+        string? claimed = (string?)await cmd.ExecuteScalarAsync(ct);
+        await FencedCommit.CommitAsync(tx, ct);
+        return claimed;
+    }
+
+    private static async Task CleanupTurnPoolAsync(NpgsqlDataSource source, string pool, string serviceSchema, CancellationToken ct)
+    {
+        await ExecuteCleanupAsync(source, "DELETE FROM bifrost_server.workflow_run WHERE service_schema = $1", serviceSchema, ct);
+        await ExecuteCleanupAsync(source, "DELETE FROM bifrost_server.workflow_slot WHERE pool = $1", pool, ct);
+        await ExecuteCleanupAsync(source, "DELETE FROM bifrost_server.workflow_queue WHERE pool = $1", pool, ct);
+        await ExecuteCleanupAsync(source, "DELETE FROM bifrost_server.workflow_pool_tenant_turn WHERE pool = $1", pool, ct);
+        await ExecuteCleanupAsync(source, "DELETE FROM bifrost_server.workflow_pool_tenant_pending_count WHERE pool = $1", pool, ct);
+        await ExecuteCleanupAsync(source, "DELETE FROM bifrost_server.workflow_pool_pending_count WHERE pool = $1", pool, ct);
+        await ExecuteCleanupAsync(source, "DELETE FROM bifrost_allocation.pool_tenant_active WHERE pool = $1", pool, ct);
+        await ExecuteCleanupAsync(source, "DELETE FROM bifrost_allocation.pool WHERE pool = $1", pool, ct);
     }
 }
