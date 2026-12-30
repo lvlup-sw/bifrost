@@ -158,7 +158,7 @@ public sealed partial class ServerWorkflowRuntime
 
         if ((followers?.Count ?? 0) < 15)
         {
-            await Task.Yield();
+            await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
             lock (this.jobAdmissionGate)
             {
                 FillBatch(ref followers);
@@ -394,7 +394,7 @@ public sealed partial class ServerWorkflowRuntime
 
             if (batch.Count < 16)
             {
-                await Task.Yield();
+                await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
                 lock (this.jobAdmissionGate)
                 {
                     FillBatch(batch);

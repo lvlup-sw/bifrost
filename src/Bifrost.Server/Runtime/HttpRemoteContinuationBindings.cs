@@ -464,7 +464,7 @@ public sealed class HttpRemoteContinuationBindings : IAsyncDisposable
             return;
         }
 
-        await Task.Yield();
+        await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
         ChannelCoalesceReader.DrainImmediatelyAvailable(reader, batch, this.maxBatchSize);
     }
 

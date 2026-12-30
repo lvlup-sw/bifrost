@@ -7,7 +7,7 @@ Every line has a stable id. A finding cites the id and the baseline line, for ex
 ## Review order
 
 1. **Scenario first.** Read the scenario diff under `tests/Bifrost.Scenarios` before the baseline diff. If the change adds or reshapes a getting-started path and no scenario changed, ask for one. A scenario is the main usage sample the FDG's scenario-driven design starts from, and every finding in #441 was invisible until someone wrote one.
-2. **Mechanical next.** The build (CA rules in `eng/analyzers/api-conventions.globalconfig`, RS0016/RS0017, RS0026/RS0027) and `DeterministicChecksTests` (checks 9.1 to 9.11) already ran. Do not spend review time on what they enforce; the table at the end lists them.
+2. **Mechanical next.** The build (Lvlup.Build public API rules, RS0016/RS0017, RS0026/RS0027) and `DeterministicChecksTests` (checks 9.1 to 9.11) already ran. Do not spend review time on what they enforce; the table at the end lists them.
 3. **Judgment last.** Walk the chapters below for each new or changed line. Name the BCL, Microsoft.Extensions or ecosystem API it mirrors and compare the shapes.
 
 ## 1. Naming
@@ -104,7 +104,7 @@ Every line has a stable id. A finding cites the id and the baseline line, for ex
 | --- | --- |
 | Baselines complete, nothing silenced, no public generated context, no oblivious lines | RS0016/RS0017, checks 9.1–9.4 |
 | Naming casing, prefixes, suffixes | CA1707–CA1727 |
-| Design-category CA rules | `AnalysisModeDesign` in `eng/analyzers/api-conventions.globalconfig`, with each opt-out commented there |
+| Design-category CA rules | Lvlup.Build public API profile with local exceptions documented in `eng/analyzers/api-conventions.globalconfig` |
 | Optional parameters on overloads (P4) | RS0026, RS0027 |
 | Cancellation token name and position (D7) | check 9.5 |
 | Registration takes `Action<TOptions>` (D4.1, P4) | check 9.6 |

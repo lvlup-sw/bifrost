@@ -9,7 +9,7 @@ Bifrost has no external consumers yet, so a convention fix is a clean break: cha
 The audit method and the domains (D1–D11) are in [the API audit design](../../designs/2026-12-08-idiomatic-api-audit.md). Four gates enforce this invariant, and removing one is a change to this file:
 
 1. **Complete baselines.** Checks 9.1 to 9.4 below, plus RS0016/RS0017 in the build.
-2. **Stock analyzer profile.** `eng/analyzers/api-conventions.globalconfig` turns on every Design and Naming CA rule, plus RS0026 and RS0027, for every packable `src/` library, with each opt-out commented, and `TreatWarningsAsErrors` makes them errors. A rule a future SDK adds is on until someone decides otherwise.
+2. **Stock analyzer profile.** `LvlupPublicApiConventions` loads the Lvlup.Build Design and Naming rules, RS0026 and RS0027, the public API analyzer and both baseline files for each packable library. `TreatWarningsAsErrors` makes warnings fail the build. The local profile records the reasons for Bifrost's five CA exceptions.
 3. **Baseline checks.** Checks 9.5 to 9.11 read the current API from every baseline pair.
 4. **Review.** [The API review checklist](../api-review-checklist.md), organized by the FDG chapters, used on every PR that changes a `PublicAPI.Unshipped.txt`, starting from the compiled scenarios in `tests/Bifrost.Scenarios`. The `api-audit` skill applies it to the whole surface before each minor release.
 
@@ -23,8 +23,8 @@ The [shared vocabulary](../../../eng/api/workflow-vocabulary.yml) connects each 
 
 ## Acceptance questions
 
-- Does the diff add a packable project without `PublicAPI/net10.0` and `PublicAPI/net11.0` baselines and a `Microsoft.CodeAnalysis.PublicApiAnalyzers` reference?
-- Does it silence RS0016, RS0017, RS0036, RS0037 or RS0041, through `NoWarn`, a global analyzer config, an `.editorconfig` section or a `#pragma`?
+- Does the diff add a packable project without `PublicAPI/net10.0` and `PublicAPI/net11.0` baselines and the analyzer supplied by Lvlup.Build?
+- Does it silence RS0016, RS0017, RS0026, RS0027, RS0036, RS0037 or RS0041, through `NoWarn`, a global analyzer config, an `.editorconfig` section or a `#pragma`?
 - Does it add a public `JsonSerializerContext` or another source-generated public type, so generated members enter the baseline?
 - Does it add a `~` (oblivious) line to a baseline?
 - For a new public seam: which BCL, Microsoft.Extensions or ecosystem API does it mirror (Npgsql's `AddNpgsqlDataSource`, `IHttpClientFactory`, `ChatClientBuilder`), and do its parameter shapes and names match?
@@ -33,8 +33,8 @@ The [shared vocabulary](../../../eng/api/workflow-vocabulary.yml) connects each 
 
 ## Repo-grounded checks
 
-- `27` packable `src/` libraries, each with `PublicAPI/net10.0` and `PublicAPI/net11.0` baselines and the analyzer reference (check 9.1). Dotnet tools (`Bifrost.Schema.Tool`) are the only exemption
-- No `src/` project silences a PublicAPI tracking rule (check 9.2)
+- `27` packable `src/` libraries, each with `PublicAPI/net10.0` and `PublicAPI/net11.0` baselines and one analyzer supplied by Lvlup.Build (check 9.1). The package excludes .NET tools and non-packable projects
+- No `src/` project silences a PublicAPI tracking or overload rule (check 9.2)
 - `src/Bifrost` tracks its whole public surface (about 3,300 lines). The allowlist scoping (`PublicApi.globalconfig` plus `src/Bifrost/.editorconfig`) was removed
 - `src/Bifrost/Services/Scheduling/ScheduleOccurrenceCalculator.cs`: `ScheduleJsonContext` is `internal`; `src/Bifrost.Durable/Workflow/Supervisor/HttpIsolatedWorkerLauncher.cs`: `SupervisorWireContext` is `internal` (check 9.3)
 - No `~` line in any baseline (check 9.4)
@@ -46,7 +46,7 @@ The [shared vocabulary](../../../eng/api/workflow-vocabulary.yml) connects each 
 - No configuration input has a constructor with adjacent same-typed primitive parameters, apart from the listed always-valid values (check 9.10)
 - No public extension method takes two adjacent same-typed primitive parameters, apart from the listed upstream shapes (check 9.11)
 - Every README block marked `<!-- snippet: name -->` equals the compiled scenario it names (`ReadmeSnippetTests`)
-- `eng/analyzers/api-conventions.globalconfig` applies to every packable `src/` library through `Directory.Build.props`
+- `VerifyBifrostAnalyzerProfiles` checks the evaluated compiler inputs in `Directory.Build.targets`. `eng/analyzers/api-conventions.globalconfig` holds only the Bifrost exceptions.
 
 ## Cross-cutting overlap
 

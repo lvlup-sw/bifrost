@@ -228,7 +228,7 @@ internal sealed partial class LocalPool
     {
         while (!this.gate.TryEnter())
         {
-            await Task.Yield();
+            await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
         }
 
         this.gate.Exit();
@@ -260,7 +260,7 @@ internal sealed partial class LocalPool
     {
         while (!this.gate.TryEnter())
         {
-            await Task.Yield();
+            await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
         }
 
         bool published = Volatile.Read(ref this.workerReuse!.Window) is not null;

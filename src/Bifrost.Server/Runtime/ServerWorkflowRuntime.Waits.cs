@@ -599,7 +599,7 @@ public sealed partial class ServerWorkflowRuntime
                 return (result.Code, result.Facts.Now, offer);
             }
 
-            await Task.Yield();
+            await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
         }
     }
 
@@ -1145,7 +1145,7 @@ public sealed partial class ServerWorkflowRuntime
 
             if (step.Step == ApprovalStep.Again || step.Snapshot is not { } snapshot)
             {
-                await Task.Yield();
+                await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
                 continue;
             }
 
