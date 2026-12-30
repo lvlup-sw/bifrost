@@ -11,7 +11,7 @@
 
 **Bifrost is a durable execution runtime for background jobs, long-running workflows, and AI agents.** Write portable workflows in [C#](docs/src/content/docs/guide/workflow-routes.md) or [TypeScript](contracts/sdk/README.md) and run them with just your .NET app and PostgreSQL.
 
-[Install](#install) | [Try it without a database](#example) | [Documentation and benchmarks](https://bifrost.lvlup.software/)
+[Install](#install) | [Examples](#examples) | [Documentation and benchmarks](https://bifrost.lvlup.software/)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/overview-dark.svg">
@@ -20,8 +20,8 @@
 
 ## Why Bifrost?
 
-- **[Durable workflows](#example).** Wait days for an event or approval without losing progress when your app restarts.
-- **[Background jobs](#choose-a-dispatch-policy).** Schedule work, prioritize urgent requests, and set concurrency limits per customer.
+- **[Durable workflows](#examples).** Wait days for an event or approval without losing progress when your app restarts.
+- **[Scheduling and dispatch](#scheduling-and-dispatch).** Schedule jobs and workflows, prioritize urgent work, and limit concurrency per group.
 - **[Agent integration](docs/src/content/docs/reference/api/agents.md).** Combine AI models, tools, and [human approvals](docs/src/content/docs/guide/approvals.md) in durable workflows.
 - **[Type-safe authoring](docs/src/content/docs/guide/server.md#publish-and-run-a-portable-workflow).** Define workflows in [C#](docs/src/content/docs/guide/workflow-routes.md) or [TypeScript](contracts/sdk/README.md) and catch errors before deployment.
 - **[Performance](#benchmarks).** In our benchmarks, Bifrost outperformed DBOS and Restate on job throughput, workflow throughput, and p99 job latency.
@@ -56,16 +56,37 @@ dotnet add package LevelUp.Bifrost
 | `LevelUp.Bifrost.Durable` | Keep queued jobs and resume paused workflows after your app restarts. |
 | `LevelUp.Bifrost.Server` | Coordinate work across independently deployed workers using PostgreSQL 16+. |
 | `LevelUp.Bifrost.Server.Sdk` | Build a worker that runs jobs for Bifrost.Server. |
-| `LevelUp.Bifrost.Quartz` | Schedule one-time or recurring jobs with [Quartz.NET](https://github.com/quartznet/quartznet). |
+| `LevelUp.Bifrost.Quartz` | Schedule one-time or recurring jobs and workflows with [Quartz.NET](https://github.com/quartznet/quartznet). |
 | `LevelUp.Bifrost.AspNetCore` | Let other apps submit jobs and check their status over HTTP. |
 | `LevelUp.Bifrost.Client` | Submit jobs to a remote Bifrost service and retrieve results. |
 | `LevelUp.Bifrost.Agents` | Call language models from workflows and audit their decisions. |
 
 The [package reference](docs/src/content/docs/reference/packages.md) covers Aspire, the Inspector, knowledge and MCP tools, contracts, and the schema and recovery tools.
 
-## Choose a dispatch policy
+## Examples
 
-When a worker becomes available, the pool's [dispatch policy](docs/src/content/docs/guide/dispatch-policy.md) decides which job runs next.
+Install the .NET 10 SDK, clone this repository, and change into `samples/`. No database or API keys required.
+
+```sh
+dotnet run --project <sample>
+```
+
+| Project and arguments | What it demonstrates |
+| --- | --- |
+| [`Bifrost.SleepAndSignals`](samples/Bifrost.SleepAndSignals/README.md) | Retry a ledger update without sending a second invoice reminder. |
+| [`Bifrost.RuntimeParity`](samples/Bifrost.RuntimeParity/README.md) `-- memory` | Run a scheduled job once even if you trigger it twice. |
+| [`Bifrost.AgentFramework`](samples/Bifrost.AgentFramework/README.md) | Resume an agent session when a customer replies. |
+| [`AgenticCoder`](samples/AgenticCoder/README.md) | Use test failures to refine generated code before human review. |
+| [`ContentPipeline`](samples/ContentPipeline/README.md) | Publish an approved draft and retract it if a later step fails. |
+| [`MultiModelRouter`](samples/MultiModelRouter/README.md) | Route requests to models based on past ratings. |
+
+[Browse all samples](samples/README.md) for setup instructions, integrations, and recovery with PostgreSQL.
+
+## Scheduling and dispatch
+
+Use [Quartz.NET](https://github.com/quartznet/quartznet) to run jobs and workflows once, at regular intervals, or on a cron schedule. You choose how to handle missed runs and full queues. [Try the scheduling sample](samples/Bifrost.RuntimeParity/README.md).
+
+Within each pool, jobs from your app, schedules, and workflows share the same concurrency limits. The pool's [dispatch policy](docs/src/content/docs/guide/dispatch-policy.md) decides which eligible job runs next.
 
 | If you want to… | Choose |
 | --- | --- |
@@ -76,34 +97,6 @@ When a worker becomes available, the pool's [dispatch policy](docs/src/content/d
 | Give each group a turn and select its next job by priority | Keyed priority |
 
 With either keyed policy, you choose how to group jobs and can limit concurrency per group.
-
-## Schedules
-
-Use [Quartz.NET](https://github.com/quartznet/quartznet) to run a job once, at regular intervals, or on a cron schedule. Scheduled jobs share the same pool limits as work your users submit. You decide what happens if a run is missed or the queue is full. [Try the scheduling sample](samples/Bifrost.RuntimeParity/README.md).
-
-## Example
-
-**Retry a failed ledger update without emailing the customer twice.**
-
-The [invoice sample](samples/Bifrost.SleepAndSignals/README.md) simulates three invoices, a mail service, and a ledger in memory. Run it from the repository root with no database or mail account.
-
-```sh
-dotnet run --project samples/Bifrost.SleepAndSignals
-```
-
-Follow the first invoice, `INV-1001`.
-
-1. After three simulated days, the [reminder job](samples/Bifrost.SleepAndSignals/SendReminder.cs) sends an email and saves its receipt.
-2. The ledger times out while recording the reminder. Bifrost retries the job. The job finds the saved receipt, skips the email, and successfully records the reminder.
-3. The [workflow](samples/Bifrost.SleepAndSignals/InvoiceReminderWorkflow.cs) waits for payment without holding a worker. The sample simulates a restart, then delivers the payment.
-
-```text
-INV-1001: paid after the reminder, 1 e-mail, 2 ledger attempts
-```
-
-The other two invoices test duplicate payment notifications and a missed payment deadline. The sample prints `PASS` when all three scenarios succeed.
-
-To test recovery across processes, [reopen a saved run with PostgreSQL](docs/src/content/docs/examples/invoice-payment.md).
 
 ## Benchmarks
 

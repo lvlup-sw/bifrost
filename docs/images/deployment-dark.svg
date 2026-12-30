@@ -2,7 +2,7 @@
   <title id="deployment-dark-title">Embedded and standalone Bifrost deployments</title>
   <desc id="deployment-dark-desc">Embedded Bifrost runs inside your .NET app. With Bifrost.Server, your app calls a separate service that connects to stateless workers over HTTP/2. Both hosts use PostgreSQL.</desc>
   <style>
-    .by { font: 500 19px "Figtree", system-ui, sans-serif; fill: #C9CDE0; }
+    .by { font: 500 14px "Figtree", system-ui, sans-serif; fill: #C9CDE0; }
     .ink { fill: #FCF9F4; }
     .cut { fill: #1B2550; }
     .ember { fill: #ED8236; }
@@ -92,10 +92,9 @@
     <path class="rays" d="M885 139L893 133M889 149L901 147M886 159L895 163"/>
   </g>
   <!-- Level Up Software lockup from lvlup-sw/company-site, docs/brand/lvlup-identity/assets. -->
-  <g id="attribution" aria-label="by Level Up Software">
-    <path stroke="#4A5690" d="M36 338H392 M568 338H924"/>
-    <text class="by" x="413" y="344">by</text>
-    <g transform="translate(441 320) scale(0.48)" fill="none">
+  <g id="attribution" aria-label="by Level Up Software" opacity=".85">
+    <text class="by" x="834" y="345">by</text>
+    <g transform="translate(855 327) scale(0.36)" fill="none">
       <g transform="translate(4 4)">
         <defs>
           <clipPath id="lvlup-body-clip"><path d="M14.23 40.23L7.77 33.77Q6 32 7.77 30.23L15.73 22.27Q17.5 20.5 19.27 22.27L38.23 41.23Q40 43 40 45.5L40 55.5Q40 58 37.5 58L26.5 58Q24 58 24 55.5L24 36.5Q24 34 22.23 35.77L17.77 40.23Q16 42 14.23 40.23Z"/></clipPath><clipPath id="lvlup-underside-zone"><path d="M-8 -8L72 -8L72 72L-8 72ZM-8 72L-8 55L19 28L24 33L24 72Z" clip-rule="evenodd"/></clipPath>
