@@ -1017,18 +1017,29 @@ public sealed partial class DurableCoordinator
 
     internal static DispatchIntent? ReconstructKernelIntentStatic(
         WorkflowActivationCatalog activations,
+        ResolvedKernelWork work) =>
+        TryReconstructKernelIntentStatic(activations, work).Match(
+            static intent => intent,
+            static failure =>
+            {
+                failure.Throw();
+                throw failure.Exception;
+            });
+
+    internal static WorkflowCodeOutcome<DispatchIntent?> TryReconstructKernelIntentStatic(
+        WorkflowActivationCatalog activations,
         ResolvedKernelWork work)
     {
         if (string.IsNullOrWhiteSpace(work.StepNode))
         {
-            return null;
+            return WorkflowCodeOutcome<DispatchIntent?>.Succeeded(null);
         }
 
         var row = work.RunRow;
         var activation = WorkflowProgramResolver.For(activations).FindPinnedActivation(row.Tenant, row.ActivationId, row.GraphDigest);
         if (activation is null)
         {
-            return null;
+            return WorkflowCodeOutcome<DispatchIntent?>.Succeeded(null);
         }
 
         var runIdentity = new WorkflowRunIdentity(
@@ -1064,32 +1075,36 @@ public sealed partial class DurableCoordinator
                 DateTimeOffset.TryParse(dlText, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var parsedDl)
                     ? parsedDl
                     : row.UpdatedAt.AddHours(1);
-            var compPrepared = plan.Planner.PrepareCompensation(
+            return plan.Planner.TryPrepareCompensation(
                 runIdentity,
                 work.StepNode,
                 cursorId,
                 stateDoc.RootElement,
                 compCtx,
                 deadline,
-                Math.Max(1, work.StepStaged.CompensationAttempt ?? (work.Attempt + 1)));
-            return compPrepared with
-            {
-                InvocationId = work.InvocationId,
-                OperationKey = work.StepStaged.OperationKey ?? compPrepared.OperationKey,
-            };
+                Math.Max(1, work.StepStaged.CompensationAttempt ?? (work.Attempt + 1))).Match(
+                (InvocationId: work.InvocationId, OperationKey: work.StepStaged.OperationKey),
+                static (ctx, compPrepared) => WorkflowCodeOutcome<DispatchIntent?>.Succeeded(compPrepared with
+                {
+                    InvocationId = ctx.InvocationId,
+                    OperationKey = ctx.OperationKey ?? compPrepared.OperationKey,
+                }),
+                static (_, failure) => WorkflowCodeOutcome<DispatchIntent?>.Failed(failure));
         }
 
         if (plan.Table.Nodes.GetValueOrDefault(work.StepNode) is not { Kind: NodeKind.Dispatch })
         {
-            return null;
+            return WorkflowCodeOutcome<DispatchIntent?>.Succeeded(null);
         }
 
-        var prepared = plan.Planner.Prepare(runIdentity, work.StepNode, cursorId, stateDoc.RootElement);
-        return prepared with
-        {
-            InvocationId = work.InvocationId,
-            OperationKey = work.StepStaged?.OperationKey ?? prepared.OperationKey,
-        };
+        return plan.Planner.TryPrepare(runIdentity, work.StepNode, cursorId, stateDoc.RootElement).Match(
+            (InvocationId: work.InvocationId, OperationKey: work.StepStaged?.OperationKey),
+            static (ctx, prepared) => WorkflowCodeOutcome<DispatchIntent?>.Succeeded(prepared with
+            {
+                InvocationId = ctx.InvocationId,
+                OperationKey = ctx.OperationKey ?? prepared.OperationKey,
+            }),
+            static (_, failure) => WorkflowCodeOutcome<DispatchIntent?>.Failed(failure));
     }
 
     private static bool HasMatchingWorkflow(ImmutableArray<WorkflowDefinition> workflows, VersionedKey key, string stateSchema)
@@ -1661,7 +1676,13 @@ public sealed partial class DurableCoordinator
             ?? throw new InvalidOperationException($"Signal node '{signalNodeKey}' has no compiled Signaled edge.");
         var signaledFunction = signaledEdge.Function
             ?? throw new InvalidOperationException($"Signal node '{signalNodeKey}' Signaled edge has no reducer function.");
-        JsonElement nextState = execution.Bindings.Invoke(signaledFunction, [currentState, signalPayload]).Clone();
+        JsonElement nextState = WorkflowCodeGateway.InvokeCloned(execution.Bindings, signaledFunction, [currentState, signalPayload], "signal-reducer").Match(
+            static value => value,
+            static failure =>
+            {
+                failure.Throw();
+                throw failure.Exception;
+            });
         var cursor = ResolveCursor(execution, signaledEdge.Target, nextState, currentLoops, stateAlreadyCloned: true);
         if (cursor.Node is null)
         {
@@ -1775,7 +1796,13 @@ public sealed partial class DurableCoordinator
             workClass);
         var timedOutEdge = execution.Table.FindEdge(due.CurrentNode, EdgeKind.TimedOut);
         JsonElement nextState = timedOutEdge?.Function is { } timeoutReducer
-            ? execution.Bindings.Invoke(timeoutReducer, [state]).Clone()
+            ? WorkflowCodeGateway.InvokeCloned(execution.Bindings, timeoutReducer, [state], "signal-timeout-reducer").Match(
+                static value => value,
+                static failure =>
+                {
+                    failure.Throw();
+                    throw failure.Exception;
+                })
             : state;
         var cursor = ResolveCursor(execution, timedOutEdge?.Target, nextState, loops, stateAlreadyCloned: true);
         if (cursor.Node is null)

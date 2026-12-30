@@ -197,15 +197,11 @@ public sealed partial class DurableCoordinator
             ?? throw new InvalidOperationException($"Signal node '{declared.Key}' has no compiled Signaled edge.");
         var function = signaledEdge.Function
             ?? throw new InvalidOperationException($"Signal node '{declared.Key}' Signaled edge has no compiled function.");
-        try
-        {
-            _ = execution.Bindings.Invoke(function, [state, payload]);
-        }
-        catch (Exception failure) when (failure is not OperationCanceledException)
-        {
-            throw new InvalidOperationException(
-                $"Signal '{signalName}' payload is not a valid '{payloadSchema}' value.", failure);
-        }
+        WorkflowCodeGateway.Invoke(execution.Bindings, function, [state, payload], "signal-validate").Match(
+            (SignalName: signalName, PayloadSchema: payloadSchema),
+            static (_, _) => true,
+            static (ctx, failure) => throw new InvalidOperationException(
+                $"Signal '{ctx.SignalName}' payload is not a valid '{ctx.PayloadSchema}' value.", failure.Exception));
     }
 
     private static NodeDefinition ValidateDeclaredSignalContract(

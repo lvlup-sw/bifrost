@@ -13,21 +13,21 @@ namespace Bifrost.Analyzers.Tests;
 public sealed partial class CatalogTests
 {
     [Test]
-    public async Task CatalogRegistersBfi000ToBfi026WithUniqueIds()
+    public async Task CatalogRegistersBfi000ToBfi027WithUniqueIds()
     {
         var ids = BfiCatalog.All.Select(rule => rule.Id).ToList();
 
-        await Assert.That(ids).IsEquivalentTo(Enumerable.Range(0, 27).Select(n => "BFI" + n.ToString("000", System.Globalization.CultureInfo.InvariantCulture)).ToList());
+        await Assert.That(ids).IsEquivalentTo(Enumerable.Range(0, 28).Select(n => "BFI" + n.ToString("000", System.Globalization.CultureInfo.InvariantCulture)).ToList());
         await Assert.That(ids.Distinct(StringComparer.Ordinal).Count()).IsEqualTo(ids.Count);
     }
 
     [Test]
-    public async Task AllTwentySixScopableRulesAreRegistered()
+    public async Task AllTwentySevenScopableRulesAreRegistered()
     {
-        var expectedScopable = Enumerable.Range(1, 26)
+        var expectedScopable = Enumerable.Range(1, 27)
             .Select(n => "BFI" + n.ToString("000", System.Globalization.CultureInfo.InvariantCulture))
             .ToList();
-        var expectedSupported = Enumerable.Range(0, 27)
+        var expectedSupported = Enumerable.Range(0, 28)
             .Select(n => "BFI" + n.ToString("000", System.Globalization.CultureInfo.InvariantCulture))
             .ToList();
 
@@ -40,7 +40,8 @@ public sealed partial class CatalogTests
     public async Task TheSubstrateRulesEnforceTheirOwnInvariant()
     {
         var invariants = BfiCatalog.All
-            .Where(rule => string.CompareOrdinal(rule.Id, BfiCatalog.Bfi019) >= 0)
+            .Where(rule => string.CompareOrdinal(rule.Id, BfiCatalog.Bfi019) >= 0
+                && string.CompareOrdinal(rule.Id, BfiCatalog.Bfi026) <= 0)
             .Select(rule => rule.Invariant)
             .ToList();
 

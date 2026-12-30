@@ -1292,6 +1292,7 @@ public sealed partial class ServerWorkflowRuntime
                 catch (Exception error) when (this.IsItemFailure(error))
                 {
                     this.RecordFailure(error);
+                    await owner.TryRecordDueWaitNoProgressFaultAsync(due, error, cancellationToken);
                 }
             }
 
@@ -1316,6 +1317,7 @@ public sealed partial class ServerWorkflowRuntime
                 catch (Exception error) when (this.IsItemFailure(error))
                 {
                     this.RecordFailure(error);
+                    await owner.TryRecordDueWaitNoProgressFaultAsync(due, error, cancellationToken);
                 }
             }
         }
@@ -1324,6 +1326,7 @@ public sealed partial class ServerWorkflowRuntime
         {
             try
             {
+                owner.BeforeDueWaitItemProbe?.Invoke(due);
                 if (await owner.TryWakeParentAsync(due, cancellationToken))
                 {
                     return;
@@ -1335,6 +1338,7 @@ public sealed partial class ServerWorkflowRuntime
             catch (Exception error) when (this.IsItemFailure(error))
             {
                 this.RecordFailure(error);
+                await owner.TryRecordDueWaitNoProgressFaultAsync(due, error, cancellationToken);
             }
         }
 
@@ -1574,10 +1578,13 @@ public sealed partial class ServerWorkflowRuntime
                     failuresInARow[deployment] = failure is null ? 0 : row + 1;
                 }
 
-                if (failure is not null)
+                if (failure is null)
                 {
-                    reportUnserved(failure);
+                    continue;
                 }
+
+                reportUnserved(failure);
+                await owner.TryRecordDueWaitNoProgressFaultAsync(timers[index], failure, cancellationToken);
             }
 
             return this.transitions;
@@ -1599,6 +1606,7 @@ public sealed partial class ServerWorkflowRuntime
             };
             try
             {
+                owner.BeforeDueWaitItemProbe?.Invoke(due);
                 (this.transitions[index], _) = await owner.EvaluateWaitInputAsync(
                     due.Tenant, due.Run, due.Revision, due.CurrentNode, due.StateJson, due.LoopsJson, kind, arguments, token, due.CursorId.ToString("D"));
                 return null;
@@ -1607,6 +1615,45 @@ public sealed partial class ServerWorkflowRuntime
             {
                 return error;
             }
+        }
+    }
+
+    private async ValueTask TryRecordDueWaitNoProgressFaultAsync(
+        WorkflowKernel.DueSleepCursor due,
+        Exception error,
+        CancellationToken cancellationToken)
+    {
+        if (!WorkflowHostFaultClassifier.ShouldCountAsNoProgressFault(error, cancellationToken))
+        {
+            return;
+        }
+
+        var claimKind = due.QueueKind == WorkflowKernel.QueueKindRunReady
+            ? WorkflowKernel.NoProgressClaimKind.ParentWake
+            : WorkflowKernel.NoProgressClaimKind.DueTimer;
+        try
+        {
+            var recorded = await this.kernel.RecordNoProgressFaultAsync(
+                due.Tenant,
+                due.Run,
+                due.Revision,
+                claimKind,
+                workId: null,
+                leaseId: null,
+                queueKind: due.QueueKind,
+                WorkflowHostFaultClassifier.FormatError(error),
+                due.CurrentNode,
+                due.CursorId.ToString("D"),
+                this.MaxNoProgressTurns,
+                CancellationToken.None);
+            if (recorded.MovedToReview)
+            {
+                this.PulseAttachWaiters(due.Tenant, due.Run.WorkflowName, due.Run.WorkflowVersion, due.Run.Scope);
+            }
+        }
+        catch (Exception recordError) when (recordError is not OperationCanceledException)
+        {
+            StepFaulted(this.Logger, due.CursorId, recordError);
         }
     }
 

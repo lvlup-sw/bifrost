@@ -105,6 +105,9 @@ internal static class BfiCatalog
     /// <summary>The id of the rule against unscoped disposables, inline try/finally teardown and inline loop-and-catch retries.</summary>
     public const string Bfi026 = "BFI026";
 
+    /// <summary>The id of the rule against invoking workflow code outside its canonical gateway.</summary>
+    public const string Bfi027 = "BFI027";
+
     /// <summary>The diagnostic category of every BFI rule.</summary>
     public const string Category = "Bifrost.Conventions";
 
@@ -357,6 +360,15 @@ internal static class BfiCatalog
         "using var, a [ResourcePrimitive] readonly struct scope, or a [RetryPolicy] driver",
         implemented: true);
 
+    /// <summary>Gets BFI027, the workflow-code gateway rule for U-12.</summary>
+    public static BfiRule WorkflowCodeGateway { get; } = new(
+        Bfi027,
+        "U-12",
+        "Workflow code invoked outside its canonical gateway",
+        "'{0}' invokes workflow code outside {1}; use {2} instead",
+        "WorkflowCodeGateway, WorkflowPlanner.Try*, ContinuationPlanner.Try*, ChildSelectionRules.Try*, or DurableWorkflowCodeGateway",
+        implemented: true);
+
     /// <summary>Gets every entry, in id order.</summary>
     public static ImmutableArray<BfiRule> All { get; } = ImmutableArray.Create(
         Configuration,
@@ -385,7 +397,8 @@ internal static class BfiCatalog
         CancellationAndDeadlineScope,
         BitsetAndGraphWalk,
         RoslynHelperHygiene,
-        UniversalLifecycleAndRetryCeremony);
+        UniversalLifecycleAndRetryCeremony,
+        WorkflowCodeGateway);
 
     /// <summary>Gets the descriptors of every implemented entry.</summary>
     public static ImmutableArray<DiagnosticDescriptor> Supported { get; } =

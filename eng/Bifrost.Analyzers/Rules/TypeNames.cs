@@ -76,20 +76,7 @@ internal static class TypeNames
         Bifrost.Analyzers.Configuration.RuleScope scope,
         string metadataName)
     {
-        var ownerProject = scope.Projects
-            .Where(project => metadataName.StartsWith(project + ".", System.StringComparison.Ordinal))
-            .OrderByDescending(project => project.Length)
-            .FirstOrDefault();
-        var lastDot = metadataName.LastIndexOf('.');
-        if (ownerProject is null && lastDot > 0)
-        {
-            var typeNamespace = metadataName.Substring(0, lastDot);
-            ownerProject = scope.Projects
-                .Where(project => project.StartsWith(typeNamespace + ".", System.StringComparison.Ordinal))
-                .OrderByDescending(project => project.Length)
-                .FirstOrDefault();
-        }
-
+        var ownerProject = FindOwningScopedProject(scope, metadataName);
         if (ownerProject is null)
         {
             return false;
@@ -97,5 +84,51 @@ internal static class TypeNames
 
         return !string.Equals(ownerProject, compilation.AssemblyName, System.StringComparison.Ordinal)
             && !compilation.ReferencedAssemblyNames.Any(reference => string.Equals(reference.Name, ownerProject, System.StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// Tells whether <paramref name="metadataName"/> belongs to another project in <paramref name="scope"/> that
+    /// <paramref name="compilation"/> either does not reference or references without <c>InternalsVisibleTo</c>,
+    /// so internal types and members of that sibling project are stripped from its reference assembly and uncallable.
+    /// </summary>
+    /// <param name="compilation">The active compilation.</param>
+    /// <param name="scope">The rule scope.</param>
+    /// <param name="metadataName">The fully qualified metadata name.</param>
+    /// <returns><see langword="true"/> when the symbol cannot be resolved from <paramref name="compilation"/> because the sibling project is unreferenced or opaque.</returns>
+    public static bool BelongsToUnreferencedOrOpaqueScopedProject(
+        Compilation compilation,
+        Bifrost.Analyzers.Configuration.RuleScope scope,
+        string metadataName)
+    {
+        var ownerProject = FindOwningScopedProject(scope, metadataName);
+        if (ownerProject is null || string.Equals(ownerProject, compilation.AssemblyName, System.StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        var referenced = compilation.SourceModule.ReferencedAssemblySymbols.FirstOrDefault(
+            assembly => string.Equals(assembly.Name, ownerProject, System.StringComparison.Ordinal));
+        return referenced is null || !referenced.GivesAccessTo(compilation.Assembly);
+    }
+
+    private static string? FindOwningScopedProject(
+        Bifrost.Analyzers.Configuration.RuleScope scope,
+        string metadataName)
+    {
+        var ownerProject = scope.Projects
+            .Where(project => metadataName.StartsWith(project + ".", System.StringComparison.Ordinal))
+            .OrderByDescending(project => project.Length)
+            .FirstOrDefault();
+        var lastDot = metadataName.LastIndexOf('.');
+        if (ownerProject is not null || lastDot <= 0)
+        {
+            return ownerProject;
+        }
+
+        var typeNamespace = metadataName.Substring(0, lastDot);
+        return scope.Projects
+            .Where(project => project.StartsWith(typeNamespace + ".", System.StringComparison.Ordinal))
+            .OrderByDescending(project => project.Length)
+            .FirstOrDefault();
     }
 }

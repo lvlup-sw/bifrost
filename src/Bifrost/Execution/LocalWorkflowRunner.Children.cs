@@ -72,7 +72,13 @@ public sealed partial class LocalWorkflowRunner
         TransitionMeter? meter)
     {
         using var budgetScope = Enter(meter);
-        return ChildSelectionRules.Read(child.Functions.Invoke(link.Input, [state]), activeKeys, limit);
+        return ChildSelectionRules.TryRead(child.Functions, link.Input, state, activeKeys, limit).Match(
+            static selection => selection,
+            static failure =>
+            {
+                failure.Throw();
+                throw failure.Exception;
+            });
     }
 
     private static JsonElement FoldChildSelection(

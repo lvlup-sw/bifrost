@@ -1217,27 +1217,19 @@ public sealed partial class ServerWorkflowRuntime
                 return Failed(node, "the checkpoint of the run has no state.");
             }
 
-            try
-            {
-                var programRun = publishedProgram.Run(run.Scope, run.Generation, run.WorkflowName, run.WorkflowVersion);
-                TimeSpan? programSleep = publishedProgram.TryEvaluateSleepDuration(
-                    programRun,
-                    node,
-                    UnwrapOrSerializeJsonElement(storedState.Payload),
-                    unadopted.EnteredAt);
-                if (programSleep is { } evaluatedDuration)
-                {
-                    return WorkflowKernel.WaitTarget.Sleep(
-                        visit,
-                        WorkflowKernel.WaitDeadline.At(unadopted.EnteredAt + ClampDelay(evaluatedDuration)));
-                }
-            }
-            catch (Exception ex) when (ex is InvalidOperationException or JsonException or FormatException)
-            {
-                return Failed(node, $"the program failed to evaluate the sleep '{node}': {ex.Message}");
-            }
-
-            return Failed(node, $"the program gave no duration for the sleep '{node}'.");
+            var programRun = publishedProgram.Run(run.Scope, run.Generation, run.WorkflowName, run.WorkflowVersion);
+            return publishedProgram.TryEvaluateSleepDurationOutcome(
+                programRun,
+                node,
+                UnwrapOrSerializeJsonElement(storedState.Payload),
+                unadopted.EnteredAt).Match(
+                (Visit: visit, EnteredAt: unadopted.EnteredAt, Node: node),
+                static (ctx, programSleep) => programSleep is { } evaluatedDuration
+                    ? WorkflowKernel.WaitTarget.Sleep(
+                        ctx.Visit,
+                        WorkflowKernel.WaitDeadline.At(ctx.EnteredAt + ClampDelay(evaluatedDuration)))
+                    : Failed(ctx.Node, $"the program gave no duration for the sleep '{ctx.Node}'."),
+                static (ctx, failure) => Failed(ctx.Node, $"the program failed to evaluate the sleep '{ctx.Node}': {failure.Exception.Message}"));
         }
 
         var (sleep, failure) = await this.AskSleepDurationAsync(unadopted, node, stateJson, cancellationToken);

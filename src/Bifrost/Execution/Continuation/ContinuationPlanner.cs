@@ -87,7 +87,17 @@ public sealed class ContinuationPlanner : IWorkflowIdentitySource
     /// <param name="state">The state for the request and operation projections.</param>
     /// <returns>An intent ready to persist together with its first admission message.</returns>
     /// <remarks>Redelivery uses the stored intent. Invoke this method only when entering a new visit.</remarks>
-    public DispatchIntent Prepare(WorkflowRunIdentity run, string node, Guid cursorId, JsonElement state)
+    public DispatchIntent Prepare(WorkflowRunIdentity run, string node, Guid cursorId, JsonElement state) =>
+        this.TryPrepare(run, node, cursorId, state).Match(
+            static intent => intent,
+            static failure =>
+            {
+                failure.Throw();
+                throw failure.Exception;
+            });
+
+    /// <summary>Projects an immutable request for a new visit to a dispatch node, returning a closed outcome on workflow-code failure.</summary>
+    internal WorkflowCodeOutcome<DispatchIntent> TryPrepare(WorkflowRunIdentity run, string node, Guid cursorId, JsonElement state)
     {
         ArgumentNullException.ThrowIfNull(run);
         ArgumentException.ThrowIfNullOrWhiteSpace(node);
@@ -98,7 +108,7 @@ public sealed class ContinuationPlanner : IWorkflowIdentitySource
             throw new ArgumentException("The node must be a compiled dispatch with a registered job contract.", nameof(node));
         }
 
-        return this.PrepareSlot(run, in slot, cursorId, state, nameof(node));
+        return this.TryPrepareSlot(run, in slot, cursorId, state, nameof(node));
     }
 
     private void ValidateVisit(WorkflowRunIdentity run, Guid cursorId, JsonElement state)
@@ -113,7 +123,7 @@ public sealed class ContinuationPlanner : IWorkflowIdentitySource
         }
     }
 
-    private DispatchIntent PrepareSlot(
+    private WorkflowCodeOutcome<DispatchIntent> TryPrepareSlot(
         WorkflowRunIdentity run,
         in WorkflowTransitionTable.NodeSlot slot,
         Guid cursorId,
@@ -127,15 +137,21 @@ public sealed class ContinuationPlanner : IWorkflowIdentitySource
             throw new ArgumentException("The node must be a compiled dispatch with a registered job contract.", nodeParamName);
         }
 
-        var prepared = this.planner.PrepareDispatch(dispatch, slot.Key, state, this);
-        byte[] rawBytes = JsonMarshal.GetRawUtf8Value(prepared.Request).ToArray();
-        return new DispatchIntent(run, slot.Key, cursorId, prepared.InvocationId, job.Key, job.InputSchema, job.ResultSchema,
-            prepared.Operation, prepared.Deadline, ImmutableCollectionsMarshal.AsImmutableArray(rawBytes))
-        {
-            Executable = this.activation?.GetExecutable(job.Key),
-            ExecutionTimeout = definition.Timeout,
-            AuthoredRetry = definition.Retry,
-        };
+        return this.planner.TryPrepareDispatch(dispatch, slot.Key, state, this).Match(
+            (Activation: this.activation, Run: run, NodeKey: slot.Key, CursorId: cursorId, Job: job, Definition: definition),
+            static (ctx, prepared) =>
+            {
+                byte[] rawBytes = JsonMarshal.GetRawUtf8Value(prepared.Request).ToArray();
+                return WorkflowCodeOutcome<DispatchIntent>.Succeeded(new DispatchIntent(
+                    ctx.Run, ctx.NodeKey, ctx.CursorId, prepared.InvocationId, ctx.Job.Key, ctx.Job.InputSchema, ctx.Job.ResultSchema,
+                    prepared.Operation, prepared.Deadline, ImmutableCollectionsMarshal.AsImmutableArray(rawBytes))
+                {
+                    Executable = ctx.Activation?.GetExecutable(ctx.Job.Key),
+                    ExecutionTimeout = ctx.Definition.Timeout,
+                    AuthoredRetry = ctx.Definition.Retry,
+                });
+            },
+            static (_, failure) => WorkflowCodeOutcome<DispatchIntent>.Failed(failure));
     }
 
     /// <summary>Projects an immutable request for a compensating job dispatch associated with a completed visit.</summary>
@@ -148,6 +164,23 @@ public sealed class ContinuationPlanner : IWorkflowIdentitySource
     /// <param name="attempt">The 1-based compensation attempt index for retry operation-key disambiguation.</param>
     /// <returns>An intent ready to persist together with its admission message.</returns>
     public DispatchIntent PrepareCompensation(
+        WorkflowRunIdentity run,
+        string node,
+        Guid cursorId,
+        JsonElement state,
+        CompensationContext context,
+        DateTimeOffset defaultDeadline,
+        int attempt = 1) =>
+        this.TryPrepareCompensation(run, node, cursorId, state, context, defaultDeadline, attempt).Match(
+            static intent => intent,
+            static failure =>
+            {
+                failure.Throw();
+                throw failure.Exception;
+            });
+
+    /// <summary>Projects an immutable request for a compensating job dispatch, returning a closed outcome on workflow-code failure.</summary>
+    internal WorkflowCodeOutcome<DispatchIntent> TryPrepareCompensation(
         WorkflowRunIdentity run,
         string node,
         Guid cursorId,
@@ -170,55 +203,71 @@ public sealed class ContinuationPlanner : IWorkflowIdentitySource
         }
 
         var contextJson = this.planner.CompensationArgument(context);
-        var prepared = this.planner.PrepareCompensation(compDispatch, node, state, contextJson, attempt, defaultDeadline, this);
-        byte[] rawBytes = JsonMarshal.GetRawUtf8Value(prepared.Request).ToArray();
-        return new DispatchIntent(run, node, cursorId, prepared.InvocationId, job.Key, job.InputSchema, job.ResultSchema,
-            prepared.Operation, prepared.Deadline, ImmutableCollectionsMarshal.AsImmutableArray(rawBytes))
-        {
-            Executable = this.activation?.GetExecutable(job.Key),
-            AuthoredRetry = compDispatch.Retry,
-        };
+        return this.planner.TryPrepareCompensation(compDispatch, node, state, contextJson, attempt, defaultDeadline, this).Match(
+            (Activation: this.activation, Run: run, Node: node, CursorId: cursorId, Job: job, Dispatch: compDispatch),
+            static (ctx, prepared) =>
+            {
+                byte[] rawBytes = JsonMarshal.GetRawUtf8Value(prepared.Request).ToArray();
+                return WorkflowCodeOutcome<DispatchIntent>.Succeeded(new DispatchIntent(
+                    ctx.Run, ctx.Node, ctx.CursorId, prepared.InvocationId, ctx.Job.Key, ctx.Job.InputSchema, ctx.Job.ResultSchema,
+                    prepared.Operation, prepared.Deadline, ImmutableCollectionsMarshal.AsImmutableArray(rawBytes))
+                {
+                    Executable = ctx.Activation?.GetExecutable(ctx.Job.Key),
+                    AuthoredRetry = ctx.Dispatch.Retry,
+                });
+            },
+            static (_, failure) => WorkflowCodeOutcome<DispatchIntent>.Failed(failure));
     }
 
     /// <summary>Plans a transition for the exact latest committed outcome and visit.</summary>
     /// <param name="notification">The untrusted notice address and revision.</param>
     /// <param name="observation">The corresponding snapshot from guarded storage.</param>
     /// <returns>A transition to stage or the reason the notification must not advance.</returns>
-    public ContinuationDecision Plan(OutcomeNotification notification, ContinuationObservation? observation)
+    public ContinuationDecision Plan(OutcomeNotification notification, ContinuationObservation? observation) =>
+        this.TryPlan(notification, observation).Match(
+            static decision => decision,
+            static failure =>
+            {
+                failure.Throw();
+                throw failure.Exception;
+            });
+
+    /// <summary>Plans a transition for the exact latest committed outcome, returning a closed outcome on workflow-code failure.</summary>
+    internal WorkflowCodeOutcome<ContinuationDecision> TryPlan(OutcomeNotification notification, ContinuationObservation? observation)
     {
         ArgumentNullException.ThrowIfNull(notification);
         if (!IsValidNotice(notification) || observation is null
             || observation.Visit.Intent.Address != notification.Address || observation.Visit.WorkId != notification.WorkId)
         {
-            return Reconcile("The notification does not identify a linked workflow visit.");
+            return WorkflowCodeOutcome<ContinuationDecision>.Succeeded(Reconcile("The notification does not identify a linked workflow visit."));
         }
 
         var visit = observation.Visit;
         if (observation.ActiveGeneration > visit.Intent.Run.Generation || visit.Phase == DispatchPhase.Superseded)
         {
-            return new ContinuationDecision(ContinuationDisposition.Superseded);
+            return WorkflowCodeOutcome<ContinuationDecision>.Succeeded(new ContinuationDecision(ContinuationDisposition.Superseded));
         }
 
         if (!this.Matches(visit.Intent.Run) || observation.ActiveGeneration != visit.Intent.Run.Generation
             || observation.State.ValueKind == JsonValueKind.Undefined)
         {
-            return Reconcile("The workflow state or active generation does not match the pinned definition.");
+            return WorkflowCodeOutcome<ContinuationDecision>.Succeeded(Reconcile("The workflow state or active generation does not match the pinned definition."));
         }
 
         if (visit.Phase == DispatchPhase.Completed || notification.Revision <= visit.LastOutcomeRevision
             || observation.CurrentWorkRevision > notification.Revision)
         {
-            return new ContinuationDecision(ContinuationDisposition.Ignored);
+            return WorkflowCodeOutcome<ContinuationDecision>.Succeeded(new ContinuationDecision(ContinuationDisposition.Ignored));
         }
 
         if (visit.Phase is not (DispatchPhase.AwaitingOutcome or DispatchPhase.AwaitingReview)
             || observation.CurrentWorkRevision != notification.Revision
             || observation.CommittedOutcome is not { } outcome || outcome.Notification != notification)
         {
-            return Reconcile("The exact revision has no current committed outcome for this waiting visit.");
+            return WorkflowCodeOutcome<ContinuationDecision>.Succeeded(Reconcile("The exact revision has no current committed outcome for this waiting visit."));
         }
 
-        return this.Select(observation, outcome);
+        return this.TrySelect(observation, outcome);
     }
 
     /// <summary>Reads and conditionally stages the continuation inside the supplied transaction.</summary>
@@ -257,7 +306,7 @@ public sealed class ContinuationPlanner : IWorkflowIdentitySource
     private static bool IsOutcome(EdgeKind kind) => kind is EdgeKind.Success or EdgeKind.Failure
         or EdgeKind.Cancelled or EdgeKind.Superseded or EdgeKind.ReviewRequired;
 
-    private ContinuationDecision Select(ContinuationObservation observation, CommittedDispatchOutcome outcome)
+    private WorkflowCodeOutcome<ContinuationDecision> TrySelect(ContinuationObservation observation, CommittedDispatchOutcome outcome)
     {
         var visit = observation.Visit;
         var kind = outcome.Kind;
@@ -279,21 +328,38 @@ public sealed class ContinuationPlanner : IWorkflowIdentitySource
                 _ = this.transitions.FindEdge(visit.Intent.Node, kind);
             }
 
-            return Reconcile("The persisted dispatch or outcome edge does not match the compiled job.");
+            return WorkflowCodeOutcome<ContinuationDecision>.Succeeded(Reconcile("The persisted dispatch or outcome edge does not match the compiled job."));
         }
 
         if (kind == EdgeKind.Success && (outcome.ResultSchema != job.ResultSchema || outcome.Result.ValueKind == JsonValueKind.Undefined))
         {
-            return Reconcile("The committed success result does not match the job's result schema.");
+            return WorkflowCodeOutcome<ContinuationDecision>.Succeeded(Reconcile("The committed success result does not match the job's result schema."));
         }
 
-        var state = edge.Function is null
-            ? observation.State.Clone()
-            : this.planner.Reduce(edge, observation.State, new WorkflowDispatchOutcome(
+        var reduced = edge.Function is null
+            ? WorkflowCodeOutcome<JsonElement>.Succeeded(observation.State.Clone())
+            : this.planner.TryReduce(edge, observation.State, new WorkflowDispatchOutcome(
                 kind, outcome.Result, outcome.FailureCode, outcome.Detail, outcome.Notification.Address.Generation));
+        return reduced.Match(
+            (Planner: this, Visit: visit, Kind: kind, Edge: edge, TargetIndex: targetIndex, Revision: outcome.Notification.Revision),
+            static (ctx, state) => ctx.Planner.FinishSelect(ctx.Visit, ctx.Kind, ctx.Edge, ctx.TargetIndex, ctx.Revision, state),
+            static (_, failure) => WorkflowCodeOutcome<ContinuationDecision>.Failed(failure));
+    }
+
+    private WorkflowCodeOutcome<ContinuationDecision> FinishSelect(
+        DispatchVisit visit,
+        EdgeKind kind,
+        EdgeDefinition edge,
+        int targetIndex,
+        long revision,
+        JsonElement state)
+    {
         if (state.ValueKind == JsonValueKind.Undefined)
         {
-            throw new InvalidOperationException("The continuation reducer did not return its declared workflow state.");
+            return WorkflowCodeOutcome<ContinuationDecision>.Failed(new WorkflowCodeFailure(
+                new InvalidOperationException("The continuation reducer did not return its declared workflow state."),
+                "reducer",
+                edge.Function?.Id));
         }
 
         string? nextNode = kind == EdgeKind.Superseded ? null : edge.Target;
@@ -303,20 +369,25 @@ public sealed class ContinuationPlanner : IWorkflowIdentitySource
             EdgeKind.ReviewRequired when nextNode is null => DispatchPhase.AwaitingReview,
             _ => DispatchPhase.Completed,
         };
-        var after = visit with { Phase = phase, LastOutcomeRevision = outcome.Notification.Revision };
+        var after = visit with { Phase = phase, LastOutcomeRevision = revision };
         Guid? nextCursor = nextNode is not null ? this.CreateId() : null;
-        DispatchIntent? nextIntent = this.TryPrepareNextDispatch(visit.Intent.Run, nextNode, targetIndex, nextCursor, state);
+        return this.TryPrepareNextDispatch(visit.Intent.Run, nextNode, targetIndex, nextCursor, state).Match(
+            (Visit: visit, After: after, State: state, NextNode: nextNode, NextCursor: nextCursor),
+            static (ctx, nextIntent) =>
+            {
+                if (ctx.NextCursor == ctx.Visit.Intent.CursorId || nextIntent?.InvocationId == ctx.Visit.Intent.InvocationId)
+                {
+                    throw new InvalidOperationException("The successor must have a fresh visit identity.");
+                }
 
-        if (nextCursor == visit.Intent.CursorId || nextIntent?.InvocationId == visit.Intent.InvocationId)
-        {
-            throw new InvalidOperationException("The successor must have a fresh visit identity.");
-        }
-
-        return new ContinuationDecision(ContinuationDisposition.Selected, new(visit, after, state, nextNode, nextCursor, nextIntent));
+                return WorkflowCodeOutcome<ContinuationDecision>.Succeeded(
+                    new ContinuationDecision(ContinuationDisposition.Selected, new(ctx.Visit, ctx.After, ctx.State, ctx.NextNode, ctx.NextCursor, nextIntent)));
+            },
+            static (_, failure) => WorkflowCodeOutcome<ContinuationDecision>.Failed(failure));
     }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-    private DispatchIntent? TryPrepareNextDispatch(
+    private WorkflowCodeOutcome<DispatchIntent?> TryPrepareNextDispatch(
         WorkflowRunIdentity run,
         string? nextNode,
         int targetIndex,
@@ -325,7 +396,7 @@ public sealed class ContinuationPlanner : IWorkflowIdentitySource
     {
         if (nextNode is null || nextCursor is not { } cursorId)
         {
-            return null;
+            return WorkflowCodeOutcome<DispatchIntent?>.Succeeded(null);
         }
 
         if (targetIndex >= 0)
@@ -333,16 +404,23 @@ public sealed class ContinuationPlanner : IWorkflowIdentitySource
             ref readonly var nextSlot = ref this.transitions.SlotAt(targetIndex);
             if (nextSlot.Definition.Kind != NodeKind.Dispatch)
             {
-                return null;
+                return WorkflowCodeOutcome<DispatchIntent?>.Succeeded(null);
             }
 
             this.ValidateVisit(run, cursorId, state);
-            return this.PrepareSlot(run, in nextSlot, cursorId, state);
+            return this.TryPrepareSlot(run, in nextSlot, cursorId, state).Match(
+                static intent => WorkflowCodeOutcome<DispatchIntent?>.Succeeded(intent),
+                static failure => WorkflowCodeOutcome<DispatchIntent?>.Failed(failure));
         }
 
-        return this.transitions.Nodes[nextNode].Kind == NodeKind.Dispatch
-            ? this.Prepare(run, nextNode, cursorId, state)
-            : null;
+        if (this.transitions.Nodes[nextNode].Kind != NodeKind.Dispatch)
+        {
+            return WorkflowCodeOutcome<DispatchIntent?>.Succeeded(null);
+        }
+
+        return this.TryPrepare(run, nextNode, cursorId, state).Match(
+            static intent => WorkflowCodeOutcome<DispatchIntent?>.Succeeded(intent),
+            static failure => WorkflowCodeOutcome<DispatchIntent?>.Failed(failure));
     }
 
     private bool Matches(WorkflowRunIdentity run) => run.Workflow == this.transitions.Key && run.GraphDigest == this.graphDigest

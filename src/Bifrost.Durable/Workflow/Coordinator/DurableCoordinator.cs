@@ -320,6 +320,19 @@ public sealed partial class DurableCoordinator(
         IContinuationBindings bindings,
         BindingReference merge,
         JsonElement seed,
+        ImmutableArray<KernelForkArmOutcome> arms) =>
+        TryInvokeJoinMerge(bindings, merge, seed, arms).Match(
+            static merged => merged,
+            static failure =>
+            {
+                failure.Throw();
+                throw failure.Exception;
+            });
+
+    internal static WorkflowCodeOutcome<JsonElement> TryInvokeJoinMerge(
+        IContinuationBindings bindings,
+        BindingReference merge,
+        JsonElement seed,
         ImmutableArray<KernelForkArmOutcome> arms)
     {
         using var json = PooledJsonWriterScope.Rent();
@@ -343,7 +356,7 @@ public sealed partial class DurableCoordinator(
         writer.Flush();
 
         using var valuesDoc = JsonDocument.Parse(json.WrittenMemory);
-        return bindings.Invoke(merge, [seed, valuesDoc.RootElement]).Clone();
+        return WorkflowCodeGateway.InvokeCloned(bindings, merge, [seed, valuesDoc.RootElement], "join-merge");
     }
 
     internal static string OutcomeName(EdgeKind outcome) => outcome switch
