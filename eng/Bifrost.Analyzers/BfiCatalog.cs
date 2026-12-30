@@ -108,6 +108,9 @@ internal static class BfiCatalog
     /// <summary>The id of the rule against invoking workflow code outside its canonical gateway.</summary>
     public const string Bfi027 = "BFI027";
 
+    /// <summary>The id of the rule against unbatched single-row persistence inside hot execution paths.</summary>
+    public const string Bfi028 = "BFI028";
+
     /// <summary>The diagnostic category of every BFI rule.</summary>
     public const string Category = "Bifrost.Conventions";
 
@@ -369,6 +372,15 @@ internal static class BfiCatalog
         "WorkflowCodeGateway, WorkflowPlanner.Try*, ContinuationPlanner.Try*, ChildSelectionRules.Try*, or DurableWorkflowCodeGateway",
         implemented: true);
 
+    /// <summary>Gets BFI028, the unbatched hot-path persistence rule for U-21.</summary>
+    public static BfiRule UnbatchedHotPathPersistence { get; } = new(
+        Bfi028,
+        SubstrateInvariant,
+        "Single-row store persistence invoked directly inside a [HotExecutionPath] callable outside GroupCommitLane",
+        "'{0}' issues an unbatched single-row persistence call in {1}; route it through {2} instead",
+        "GroupCommitLane<TIn, TOut>",
+        implemented: true);
+
     /// <summary>Gets every entry, in id order.</summary>
     public static ImmutableArray<BfiRule> All { get; } = ImmutableArray.Create(
         Configuration,
@@ -398,7 +410,8 @@ internal static class BfiCatalog
         BitsetAndGraphWalk,
         RoslynHelperHygiene,
         UniversalLifecycleAndRetryCeremony,
-        WorkflowCodeGateway);
+        WorkflowCodeGateway,
+        UnbatchedHotPathPersistence);
 
     /// <summary>Gets the descriptors of every implemented entry.</summary>
     public static ImmutableArray<DiagnosticDescriptor> Supported { get; } =

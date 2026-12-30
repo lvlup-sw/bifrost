@@ -235,6 +235,12 @@ public sealed class ConventionAnalyzer : DiagnosticAnalyzer
                 WorkflowCodeGatewayRule.Register(start, workflowGateway, reporter, ruleProblems);
             }
 
+            if (configuration.ActiveFor(BfiCatalog.Bfi028, project) is { } hotPersistence)
+            {
+                active = true;
+                UnbatchedHotPathPersistenceRule.Register(start, hotPersistence, reporter, ruleProblems);
+            }
+
             foreach (var problem in ruleProblems)
             {
                 problems.Add((ScopeFile.RelativePath, problem));

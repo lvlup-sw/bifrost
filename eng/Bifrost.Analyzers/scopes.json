@@ -1761,6 +1761,16 @@
         }
       ],
       "entryPoint": "WorkflowCodeGateway, WorkflowPlanner.Try*, ContinuationPlanner.Try*, ChildSelectionRules.Try*, or DurableWorkflowCodeGateway"
+    },
+    "BFI028": {
+      "projects": [
+        "Bifrost.Durable",
+        "Bifrost.Server"
+      ],
+      "owners": [
+        "Bifrost.Durable.Workflow.Kernel.GroupCommitLane`2"
+      ],
+      "entryPoint": "GroupCommitLane<TIn, TOut>"
     }
   }
 }
