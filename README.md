@@ -11,7 +11,7 @@
 
 **Bifrost is a durable execution runtime for background jobs, long-running workflows, and AI agents.** Write portable workflows in [C#](docs/src/content/docs/guide/workflow-routes.md) or [TypeScript](contracts/sdk/README.md) and run them with just your .NET app and PostgreSQL.
 
-[Install](#install) | [Try it without a database](#example) | [Documentation and benchmarks](https://bifrost.lvlup.software/)
+[Install](#install) | [Examples](#examples) | [Documentation and benchmarks](https://bifrost.lvlup.software/)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/overview-dark.svg">
@@ -20,7 +20,7 @@
 
 ## Why Bifrost?
 
-- **[Durable workflows](#example).** Wait days for an event or approval without losing progress when your app restarts.
+- **[Durable workflows](#examples).** Wait days for an event or approval without losing progress when your app restarts.
 - **[Background jobs](#choose-a-dispatch-policy).** Schedule work, prioritize urgent requests, and set concurrency limits per customer.
 - **[Agent integration](docs/src/content/docs/reference/api/agents.md).** Combine AI models, tools, and [human approvals](docs/src/content/docs/guide/approvals.md) in durable workflows.
 - **[Type-safe authoring](docs/src/content/docs/guide/server.md#publish-and-run-a-portable-workflow).** Define workflows in [C#](docs/src/content/docs/guide/workflow-routes.md) or [TypeScript](contracts/sdk/README.md) and catch errors before deployment.
@@ -81,29 +81,20 @@ With either keyed policy, you choose how to group jobs and can limit concurrency
 
 Use [Quartz.NET](https://github.com/quartznet/quartznet) to run a job once, at regular intervals, or on a cron schedule. Scheduled jobs share the same pool limits as work your users submit. You decide what happens if a run is missed or the queue is full. [Try the scheduling sample](samples/Bifrost.RuntimeParity/README.md).
 
-## Example
+## Examples
 
-**Retry a failed ledger update without emailing the customer twice.**
-
-The [invoice sample](samples/Bifrost.SleepAndSignals/README.md) simulates three invoices, a mail service, and a ledger in memory. Run it from the repository root with no database or mail account.
+The [invoice reminder](samples/Bifrost.SleepAndSignals/README.md) retries a failed ledger update without sending a second email. No database required.
 
 ```sh
 dotnet run --project samples/Bifrost.SleepAndSignals
 ```
 
-Follow the first invoice, `INV-1001`.
-
-1. After three simulated days, the [reminder job](samples/Bifrost.SleepAndSignals/SendReminder.cs) sends an email and saves its receipt.
-2. The ledger times out while recording the reminder. Bifrost retries the job. The job finds the saved receipt, skips the email, and successfully records the reminder.
-3. The [workflow](samples/Bifrost.SleepAndSignals/InvoiceReminderWorkflow.cs) waits for payment without holding a worker. The sample simulates a restart, then delivers the payment.
-
-```text
-INV-1001: paid after the reminder, 1 e-mail, 2 ledger attempts
-```
-
-The other two invoices test duplicate payment notifications and a missed payment deadline. The sample prints `PASS` when all three scenarios succeed.
-
-To test recovery across processes, [reopen a saved run with PostgreSQL](docs/src/content/docs/examples/invoice-payment.md).
+- **Workflows.** [Record a payment after a restart](docs/src/content/docs/examples/invoice-payment.md) or [preview orders before exporting a CSV](samples/OrderExport/README.md).
+- **AI agents.** [Resume a conversation](samples/Bifrost.AgentFramework/README.md), [select a model using feedback](samples/MultiModelRouter/README.md), or [refine code with test results](samples/AgenticCoder/README.md).
+- **Approvals.** [Review a draft before publishing](samples/ContentPipeline/README.md) or [approve a pull request fix](samples/Bifrost.PrAssurance/README.md).
+- **Background jobs.** [Schedule a job](samples/Bifrost.RuntimeParity/README.md), [compare dispatch policies](samples/Bifrost.RelaxedDispatch/README.md), or [index documents with EF Core](samples/Bifrost.EntityFrameworkCore/README.md).
+- **Recovery.** [Resume document processing](samples/Bifrost.ManagedWork/README.md), [recover an ordered batch](samples/provider-recovery/README.md), or [retry delivery with Wolverine](samples/Bifrost.Wolverine/README.md).
+- **Operations.** [Check pool capacity](samples/operations-capacity/README.md) or [investigate failed runs with MCP](samples/Bifrost.IncidentMcp/README.md).
 
 ## Benchmarks
 
