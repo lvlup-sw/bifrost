@@ -310,3 +310,95 @@ SCHEMA_TEST_RUNTIME_CONN="$SCHEMA_TEST_CONNECTION;Database=$candidate_db;Usernam
 # A populated v4.1.0 workflow store (migrations 1 to 3) keeps its runs, signals and checkpoints through the upgrade.
 BIFROST_ALLOCATION_TEST_CONN="$SCHEMA_TEST_CONNECTION;Database=postgres" \
     dotnet "$root/tests/Bifrost.Server.Tests/bin/Release/net10.0/Bifrost.Server.Tests.dll" --treenode-filter '/*/*/WorkflowStoreUpgradeTests/*'
+
+# Fresh and v4.1.0-upgraded 4-store databases must validate after logical pg_dump/pg_restore and physical copy,
+# while real schema drift (changed type, missing column, reordered columns) is still rejected (#743).
+verify_logical_and_physical_restore() (
+    src_db="bifrost_restore_src_$suffix"
+    logical_db="bifrost_restore_logical_$suffix"
+    physical_db="bifrost_restore_physical_$suffix"
+    dump_file="/tmp/bifrost_restore_$suffix.dump"
+    trap '"${pg[@]}" rm -f "$dump_file"; drop "$src_db"; drop "$logical_db"; drop "$physical_db"' EXIT
+
+    run_on() {
+        local db=$1
+        shift
+        BIFROST_SCHEMA_CONNECTION="$SCHEMA_TEST_CONNECTION;Database=$db" "$SCHEMA_TEST_TOOL" "$@"
+    }
+    assert_current_on() {
+        local db=$1 store=$2
+        run_on "$db" status "$store" | jq -e '.Plan.State=="current"' >/dev/null
+    }
+
+    # 1. Fresh 4-store install -> logical pg_dump/pg_restore and physical template copy.
+    create "$src_db"
+    for store in allocator effects workflow scheduler; do
+        target=$(run_on "$src_db" plan "$store" | jq -er '.Plan.Target')
+        run_on "$src_db" apply "$store" "$target"
+        assert_current_on "$src_db" "$store"
+    done
+    [[ $(sql "$src_db" -c "SELECT attnum FROM pg_attribute WHERE attrelid='bifrost_server.workflow_checkpoint'::regclass AND attname='generation'") == 5 ]]
+
+    "${pg[@]}" pg_dump -U postgres -Fc -d "$src_db" -f "$dump_file"
+    create "$logical_db"
+    "${pg[@]}" pg_restore -U postgres --exit-on-error --single-transaction -d "$logical_db" "$dump_file"
+    [[ $(sql "$logical_db" -c "SELECT attnum FROM pg_attribute WHERE attrelid='bifrost_server.workflow_checkpoint'::regclass AND attname='generation'") == 1 ]]
+    for store in allocator effects workflow scheduler; do
+        assert_current_on "$logical_db" "$store"
+    done
+
+    create -T "$src_db" "$physical_db"
+    [[ $(sql "$physical_db" -c "SELECT attnum FROM pg_attribute WHERE attrelid='bifrost_server.workflow_checkpoint'::regclass AND attname='generation'") == 5 ]]
+    for store in allocator effects workflow scheduler; do
+        assert_current_on "$physical_db" "$store"
+    done
+
+    # Negative drift controls on the logically restored copy: changed type, missing column, reordered columns.
+    sql "$logical_db" -c "ALTER TABLE bifrost_server.workflow_run ALTER COLUMN format TYPE bigint"
+    reject run_on "$logical_db" plan workflow
+    sql "$logical_db" -c "ALTER TABLE bifrost_server.workflow_run ALTER COLUMN format TYPE smallint"
+    assert_current_on "$logical_db" workflow
+
+    sql "$logical_db" -c "ALTER TABLE bifrost_server.workflow_run DROP COLUMN derived_history"
+    reject run_on "$logical_db" plan workflow
+
+    sql "$logical_db" -c "ALTER TABLE bifrost_server.workflow_run DROP COLUMN format"
+    sql "$logical_db" -c "ALTER TABLE bifrost_server.workflow_run ADD COLUMN derived_history boolean NOT NULL DEFAULT false, ADD COLUMN format smallint NOT NULL DEFAULT 0"
+    reject run_on "$logical_db" plan workflow
+
+    drop "$logical_db"
+    drop "$physical_db"
+    drop "$src_db"
+
+    # 2. Populated v4.1.0 -> current upgrade across all 4 stores -> logical pg_dump/pg_restore.
+    create "$src_db"
+    for store in allocator effects scheduler; do
+        target=$(run_on "$src_db" plan "$store" | jq -er '.Plan.Target')
+        run_on "$src_db" apply "$store" "$target"
+    done
+    run_on "$src_db" apply workflow 20261204000003_IndexPinnedWorkflowRunPlans
+    sql "$src_db" <<'SQL'
+INSERT INTO bifrost_server.deployment (tenant, deployment_id, deployment_name, base_uri, protocol_version, graph_digest, manifest)
+VALUES ('tenant-r', 'dep-r', 'orders', 'https://worker.test', '1', 'digest', '{}'::jsonb);
+INSERT INTO bifrost_server.workflow_run
+    (tenant, workflow_name, workflow_version, scope, run_id, deployment_id, graph_digest, generation, revision, status, current_node)
+VALUES ('tenant-r', 'orders', 1, 'scope-r', '00000000-0000-0000-0000-0000000000b1', 'dep-r', 'digest', 2, 3, 'Waiting', 'approve');
+INSERT INTO bifrost_server.workflow_checkpoint
+    (run_id, revision, generation, node_key, effect_scope, state_envelope, loop_iterations)
+VALUES ('00000000-0000-0000-0000-0000000000b1', 3, 2, 'approve', 'effect', '{"order":9}'::jsonb, '{}'::jsonb);
+SQL
+    run_on "$src_db" apply workflow "$(run_on "$src_db" plan workflow | jq -er '.Plan.Target')"
+    assert_current_on "$src_db" workflow
+
+    "${pg[@]}" pg_dump -U postgres -Fc -d "$src_db" -f "$dump_file"
+    create "$logical_db"
+    "${pg[@]}" pg_restore -U postgres --exit-on-error --single-transaction -d "$logical_db" "$dump_file"
+    [[ $(sql "$logical_db" -c "SELECT attnum FROM pg_attribute WHERE attrelid='bifrost_server.workflow_checkpoint'::regclass AND attname='generation'") == 1 ]]
+    for store in allocator effects workflow scheduler; do
+        assert_current_on "$logical_db" "$store"
+    done
+    [[ $(sql "$logical_db" -c "SELECT count(*)=1 FROM bifrost_server.workflow_run WHERE scope='scope-r' AND revision=3 AND generation=2") == t ]]
+    [[ $(sql "$logical_db" -c "SELECT count(*)=1 FROM bifrost_server.workflow_checkpoint WHERE state_envelope='{\"order\":9}'::jsonb AND revision=3") == t ]]
+    echo "Verified fresh and v4.1.0-upgraded 4-store logical pg_dump/pg_restore, physical copy, and drift rejection."
+)
+verify_logical_and_physical_restore
