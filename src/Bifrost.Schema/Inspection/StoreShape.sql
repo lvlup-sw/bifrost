@@ -4,7 +4,7 @@ facts(fact) AS (
  SELECT jsonb_build_array('relation', relname, relkind, relpersistence, relrowsecurity, relforcerowsecurity)
  FROM tables
  UNION ALL
- SELECT jsonb_build_array('column', t.relname, a.attnum, a.attname, format_type(a.atttypid,a.atttypmod), a.attnotnull,
+ SELECT jsonb_build_array('column', t.relname, row_number() OVER (PARTITION BY t.oid ORDER BY a.attnum), a.attname, format_type(a.atttypid,a.atttypmod), a.attnotnull,
      a.attidentity, a.attgenerated, a.attcollation::regcollation::text, pg_get_expr(d.adbin,d.adrelid))
  FROM tables t JOIN pg_attribute a ON a.attrelid=t.oid
  LEFT JOIN pg_attrdef d ON d.adrelid=t.oid AND d.adnum=a.attnum
