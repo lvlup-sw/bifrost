@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
-image=${1:?Pass the local PostgreSQL 16 glibc image}
+image=${1:?Pass the local PostgreSQL 19 glibc image}
 engine=${CONTAINER_ENGINE:-docker}
 run=$(mktemp -d)
 trap 'rm -rf -- "$run"' EXIT
