@@ -4,6 +4,11 @@ Start with the [application guides](../src/content/docs/guide/index.md) to build
 
 ## Trace a run
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../images/execution-ownership-dark.svg">
+  <img src="../images/execution-ownership.svg" alt="Embedded Bifrost admits on-demand and scheduled jobs to a bounded pool. A leased handler commits state and outbox messages together. The workflow can wait for approval or dispatch another job." width="960">
+</picture>
+
 | Question | Implementation | Guide or contract |
 | --- | --- | --- |
 | Which declarations compile? | [Catalog compiler](../../src/Bifrost.Generators/Services/) and [public declarations](../../src/Bifrost/Services/) | [Plans and routes](../src/content/docs/guide/workflow-routes.md) |
