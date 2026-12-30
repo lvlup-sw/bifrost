@@ -30,6 +30,8 @@ internal abstract partial class WorkflowKernel
 
     internal void ClearPotentialTimedWaits() => Volatile.Write(ref this.pendingTimedWaits, 0);
 
+    internal void ClearPotentialQueuedWaiters() => Volatile.Write(ref this.pendingQueuedStarts, 0);
+
     internal void RecordQueuedStartsClaimed(int count)
     {
         if (count <= 0)
@@ -47,6 +49,31 @@ internal abstract partial class WorkflowKernel
             }
         }
     }
+
+    internal async Task<bool> HasRunnableQueuedWorkAsync(string pool, CancellationToken cancellationToken)
+    {
+        await using var connScope = await WorkflowConnectionScope.OpenAsync(this.DataSource, cancellationToken);
+        await using var cmd = new NpgsqlCommand(HasRunnableQueuedWorkSql, connScope.Connection);
+        PgParamBuilder.For(cmd.Parameters).Text(pool);
+        return await cmd.ExecuteScalarAsync(cancellationToken) is true;
+    }
+
+    private const string HasRunnableQueuedWorkSql = """
+        SELECT EXISTS (
+            SELECT 1
+            FROM bifrost_server.workflow_queue
+            WHERE pool = $1
+              AND not_before IS NULL
+              AND queue_kind IN (0, 1, 3)
+        ) OR EXISTS (
+            SELECT 1
+            FROM bifrost_server.workflow_queue
+            WHERE pool = $1
+              AND not_before IS NOT NULL
+              AND not_before <= clock_timestamp()
+              AND queue_kind IN (0, 1, 3)
+        )
+        """;
 
     protected virtual void OnTimedWaitScheduled(string pool, DateTimeOffset wakeAtUtc)
     {
