@@ -103,6 +103,7 @@ public sealed class RepositoryEnrollmentInventoryTests
     /// <summary>MSBuild property names, which are case-insensitive, that can turn off, replace or skip the analyzer import.</summary>
     private static readonly string[] OptOutTexts =
     [
+        "EnableNETAnalyzers>false",
         "RunAnalyzers>false",
         "RunAnalyzersDuringBuild>false",
         "BifrostInternalAnalyzerProject",
@@ -188,7 +189,7 @@ public sealed class RepositoryEnrollmentInventoryTests
         await Assert.That(IsProjectTemplate("tests/Enrolled/Enrolled.csproj")).IsFalse();
     }
 
-    /// <summary>No Ring 1, Ring 2, or Ring 3 project opts out of the internal BFI analyzer.</summary>
+    /// <summary>No Ring 1, Ring 2, or Ring 3 project opts out of the .NET or Bifrost analyzers.</summary>
     [Test]
     public async Task NoEnrolledProject_OptsOutOfBifrostAnalyzers()
     {
@@ -202,11 +203,12 @@ public sealed class RepositoryEnrollmentInventoryTests
         var optOuts = enrolled.Where(rel => OptsOut(File.ReadAllText(RepoTree.RequireFile(rel)))).ToList();
 
         await Assert.That(optOuts).IsEmpty()
-            .Because("no Ring 1-3 project may disable or replace Bifrost.Analyzers:\n" + string.Join("\n", optOuts));
+            .Because("no Ring 1-3 project may disable or replace the .NET or Bifrost analyzers:\n" + string.Join("\n", optOuts));
     }
 
     /// <summary>Broken controls: each property that can drop the analyzer from one project is an opt-out, in any case.</summary>
     [Test]
+    [Arguments("<EnableNETAnalyzers>false</EnableNETAnalyzers>")]
     [Arguments("<RunAnalyzers>false</RunAnalyzers>")]
     [Arguments("<RunAnalyzersDuringBuild>false</RunAnalyzersDuringBuild>")]
     [Arguments("<BifrostInternalAnalyzerProject>Other.csproj</BifrostInternalAnalyzerProject>")]
