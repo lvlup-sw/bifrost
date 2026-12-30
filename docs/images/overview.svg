@@ -15,9 +15,26 @@
     @media (prefers-reduced-motion: no-preference) {
       .lift { animation: lift 3.4s ease-in-out infinite; }
       .blink { transform-origin: 0 -5px; animation: blink 4s ease-in-out infinite; }
+      .sand-top { transform-origin: 0 -4px; animation: drain 4s ease-in-out infinite; }
+      .sand-bottom { transform-origin: 0 15px; animation: fill 4s ease-in-out infinite; }
+      .grains { animation: trickle 4s linear infinite; }
+      .bolt { transform-origin: 804px 280px; animation: flash 4s ease-in-out infinite; }
+      .chime { animation: chime 4s ease-in-out infinite; }
     }
     @keyframes lift { 0%, 14%, 100% { transform: translateY(0); } 7% { transform: translateY(-4px); } }
     @keyframes blink { 0%, 30%, 37%, 100% { transform: scaleY(1); } 34% { transform: scaleY(.1); } }
+    @keyframes drain { 15%, 80% { transform: scale(1); } 54%, 68% { transform: scale(.45); } }
+    @keyframes fill { 16%, 80% { transform: scale(1); } 55%, 68% { transform: scale(1.2, 1.75); } }
+    @keyframes trickle {
+      15% { opacity: 0; stroke-dashoffset: 0; }
+      19%, 51% { opacity: 1; }
+      55% { opacity: 0; stroke-dashoffset: -36; }
+    }
+    @keyframes flash { 54%, 67% { transform: scale(1); } 60% { transform: scale(1.13); } }
+    @keyframes chime {
+      62%, 75%, 89% { transform: scale(1); }
+      68%, 81% { transform: scale(1.2); }
+    }
   </style>
   <defs>
     <pattern id="dots" width="11" height="11" x="1.5" y="1.5" patternUnits="userSpaceOnUse">
@@ -155,7 +172,9 @@
     <g transform="translate(157 267)">
       <path class="cut" d="M-22-23H22V-18Q22-10 12 0Q22 10 22 18V23H-22V18Q-22 10-12 0Q-22-10-22-18Z"/>
       <path d="M-17-19H17Q17-11 6-2Q4 0 6 2Q17 11 17 19H-17Q-17 11-6 2Q-4 0-6-2Q-17-11-17-19Z"/>
-      <path class="cut" d="M-11-14H11Q10-11 0-4Q-10-11-11-14ZM-10 15L0 8 10 15Z"/>
+      <path class="cut sand-top" d="M-11-14H11Q10-11 0-4Q-10-11-11-14Z"/>
+      <path class="knockout grains" d="M0-4V8" opacity="0" style="stroke-width:2.5;stroke-dasharray:0 6"/>
+      <path class="cut sand-bottom" d="M-10 15L0 8 10 15Z"/>
       <rect class="ember" x="-23" y="-30" width="46" height="8" rx="3"/>
       <rect class="ember" x="-23" y="22" width="46" height="8" rx="3"/>
     </g>
@@ -173,13 +192,13 @@
       <path class="knockout" d="M-29-17L-3 3Q0 5 3 3L29-17M-28 20L-8 0M28 20L8 0"/>
     </g>
     <path class="route" d="M765 280H779M773 274L779 280 773 286M830 280H844M838 274L844 280 838 286"/>
-    <path class="ember" d="M811 246Q814 243 813 248L809 273H821Q824 273 822 276L797 313Q794 317 795 312L799 287H786Q783 287 785 284Z"/>
+    <path class="ember bolt" d="M811 246Q814 243 813 248L809 273H821Q824 273 822 276L797 313Q794 317 795 312L799 287H786Q783 287 785 284Z"/>
     <path class="rays" d="M790 260L783 253M821 259L827 253M787 301L780 308M819 300L826 307"/>
     <g transform="translate(887 279)">
       <circle cy="-24" r="5"/>
       <path d="M-24 13Q-17 7-17-4C-17-26 17-26 17-4Q17 7 24 13Q27 17 22 17H-22Q-27 17-24 13Z"/>
       <path class="ember" d="M-8 21H8Q7 28 0 28Q-7 28-8 21Z"/>
-      <path class="rays" d="M-26-17L-33-23M-21-24L-25-32M26-17L33-23M21-24L25-32"/>
+      <path class="rays chime" d="M-26-17L-33-23M-21-24L-25-32M26-17L33-23M21-24L25-32"/>
     </g>
   </g>
 </svg>
