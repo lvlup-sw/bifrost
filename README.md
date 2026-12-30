@@ -83,20 +83,22 @@ Use [Quartz.NET](https://github.com/quartznet/quartznet) to run a job once, at r
 
 ## Examples
 
-Install the .NET 10 SDK, clone this repository, and run the examples from `samples/`. No database or API keys required.
+Install the .NET 10 SDK and clone this repository. These examples run without a database or API keys.
+
+Run this command from `samples/`. Replace `<sample>` with the project name and any arguments in the first column.
 
 ```sh
-dotnet run --project Bifrost.SleepAndSignals
+dotnet run --project <sample>
 ```
 
 | Project and arguments | What it demonstrates |
 | --- | --- |
-| `Bifrost.SleepAndSignals` | Retry a ledger update without sending a second invoice reminder. |
-| `Bifrost.RuntimeParity -- memory` | Run a scheduled job once even if you trigger it twice. |
-| `Bifrost.AgentFramework` | Resume an agent session when a customer replies. |
-| `AgenticCoder` | Use test failures to refine generated code before human review. |
-| `ContentPipeline` | Publish an approved draft and retract it if a later step fails. |
-| `MultiModelRouter` | Route requests to models based on past ratings. |
+| [`Bifrost.SleepAndSignals`](samples/Bifrost.SleepAndSignals/README.md) | Retry a ledger update without sending a second invoice reminder. |
+| [`Bifrost.RuntimeParity`](samples/Bifrost.RuntimeParity/README.md) `-- memory` | Run a scheduled job once even if you trigger it twice. |
+| [`Bifrost.AgentFramework`](samples/Bifrost.AgentFramework/README.md) | Resume an agent session when a customer replies. |
+| [`AgenticCoder`](samples/AgenticCoder/README.md) | Use test failures to refine generated code before human review. |
+| [`ContentPipeline`](samples/ContentPipeline/README.md) | Publish an approved draft and retract it if a later step fails. |
+| [`MultiModelRouter`](samples/MultiModelRouter/README.md) | Route requests to models based on past ratings. |
 
 [Browse all samples](samples/README.md) for setup instructions, integrations, and recovery with PostgreSQL.
 
