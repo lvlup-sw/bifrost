@@ -21,7 +21,7 @@
 ## Why Bifrost?
 
 - **[Durable workflows](#examples).** Wait days for an event or approval without losing progress when your app restarts.
-- **[Background jobs](#choose-a-dispatch-policy).** Schedule work, prioritize urgent requests, and set concurrency limits per customer.
+- **[Scheduling and dispatch](#scheduling-and-dispatch).** Schedule jobs and workflows, prioritize urgent work, and limit concurrency per group.
 - **[Agent integration](docs/src/content/docs/reference/api/agents.md).** Combine AI models, tools, and [human approvals](docs/src/content/docs/guide/approvals.md) in durable workflows.
 - **[Type-safe authoring](docs/src/content/docs/guide/server.md#publish-and-run-a-portable-workflow).** Define workflows in [C#](docs/src/content/docs/guide/workflow-routes.md) or [TypeScript](contracts/sdk/README.md) and catch errors before deployment.
 - **[Performance](#benchmarks).** In our benchmarks, Bifrost outperformed DBOS and Restate on job throughput, workflow throughput, and p99 job latency.
@@ -56,7 +56,7 @@ dotnet add package LevelUp.Bifrost
 | `LevelUp.Bifrost.Durable` | Keep queued jobs and resume paused workflows after your app restarts. |
 | `LevelUp.Bifrost.Server` | Coordinate work across independently deployed workers using PostgreSQL 16+. |
 | `LevelUp.Bifrost.Server.Sdk` | Build a worker that runs jobs for Bifrost.Server. |
-| `LevelUp.Bifrost.Quartz` | Schedule one-time or recurring jobs with [Quartz.NET](https://github.com/quartznet/quartznet). |
+| `LevelUp.Bifrost.Quartz` | Schedule one-time or recurring jobs and workflows with [Quartz.NET](https://github.com/quartznet/quartznet). |
 | `LevelUp.Bifrost.AspNetCore` | Let other apps submit jobs and check their status over HTTP. |
 | `LevelUp.Bifrost.Client` | Submit jobs to a remote Bifrost service and retrieve results. |
 | `LevelUp.Bifrost.Agents` | Call language models from workflows and audit their decisions. |
@@ -82,9 +82,11 @@ dotnet run --project <sample>
 
 [Browse all samples](samples/README.md) for setup instructions, integrations, and recovery with PostgreSQL.
 
-## Choose a dispatch policy
+## Scheduling and dispatch
 
-When a worker becomes available, the pool's [dispatch policy](docs/src/content/docs/guide/dispatch-policy.md) decides which job runs next.
+Use [Quartz.NET](https://github.com/quartznet/quartznet) to run jobs and workflows once, at regular intervals, or on a cron schedule. You choose how to handle missed runs and full queues. [Try the scheduling sample](samples/Bifrost.RuntimeParity/README.md).
+
+Within each pool, jobs from your app, schedules, and workflows share the same concurrency limits. The pool's [dispatch policy](docs/src/content/docs/guide/dispatch-policy.md) decides which eligible job runs next.
 
 | If you want to… | Choose |
 | --- | --- |
@@ -95,10 +97,6 @@ When a worker becomes available, the pool's [dispatch policy](docs/src/content/d
 | Give each group a turn and select its next job by priority | Keyed priority |
 
 With either keyed policy, you choose how to group jobs and can limit concurrency per group.
-
-## Schedules
-
-Use [Quartz.NET](https://github.com/quartznet/quartznet) to run a job once, at regular intervals, or on a cron schedule. Scheduled jobs share the same pool limits as work your users submit. You decide what happens if a run is missed or the queue is full. [Try the scheduling sample](samples/Bifrost.RuntimeParity/README.md).
 
 ## Benchmarks
 
