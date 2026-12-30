@@ -3512,17 +3512,14 @@ internal static class ServerWireJson
     internal static JsonTypeInfo<string[]> StringArray =>
         ServerFastStorageJsonContext.Default.StringArray;
 
-    private static JsonSerializerOptions CreateOptions()
-    {
-        var options = new JsonSerializerOptions(ContractsJson.Options)
+    private static JsonSerializerOptions CreateOptions() =>
+        Bifrost.Buffers.BifrostJsonOptions.WithRelaxedEscaping(ContractsJson.Options, static options =>
         {
-            WriteIndented = false,
-            TypeInfoResolver = JsonTypeInfoResolver.Combine(
+            options.WriteIndented = false;
+            options.TypeInfoResolver = JsonTypeInfoResolver.Combine(
                 ServerExecuteJsonContext.Default,
-                ContractsJson.Options.TypeInfoResolver ?? new DefaultJsonTypeInfoResolver()),
-        };
-        return options;
-    }
+                ContractsJson.Options.TypeInfoResolver ?? new DefaultJsonTypeInfoResolver());
+        });
 }
 
 [JsonSourceGenerationOptions(

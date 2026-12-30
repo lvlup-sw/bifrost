@@ -77,10 +77,9 @@ public interface IRemoteAttemptStepMemoizer
 /// </summary>
 public sealed class RemoteAttemptStepMemoizer : IRemoteAttemptStepMemoizer
 {
-    private static readonly JsonSerializerOptions WireOptions = new(ContractsJson.Options)
-    {
-        WriteIndented = false,
-    };
+    private static readonly JsonSerializerOptions WireOptions = Bifrost.Buffers.BifrostJsonOptions.WithRelaxedEscaping(
+        ContractsJson.Options,
+        static options => options.WriteIndented = false);
 
     private readonly string tenant;
     private readonly string effectScope;

@@ -3088,17 +3088,14 @@ internal static class SdkWireJson
     internal static readonly JsonTypeInfo<HandlerDiscoveryManifestV1> HandlerDiscoveryManifestV1 =
         (JsonTypeInfo<HandlerDiscoveryManifestV1>)Options.GetTypeInfo(typeof(HandlerDiscoveryManifestV1));
 
-    private static JsonSerializerOptions CreateOptions()
-    {
-        var options = new JsonSerializerOptions(ContractsJson.Options)
+    private static JsonSerializerOptions CreateOptions() =>
+        Bifrost.Buffers.BifrostJsonOptions.WithRelaxedEscaping(ContractsJson.Options, static options =>
         {
-            WriteIndented = false,
-            TypeInfoResolver = JsonTypeInfoResolver.Combine(
+            options.WriteIndented = false;
+            options.TypeInfoResolver = JsonTypeInfoResolver.Combine(
                 SdkWireJsonContext.Default,
-                ContractsJson.Options.TypeInfoResolver ?? new DefaultJsonTypeInfoResolver()),
-        };
-        return options;
-    }
+                ContractsJson.Options.TypeInfoResolver ?? new DefaultJsonTypeInfoResolver());
+        });
 }
 
 [JsonSourceGenerationOptions(

@@ -791,4 +791,44 @@ public sealed class Wave2RulesTests
         await Assert.That(result.CompilerErrors).IsEmpty();
         await Assert.That(result.Ids).IsEquivalentTo([BfiCatalog.Bfi011]);
     }
+
+    [Test]
+    public async Task Bfi022RejectsAdHocJsonSerializerOptionsAndZeroAllocViolations()
+    {
+        var scope = AnalyzerHarness.Scope(BfiCatalog.Bfi022, """
+            "lists": {
+              "writerOwners": ["Fixture.PooledJsonWriterScope"],
+              "sortOwners": ["Fixture.CanonicalJson"],
+              "detachOwners": ["Fixture.DetachedJson"],
+              "optionsOwners": ["Fixture.BifrostJsonOptions"],
+              "zeroAllocTargets": ["Fixture.CanonicalJsonDigest"]
+            },
+            "settings": {
+              "optionsEntryPoint": "BifrostJsonOptions",
+              "zeroAllocEntryPoint": "JsonMarshal.GetRawUtf8Value"
+            }
+            """);
+        const string source = """
+            using System.Text.Json;
+            namespace Fixture;
+            public static class BifrostJsonOptions
+            {
+                public static JsonSerializerOptions GoodOwner() => new JsonSerializerOptions();
+            }
+            public sealed class BadCaller
+            {
+                public JsonSerializerOptions AdHoc() => new JsonSerializerOptions();
+                public string AllowedOutsideCanonical(JsonElement e, JsonProperty p) => (e.GetString() ?? "") + p.Name;
+            }
+            public static class CanonicalJsonDigest
+            {
+                public static string BadAlloc(JsonElement e, JsonProperty p) => (e.GetString() ?? "") + p.Name;
+            }
+            """;
+
+        var result = await AnalyzerHarness.RunAsync(source, scope);
+
+        await Assert.That(result.CompilerErrors).IsEmpty();
+        await Assert.That(result.Ids).IsEquivalentTo([BfiCatalog.Bfi022, BfiCatalog.Bfi022, BfiCatalog.Bfi022]);
+    }
 }

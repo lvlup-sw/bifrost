@@ -1477,14 +1477,26 @@
         ],
         "detachOwners": [
           "Bifrost.Buffers.DetachedJson"
+        ],
+        "optionsOwners": [
+          "Bifrost.Buffers.BifrostJsonOptions",
+          "Bifrost.Contracts.Buffers.BifrostJsonOptions",
+          "Bifrost.Contracts.ContractsJson",
+          "Bifrost.Contracts.Codegen.AgwfCatalogEmitter"
+        ],
+        "zeroAllocTargets": [
+          "Bifrost.Durable.Workflow.CanonicalJsonDigest",
+          "Bifrost.Buffers.CanonicalJson"
         ]
       },
       "settings": {
         "writerEntryPoint": "PooledJsonWriterScope.Rent, RentRelaxed, RentForTarget or RentForStream in a using declaration",
         "sortEntryPoint": "CanonicalJson.WriteTo or CanonicalJsonDigest.ComputeHex, ComputeCanonicalText or MatchesHex",
-        "detachEntryPoint": "DetachedJson.ParseElement or DetachedJson.TryParseElement"
+        "detachEntryPoint": "DetachedJson.ParseElement or DetachedJson.TryParseElement",
+        "optionsEntryPoint": "BifrostJsonOptions.Create, WebRelaxed, or WithRelaxedEscaping",
+        "zeroAllocEntryPoint": "JsonMarshal.GetRawUtf8Value or JsonMarshal.GetRawUtf8PropertyName"
       },
-      "entryPoint": "PooledJsonWriterScope.Rent, CanonicalJsonDigest, or DetachedJson.Parse"
+      "entryPoint": "PooledJsonWriterScope.Rent, CanonicalJsonDigest, DetachedJson.Parse, or BifrostJsonOptions"
     },
 
     "BFI023": {

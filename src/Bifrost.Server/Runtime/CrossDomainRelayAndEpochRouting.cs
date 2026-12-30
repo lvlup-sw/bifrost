@@ -1465,7 +1465,7 @@ internal sealed class CrossDomainHttpRelayClient : IDisposable
 {
     private static readonly TimeSpan PerAttemptTimeout = TimeSpan.FromSeconds(10);
     private static readonly TimeSpan RetryStep = TimeSpan.FromMilliseconds(25);
-    private static readonly JsonSerializerOptions RelayJsonOptions = new(JsonSerializerDefaults.Web);
+    private static readonly JsonSerializerOptions RelayJsonOptions = Bifrost.Buffers.BifrostJsonOptions.WebRelaxed;
 
     private readonly HttpClient httpClient;
     private readonly bool ownsClient;
