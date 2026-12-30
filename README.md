@@ -83,16 +83,20 @@ Use [Quartz.NET](https://github.com/quartznet/quartznet) to run a job once, at r
 
 ## Examples
 
-Install the .NET 10 SDK and clone this repository. These examples run without a database or API keys.
+Install the .NET 10 SDK, clone this repository, and run the examples from `samples/`. No database or API keys required.
 
-| Run from `samples/` | What to expect |
+```sh
+dotnet run --project Bifrost.SleepAndSignals
+```
+
+| Project and arguments | What it demonstrates |
 | --- | --- |
-| `dotnet run --project Bifrost.SleepAndSignals` | Two ledger attempts, one invoice reminder. |
-| `dotnet run --project Bifrost.RuntimeParity -- memory` | Two identical triggers produce one job. |
-| `dotnet run --project Bifrost.AgentFramework` | An agent resumes after a customer replies. |
-| `dotnet run --project AgenticCoder` | Generated code passes tests on the third try. |
-| `dotnet run --project ContentPipeline` | The workflow retracts a published article. |
-| `dotnet run --project MultiModelRouter` | Ratings update model scores by task. |
+| `Bifrost.SleepAndSignals` | Retry a ledger update without sending a second invoice reminder. |
+| `Bifrost.RuntimeParity -- memory` | Run a scheduled job once even if you trigger it twice. |
+| `Bifrost.AgentFramework` | Resume an agent session when a customer replies. |
+| `AgenticCoder` | Use test failures to refine generated code before human review. |
+| `ContentPipeline` | Publish an approved draft and retract it if a later step fails. |
+| `MultiModelRouter` | Route requests to models based on past ratings. |
 
 [Browse all samples](samples/README.md) for setup instructions, integrations, and recovery with PostgreSQL.
 
