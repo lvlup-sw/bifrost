@@ -189,9 +189,11 @@ class RepositoryPipelineTests(unittest.TestCase):
             ]),
             ('schema-migrations', 'scripts/ci/durable-validation.sh schema-migrations', [
                 'scripts/ci/services.sh',
+                'scripts/ci/postgres-image.txt',
             ]),
             ('coverage', 'scripts/ci/durable-validation.sh source-with-coverage', [
                 'scripts/ci/services.sh',
+                'scripts/ci/postgres-image.txt',
                 'src/Bifrost.Server.Sdk/Bifrost.Server.Sdk.csproj',
                 'benchmarks/engines/postgres-dispatch/Shared/SuiteLoad.cs',
                 'benchmarks/engines/postgres-dispatch/testdata/payloads.json',
@@ -206,9 +208,11 @@ class RepositoryPipelineTests(unittest.TestCase):
                 'benchmarks/probes/suite-site-data.py',
                 'benchmarks/site/src/data/suites.json',
                 'scripts/ci/services.sh',
+                'scripts/ci/postgres-image.txt',
             ]),
             ('package-consumers', 'scripts/ci/durable-validation.sh installed-with-consumers', [
                 'scripts/ci/services.sh',
+                'scripts/ci/postgres-image.txt',
                 'tests/Bifrost.Contracts.Tests/PaymentUnionTests.cs',
                 'samples/Bifrost.SleepAndSignals/InvoiceReminderWorkflow.cs',
             ]),

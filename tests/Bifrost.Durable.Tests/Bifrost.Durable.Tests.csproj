@@ -3,6 +3,7 @@
     <IsTestProject>true</IsTestProject>
   </PropertyGroup>
   <ItemGroup>
+    <None Include="../../scripts/ci/postgres-image.txt" Link="postgres-image.txt" CopyToOutputDirectory="PreserveNewest" />
     <Compile Include="../Shared/AsyncResourceStack.Postgres.cs" Link="AsyncResourceStack.Postgres.cs" />
     <Compile Include="../Shared/PostgresTestTemplateDatabase.cs" Link="PostgresTestTemplateDatabase.cs" />
     <!-- GetBifrostAnalyzerFiles also hands the compiler the generator's Cronos dependency, which schedule catalogs need. -->

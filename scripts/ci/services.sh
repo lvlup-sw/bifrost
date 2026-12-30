@@ -5,9 +5,10 @@
 # appended to containers. Arguments in the array service_args go to every docker run, for labels.
 
 scheduler_image=mcr.microsoft.com/dts/dts-emulator@sha256:82ceb7df2fdfc2e22b0013c7b87b7a8e443bcd220d4fb37c32ced8ee23438719
-vector_image=docker.io/pgvector/pgvector@sha256:018b4a92e634c3a5715f613dd43497e3d8028ae051be7ba6fd127bcffb0e7957
-native_image=docker.io/library/postgres@sha256:e8a7960781a4aeb21928aa4565124f0e469bd27e0bcc4321d8b9102145312f84
-witness_image=docker.io/library/postgres@sha256:a2f7e20374cd8fd8ed4a588b79549e10589bea7b1686e77922f5ac741b80b8a1
+# PostgreSQL 19.0 with pgvector 1.0.0, Debian for native recovery and Alpine for the independent witness.
+vector_image=docker.io/pgvector/pgvector@sha256:982950097fbc56a7e66f3e2a064d767c7421bd58cf879d9ea1e4be403e2bb837
+native_image=$(<"$(dirname "${BASH_SOURCE[0]}")/postgres-image.txt")
+witness_image=docker.io/library/postgres@sha256:6b82e2d3451fb17269ec8993e3aaad8e02f8d729c8c207a0a3cb83a3e938b6b8
 # RESP backends for Bifrost.Caching.Fusion.Tests (#373): redis:8, valkey/valkey:8, dragonfly v2.1.0.
 redis_image=docker.io/library/redis@sha256:0bcd6f821eb9c2f05eb90b2442f3dde12785a76d006f57b1c524a2ced486ff96
 valkey_image=docker.io/valkey/valkey@sha256:834e588e42f3fbed0a43899ce655e5426b5315752170c8f9d80056ec6b3f0c5f
@@ -60,7 +61,7 @@ start_source_services() {
   if [[ "$tmpfs_size" != "0" && "$tmpfs_size" != "none" ]]; then
     # Keep fsync/synchronous_commit/full_page_writes at production defaults while
     # backing the disposable workload container with RAM to avoid overlayfs/EBS fsync stalls.
-    postgres_run_args=(--tmpfs "/var/lib/postgresql/data:rw,size=$tmpfs_size")
+    postgres_run_args=(--tmpfs "/var/lib/postgresql:rw,size=$tmpfs_size")
     start_postgres workload "$vector_image" -c max_wal_size=512MB
     postgres_run_args=()
   else
@@ -68,8 +69,10 @@ start_source_services() {
   fi
   # WAL positions span databases, and other sessions can delay heap pruning.
   # The Server and Durable test lanes take these measurements concurrently.
-  start_postgres server_perf "$vector_image"
-  start_postgres durable_wal "$vector_image"
+  # Match the LZ4 full-page WAL compression of the v4.1.0 baseline on both performance servers.
+  local performance_options=(-c wal_compression=lz4)
+  start_postgres server_perf "$vector_image" "${performance_options[@]}"
+  start_postgres durable_wal "$vector_image" "${performance_options[@]}"
   start_service scheduler 8080 "$scheduler_image"
   local backend
   for backend in "${resp_backends[@]}"; do

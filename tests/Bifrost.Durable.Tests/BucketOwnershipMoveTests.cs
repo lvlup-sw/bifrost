@@ -211,7 +211,7 @@ public sealed class BucketOwnershipMoveTests
     }
 
     /// <summary>
-    /// Separate real PostgreSQL 16 streaming-replication failover acceptance test:
+    /// Separate real PostgreSQL streaming-replication failover acceptance test:
     /// runs an actual primary + streaming replica (<c>pg_basebackup -R</c>), stops the primary,
     /// executes <c>pg_ctl promote</c>, and verifies acknowledged writes survive in the protected prefix
     /// while uncertain work remains charged until explicit reconciliation (Issue #652 Item 1).
@@ -268,13 +268,13 @@ public sealed class BucketOwnershipMoveTests
             await RunDockerAsync($"network create {netName}", ct);
             await RunDockerAsync(
                 $"run -d --name {primaryName} --network {netName} -p 127.0.0.1:{primaryPort}:5432 " +
-                "-e POSTGRES_PASSWORD=postgres -e POSTGRES_HOST_AUTH_METHOD=trust postgres:16 " +
+                $"-e POSTGRES_PASSWORD=postgres -e POSTGRES_HOST_AUTH_METHOD=trust {PostgresTestImage.Native} " +
                 "-c wal_level=replica -c max_wal_senders=4 -c max_replication_slots=4 -c hot_standby=on",
                 ct);
             await WaitForPostgresAsync(primaryPort, ct);
 
             await RunDockerAsync(
-                $"exec {primaryName} bash -c \"echo 'host replication all all trust' >> /var/lib/postgresql/data/pg_hba.conf && gosu postgres /usr/lib/postgresql/16/bin/pg_ctl -D /var/lib/postgresql/data reload\"",
+                $"exec {primaryName} bash -c \"echo 'host replication all all trust' >> $PGDATA/pg_hba.conf && gosu postgres pg_ctl reload\"",
                 ct);
 
             string priConn = $"Host=127.0.0.1;Port={primaryPort};Database=postgres;Username=postgres;Password=postgres";
@@ -290,11 +290,10 @@ public sealed class BucketOwnershipMoveTests
 
             await RunDockerAsync(
                 $"run -d --name {standbyName} --network {netName} -p 127.0.0.1:{standbyPort}:5432 " +
-                "--entrypoint bash postgres:16 -c \"" +
-                "mkdir -p /var/lib/postgresql/data && rm -rf /var/lib/postgresql/data/* && " +
-                "chown -R postgres:postgres /var/lib/postgresql/data && chmod 700 /var/lib/postgresql/data && " +
-                $"gosu postgres pg_basebackup -h {primaryName} -U postgres -D /var/lib/postgresql/data -Fp -Xs -P -R && " +
-                "exec gosu postgres postgres -D /var/lib/postgresql/data -c hot_standby=on -c listen_addresses='*'\"",
+                $"--entrypoint bash {PostgresTestImage.Native} -c \"" +
+                "install -d -m 700 -o postgres -g postgres $PGDATA && " +
+                $"gosu postgres pg_basebackup -h {primaryName} -U postgres -D $PGDATA -Fp -Xs -P -R && " +
+                "exec gosu postgres postgres -c hot_standby=on -c listen_addresses='*'\"",
                 ct);
             await WaitForPostgresAsync(standbyPort, ct);
 
@@ -342,7 +341,7 @@ public sealed class BucketOwnershipMoveTests
             }
 
             await RunDockerAsync($"stop -t 2 {primaryName}", ct);
-            await RunDockerAsync($"exec -u postgres {standbyName} /usr/lib/postgresql/16/bin/pg_ctl -D /var/lib/postgresql/data promote", ct);
+            await RunDockerAsync($"exec -u postgres {standbyName} pg_ctl promote", ct);
 
             bool promotionObserved = false;
             for (int i = 0; i < 40; i++)

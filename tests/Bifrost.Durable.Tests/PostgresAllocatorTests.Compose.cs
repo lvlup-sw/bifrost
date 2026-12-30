@@ -37,7 +37,7 @@ public sealed partial class PostgresAllocatorTests
         await File.WriteAllTextAsync(file, $"""
             services:
               store:
-                image: docker.io/library/postgres:16
+                image: {PostgresTestImage.Native}
                 container_name: {name}-store
                 environment:
                   POSTGRES_HOST_AUTH_METHOD: trust

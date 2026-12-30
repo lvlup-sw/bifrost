@@ -35,7 +35,7 @@ public sealed partial class PostgresAllocatorTests
         try
         {
             await PodmanAsync(ct, "run", "-d", "--network=none", "--name", store, "-e", "POSTGRES_HOST_AUTH_METHOD=trust",
-                "docker.io/library/postgres:16");
+                PostgresTestImage.Native);
             await PodmanAsync(ct, "create", "--network=container:" + store, "--name", worker,
                 "-e", "BIFROST_DNS_CHILD=1", "-e", DatabaseVariable + "=Host=127.0.0.1;Username=postgres;Database=postgres",
                 "mcr.microsoft.com/dotnet/sdk:10.0", "sh", "-ec",
