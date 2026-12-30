@@ -155,18 +155,24 @@ internal sealed class RuleScope
             : throw new KeyNotFoundException("Rule '" + this.Id + "' reads setting '" + name + "', which its SettingNames do not declare.");
 }
 
-/// <summary>One BFI001 restriction: symbols that only the named owners may use.</summary>
+/// <summary>One restriction: symbols that only the named owners or callers passing a required receipt may use.</summary>
 internal sealed class Restriction
 {
     /// <summary>Initializes a new instance of the <see cref="Restriction"/> class.</summary>
     /// <param name="symbols">The restricted symbols, each a type or a type member.</param>
     /// <param name="owners">The fully qualified metadata names of the owner types.</param>
     /// <param name="entryPoint">The permitted alternative for callers outside the owners.</param>
-    public Restriction(ImmutableArray<string> symbols, ImmutableArray<string> owners, string entryPoint)
+    /// <param name="receipts">Optional required receipt/token parameter types for BFI006.</param>
+    public Restriction(
+        ImmutableArray<string> symbols,
+        ImmutableArray<string> owners,
+        string entryPoint,
+        ImmutableArray<string> receipts = default)
     {
         this.Symbols = symbols;
         this.Owners = owners;
         this.EntryPoint = entryPoint;
+        this.Receipts = receipts.IsDefault ? ImmutableArray<string>.Empty : receipts;
     }
 
     /// <summary>Gets the restricted symbols.</summary>
@@ -177,4 +183,7 @@ internal sealed class Restriction
 
     /// <summary>Gets the permitted alternative.</summary>
     public string EntryPoint { get; }
+
+    /// <summary>Gets the optional required receipt or token types for this restriction.</summary>
+    public ImmutableArray<string> Receipts { get; }
 }

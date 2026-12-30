@@ -247,6 +247,7 @@ public static class DurableWorkflowRegistration
             services.TryAddScoped<DurableOutcomeWriter>();
             services.TryAddSingleton<DirectStepExecutionActive>();
             services.TryAddSingleton<DirectStepExecutionHub>();
+            services.TryAddSingleton<PoolGrantRegistry>();
             services.TryAddEnumerable(ServiceDescriptor.Singleton<IHostedService, DirectStepExecutionService>());
         }
 
@@ -269,6 +270,7 @@ public static class DurableWorkflowRegistration
         services.TryAddScoped<DurableOutcomeWriter>();
         services.TryAddSingleton<DirectStepExecutionActive>();
         services.TryAddSingleton<DirectStepExecutionHub>();
+        services.TryAddSingleton<PoolGrantRegistry>();
         services.TryAddEnumerable(ServiceDescriptor.Singleton<IHostedService, DirectStepExecutionService>());
         return services;
     }
@@ -506,6 +508,7 @@ public static class DurableWorkflowRegistration
                 : static provider => new(EmbeddedWorkflowKernelService.HasWorkflows(provider.GetService<WorkflowActivationCatalog>())
                     ? "workflow"
                     : "allocator"));
+            services.TryAddSingleton<PoolGrantRegistry>();
             services.TryAddSingleton<EmbeddedWorkflowKernelService>();
             services.TryAddEnumerable(ServiceDescriptor.Singleton<IHostedService, EmbeddedWorkflowKernelService>(
                 provider => provider.GetRequiredService<EmbeddedWorkflowKernelService>()));

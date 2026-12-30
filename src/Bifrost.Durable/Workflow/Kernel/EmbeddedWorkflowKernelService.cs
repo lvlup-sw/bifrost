@@ -77,9 +77,11 @@ internal sealed partial class EmbeddedWorkflowKernelService(
     ILogger<EmbeddedWorkflowKernelService> logger) : BackgroundService, IHostedLifecycleService
 {
     private readonly Hosting.DurableWorkerDrain? drain = rootServices.GetService<Hosting.DurableWorkerDrain>();
+    private readonly PoolGrantRegistry grantRegistry = rootServices.GetService<PoolGrantRegistry>() ?? new PoolGrantRegistry();
     private readonly HostActivationCheck[] dispatcherRoles = registrations.Where(role => role.Role == ServiceRole.Dispatcher).ToArray();
     private readonly HostActivationCheck[] coordinatorRoles = registrations.Where(role => role.Role == ServiceRole.Coordinator).ToArray();
     private readonly ConcurrentDictionary<string, EmbeddedPoolKernel> poolKernels = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, byte> exclusiveKernelPools = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<(string ActivationId, VersionedKey Workflow), KernelGraphEligibility> eligibilityCache = new();
     private readonly ConcurrentDictionary<VersionedKey, ScopeModeTracker> scopeModeTrackers = new();
 
@@ -112,6 +114,8 @@ internal sealed partial class EmbeddedWorkflowKernelService(
     private volatile bool deferredStartup;
 
     internal bool IsReady => this.isReady && this.drain is not { IsAccepting: false };
+
+    internal PoolGrantRegistry GrantRegistry => this.grantRegistry;
 
     internal NpgsqlDataSource? WorkloadDataSource => this.dataSource;
 
@@ -548,33 +552,45 @@ internal sealed partial class EmbeddedWorkflowKernelService(
         }
 
         var graphs = this.dispatcherRoles.Select(static role => role.GraphDigest).ToHashSet(StringComparer.Ordinal);
-        string[] directPools = !manualSupervision && resolvedExecutor is not null && resolvedReader is not null && directHub is not null
-            ? resolvedRoutes.DirectPoolsFor(
-                graphs,
-                customLaunchers,
-                recoveryEnabled: false,
-                resolvedActivations,
-                hasCustomReconciler,
-                kernelTimedRetries: true)
-            : [];
-
+        bool canRunDirect = !manualSupervision && resolvedExecutor is not null && resolvedReader is not null && directHub is not null;
         bool canSupervise = (pollingPolicy is not null || manualSupervision) &&
             (session is null || (onDemand && pollingPolicy is not null && session.Gate is ManagedRecoveryRuntimeGate));
-        if (!canSupervise)
+        bool hasStandaloneJobs = rootServices.GetService<DurableProducerCatalog>() is not null;
+        var owners = resolvedRoutes.ResolvePoolOwners(
+            graphs,
+            customLaunchers,
+            recoveryEnabled: false,
+            resolvedActivations,
+            hasCustomReconciler,
+            kernelTimedRetries: true,
+            kernelEnabled: canRunDirect,
+            hasStandaloneJobs: hasStandaloneJobs,
+            supervisorOnly: supervisorOnly);
+        var direct = new List<string>(owners.Count);
+        var supervised = new List<string>(owners.Count);
+        foreach (var (pool, owner) in owners)
         {
-            return (directPools, []);
+            int bucket = owner.Match(
+                static () => 1,
+                static () => 2,
+                static () => 3,
+                static () => 4);
+            if (bucket is 1 or 2)
+            {
+                direct.Add(pool);
+                this.exclusiveKernelPools[pool] = 1;
+            }
+            else if (bucket == 4 && canRunDirect)
+            {
+                direct.Add(pool);
+            }
+            else if (bucket == 3 && canSupervise)
+            {
+                supervised.Add(pool);
+            }
         }
 
-        string[] supervisedPools = supervisorOnly
-            ? resolvedRoutes.PoolsFor(graphs).ToArray()
-            : resolvedRoutes.SupervisedPoolsFor(
-                graphs,
-                customLaunchers,
-                recoveryEnabled: false,
-                resolvedActivations,
-                hasCustomReconciler,
-                kernelTimedRetries: true);
-        return (directPools, supervisedPools);
+        return (direct.ToArray(), supervised.ToArray());
     }
 
     private async Task InitializeDirectPoolsAsync(
@@ -1062,6 +1078,51 @@ internal sealed partial class EmbeddedWorkflowKernelService(
 
         await this.RunStartupSweepAsync(stoppingToken);
 
+        var wakePools = this.CollectExclusiveWakePools();
+        if (wakePools.Count == 0)
+        {
+            await this.RunLeaseRenewalLoopAsync(stoppingToken);
+            return;
+        }
+
+        var wakeNotifier = rootServices.GetService<IPoolWakeNotifier>() ?? PostgresWakeNotifier.Shared(this.dataSource).Notifier;
+        await using var listenerScope = wakeNotifier.AcquireScope();
+        var tasks = new List<Task>(wakePools.Count + 1)
+        {
+            this.RunLeaseRenewalLoopAsync(stoppingToken),
+        };
+        for (int i = 0; i < wakePools.Count; i++)
+        {
+            tasks.Add(this.RunKernelPoolWakeLoopAsync(wakePools[i], wakeNotifier, stoppingToken));
+        }
+
+        await Task.WhenAll(tasks);
+    }
+
+    private List<string> CollectExclusiveWakePools()
+    {
+        var result = new List<string>(this.exclusiveKernelPools.Count + 1);
+        foreach (string pool in this.exclusiveKernelPools.Keys)
+        {
+            if (this.poolKernels.TryGetValue(pool, out var kernel) && !kernel.SubmitOnly && !kernel.Supervised)
+            {
+                result.Add(pool);
+            }
+        }
+
+        if (this.controlPoolName is { } ctrlPool &&
+            this.poolKernels.TryGetValue(ctrlPool, out var ctrlKernel) &&
+            !ctrlKernel.SubmitOnly &&
+            !this.exclusiveKernelPools.ContainsKey(ctrlPool))
+        {
+            result.Add(ctrlPool);
+        }
+
+        return result;
+    }
+
+    private async Task RunLeaseRenewalLoopAsync(CancellationToken stoppingToken)
+    {
         TimeSpan interval = TimeSpan.FromTicks(Math.Max(TimeSpan.FromMilliseconds(10).Ticks, this.leaseDuration.Ticks / 3));
         using var timer = new PeriodicTimer(interval, clock);
         try
@@ -1069,6 +1130,26 @@ internal sealed partial class EmbeddedWorkflowKernelService(
             while (await timer.WaitForNextTickAsync(stoppingToken))
             {
                 await this.RenewActiveLeasesAsync(stoppingToken);
+            }
+        }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+        {
+        }
+    }
+
+    private async Task RunKernelPoolWakeLoopAsync(
+        string pool,
+        IPoolWakeNotifier wakeNotifier,
+        CancellationToken stoppingToken)
+    {
+        TimeSpan reclaimInterval = TimeSpan.FromSeconds(Math.Clamp(this.leaseDuration.TotalSeconds * 0.25, 0.05, 2.0));
+        try
+        {
+            while (!stoppingToken.IsCancellationRequested)
+            {
+                long epoch = wakeNotifier.ReadEpoch(pool);
+                bool woken = await wakeNotifier.WaitForWakeAsync(pool, epoch, reclaimInterval, stoppingToken);
+                await this.SweepPoolAsync(pool, reclaimExpired: !woken, stoppingToken, checkTimedHorizon: true);
             }
         }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
@@ -3262,7 +3343,18 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                 return new StepAttemptResolution(false, payload, default!, 1);
             }
 
-            var stepOutcome = await this.stepExecutor!.ExecuteAsync(request, leaseToken);
+            var (dispatched, scopedOutcome) = await this.ExecuteScopedKernelStepAsync(
+                request,
+                PoolGrantRegistry.DeriveRunId(payload.RunIdentity),
+                payload.ExpectedRunRevision,
+                Math.Max(1, payload.Attempt),
+                leaseToken);
+            if (!dispatched || scopedOutcome is null)
+            {
+                return new StepAttemptResolution(false, payload, default!, 1);
+            }
+
+            var stepOutcome = scopedOutcome;
             int executedAttempts = maxAttempts > 1 ? payload.Attempt : Math.Max(1, payload.Attempt);
             if (stepOutcome.YieldRecheckAt is not null)
             {
@@ -3301,6 +3393,33 @@ internal sealed partial class EmbeddedWorkflowKernelService(
 
             payload = nextPayload;
         }
+    }
+
+    private async ValueTask<(bool Dispatched, StepExecutionOutcome? Outcome)> ExecuteScopedKernelStepAsync(
+        StepExecutionRequest request,
+        Guid runId,
+        int revision,
+        int attempt,
+        CancellationToken leaseToken)
+    {
+        if (this.stepExecutor is not { } executor)
+        {
+            return (false, null);
+        }
+
+        using var dispatchToken = this.grantRegistry.TryActivate(runId, revision, attempt, request.LeaseId);
+        if (!dispatchToken.IsValid)
+        {
+            return (false, null);
+        }
+
+        var outcome = await this.grantRegistry.ExecuteAsync(executor, request, in dispatchToken, leaseToken);
+        if (outcome.YieldRecheckAt is not null)
+        {
+            dispatchToken.MarkYielded();
+        }
+
+        return (true, outcome);
     }
 
     private async Task<(bool RotatedForImmediateRetry, EmbeddedKernelStepPayload NextPayload)> TryAdvanceFailedAttemptRetryAsync(

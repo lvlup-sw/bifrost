@@ -50,6 +50,110 @@ public enum ExternalDeadlineOutcome
     Fail,
 }
 
+/// <summary>
+/// Exhaustive execution ownership classification for a physical pool (U-10, U-14, U-19).
+/// Every physical pool on a host maps to exactly one owner so no two pumps share a
+/// <see cref="DirectPoolSlotTracker"/> or compete for leases on the same pool.
+/// </summary>
+[Bifrost.Conventions.ClosedOutcome]
+internal abstract record PoolExecutionOwner
+{
+    private PoolExecutionOwner()
+    {
+    }
+
+    /// <summary>Exhaustively matches this pool owner with explicit state so callers capture no locals (BFI009, BFI019).</summary>
+    internal abstract TResult Match<TState, TResult>(
+        TState state,
+        Func<TState, TResult> kernelDirect,
+        Func<TState, TResult> kernelCarried,
+        Func<TState, TResult> supervised,
+        Func<TState, TResult> legacyDocument);
+
+    /// <summary>Exhaustively matches this pool owner.</summary>
+    internal abstract TResult Match<TResult>(
+        Func<TResult> kernelDirect,
+        Func<TResult> kernelCarried,
+        Func<TResult> supervised,
+        Func<TResult> legacyDocument);
+
+    /// <summary>Pure-kernel direct pool owned exclusively by <see cref="EmbeddedWorkflowKernelService"/>.</summary>
+    internal sealed record KernelDirect : PoolExecutionOwner
+    {
+        internal static readonly KernelDirect Instance = new();
+
+        internal override TResult Match<TState, TResult>(
+            TState state,
+            Func<TState, TResult> kernelDirect,
+            Func<TState, TResult> kernelCarried,
+            Func<TState, TResult> supervised,
+            Func<TState, TResult> legacyDocument) => kernelDirect(state);
+
+        internal override TResult Match<TResult>(
+            Func<TResult> kernelDirect,
+            Func<TResult> kernelCarried,
+            Func<TResult> supervised,
+            Func<TResult> legacyDocument) => kernelDirect();
+    }
+
+    /// <summary>Carrier-backed direct pool owned exclusively by <see cref="EmbeddedWorkflowKernelService"/>.</summary>
+    internal sealed record KernelCarried : PoolExecutionOwner
+    {
+        internal static readonly KernelCarried Instance = new();
+
+        internal override TResult Match<TState, TResult>(
+            TState state,
+            Func<TState, TResult> kernelDirect,
+            Func<TState, TResult> kernelCarried,
+            Func<TState, TResult> supervised,
+            Func<TState, TResult> legacyDocument) => kernelCarried(state);
+
+        internal override TResult Match<TResult>(
+            Func<TResult> kernelDirect,
+            Func<TResult> kernelCarried,
+            Func<TResult> supervised,
+            Func<TResult> legacyDocument) => kernelCarried();
+    }
+
+    /// <summary>Supervised pool owned by <see cref="Supervisor.SupervisorPollingService"/>.</summary>
+    internal sealed record Supervised : PoolExecutionOwner
+    {
+        internal static readonly Supervised Instance = new();
+
+        internal override TResult Match<TState, TResult>(
+            TState state,
+            Func<TState, TResult> kernelDirect,
+            Func<TState, TResult> kernelCarried,
+            Func<TState, TResult> supervised,
+            Func<TState, TResult> legacyDocument) => supervised(state);
+
+        internal override TResult Match<TResult>(
+            Func<TResult> kernelDirect,
+            Func<TResult> kernelCarried,
+            Func<TResult> supervised,
+            Func<TResult> legacyDocument) => supervised();
+    }
+
+    /// <summary>Legacy document or standalone direct pool owned by <see cref="DirectStepExecutionService"/>.</summary>
+    internal sealed record LegacyDocument : PoolExecutionOwner
+    {
+        internal static readonly LegacyDocument Instance = new();
+
+        internal override TResult Match<TState, TResult>(
+            TState state,
+            Func<TState, TResult> kernelDirect,
+            Func<TState, TResult> kernelCarried,
+            Func<TState, TResult> supervised,
+            Func<TState, TResult> legacyDocument) => legacyDocument(state);
+
+        internal override TResult Match<TResult>(
+            Func<TResult> kernelDirect,
+            Func<TResult> kernelCarried,
+            Func<TResult> supervised,
+            Func<TResult> legacyDocument) => legacyDocument();
+    }
+}
+
 /// <summary>One deployment's allocation route for a compiled versioned job.</summary>
 public sealed record DurableJobRoute(string GraphDigest, VersionedKey Job, string Pool, AllocationLimits Limits)
 {
@@ -714,6 +818,78 @@ public sealed class DurableDispatchRoutes
     internal static bool IsKernelTimedRetriesEnabled(IServiceProvider services) =>
         services.GetService<Bifrost.Durable.Workflow.Recovery.RecoveryRuntimeSession>() is null &&
         services.GetService<ITransactionObserver>() is null;
+
+    internal FrozenDictionary<string, PoolExecutionOwner> ResolvePoolOwners(
+        IReadOnlySet<string> graphs,
+        IsolatedWorkerLaunchers? customLaunchers,
+        bool recoveryEnabled,
+        WorkflowActivationCatalog? activations,
+        bool customEffectReconciler = false,
+        bool kernelTimedRetries = false,
+        bool kernelEnabled = false,
+        bool hasStandaloneJobs = false,
+        bool supervisorOnly = false)
+    {
+        var pools = this.PoolsFor(graphs);
+        var owners = new Dictionary<string, PoolExecutionOwner>(pools.Length, StringComparer.Ordinal);
+        bool hasWorkflows = EmbeddedWorkflowKernelService.HasWorkflows(activations);
+        for (int i = 0; i < pools.Length; i++)
+        {
+            string pool = pools[i];
+            owners.Add(pool, this.ClassifyPoolOwner(
+                pool,
+                customLaunchers,
+                recoveryEnabled,
+                activations,
+                customEffectReconciler,
+                kernelTimedRetries,
+                kernelEnabled,
+                hasWorkflows,
+                hasStandaloneJobs,
+                supervisorOnly));
+        }
+
+        return owners.ToFrozenDictionary(StringComparer.Ordinal);
+    }
+
+    private PoolExecutionOwner ClassifyPoolOwner(
+        string physicalPool,
+        IsolatedWorkerLaunchers? customLaunchers,
+        bool recoveryEnabled,
+        WorkflowActivationCatalog? activations,
+        bool customEffectReconciler,
+        bool kernelTimedRetries,
+        bool kernelEnabled,
+        bool hasWorkflows,
+        bool hasStandaloneJobs,
+        bool supervisorOnly)
+    {
+        if (supervisorOnly || this.PoolRequiresSupervision(
+            physicalPool,
+            customLaunchers,
+            recoveryEnabled,
+            activations,
+            customEffectReconciler,
+            kernelTimedRetries))
+        {
+            return PoolExecutionOwner.Supervised.Instance;
+        }
+
+        if (!kernelEnabled || recoveryEnabled || hasStandaloneJobs || !hasWorkflows)
+        {
+            return PoolExecutionOwner.LegacyDocument.Instance;
+        }
+
+        if (this.GetBatchLimits(physicalPool) is not { } allocLimits ||
+            this.GetUniformPendingLimits(physicalPool) is not { } pendingLimits)
+        {
+            return PoolExecutionOwner.LegacyDocument.Instance;
+        }
+
+        return EmbeddedWorkflowKernelService.NeedsCarrier(allocLimits, pendingLimits)
+            ? PoolExecutionOwner.KernelCarried.Instance
+            : PoolExecutionOwner.KernelDirect.Instance;
+    }
 
     internal string[] DirectPoolsFor(
         IReadOnlySet<string> graphs,

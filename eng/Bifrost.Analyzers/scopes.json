@@ -704,6 +704,7 @@
         "Bifrost.Durable.Workflow.Kernel.WorkflowKernel+BatchSettleCode",
         "Bifrost.Durable.Workflow.Kernel.WorkflowKernel+BatchMemberResult",
         "Bifrost.Execution.Continuation.WorkflowCodeOutcome`1",
+        "Bifrost.Durable.Workflow.PoolExecutionOwner",
         "Bifrost.Server.LeaseFenceStatus"
       ]
     },
@@ -744,20 +745,36 @@
         "Bifrost.Durable",
         "Bifrost.Server"
       ],
-      "owners": [
-        "Bifrost.Durable.Allocation.PostgresWorkDispatcher",
-        "Bifrost.Durable.Workflow.Kernel.WorkflowKernel",
-        "Bifrost.Durable.Workflow.Kernel.WorkflowKernel`2",
-        "Bifrost.Durable.Workflow.EmbeddedWorkflowKernelService",
-        "Bifrost.Durable.Workflow.Kernel.DispatcherKernelWorkerPool"
-      ],
-      "symbols": [
-        "Bifrost.Durable.Allocation.PostgresWorkDispatcher.TryDispatchReservedDirectGrant"
-      ],
-      "receipts": [
-        "Bifrost.Durable.Workflow.SlotReservation"
-      ],
-      "entryPoint": "PostgresWorkDispatcher.TryDispatchReservedDirectGrant(ref SlotReservation, grant)"
+      "restrictions": [
+        {
+          "symbols": [
+            "Bifrost.Durable.Allocation.PostgresWorkDispatcher.TryDispatchReservedDirectGrant"
+          ],
+          "owners": [
+            "Bifrost.Durable.Allocation.PostgresWorkDispatcher",
+            "Bifrost.Durable.Workflow.Kernel.WorkflowKernel",
+            "Bifrost.Durable.Workflow.Kernel.WorkflowKernel`2",
+            "Bifrost.Durable.Workflow.EmbeddedWorkflowKernelService",
+            "Bifrost.Durable.Workflow.Kernel.DispatcherKernelWorkerPool"
+          ],
+          "receipts": [
+            "Bifrost.Durable.Workflow.SlotReservation"
+          ],
+          "entryPoint": "PostgresWorkDispatcher.TryDispatchReservedDirectGrant(ref SlotReservation, grant)"
+        },
+        {
+          "symbols": [
+            "Bifrost.Durable.Workflow.IStepExecutor.ExecuteAsync"
+          ],
+          "owners": [
+            "Bifrost.Durable.Workflow.PoolGrantRegistry"
+          ],
+          "receipts": [
+            "Bifrost.Durable.Workflow.StepDispatchToken"
+          ],
+          "entryPoint": "PoolGrantRegistry.ExecuteAsync(IStepExecutor, StepExecutionRequest, in StepDispatchToken, CancellationToken)"
+        }
+      ]
     },
     "BFI008": {
       "projects": [
@@ -868,6 +885,7 @@
       ],
       "scopedResources": [
         "Bifrost.Durable.Workflow.SlotReservation",
+        "Bifrost.Durable.Workflow.StepDispatchToken",
         "Bifrost.Postgres.WorkflowConnectionScope",
         "Bifrost.Schema.Postgres.WorkflowConnectionScope"
       ],
