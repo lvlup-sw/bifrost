@@ -24,11 +24,11 @@ namespace Bifrost.Durable.Tests;
 /// case that cannot reach PostgreSQL fails: it does not skip.
 /// </summary>
 /// <remarks>
-/// The cases run one at a time. Each case installs the stores in a new database and drops it at its end. When eight
-/// cases did that at the same time, the test <c>ChildWaitSurvivesRestart</c> of this project failed in each full run:
-/// it has a race of 10 ms against the wake delivery of its host. With one case at a time it passes.
+/// Each case uses a private database cloned from a pre-migrated template database and drops it at its end. Cases
+/// inside this class stay serialized on a class-scoped key so they never contend with each other on template cloning
+/// or starve sibling tests in the assembly.
 /// </remarks>
-[NotInParallel]
+[NotInParallel(nameof(WorkflowKernelLaneProtocolTests))]
 [Bifrost.Conventions.LockWaitTimingControl]
 public sealed class WorkflowKernelLaneProtocolTests
 {
@@ -2226,13 +2226,11 @@ public sealed class WorkflowKernelLaneProtocolTests
                     "Set BIFROST_ALLOCATION_TEST_CONN to a disposable PostgreSQL server. A kernel lane case that does not run is a failure.");
             }
 
-            string name = $"bifrost_kl_{Guid.NewGuid():N}";
-            await using (var adminScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(baseConnection))
-            {
-                var admin = adminScope.Connection;
-                await using var create = new NpgsqlCommand(Bifrost.Tests.Shared.AsyncResourceStack.CreateDatabaseSql(name), admin);
-                await create.ExecuteNonQueryAsync();
-            }
+            var (name, connectionString, _) = await PostgresTestTemplateDatabase.CreateFromTemplateAsync(
+                baseConnection,
+                "kernel-lane-protocol-v1",
+                "bifrost_kl",
+                InitializeTemplateAsync);
 
             NpgsqlDataSource? direct = null;
             DatabaseRoundTrips? relay = null;
@@ -2240,18 +2238,12 @@ public sealed class WorkflowKernelLaneProtocolTests
             LaneDatabase? database = null;
             try
             {
-                direct = BifrostNpgsqlDataSourceDefaults.CreatePooled(new NpgsqlConnectionStringBuilder(baseConnection) { Database = name }.ConnectionString);
+                direct = BifrostNpgsqlDataSourceDefaults.CreatePooled(connectionString);
                 var relayed = new NpgsqlConnectionStringBuilder(baseConnection) { Database = name, MaxPoolSize = 8, Pooling = true };
                 DurableWorkflowRegistration.ApplyDefaultDataSourceSettings(relayed);
                 relay = new DatabaseRoundTrips(relayed);
                 lanes = BifrostNpgsqlDataSourceDefaults.CreatePooled(relayed.ConnectionString);
                 database = new LaneDatabase(baseConnection, name, direct, lanes, relay);
-                await using (var connectionScope = await WorkflowConnectionScope.OpenAsync(direct))
-                {
-                    await ProcessConnectionAsync(connectionScope);
-                }
-
-                await database.ExecuteAsync(Fixture);
                 await using (var warmScope = await WorkflowConnectionScope.OpenAsync(lanes))
                 {
                     var warm = warmScope.Connection;
@@ -2273,6 +2265,14 @@ public sealed class WorkflowKernelLaneProtocolTests
                 }
 
                 throw;
+            }
+
+            static async Task InitializeTemplateAsync(string templateConnection, CancellationToken ct)
+            {
+                await using var connectionScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(templateConnection, ct);
+                await ProcessConnectionAsync(connectionScope);
+                await using var fixtureCmd = new NpgsqlCommand(Fixture, connectionScope.Connection);
+                await fixtureCmd.ExecuteNonQueryAsync(ct);
             }
 
             static async ValueTask ReleasePartialLaneDatabaseAsync(

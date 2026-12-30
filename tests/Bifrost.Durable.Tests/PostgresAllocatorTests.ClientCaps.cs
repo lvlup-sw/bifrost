@@ -124,7 +124,7 @@ public sealed partial class PostgresAllocatorTests
 
     private static async Task<WorkflowTransactionTests.OwnedDatabase> StudyDatabaseAsync(CancellationToken ct)
     {
-        var db = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(ct);
+        var db = await WorkflowTransactionTests.OwnedDatabase.CreateMigratedAsync(ct);
         try
         {
             await using var connectionScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(db.ConnectionString, ct);

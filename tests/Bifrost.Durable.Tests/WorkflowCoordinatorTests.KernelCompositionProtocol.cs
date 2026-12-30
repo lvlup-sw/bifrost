@@ -810,7 +810,7 @@ public sealed partial class WorkflowCoordinatorTests
             var bench = new CompositionBench(connection, prefix, source, host);
             try
             {
-                await host.Services.MigrateBifrostWorkflowStorageAsync(bench.Token);
+                await EnsureWorkflowStorageAsync(host.Services, connection, bench.Token);
                 await host.StartAsync(bench.Token);
                 return bench;
             }
@@ -978,7 +978,7 @@ public sealed partial class WorkflowCoordinatorTests
             string[] scopes;
             using (var first = Build(gated: true))
             {
-                await first.Services.MigrateBifrostWorkflowStorageAsync(ct);
+                await EnsureWorkflowStorageAsync(first.Services, ct);
                 await first.StartAsync(ct);
                 await using var runScope = first.Services.CreateAsyncScope();
                 var runs = runScope.ServiceProvider.GetRequiredService<IWorkflowRunClient>();

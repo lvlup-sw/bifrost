@@ -247,6 +247,44 @@ public sealed class WorkflowTransactionTests
         internal static Task<OwnedDatabase> CreateAsync(string bootstrap, CancellationToken cancellationToken) =>
             CreateAsync(bootstrap, null, cancellationToken);
 
+        internal static async Task<OwnedDatabase> CreateMigratedAsync(CancellationToken cancellationToken)
+        {
+            var bootstrap = Environment.GetEnvironmentVariable("BIFROST_ALLOCATION_TEST_CONN")
+                ?? throw new InvalidOperationException("Configure a disposable PostgreSQL fixture with CREATEDB permission.");
+            var (name, _, admin) = await PostgresTestTemplateDatabase.CreateFromTemplateAsync(
+                bootstrap,
+                "coordinator-all-stores-v1",
+                "bifrost_tx",
+                InstallCoreStoresAsync,
+                cancellationToken);
+            var created = new OwnedDatabase(admin, name);
+            PostgresTestTemplateDatabase.MarkSharedStoresMigrated(
+                created.ConnectionString,
+                "wf:allocator",
+                "wf:allocator,workflow",
+                "wf:allocator,effects,workflow",
+                "wf-effects-store");
+            return created;
+        }
+
+        internal static async Task InstallCoreStoresAsync(string templateConnection, CancellationToken cancellationToken)
+        {
+            await using var connScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(templateConnection, cancellationToken);
+            var connection = connScope.Connection;
+            await using (var allocatorTx = await connection.BeginTransactionAsync(System.Data.IsolationLevel.ReadCommitted, cancellationToken))
+            {
+                await new PostgresAllocator().InitializeAsync(allocatorTx, cancellationToken);
+                await FencedCommit.CommitOnceAsync(allocatorTx, cancellationToken);
+            }
+
+            foreach (string store in (string[])["effects", "workflow"])
+            {
+                await using var storeTx = await connection.BeginTransactionAsync(System.Data.IsolationLevel.ReadCommitted, cancellationToken);
+                await Bifrost.Schema.SchemaMigrator.ApplyAsync(store, Bifrost.Schema.SchemaMigrator.CurrentTarget(store), storeTx, cancellationToken);
+                await FencedCommit.CommitOnceAsync(storeTx, cancellationToken);
+            }
+        }
+
         internal Task<OwnedDatabase> CloneAsync() => CreateAsync(bootstrap, name, CancellationToken.None);
 
         private static async Task<OwnedDatabase> CreateAsync(string bootstrap, string? template, CancellationToken cancellationToken)

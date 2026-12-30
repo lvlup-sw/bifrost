@@ -361,7 +361,7 @@ public sealed partial class WorkflowCoordinatorTests
                 },
                 settleHandler: (_, input, _, _) => ValueTask.FromResult(input + 900));
 
-            await host.Services.MigrateBifrostWorkflowStorageAsync(ct);
+            await EnsureWorkflowStorageAsync(host.Services, ct);
             await host.StartAsync(ct);
 
             await using var scope = host.Services.CreateAsyncScope();
@@ -471,7 +471,7 @@ public sealed partial class WorkflowCoordinatorTests
             await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(connectionString);
             using var host = BuildZeroDispatchHost(source, prefix, tenant, useWorkflowKernel);
 
-            await host.Services.MigrateBifrostWorkflowStorageAsync(ct);
+            await EnsureWorkflowStorageAsync(host.Services, ct);
             await host.StartAsync(ct);
 
             await using var scope = host.Services.CreateAsyncScope();
@@ -546,7 +546,7 @@ public sealed partial class WorkflowCoordinatorTests
                 },
                 superviseFallback: true);
 
-            await host.Services.MigrateBifrostWorkflowStorageAsync(ct);
+            await EnsureWorkflowStorageAsync(host.Services, ct);
             await host.StartAsync(ct);
 
             await using var scope = host.Services.CreateAsyncScope();
@@ -656,12 +656,6 @@ public sealed partial class WorkflowCoordinatorTests
     {
         var service = KernelMultiPoolCatalog.CompiledService;
         var serializers = JsonSerializerOptions.Web;
-        var schemas = new DurableWorkflowSchemas
-        {
-            Documents = prefix + "doc",
-            Messages = prefix + "msg",
-            Queues = prefix + "queue",
-        };
         var deployment = new WorkflowDeployment
         {
             Bindings = new KernelMultiPoolCatalogContinuationBindings(serializers).Activate(service.Coordinator, Digest(Schema)),
@@ -692,6 +686,7 @@ public sealed partial class WorkflowCoordinatorTests
             .ConfigureLogging(logging => logging.ClearProviders())
             .UseWolverine(options =>
             {
+                var schemas = AcquirePooledWolverineSchemas(options.Services, source, prefix);
                 options.Services.AddSingleton<IDurableWorkflowStartPolicy, KernelTestAllowAllStartPolicy>();
                 options.Services.AddScoped(_ => new RemoteJobPrincipal { TenantId = tenant, ActorId = "author" });
                 options.Services.AddSingleton<IDurableResultReader>(new FixtureBindings(service.Coordinator));
@@ -757,12 +752,6 @@ public sealed partial class WorkflowCoordinatorTests
         _ = useWorkflowKernel;
         var service = KernelZeroDispatchCatalog.CompiledService;
         var serializers = JsonSerializerOptions.Web;
-        var schemas = new DurableWorkflowSchemas
-        {
-            Documents = prefix + "doc",
-            Messages = prefix + "msg",
-            Queues = prefix + "queue",
-        };
         var deployment = new WorkflowDeployment
         {
             Bindings = new KernelZeroDispatchCatalogContinuationBindings(serializers).Activate(service.Coordinator, Digest(Schema)),
@@ -776,6 +765,7 @@ public sealed partial class WorkflowCoordinatorTests
             .ConfigureLogging(logging => logging.ClearProviders())
             .UseWolverine(options =>
             {
+                var schemas = AcquirePooledWolverineSchemas(options.Services, source, prefix);
                 options.Services.AddSingleton<IDurableWorkflowStartPolicy, KernelTestAllowAllStartPolicy>();
                 options.Services.AddScoped(_ => new RemoteJobPrincipal { TenantId = tenant, ActorId = "author" });
                 options.Services.AddSingleton<IDurableResultReader>(new FixtureBindings(service.Coordinator));

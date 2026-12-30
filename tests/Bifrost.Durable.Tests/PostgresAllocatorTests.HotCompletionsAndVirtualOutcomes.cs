@@ -15,7 +15,7 @@ public sealed partial class PostgresAllocatorTests
     [Test]
     public async Task CompletionUpdatesOnIntentExecuteAsHotUpdatesAbovePointNineRatio()
     {
-        await using var database = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(CancellationToken.None);
+        await using var database = await WorkflowTransactionTests.OwnedDatabase.CreateMigratedAsync(CancellationToken.None);
         await using var dataSource = BifrostNpgsqlDataSourceDefaults.CreatePooled(database.ConnectionString);
         await using var connectionScope = await WorkflowConnectionScope.OpenAsync(dataSource);
         var connection = connectionScope.Connection;
@@ -100,7 +100,7 @@ public sealed partial class PostgresAllocatorTests
     [Arguments(160)]
     public async Task SupervisionFindsOlderExpiredFastCarriersPastNewerCompletedAndLeasedWork(int batchSize)
     {
-        await using var database = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(CancellationToken.None);
+        await using var database = await WorkflowTransactionTests.OwnedDatabase.CreateMigratedAsync(CancellationToken.None);
         await using var dataSource = BifrostNpgsqlDataSourceDefaults.CreatePooled(database.ConnectionString);
         await using var connectionScope = await WorkflowConnectionScope.OpenAsync(dataSource);
         var connection = connectionScope.Connection;
@@ -175,7 +175,7 @@ public sealed partial class PostgresAllocatorTests
     [Test]
     public async Task OpenWorkReadersPerformZeroSequentialScansOfIntentAmongManyRetainedRows()
     {
-        await using var database = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(CancellationToken.None);
+        await using var database = await WorkflowTransactionTests.OwnedDatabase.CreateMigratedAsync(CancellationToken.None);
         await using var dataSource = BifrostNpgsqlDataSourceDefaults.CreatePooled(database.ConnectionString);
         await using var connectionScope = await WorkflowConnectionScope.OpenAsync(dataSource);
         var connection = connectionScope.Connection;
@@ -276,7 +276,7 @@ public sealed partial class PostgresAllocatorTests
     [Test]
     public async Task VirtualFirstOutcomePreservesReceiptReplayObservationDecisionAndForeignKeyMaterializationParity()
     {
-        await using var database = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(CancellationToken.None);
+        await using var database = await WorkflowTransactionTests.OwnedDatabase.CreateMigratedAsync(CancellationToken.None);
         await using var dataSource = BifrostNpgsqlDataSourceDefaults.CreatePooled(database.ConnectionString);
         await using var connectionScope = await WorkflowConnectionScope.OpenAsync(dataSource);
         var connection = connectionScope.Connection;
@@ -403,7 +403,7 @@ public sealed partial class PostgresAllocatorTests
     [Test]
     public async Task UnkeyedFifoTwoPhaseGrantsCompletionsHandoffsAndSupervisionPerformZeroOpenWorkWritesWithExactPoolCounters()
     {
-        await using var database = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(CancellationToken.None);
+        await using var database = await WorkflowTransactionTests.OwnedDatabase.CreateMigratedAsync(CancellationToken.None);
         await using var dataSource = BifrostNpgsqlDataSourceDefaults.CreatePooled(database.ConnectionString);
         await using var connectionScope = await WorkflowConnectionScope.OpenAsync(dataSource);
         var connection = connectionScope.Connection;

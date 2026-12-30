@@ -581,7 +581,7 @@ public sealed partial class PostgresAllocatorTests
     [Test]
     public async Task KeyedExactDrainSkipsTheEmptyFollowUpGrant()
     {
-        await using var database = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(CancellationToken.None);
+        await using var database = await WorkflowTransactionTests.OwnedDatabase.CreateMigratedAsync(CancellationToken.None);
         await using var dataSource = BifrostNpgsqlDataSourceDefaults.CreatePooled(database.ConnectionString);
         string pool = $"empty-grant-{Guid.NewGuid():N}";
         string scopeName = $"scope-{pool}";
@@ -698,7 +698,7 @@ public sealed partial class PostgresAllocatorTests
     [Test]
     public async Task LowDepthShardedRelaxedNotifyWakeClaimsCrossStripeImmediatelyAfterEmptyOwnStripeHandoff()
     {
-        await using var database = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(CancellationToken.None);
+        await using var database = await WorkflowTransactionTests.OwnedDatabase.CreateMigratedAsync(CancellationToken.None);
         await using var dataSource = BifrostNpgsqlDataSourceDefaults.CreatePooled(database.ConnectionString);
         string pool = $"relaxed-lowdepth-{Guid.NewGuid():N}";
         string scopeName = $"scope-{pool}";

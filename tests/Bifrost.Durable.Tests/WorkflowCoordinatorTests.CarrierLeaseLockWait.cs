@@ -513,10 +513,11 @@ public sealed partial class WorkflowCoordinatorTests
             public static async Task<CarrierBench> StartAsync(bool carried, TimeSpan retryDelay, TimeSpan lease, bool parkable = false)
             {
                 string baseConnectionString = LockWaitHarness.RequireConnectionString();
-                string databaseName = "carrier_lease_" + Guid.NewGuid().ToString("N");
-                string admin = new NpgsqlConnectionStringBuilder(baseConnectionString) { Pooling = false }.ConnectionString;
-                await ExecuteOnAsync(admin, Bifrost.Tests.Shared.AsyncResourceStack.CreateDatabaseSql(databaseName));
-                string owner = new NpgsqlConnectionStringBuilder(baseConnectionString) { Database = databaseName }.ConnectionString;
+                var (databaseName, owner, admin) = await PostgresTestTemplateDatabase.CreateFromTemplateAsync(
+                    baseConnectionString,
+                    "coordinator-all-stores-v1",
+                    "carrier_lease",
+                    InstallWorkflowStoresTemplateAsync);
                 CarrierBench? bench = null;
                 LockWaitWorkloadRole? role = null;
                 try
@@ -525,8 +526,7 @@ public sealed partial class WorkflowCoordinatorTests
                     string prefix = "p" + Guid.NewGuid().ToString("N");
                     using (IHost installer = BuildHost(owner, tenant, prefix, retryDelay, lease, static (_, _, _, _) => ValueTask.FromResult(0)))
                     {
-                        await installer.Services.MigrateBifrostWorkflowStorageAsync();
-                        await installer.Services.MigrateBifrostWorkflowEffectsAsync();
+                        await EnsureDocumentSchemaAndExtrasAsync(installer.Services);
                     }
 
                     role = await LockWaitWorkloadRole.CreateAsync(owner, await SchemasAsync(owner));

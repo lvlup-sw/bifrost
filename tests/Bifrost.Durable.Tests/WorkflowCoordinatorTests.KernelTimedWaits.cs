@@ -297,7 +297,7 @@ public sealed partial class WorkflowCoordinatorTests
                     return ValueTask.FromResult(input + 40);
                 }))
             {
-                await host1.Services.MigrateBifrostWorkflowStorageAsync(ct);
+                await EnsureWorkflowStorageAsync(host1.Services, ct);
                 await host1.StartAsync(ct);
 
                 (receipt, runId) = await StartSleepingRunAsync(host1);
@@ -415,7 +415,7 @@ public sealed partial class WorkflowCoordinatorTests
                 perTenantLimit: 4,
                 ExecuteBeforeCancellationAsync);
 
-            await host.Services.MigrateBifrostWorkflowStorageAsync(ct);
+            await EnsureWorkflowStorageAsync(host.Services, ct);
             await host.StartAsync(ct);
 
             await using var scope = host.Services.CreateAsyncScope();
@@ -681,7 +681,7 @@ public sealed partial class WorkflowCoordinatorTests
             var page = new TimedPage();
             if (ownDatabase)
             {
-                page.database = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(CancellationToken.None);
+                page.database = await WorkflowTransactionTests.OwnedDatabase.CreateMigratedAsync(CancellationToken.None);
             }
 
             page.Host = await page.StartHostAsync(places, maxOwned);
@@ -1007,7 +1007,7 @@ public sealed partial class WorkflowCoordinatorTests
                 perTenantLimit: 1,
                 ExecuteWithBackoffAsync);
 
-            await host.Services.MigrateBifrostWorkflowStorageAsync(ct);
+            await EnsureWorkflowStorageAsync(host.Services, ct);
             await host.StartAsync(ct);
 
             await using var scope = host.Services.CreateAsyncScope();
@@ -1101,7 +1101,7 @@ public sealed partial class WorkflowCoordinatorTests
                     return ValueTask.FromResult(input + 40);
                 });
 
-            await host.Services.MigrateBifrostWorkflowStorageAsync(ct);
+            await EnsureWorkflowStorageAsync(host.Services, ct);
             await host.StartAsync(ct);
 
             await using var scope = host.Services.CreateAsyncScope();
@@ -1153,12 +1153,6 @@ public sealed partial class WorkflowCoordinatorTests
     {
         var service = KernelTimedWaitCatalog.CompiledService;
         var serializers = JsonSerializerOptions.Web;
-        var schemas = new DurableWorkflowSchemas
-        {
-            Documents = prefix + "doc",
-            Messages = prefix + "msg",
-            Queues = prefix + "queue",
-        };
         var deployment = new WorkflowDeployment
         {
             Bindings = new KernelTimedWaitCatalogContinuationBindings(serializers).Activate(service.Coordinator, Digest(Schema)),
@@ -1181,6 +1175,7 @@ public sealed partial class WorkflowCoordinatorTests
             .ConfigureLogging(logging => logging.ClearProviders())
             .UseWolverine(options =>
             {
+                var schemas = AcquirePooledWolverineSchemas(options.Services, source, prefix);
                 options.Services.AddSingleton<IDurableWorkflowStartPolicy, KernelTestAllowAllStartPolicy>();
                 options.Services.AddScoped(_ => new RemoteJobPrincipal { TenantId = tenant, ActorId = "author" });
                 options.Services.AddSingleton<IDurableResultReader>(new FixtureBindings(service.Coordinator));

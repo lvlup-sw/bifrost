@@ -741,21 +741,16 @@ public sealed partial class WorkflowCoordinatorTests
             string baseConnection = Environment.GetEnvironmentVariable("BIFROST_DURABLE_WAL_TEST_CONN")
                 ?? Environment.GetEnvironmentVariable(ConnectionVariable)
                 ?? throw new InvalidOperationException("Set BIFROST_DURABLE_WAL_TEST_CONN or BIFROST_ALLOCATION_TEST_CONN. A count gate that does not run is a failure.");
-            string name = $"bifrost_cg_{Guid.NewGuid():N}";
-            string admin = new NpgsqlConnectionStringBuilder(baseConnection) { Database = "postgres" }.ConnectionString;
-            await using (var connectionScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(admin))
-            {
-                var connection = connectionScope.Connection;
-                await using var create = new NpgsqlCommand(Bifrost.Tests.Shared.AsyncResourceStack.CreateDatabaseSql(name), connection);
-                await create.ExecuteNonQueryAsync();
-            }
-
-            return new CountDatabase(admin, name, new NpgsqlConnectionStringBuilder(baseConnection) { Database = name }.ConnectionString);
+            var (name, connectionString, admin) = await PostgresTestTemplateDatabase.CreateFromTemplateAsync(
+                baseConnection,
+                "coordinator-all-stores-v1",
+                "bifrost_cg",
+                InstallWorkflowStoresTemplateAsync);
+            return new CountDatabase(admin, name, connectionString);
         }
 
         public async ValueTask DisposeAsync()
         {
-            NpgsqlConnection.ClearAllPools();
             await using var connectionScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(this.admin);
             var connection = connectionScope.Connection;
             await using var drop = new NpgsqlCommand($"DROP DATABASE IF EXISTS {PgIdentifier.Quote(this.name)} WITH (FORCE)", connection);
@@ -906,7 +901,7 @@ public sealed partial class WorkflowCoordinatorTests
                     host.Services.GetRequiredService<PostgresAllocator>(),
                     host.Services.GetRequiredService<WorkflowActivationCatalog>(),
                     host.Services.GetRequiredService<DurableDispatchRoutes>());
-                await host.Services.MigrateBifrostWorkflowStorageAsync(bench.Token);
+                await EnsureDocumentSchemaAndExtrasAsync(host.Services, bench.Token);
                 await host.StartAsync(bench.Token);
                 await WaitForKernelQuietAsync(bench);
                 return bench;

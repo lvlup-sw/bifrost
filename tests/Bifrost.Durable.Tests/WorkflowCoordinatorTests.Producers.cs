@@ -22,7 +22,7 @@ public sealed partial class WorkflowCoordinatorTests
     [Arguments(true)]
     public async Task ModuleWritesAreAtomic(bool ambient)
     {
-        await using var database = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(default);
+        await using var database = await WorkflowTransactionTests.OwnedDatabase.CreateMigratedAsync(default);
         var compiled = Compile();
         var declared = compiled.Coordinator.Workflows.First();
         var handle = new WorkflowHandle<int>(compiled.Coordinator.Header.ServiceKey, declared.Key.Name, declared.Key.Version, declared.StateSchema);
@@ -98,7 +98,7 @@ public sealed partial class WorkflowCoordinatorTests
     [Property("Consumer", "444")]
     public async Task CompletionUsesIssuingStore(bool ambient)
     {
-        await using var database = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(default);
+        await using var database = await WorkflowTransactionTests.OwnedDatabase.CreateMigratedAsync(default);
         await using var fixture = await Fixture.StartAsync(connectionString: database.ConnectionString);
         var lease = await LeaseNewVisitAsync(fixture, 51);
         var tenant = lease.Address.Tenant;

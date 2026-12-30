@@ -36,7 +36,7 @@ public sealed partial class WorkflowCoordinatorTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         var ct = timeout.Token;
-        await using var db = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(ct);
+        await using var db = await WorkflowTransactionTests.OwnedDatabase.CreateMigratedAsync(ct);
         var compiled = Compile(terminalFirst: true);
         var declared = compiled.Coordinator.Workflows.First();
         var workflow = new WorkflowHandle<int>(compiled.Coordinator.Header.ServiceKey,
@@ -138,14 +138,8 @@ public sealed partial class WorkflowCoordinatorTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         var ct = timeout.Token;
-        await using var db = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(ct);
+        await using var db = await WorkflowTransactionTests.OwnedDatabase.CreateMigratedAsync(ct);
         await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(new NpgsqlConnectionStringBuilder(db.ConnectionString) { MaxPoolSize = 1, Timeout = 3 }.ConnectionString);
-        await using (var migrateScope = await WorkflowConnectionScope.OpenAsync(source, ct))
-        await using (var schema = await migrateScope.Connection.BeginTransactionAsync(ct))
-        {
-            await Bifrost.Schema.SchemaMigrator.ApplyAsync("allocator", Bifrost.Schema.SchemaMigrator.CurrentTarget("allocator"), schema, ct);
-            await FencedCommit.CommitOnceAsync(schema, ct);
-        }
 
         const string installation = "one-connection";
         var gate = new ManagedRecoveryRuntimeGate(source, ManagedOptions(installation, new GatedHighWater()));

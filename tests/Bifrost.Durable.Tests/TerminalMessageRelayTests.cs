@@ -389,41 +389,12 @@ public sealed class TerminalMessageRelayTests
             string baseConnection = Environment.GetEnvironmentVariable(ConnectionVariable) is { Length: > 0 } value
                 ? value
                 : throw new InvalidOperationException($"Set {ConnectionVariable}: a database case that does not run is a failure.");
-            string name = $"bifrost_relay_{Guid.NewGuid():N}";
-            var admin = new NpgsqlConnectionStringBuilder(baseConnection) { Database = "postgres" };
-            await using (var connectionScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(admin.ConnectionString))
-            {
-                var connection = connectionScope.Connection;
-                await using var create = new NpgsqlCommand(Bifrost.Tests.Shared.AsyncResourceStack.CreateDatabaseSql(name), connection);
-                await create.ExecuteNonQueryAsync();
-            }
-
-            var database = new RelayDatabase(admin.ConnectionString, name,
-                new NpgsqlConnectionStringBuilder(baseConnection) { Database = name }.ConnectionString);
-            try
-            {
-                await using var migrateScope = await WorkflowConnectionScope.OpenAsync(database.DataSource);
-                var migrate = migrateScope.Connection;
-                await using (var transaction = await migrate.BeginTransactionAsync(IsolationLevel.ReadCommitted))
-                {
-                    await new PostgresAllocator().InitializeAsync(transaction, CancellationToken.None);
-                    await FencedCommit.CommitOnceAsync(transaction);
-                }
-
-                foreach (string store in new[] { "effects", "workflow" })
-                {
-                    await using var transaction = await migrate.BeginTransactionAsync(IsolationLevel.ReadCommitted);
-                    await SchemaMigrator.ApplyAsync(store, SchemaMigrator.CurrentTarget(store), transaction, CancellationToken.None);
-                    await FencedCommit.CommitOnceAsync(transaction);
-                }
-
-                return database;
-            }
-            catch
-            {
-                await database.DisposeAsync();
-                throw;
-            }
+            var (name, connectionString, adminConnection) = await PostgresTestTemplateDatabase.CreateFromTemplateAsync(
+                baseConnection,
+                "coordinator-all-stores-v1",
+                "bifrost_relay",
+                WorkflowTransactionTests.OwnedDatabase.InstallCoreStoresAsync);
+            return new RelayDatabase(adminConnection, name, connectionString);
         }
 
         public async ValueTask DisposeAsync()

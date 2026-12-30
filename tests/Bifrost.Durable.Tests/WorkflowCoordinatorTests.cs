@@ -530,6 +530,15 @@ public sealed partial class WorkflowCoordinatorTests
             string connection = connectionString ?? Environment.GetEnvironmentVariable(ConnectionVariable)!;
             string schema = providerSchema ?? ("p" + Guid.NewGuid().ToString("N"));
             string pool = physicalPool ?? Pool + schema;
+            bool usesDurableWorkflowQueue = supervisedRunner is not null || inProcessWorker is not null || remoteOperations is not null || listen;
+            bool canPoolWolverineSchemas = providerSchema is null && configureHost is null && connectionString is null;
+            PostgresTestTemplateDatabase.LeasedSchemaSlot? wolverineSlot = canPoolWolverineSchemas
+                ? PostgresTestTemplateDatabase.AcquireSchemaSlot(
+                    connection,
+                    usesDurableWorkflowQueue ? "wolv-durable-admit" : "wolv-admit",
+                    ["msg", "queue"])
+                : null;
+            string wolverinePrefix = wolverineSlot?.Prefix ?? schema;
             var compiled = service ?? Compile(fork, approvalTimeout, supervisedRetry, terminalFirst,
                 keyed: fairnessKey is not null, relaxed: allocationLimits?.RelaxedPriority is not null);
             var bindings = new FixtureBindings(compiled.Coordinator, coordinatorArtifact, customBindings);
@@ -683,7 +692,7 @@ public sealed partial class WorkflowCoordinatorTests
 
                     options.UseBifrostDurableWorkflow(
                         connection,
-                        new DurableWorkflowSchemas { Documents = schema + "doc", Messages = schema + "msg", Queues = schema + "queue" },
+                        new DurableWorkflowSchemas { Documents = schema + "doc", Messages = wolverinePrefix + "msg", Queues = wolverinePrefix + "queue" },
                         hosted);
 
                     if (polling is null)
@@ -698,7 +707,7 @@ public sealed partial class WorkflowCoordinatorTests
                 else if (listen)
                 {
                     options.UseBifrostDurableWorkflow(
-                        connection, new DurableWorkflowSchemas { Documents = schema + "doc", Messages = schema + "msg", Queues = schema + "queue" },
+                        connection, new DurableWorkflowSchemas { Documents = schema + "doc", Messages = wolverinePrefix + "msg", Queues = wolverinePrefix + "queue" },
                         Check(RoleArtifacts.Requirements(compiled.Coordinator)),
                         Check(RoleArtifacts.Requirements(compiled.Dispatcher)),
                         Check(RoleArtifacts.Requirements(compiled.Worker)));
@@ -707,7 +716,7 @@ public sealed partial class WorkflowCoordinatorTests
                 {
                     options.UseBifrostWorkflowPostgresql(
                         connection,
-                        new DurableWorkflowSchemas { Documents = schema + "doc", Messages = schema + "msg", Queues = schema + "queue" });
+                        new DurableWorkflowSchemas { Documents = schema + "doc", Messages = wolverinePrefix + "msg", Queues = wolverinePrefix + "queue" });
                     if (dispatcherOnly)
                     {
                         options.AddBifrostDurableRole(Check(RoleArtifacts.Requirements(compiled.Dispatcher)));
@@ -729,21 +738,31 @@ public sealed partial class WorkflowCoordinatorTests
 
             try
             {
-                await host.Services.MigrateBifrostWorkflowStorageAsync();
+                await EnsureWorkflowStorageAsync(host.Services, connection, skipStorageMigrations: wolverineSlot?.IsMigrated == true);
+                wolverineSlot?.MarkMigrated();
                 if (effects)
                 {
-                    await host.Services.MigrateBifrostWorkflowEffectsAsync();
+                    await EnsureWorkflowEffectsAsync(host.Services, connection);
                 }
 
                 await host.StartAsync();
                 return new Fixture(host, host.Services.CreateAsyncScope(), BifrostNpgsqlDataSourceDefaults.CreatePooled(connection), compiled.Digest, pool, fault, schema + "doc")
                 {
                     OwnedSchema = providerSchema is null ? schema : null,
+                    WolverineSlot = wolverineSlot,
+                    MessageSchema = wolverinePrefix + "msg",
+                    QueueSchema = wolverinePrefix + "queue",
                 };
             }
             catch
             {
                 host.Dispose();
+                if (wolverineSlot is not null)
+                {
+                    await using var cleanup = BifrostNpgsqlDataSourceDefaults.CreatePooled(connection);
+                    await PostgresTestTemplateDatabase.ReleaseSchemaSlotAsync(wolverineSlot, cleanup);
+                }
+
                 throw;
             }
 
@@ -847,12 +866,28 @@ public sealed partial class WorkflowCoordinatorTests
         /// </remarks>
         public string? OwnedSchema { get; init; }
 
+        public PostgresTestTemplateDatabase.LeasedSchemaSlot? WolverineSlot { get; init; }
+
+        public string MessageSchema { get; init; } = string.Empty;
+
+        public string QueueSchema { get; init; } = string.Empty;
+
         public async ValueTask DisposeAsync()
         {
             await scope.DisposeAsync();
             await host.StopAsync();
             host.Dispose();
-            if (this.OwnedSchema is { } owned)
+            if (this.WolverineSlot is { } slot)
+            {
+                if (this.OwnedSchema is { } ownedDoc)
+                {
+                    await using var dropDoc = inspector.CreateCommand($"DROP SCHEMA IF EXISTS {PgIdentifier.Quote(ownedDoc + "doc")} CASCADE");
+                    await dropDoc.ExecuteNonQueryAsync();
+                }
+
+                await PostgresTestTemplateDatabase.ReleaseSchemaSlotAsync(slot, inspector);
+            }
+            else if (this.OwnedSchema is { } owned)
             {
                 await using var drop = inspector.CreateCommand(
                     $"DROP SCHEMA IF EXISTS {PgIdentifier.Quote(owned + "doc")}, {PgIdentifier.Quote(owned + "msg")}, {PgIdentifier.Quote(owned + "queue")} CASCADE");
@@ -1026,6 +1061,142 @@ public sealed partial class WorkflowCoordinatorTests
                 .Uuid(effect.WorkId ?? throw new InvalidOperationException("Expected non-null value."))
                 .Uuid(effect.Id);
             return await grant.ExecuteScalarAsync(ct) is true;
+        }
+    }
+
+    private static DurableWorkflowSchemas AcquirePooledWolverineSchemas(
+        IServiceCollection services,
+        NpgsqlDataSource source,
+        string docPrefix,
+        string poolKey = "wolv-durable-admit")
+    {
+        var slot = PostgresTestTemplateDatabase.AcquireSchemaSlot(source.ConnectionString, poolKey, ["msg", "queue"]);
+        services.AddSingleton(slot);
+        services.AddSingleton<IHostedService>(sp => new PooledWolverineSchemaLifecycle(sp, slot, source));
+        return new DurableWorkflowSchemas
+        {
+            Documents = docPrefix + "doc",
+            Messages = slot.Prefix + "msg",
+            Queues = slot.Prefix + "queue",
+        };
+    }
+
+    private sealed class PooledWolverineSchemaLifecycle(
+        IServiceProvider services,
+        PostgresTestTemplateDatabase.LeasedSchemaSlot slot,
+        NpgsqlDataSource source) : IHostedLifecycleService
+    {
+        public async Task StartingAsync(CancellationToken cancellationToken)
+        {
+            if (slot.IsMigrated)
+            {
+                return;
+            }
+
+            await EnsureDocumentSchemaAndExtrasAsync(services, cancellationToken, skipStorageMigrations: false);
+            slot.MarkMigrated();
+        }
+
+        public Task StartAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+
+        public Task StartedAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+
+        public Task StoppingAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+
+        public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+
+        public Task StoppedAsync(CancellationToken cancellationToken) =>
+            PostgresTestTemplateDatabase.ReleaseSchemaSlotAsync(slot, source, cancellationToken);
+    }
+
+    private static Task EnsureWorkflowStorageAsync(
+        IServiceProvider services,
+        CancellationToken cancellationToken = default) =>
+        EnsureWorkflowStorageAsync(
+            services,
+            DurableWorkflowRegistration.DataSource(services).ConnectionString,
+            cancellationToken);
+
+    private static async Task EnsureWorkflowStorageAsync(
+        IServiceProvider services,
+        string connectionString,
+        CancellationToken cancellationToken = default,
+        bool skipStorageMigrations = false)
+    {
+        var registeredSlot = services.GetService<PostgresTestTemplateDatabase.LeasedSchemaSlot>();
+        bool effectiveSkip = skipStorageMigrations || (registeredSlot?.IsMigrated == true);
+        string[] requiredStores = services.GetServices<DurableSchemaPreflight.RequiredStore>()
+            .Select(static s => s.Name)
+            .Distinct(StringComparer.Ordinal)
+            .Order(StringComparer.Ordinal)
+            .ToArray();
+        string storeKey = "wf:" + string.Join(",", requiredStores);
+        bool migrated = await PostgresTestTemplateDatabase.EnsureSharedStoresMigratedAsync(
+            connectionString,
+            storeKey,
+            token => services.MigrateBifrostWorkflowStorageAsync(token),
+            cancellationToken);
+        if (migrated)
+        {
+            registeredSlot?.MarkMigrated();
+            return;
+        }
+
+        await EnsureDocumentSchemaAndExtrasAsync(services, cancellationToken, effectiveSkip);
+        registeredSlot?.MarkMigrated();
+    }
+
+    private static async Task EnsureDocumentSchemaAndExtrasAsync(
+        IServiceProvider services,
+        CancellationToken cancellationToken = default,
+        bool skipStorageMigrations = false)
+    {
+        await using (var scope = services.CreateAsyncScope())
+        {
+            var provider = scope.ServiceProvider;
+            var scopedDocuments = provider.GetRequiredService<VisitAndResultStore>();
+            await using var connScope = await WorkflowConnectionScope.OpenAsync(
+                DurableWorkflowRegistration.DataSource(provider),
+                cancellationToken);
+            await using var ensureDocSchema = new NpgsqlCommand(
+                $"CREATE SCHEMA IF NOT EXISTS {PgIdentifier.Quote(scopedDocuments.SchemaName)}",
+                connScope.Connection);
+            await ensureDocSchema.ExecuteNonQueryAsync(cancellationToken);
+        }
+
+        if (skipStorageMigrations)
+        {
+            return;
+        }
+
+        foreach (var step in services.GetServices<IDurableStorageMigration>())
+        {
+            await step.ApplyAsync(services, cancellationToken);
+        }
+    }
+
+    private static Task EnsureWorkflowEffectsAsync(IServiceProvider services, string connectionString, CancellationToken cancellationToken = default) =>
+        PostgresTestTemplateDatabase.EnsureSharedStoresMigratedAsync(
+            connectionString,
+            "wf-effects-store",
+            token => services.MigrateBifrostWorkflowEffectsAsync(token),
+            cancellationToken);
+
+    private static async Task InstallWorkflowStoresTemplateAsync(string templateConnection, CancellationToken cancellationToken)
+    {
+        await using var connScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(templateConnection, cancellationToken);
+        var connection = connScope.Connection;
+        await using (var allocatorTx = await connection.BeginTransactionAsync(System.Data.IsolationLevel.ReadCommitted, cancellationToken))
+        {
+            await new PostgresAllocator().InitializeAsync(allocatorTx, cancellationToken);
+            await FencedCommit.CommitOnceAsync(allocatorTx, cancellationToken);
+        }
+
+        foreach (string store in (string[])["effects", "workflow"])
+        {
+            await using var storeTx = await connection.BeginTransactionAsync(System.Data.IsolationLevel.ReadCommitted, cancellationToken);
+            await Bifrost.Schema.SchemaMigrator.ApplyAsync(store, Bifrost.Schema.SchemaMigrator.CurrentTarget(store), storeTx, cancellationToken);
+            await FencedCommit.CommitOnceAsync(storeTx, cancellationToken);
         }
     }
 }

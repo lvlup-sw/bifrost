@@ -375,7 +375,7 @@ public sealed partial class WorkflowCoordinatorTests
                 effectPlan: new FixtureRerunEffectPlan(),
                 handler: retryHandler);
 
-            await host.Services.MigrateBifrostWorkflowStorageAsync(ct);
+            await EnsureWorkflowStorageAsync(host.Services, ct);
             await host.StartAsync(ct);
 
             var initial = new KernelRetryOrder(10, DateTimeOffset.UtcNow.AddMinutes(5));
@@ -453,7 +453,7 @@ public sealed partial class WorkflowCoordinatorTests
                 effectPlan: new FixtureRerunEffectPlan(),
                 handler: retryHandler);
 
-            await fallbackHost.Services.MigrateBifrostWorkflowStorageAsync(ct);
+            await EnsureWorkflowStorageAsync(fallbackHost.Services, ct);
             await fallbackHost.StartAsync(ct);
 
             WorkflowRunIdentity txRunIdentity;
@@ -597,7 +597,7 @@ public sealed partial class WorkflowCoordinatorTests
                         return await TrySetResultAsync(host1Entered, input, ctx, token);
                     }))
                 {
-                    await host1.Services.MigrateBifrostWorkflowStorageAsync(ct);
+                    await EnsureWorkflowStorageAsync(host1.Services, ct);
                     await host1.StartAsync(ct);
                     await using var scope = host1.Services.CreateAsyncScope();
                     var client = scope.ServiceProvider.GetRequiredService<IWorkflowRunClient>();
@@ -712,7 +712,7 @@ public sealed partial class WorkflowCoordinatorTests
                     new FixtureRerunEffectPlan(),
                     InterruptFinalAttemptAsync))
                 {
-                    await host1.Services.MigrateBifrostWorkflowStorageAsync(ct);
+                    await EnsureWorkflowStorageAsync(host1.Services, ct);
                     await host1.StartAsync(ct);
                     await using var scope = host1.Services.CreateAsyncScope();
                     var client = scope.ServiceProvider.GetRequiredService<IWorkflowRunClient>();
@@ -770,12 +770,6 @@ public sealed partial class WorkflowCoordinatorTests
     {
         var service = KernelRetryCatalog.CompiledService;
         var serializers = JsonSerializerOptions.Web;
-        var schemas = new DurableWorkflowSchemas
-        {
-            Documents = prefix + "doc",
-            Messages = prefix + "msg",
-            Queues = prefix + "queue",
-        };
         var deployment = new WorkflowDeployment
         {
             Bindings = new KernelRetryCatalogContinuationBindings(serializers).Activate(service.Coordinator, Digest(Schema)),
@@ -798,6 +792,7 @@ public sealed partial class WorkflowCoordinatorTests
             .ConfigureLogging(logging => logging.ClearProviders())
             .UseWolverine(options =>
             {
+                var schemas = AcquirePooledWolverineSchemas(options.Services, source, prefix);
                 options.Services.AddSingleton<IDurableWorkflowStartPolicy, KernelTestAllowAllStartPolicy>();
                 options.Services.AddScoped(_ => new RemoteJobPrincipal { TenantId = tenant, ActorId = "author" });
                 options.Services.AddSingleton<IDurableResultReader>(new FixtureBindings(service.Coordinator));
@@ -899,7 +894,7 @@ public sealed partial class WorkflowCoordinatorTests
                 ExecuteWithTransientFailuresAsync);
             builtHost = host;
 
-            await host.Services.MigrateBifrostWorkflowStorageAsync(ct);
+            await EnsureWorkflowStorageAsync(host.Services, ct);
             await host.StartAsync(ct);
 
             await using var scope = host.Services.CreateAsyncScope();
@@ -1091,7 +1086,7 @@ public sealed partial class WorkflowCoordinatorTests
                 new FixtureRerunEffectPlan(),
                 ExecuteWithFallbackAsync);
 
-            await host.Services.MigrateBifrostWorkflowStorageAsync(ct);
+            await EnsureWorkflowStorageAsync(host.Services, ct);
             await host.StartAsync(ct);
 
             await using var scope = host.Services.CreateAsyncScope();
@@ -1247,7 +1242,7 @@ public sealed partial class WorkflowCoordinatorTests
                     throw new InvalidOperationException("ambiguous-side-effect");
                 });
 
-            await host.Services.MigrateBifrostWorkflowStorageAsync(ct);
+            await EnsureWorkflowStorageAsync(host.Services, ct);
             await host.StartAsync(ct);
 
             await using var scope = host.Services.CreateAsyncScope();
@@ -1643,7 +1638,7 @@ public sealed partial class WorkflowCoordinatorTests
                 })
                 .Build();
 
-            await host.Services.MigrateBifrostWorkflowStorageAsync(ct);
+            await EnsureWorkflowStorageAsync(host.Services, ct);
             await host.StartAsync(ct);
 
             var deadline = DateTimeOffset.UtcNow.AddMinutes(15);

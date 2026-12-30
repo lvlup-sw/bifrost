@@ -195,7 +195,7 @@ public sealed partial class WorkflowCoordinatorTests
             admissionWindow: path == "in-process" ? null : TimeSpan.FromHours(1));
         try
         {
-            await host.Services.MigrateBifrostWorkflowStorageAsync(ct);
+            await EnsureWorkflowStorageAsync(host.Services, ct);
             await host.StartAsync(ct);
             var kernel = host.Services.GetRequiredService<EmbeddedWorkflowKernelService>();
             kernel.CarriedOutcomesDetached = path == "detached";
@@ -443,7 +443,7 @@ public sealed partial class WorkflowCoordinatorTests
             enableEffectFreeReruns: true);
         try
         {
-            await host.Services.MigrateBifrostWorkflowStorageAsync(ct);
+            await EnsureWorkflowStorageAsync(host.Services, ct);
             await host.StartAsync(ct);
 
             await using var scope = host.Services.CreateAsyncScope();
@@ -531,7 +531,7 @@ public sealed partial class WorkflowCoordinatorTests
             ]);
         try
         {
-            await host.Services.MigrateBifrostWorkflowStorageAsync(ct);
+            await EnsureWorkflowStorageAsync(host.Services, ct);
             await host.StartAsync(ct);
 
             await using var scope = host.Services.CreateAsyncScope();
@@ -622,7 +622,7 @@ public sealed partial class WorkflowCoordinatorTests
             ]);
         try
         {
-            await host.Services.MigrateBifrostWorkflowStorageAsync(ct);
+            await EnsureWorkflowStorageAsync(host.Services, ct);
             await host.StartAsync(ct);
 
             await using var scope = host.Services.CreateAsyncScope();
@@ -766,7 +766,7 @@ public sealed partial class WorkflowCoordinatorTests
             : null;
         try
         {
-            await hostA.Services.MigrateBifrostWorkflowStorageAsync(ct);
+            await EnsureWorkflowStorageAsync(hostA.Services, ct);
             await hostA.StartAsync(ct);
             if (hostB is not null)
             {
@@ -852,7 +852,7 @@ public sealed partial class WorkflowCoordinatorTests
             proveAllCompensableVisits: true);
         try
         {
-            await host.Services.MigrateBifrostWorkflowStorageAsync(ct);
+            await EnsureWorkflowStorageAsync(host.Services, ct);
             await host.StartAsync(ct);
 
             await using var scope = host.Services.CreateAsyncScope();
@@ -919,7 +919,7 @@ public sealed partial class WorkflowCoordinatorTests
             proveAllCompensableVisits: true);
         try
         {
-            await host.Services.MigrateBifrostWorkflowStorageAsync(ct);
+            await EnsureWorkflowStorageAsync(host.Services, ct);
             await host.StartAsync(ct);
 
             await using var scope = host.Services.CreateAsyncScope();
@@ -1049,7 +1049,7 @@ public sealed partial class WorkflowCoordinatorTests
             proveAllCompensableVisits: true);
         try
         {
-            await hostA.Services.MigrateBifrostWorkflowStorageAsync(ct);
+            await EnsureWorkflowStorageAsync(hostA.Services, ct);
             await hostA.StartAsync(ct);
 
             WorkflowStartReceipt receipt;
@@ -1123,12 +1123,6 @@ public sealed partial class WorkflowCoordinatorTests
         Action<WolverineOptions>? configure = null)
     {
         var serializers = JsonSerializerOptions.Web;
-        var schemas = new DurableWorkflowSchemas
-        {
-            Documents = prefix + "doc",
-            Messages = prefix + "msg",
-            Queues = prefix + "queue",
-        };
         var bindings = new FixtureBindings(service.Coordinator, customInvoke: customBindings);
         var deployment = new WorkflowDeployment
         {
@@ -1171,6 +1165,14 @@ public sealed partial class WorkflowCoordinatorTests
             .ConfigureLogging(logging => logging.ClearProviders())
             .UseWolverine(options =>
             {
+                var schemas = configure is null
+                    ? AcquirePooledWolverineSchemas(options.Services, source, prefix)
+                    : new DurableWorkflowSchemas
+                    {
+                        Documents = prefix + "doc",
+                        Messages = prefix + "msg",
+                        Queues = prefix + "queue",
+                    };
                 services?.Invoke(options.Services);
                 configure?.Invoke(options);
                 options.Services.AddSingleton<IDurableWorkflowStartPolicy, KernelTestAllowAllStartPolicy>();
@@ -1901,7 +1903,7 @@ public sealed partial class WorkflowCoordinatorTests
                 configure: configure));
             try
             {
-                await bench.host.Services.MigrateBifrostWorkflowStorageAsync(bench.Token);
+                await EnsureWorkflowStorageAsync(bench.host.Services, connection, bench.Token);
                 await bench.host.StartAsync(bench.Token);
                 return bench;
             }
