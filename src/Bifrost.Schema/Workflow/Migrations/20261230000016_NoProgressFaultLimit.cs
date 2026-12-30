@@ -89,7 +89,8 @@ internal sealed class NoProgressFaultLimit : Microsoft.EntityFrameworkCore.Migra
                 WHERE wr.tenant = p_tenant
                   AND wr.workflow_name = p_workflow_name
                   AND wr.workflow_version = p_workflow_version
-                  AND wr.scope = p_scope
+                  AND wr.scope >= p_scope
+                  AND wr.scope <= p_scope
                 FOR NO KEY UPDATE;
 
                 IF NOT FOUND

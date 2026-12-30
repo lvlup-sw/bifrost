@@ -670,24 +670,10 @@ public sealed class ServerSharedDatabaseAdmissionTests
 
         public static async Task<PrivateDatabase> CreateAsync(string baseConnectionString)
         {
-            var adminBuilder = new NpgsqlConnectionStringBuilder(baseConnectionString)
-            {
-                Database = "postgres",
-                Pooling = false,
-            };
-            string dbName = "bifrost_adm_" + Guid.NewGuid().ToString("N")[..12];
-            await using (var connScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(adminBuilder.ConnectionString))
-            {
-                var conn = connScope.Connection;
-                await using var cmd = new NpgsqlCommand(Bifrost.Tests.Shared.AsyncResourceStack.CreateDatabaseSql(dbName), conn);
-                await cmd.ExecuteNonQueryAsync();
-            }
-
-            var testBuilder = new NpgsqlConnectionStringBuilder(baseConnectionString)
-            {
-                Database = dbName,
-            };
-            return new PrivateDatabase(adminBuilder.ConnectionString, dbName, testBuilder.ConnectionString);
+            var (dbName, connectionString, adminConnectionString) = await ServerTemplateDatabase.CreateMigratedAsync(
+                baseConnectionString,
+                "bifrost_adm");
+            return new PrivateDatabase(adminConnectionString, dbName, connectionString);
         }
 
         public async ValueTask DisposeAsync()

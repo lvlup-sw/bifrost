@@ -43,7 +43,7 @@ public sealed partial class BifrostServerTests
     [Test]
     public async Task FiveStoreCutoverVerifiesFenceAlertsMetricInstrumentsAndPostBackupReconciliation()
     {
-        await using var db = await PrivateDatabase.CreateAsync(RequireWaitProtocolDatabase());
+        await using var db = await PrivateDatabase.CreateEmptyAsync(RequireWaitProtocolDatabase());
         string direct = Unpooled(db.ConnectionString);
         await BuildReleasedStoreAsync(direct);
         await using (var connScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(direct))
@@ -244,7 +244,7 @@ public sealed partial class BifrostServerTests
     [Test]
     public async Task MultiReplicaHttp2FailoverAndLostResponseDeduplicatesWorkflowStartsAndEffects()
     {
-        await using var db = await PrivateDatabase.CreateAsync(RequireWaitProtocolDatabase());
+        await using var db = await PrivateDatabase.CreateEmptyAsync(RequireWaitProtocolDatabase());
         string direct = Unpooled(db.ConnectionString);
         await MigrateInProcessAsync(direct);
 
@@ -403,7 +403,7 @@ public sealed partial class BifrostServerTests
     [Test]
     public async Task MultiReplicaMixedTrafficQuietTenantSloAndStorageGrowthQualification()
     {
-        await using var db = await PrivateDatabase.CreateAsync(RequireWaitProtocolDatabase());
+        await using var db = await PrivateDatabase.CreateEmptyAsync(RequireWaitProtocolDatabase());
         string direct = Unpooled(db.ConnectionString);
         await MigrateInProcessAsync(direct);
 

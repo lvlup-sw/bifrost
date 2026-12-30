@@ -2783,30 +2783,28 @@ public sealed partial class BifrostServerTests
 
         public static async Task<PrivateDatabase> CreateAsync(string baseConnectionString)
         {
-            var (dbName, connectionString, adminConnectionString) = await PostgresTestTemplateDatabase.CreateFromTemplateAsync(
+            var (dbName, connectionString, adminConnectionString) = await ServerTemplateDatabase.CreateMigratedAsync(
                 baseConnectionString,
-                "server-core-stores-v1",
-                "bifrost_srv",
-                InstallCoreStoresAsync);
+                "bifrost_srv");
             return new PrivateDatabase(adminConnectionString, dbName, connectionString);
         }
 
-        internal static async Task InstallCoreStoresAsync(string templateConnection, CancellationToken cancellationToken)
+        public static async Task<PrivateDatabase> CreateEmptyAsync(string baseConnectionString)
         {
-            await using var connScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(templateConnection, cancellationToken);
-            var conn = connScope.Connection;
-            await using (var allocatorTx = await conn.BeginTransactionAsync(System.Data.IsolationLevel.ReadCommitted, cancellationToken))
+            string dbName = $"bifrost_srv_{Guid.NewGuid():N}";
+            string adminConnectionString = new NpgsqlConnectionStringBuilder(baseConnectionString) { Database = "postgres", Pooling = false }.ConnectionString;
+            await using (var connScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(adminConnectionString))
             {
-                await new Bifrost.Durable.Allocation.PostgresAllocator().InitializeAsync(allocatorTx, cancellationToken);
-                await Bifrost.Postgres.FencedCommit.CommitOnceAsync(allocatorTx, cancellationToken);
+                var conn = connScope.Connection;
+                await using var cmd = new NpgsqlCommand(Bifrost.Tests.Shared.AsyncResourceStack.CreateDatabaseSql(dbName), conn);
+                await cmd.ExecuteNonQueryAsync();
             }
 
-            foreach (string store in (string[])["effects", "workflow"])
+            var builder = new NpgsqlConnectionStringBuilder(baseConnectionString)
             {
-                await using var storeTx = await conn.BeginTransactionAsync(System.Data.IsolationLevel.ReadCommitted, cancellationToken);
-                await Bifrost.Schema.SchemaMigrator.ApplyAsync(store, Bifrost.Schema.SchemaMigrator.CurrentTarget(store), storeTx, cancellationToken);
-                await Bifrost.Postgres.FencedCommit.CommitOnceAsync(storeTx, cancellationToken);
-            }
+                Database = dbName,
+            };
+            return new PrivateDatabase(adminConnectionString, dbName, builder.ConnectionString);
         }
 
         public static async Task<PrivateDatabase> CloneFromAsync(string baseConnectionString, PrivateDatabase source)

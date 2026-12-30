@@ -38,10 +38,12 @@ ASSEMBLY_FILTERS='-*Tests;-JasperFx*;-Wolverine*;-Marten*;-Weasel*;-Npgsql*'
 PG_PORT=55432
 GENERATOR_PARALLELISM=2
 DURABLE_PARALLELISM=4
+SERVER_PARALLELISM=3
 BEHAVIORAL_PARALLELISM=2
 if command -v nproc >/dev/null && (( $(nproc) >= 8 )); then
   GENERATOR_PARALLELISM=4
   DURABLE_PARALLELISM=8
+  SERVER_PARALLELISM=4
   BEHAVIORAL_PARALLELISM=4
 fi
 
@@ -226,8 +228,8 @@ run_project() {
       project_timeout=15m
       ;;
     */Bifrost.Server.Tests.csproj)
-      # The expanded PostgreSQL recovery and lock-wait cases exceed ten minutes at two tests at a time.
-      parallel=(--maximum-parallel-tests 2)
+      # Template DB cloning removes redundant per-test migrations; scale parallelism with runner vCPUs.
+      parallel=(--maximum-parallel-tests "$SERVER_PARALLELISM")
       project_timeout=20m
       ;;
     */Bifrost.Concurrency.Tests.csproj|*/Bifrost.Server.Sdk.Tests.csproj) parallel=(--maximum-parallel-tests 2) ;;
@@ -295,9 +297,8 @@ LANE_BEHAVIORAL=(Bifrost.Agents.AgentFramework.Npgsql.Tests Bifrost.Agents.Agent
   Bifrost.Inspector.Tests Bifrost.Infrastructure.Tests Bifrost.Ontology.Embeddings.Tests
   Bifrost.Server.Sdk.Tests Bifrost.Testing.Tests
   Bifrost.WorkerRunner.Docker.Tests Bifrost.WorkerRunner.Testing.Tests)
-LANE_CORE=(Bifrost.Tests Bifrost.Services.Tests Bifrost.Ontology.Tests Bifrost.Ontology.Generators.Tests
-  Bifrost.Ontology.MCP.Hosting.Tests Bifrost.Ontology.MCP.Tests Bifrost.Ontology.Npgsql.Tests Bifrost.SampleCatalogs.Tests
-  Bifrost.Server.Tests)
+LANE_CORE=(Bifrost.Server.Tests Bifrost.Tests Bifrost.Services.Tests Bifrost.Ontology.Tests Bifrost.Ontology.Generators.Tests
+  Bifrost.Ontology.MCP.Hosting.Tests Bifrost.Ontology.MCP.Tests Bifrost.Ontology.Npgsql.Tests Bifrost.SampleCatalogs.Tests)
 
 run_tests() {
   local results=$1 project
@@ -394,9 +395,14 @@ main() {
     dotnet restore "$SOLUTION"
     dotnet build "$scope" -c Release --no-restore &
     local build_pid=$!
+    build_sdk &
+    local sdk_pid=$!
     start_postgres
-    wait "$build_pid"
-    build_sdk
+    local build_status=0 sdk_status=0
+    wait "$build_pid" || build_status=$?
+    wait "$sdk_pid" || sdk_status=$?
+    (( build_status == 0 )) || return "$build_status"
+    (( sdk_status == 0 )) || return "$sdk_status"
     [[ "$phase" != build ]] || return 0
   else
     require_supported_node >/dev/null

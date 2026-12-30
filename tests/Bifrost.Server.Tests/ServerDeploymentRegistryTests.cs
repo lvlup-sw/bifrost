@@ -874,11 +874,9 @@ public sealed partial class ServerDeploymentRegistryTests
 
         public static async Task<PrivateDatabase> CreateAsync(string baseConnectionString)
         {
-            var (dbName, connectionString, adminConnectionString) = await PostgresTestTemplateDatabase.CreateFromTemplateAsync(
+            var (dbName, connectionString, adminConnectionString) = await ServerTemplateDatabase.CreateMigratedAsync(
                 baseConnectionString,
-                "server-core-stores-v1",
-                "bifrost_dep",
-                BifrostServerTests.PrivateDatabase.InstallCoreStoresAsync);
+                "bifrost_dep");
             return new PrivateDatabase(adminConnectionString, dbName, connectionString);
         }
 

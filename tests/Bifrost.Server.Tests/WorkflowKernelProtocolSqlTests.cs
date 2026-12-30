@@ -1381,14 +1381,7 @@ public sealed partial class WorkflowKernelProtocolSqlTests
                     "Set BIFROST_ALLOCATION_TEST_CONN to a disposable PostgreSQL server. A kernel protocol case that does not run is a failure.");
             }
 
-            string name = $"bifrost_kp_{Guid.NewGuid():N}";
-            await using (var adminScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(baseConnection))
-            {
-                var admin = adminScope.Connection;
-                await using var create = new NpgsqlCommand(Bifrost.Tests.Shared.AsyncResourceStack.CreateDatabaseSql(name), admin);
-                await create.ExecuteNonQueryAsync();
-            }
-
+            var (name, _, adminConnectionString) = await ServerTemplateDatabase.CreateMigratedAsync(baseConnection, "bifrost_kp");
             var settings = new NpgsqlConnectionStringBuilder(baseConnection)
             {
                 Database = name,
@@ -1396,10 +1389,9 @@ public sealed partial class WorkflowKernelProtocolSqlTests
                 NoResetOnClose = false,
             };
             var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(settings);
-            var database = new KernelDatabase(baseConnection, name, source);
+            var database = new KernelDatabase(adminConnectionString, name, source);
             try
             {
-                await ServerWorkflowRuntime.InitializeStorageAsync(source);
                 await database.ExecuteAsync(Fixture);
                 return database;
             }
