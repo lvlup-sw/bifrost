@@ -3374,7 +3374,7 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
 
         if (!ctx.AcceptingNewWork || targetCovered)
         {
-            return await WaitWhileShardNotClaimingAsync(ctx, cancellationToken);
+            return await WaitWhileShardNotClaimingAsync(ctx.WaitState, cancellationToken);
         }
 
         return await this.ExecuteShardGrantAndWaitStepAsync(ctx, cancellationToken);
@@ -3576,8 +3576,8 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
         }
     }
 
-    private static async Task<bool> WaitWhileShardNotClaimingAsync(
-        ShardPumpContext ctx,
+    internal static async Task<bool> WaitWhileShardNotClaimingAsync(
+        ShardNotClaimingWaitState ctx,
         CancellationToken cancellationToken)
     {
         if (!ctx.AcceptingNewWork &&
@@ -3595,18 +3595,22 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
             return true;
         }
 
-        if (ctx.AcceptingNewWork &&
-            ctx.ExpectedCompletions is { } uncoveredTarget &&
-            Interlocked.Read(ref ctx.State.BudgetClaimed) < uncoveredTarget)
+        ctx.UpdateAcceptingState(cancellationToken, out bool targetCovered);
+        if (ctx.AcceptingNewWork && !targetCovered)
         {
             return true;
         }
 
-        if (Volatile.Read(ref ctx.State.Faulted) != 0 ||
-            (!ctx.AcceptingNewWork &&
-             Volatile.Read(ref ctx.State.ShardOutstanding[ctx.ShardIndex]) == 0 &&
-             Volatile.Read(ref ctx.State.TotalOutstandingLeases) == 0))
+        if (Volatile.Read(ref ctx.State.Faulted) != 0)
         {
+            return false;
+        }
+
+        if (!ctx.AcceptingNewWork &&
+            Volatile.Read(ref ctx.State.ShardOutstanding[ctx.ShardIndex]) == 0 &&
+            Volatile.Read(ref ctx.State.TotalOutstandingLeases) == 0)
+        {
+            ctx.State.PulsePumps();
             return false;
         }
 
@@ -3909,7 +3913,7 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
 
         if (this.options.PollDelay > TimeSpan.Zero && !ctx.StopWhenDrained)
         {
-            await this.WaitWhileShardIdleWithPollDelayAsync(ctx, currentActivityEpoch, wakeEpoch, cancellationToken);
+            await this.WaitWhileShardIdleWithPollDelayAsync(ctx, pumpTicket, currentActivityEpoch, wakeEpoch, cancellationToken);
             return;
         }
 
@@ -3964,14 +3968,19 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
 
     private async Task WaitWhileShardIdleWithPollDelayAsync(
         ShardPumpContext ctx,
+        long pumpTicket,
         long currentActivityEpoch,
         long wakeEpoch,
         CancellationToken cancellationToken)
     {
         if (this.wakeNotifier is not { } notifier)
         {
-            await Task.Delay(this.options.PollDelay, cancellationToken);
-            if (await ctx.Session.PoolHasPendingAsync(cancellationToken))
+            bool delayTimedOut = await WaitForShardPumpOrDelayAsync(
+                ctx.State.PumpWakes[ctx.ShardIndex],
+                pumpTicket,
+                this.options.PollDelay,
+                cancellationToken);
+            if (delayTimedOut && await ctx.Session.PoolHasPendingAsync(cancellationToken))
             {
                 ctx.ForceFallbackProbe = true;
             }
@@ -3979,21 +3988,65 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
             return;
         }
 
-        bool woken = await notifier.WaitForWakeAsync(
-            this.pool,
+        var outcome = await this.WaitForShardPumpOrWakeOutcomeAsync(
+            ctx.State.PumpWakes[ctx.ShardIndex],
+            pumpTicket,
+            notifier,
             wakeEpoch,
-            this.GetEffectiveWakeDelay(notifier),
             cancellationToken);
-        if (woken && ctx.ActualShards > 1 && Volatile.Read(ref ctx.State.TotalOutstandingLeases) < ShardPumpContext.LowDepthThreshold)
+        if (outcome == ShardPumpWaitOutcome.PumpWoken)
+        {
+            return;
+        }
+
+        if (outcome == ShardPumpWaitOutcome.NotifierWoken &&
+            ctx.ActualShards > 1 &&
+            Volatile.Read(ref ctx.State.TotalOutstandingLeases) < ShardPumpContext.LowDepthThreshold)
         {
             ctx.State.PulseOtherPumps(ctx.ShardIndex);
             return;
         }
 
-        if (!woken &&
+        if (outcome == ShardPumpWaitOutcome.TimedOut &&
             await this.HasPendingOnIdleFallbackAsync(ctx.Session, ctx.State, currentActivityEpoch, wakeEpoch, cancellationToken))
         {
             ctx.ForceFallbackProbe = true;
+        }
+    }
+
+    internal sealed class ShardNotClaimingWaitState(
+        int shardIndex,
+        ShardedPumpState state,
+        ChannelReader<AllocationCompletionItem> completionReader,
+        List<AllocationCompletionItem> pendingCompletions,
+        bool stopWhenDrained,
+        long? expectedCompletions)
+    {
+        public int ShardIndex { get; } = shardIndex;
+
+        public ShardedPumpState State { get; } = state;
+
+        public ChannelReader<AllocationCompletionItem> CompletionReader { get; } = completionReader;
+
+        public List<AllocationCompletionItem> PendingCompletions { get; } = pendingCompletions;
+
+        public bool StopWhenDrained { get; } = stopWhenDrained;
+
+        public long? ExpectedCompletions { get; } = expectedCompletions;
+
+        public bool AcceptingNewWork { get; set; } = true;
+
+        public void UpdateAcceptingState(CancellationToken cancellationToken, out bool targetCovered)
+        {
+            if ((!this.StopWhenDrained && this.ExpectedCompletions is null && cancellationToken.IsCancellationRequested) ||
+                Volatile.Read(ref this.State.DrainedStop) != 0 ||
+                (this.ExpectedCompletions is { } target && Volatile.Read(ref this.State.RunApplied) >= target))
+            {
+                this.AcceptingNewWork = false;
+            }
+
+            targetCovered = this.ExpectedCompletions is { } coverageTarget &&
+                Interlocked.Read(ref this.State.BudgetClaimed) >= coverageTarget;
         }
     }
 
@@ -4047,13 +4100,25 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
 
         public int ExpandYield { get; } = Math.Min(maxGrantBatchSize, shardWindow);
 
-        public List<AllocationCompletionItem> PendingCompletions { get; } = new(completionBatchSize);
+        public ShardNotClaimingWaitState WaitState { get; } = new(
+            shardIndex,
+            state,
+            completionReader,
+            new List<AllocationCompletionItem>(completionBatchSize),
+            stopWhenDrained,
+            expectedCompletions);
+
+        public List<AllocationCompletionItem> PendingCompletions => this.WaitState.PendingCompletions;
 
         public List<ShardedWorkItem> GrantBuffer { get; } = new(shardWindow);
 
         public bool SessionCollapsed { get; set; }
 
-        public bool AcceptingNewWork { get; set; } = true;
+        public bool AcceptingNewWork
+        {
+            get => this.WaitState.AcceptingNewWork;
+            set => this.WaitState.AcceptingNewWork = value;
+        }
 
         public long ShortProbeEpoch { get; set; } = -1L;
 
@@ -4065,18 +4130,8 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
 
         public long NextIdleTurnSweep { get; set; } = Stopwatch.GetTimestamp() + IdleTurnSweepTicks;
 
-        public void UpdateAcceptingState(CancellationToken cancellationToken, out bool targetCovered)
-        {
-            if ((!this.StopWhenDrained && this.ExpectedCompletions is null && cancellationToken.IsCancellationRequested) ||
-                Volatile.Read(ref this.State.DrainedStop) != 0 ||
-                (this.ExpectedCompletions is { } target && Volatile.Read(ref this.State.RunApplied) >= target))
-            {
-                this.AcceptingNewWork = false;
-            }
-
-            targetCovered = this.ExpectedCompletions is { } coverageTarget &&
-                Interlocked.Read(ref this.State.BudgetClaimed) >= coverageTarget;
-        }
+        public void UpdateAcceptingState(CancellationToken cancellationToken, out bool targetCovered) =>
+            this.WaitState.UpdateAcceptingState(cancellationToken, out targetCovered);
 
         public async ValueTask SyncSessionCollapsedStateAsync()
         {
@@ -4193,7 +4248,24 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
         }
     }
 
+    [Bifrost.Conventions.ClosedOutcome]
+    private enum ShardPumpWaitOutcome
+    {
+        PumpWoken,
+        NotifierWoken,
+        TimedOut,
+    }
+
     private async Task<bool> WaitForShardPumpOrWakeAsync(
+        ResettableWakeSignal pumpWake,
+        long pumpTicket,
+        IPoolWakeNotifier notifier,
+        long wakeEpoch,
+        CancellationToken cancellationToken) =>
+        await this.WaitForShardPumpOrWakeOutcomeAsync(pumpWake, pumpTicket, notifier, wakeEpoch, cancellationToken)
+            == ShardPumpWaitOutcome.TimedOut;
+
+    private async Task<ShardPumpWaitOutcome> WaitForShardPumpOrWakeOutcomeAsync(
         ResettableWakeSignal pumpWake,
         long pumpTicket,
         IPoolWakeNotifier notifier,
@@ -4217,18 +4289,54 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
         {
         }
 
-        bool wakeTimedOut = false;
+        var outcome = ShardPumpWaitOutcome.PumpWoken;
         try
         {
             bool woken = await wakeWait;
-            wakeTimedOut = ReferenceEquals(finished, wakeWait) && !woken;
+            if (ReferenceEquals(finished, wakeWait))
+            {
+                outcome = woken ? ShardPumpWaitOutcome.NotifierWoken : ShardPumpWaitOutcome.TimedOut;
+            }
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
         }
 
         cancellationToken.ThrowIfCancellationRequested();
-        return wakeTimedOut;
+        return outcome;
+    }
+
+    internal static async Task<bool> WaitForShardPumpOrDelayAsync(
+        ResettableWakeSignal pumpWake,
+        long pumpTicket,
+        TimeSpan delay,
+        CancellationToken cancellationToken)
+    {
+        using var waitScope = new DeadlineScope.Cutoff(cancellationToken);
+        Task pumpWait = pumpWake.WaitAsync(pumpTicket, waitScope.Token).AsTask();
+        Task delayWait = Task.Delay(delay, waitScope.Token);
+        Task finished = await Task.WhenAny(pumpWait, delayWait);
+        await waitScope.CancelAsync();
+        try
+        {
+            await pumpWait;
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+        }
+
+        bool delayTimedOut = false;
+        try
+        {
+            await delayWait;
+            delayTimedOut = ReferenceEquals(finished, delayWait);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+        }
+
+        cancellationToken.ThrowIfCancellationRequested();
+        return delayTimedOut;
     }
 
     private async ValueTask<bool> HasPendingOnIdleFallbackAsync(
