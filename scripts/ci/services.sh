@@ -69,8 +69,10 @@ start_source_services() {
   fi
   # WAL positions span databases, and other sessions can delay heap pruning.
   # The Server and Durable test lanes take these measurements concurrently.
-  start_postgres server_perf "$vector_image"
-  start_postgres durable_wal "$vector_image"
+  # Match the LZ4 full-page WAL compression of the v4.1.0 baseline on both performance servers.
+  local performance_options=(-c wal_compression=lz4)
+  start_postgres server_perf "$vector_image" "${performance_options[@]}"
+  start_postgres durable_wal "$vector_image" "${performance_options[@]}"
   start_service scheduler 8080 "$scheduler_image"
   local backend
   for backend in "${resp_backends[@]}"; do
