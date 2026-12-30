@@ -32,7 +32,7 @@
   </defs>
   <rect width="960" height="496" fill="#1B2550"/>
   <!-- Figtree Bold outlines from lvlup-sw/company-site. Keep the data as text. -->
-  <g class="ink" transform="translate(45 39) rotate(9) scale(.78)">
+  <g class="ink" transform="translate(45 39) scale(.78)">
         <path class="cut" d="M-22-23H22V-18Q22-10 12 0Q22 10 22 18V23H-22V18Q-22 10-12 0Q-22-10-22-18Z"/>
         <path d="M-17-19H17Q17-11 6-2Q4 0 6 2Q17 11 17 19H-17Q-17 11-6 2Q-4 0-6-2Q-17-11-17-19Z"/>
         <path class="cut" d="M-11-14H11Q10-11 0-4Q-10-11-11-14ZM-10 15L0 8 10 15Z"/>

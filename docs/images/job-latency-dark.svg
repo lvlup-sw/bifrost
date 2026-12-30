@@ -36,7 +36,7 @@
   </defs>
   <rect width="960" height="616" fill="#1B2550"/>
   <!-- Figtree Bold outlines from lvlup-sw/company-site. Keep the data as text. -->
-  <g transform="translate(45 41) rotate(-9)">
+  <g transform="translate(45 41)">
       <path class="rays" d="M0-17V-25M-6-26H6M15-14L19-18"/>
       <circle class="ink" r="20"/>
       <path class="knockout" d="M0-12V0L9 6"/>
