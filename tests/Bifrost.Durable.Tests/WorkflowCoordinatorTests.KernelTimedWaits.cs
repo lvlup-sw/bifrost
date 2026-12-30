@@ -34,6 +34,7 @@ internal sealed record KernelTimedWaitOrder(
     int Value,
     DateTimeOffset Deadline,
     int CooldownMs = 90,
+    int WarmupMs = 80,
     string Status = "new");
 
 [Service("kernel-timed-wait-proof")]
@@ -106,7 +107,7 @@ internal sealed class FluentSleepWorkflow : Workflow<KernelTimedWaitOrder>
 {
     public override WorkflowPlan<KernelTimedWaitOrder> Flow =>
     [
-        Delay("warmup-sleep", TimeSpan.FromMilliseconds(80)),
+        Delay("warmup-sleep", static s => TimeSpan.FromMilliseconds(s.WarmupMs)),
         Step("after-warmup", static s => s with { Value = s.Value + 5, Status = "warmed" }),
         Dispatch(
             "compute",
@@ -130,7 +131,7 @@ internal sealed class ImperativeSleepWorkflow : IWorkflow<KernelTimedWaitOrder>
         WorkflowContext<KernelTimedWaitOrder> workflow,
         KernelTimedWaitOrder state)
     {
-        await workflow.DelayAsync("warmup-sleep", TimeSpan.FromMilliseconds(80));
+        await workflow.DelayAsync("warmup-sleep", TimeSpan.FromMilliseconds(state.WarmupMs));
         state = workflow.Step("after-warmup", state with { Value = state.Value + 5, Status = "warmed" });
         var outcome = await workflow.DispatchOutcomeAsync(
             "compute",
@@ -424,7 +425,7 @@ public sealed partial class WorkflowCoordinatorTests
             string runSuffix = Guid.NewGuid().ToString("N");
             var sleepingStart = (WorkflowStartResult<KernelTimedWaitOrder>.Accepted)await client.StartAsync(
                 KernelTimedWaitCatalog.Workflows.FluentSleepV1,
-                new KernelTimedWaitOrder(10, deadline, CooldownMs: 500),
+                new KernelTimedWaitOrder(10, deadline, WarmupMs: 600_000),
                 "cancel-while-sleeping-" + runSuffix,
                 ct);
             await WaitForQueueKindAsync(source, tenant, sleepingStart.Receipt, expectedQueueKind: 2, ct);
