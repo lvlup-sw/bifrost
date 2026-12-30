@@ -1064,6 +1064,7 @@ internal static partial class EmbeddedWorkflowKernelStore
     {
         try
         {
+            host.Service?.BeforeDueWaitItemProbe?.Invoke(due);
             if (PlanDueKernelTimer(host, due, clock.GetUtcNow()) is { } plan)
             {
                 timers.Add((due, await PlanRollbackAfterInputAsync(host, plan, due.RunOriginJson, cancellationToken)));
@@ -1072,6 +1073,7 @@ internal static partial class EmbeddedWorkflowKernelStore
         catch (Exception error) when (IsDueWaitItemFailure(error, cancellationToken))
         {
             reportFailure(error);
+            await TryRecordDueWaitNoProgressFaultAsync(host, due, error, cancellationToken);
         }
     }
 
@@ -1091,6 +1093,7 @@ internal static partial class EmbeddedWorkflowKernelStore
         catch (Exception error) when (IsDueWaitItemFailure(error, cancellationToken))
         {
             reportFailure(error);
+            await TryRecordDueWaitNoProgressFaultAsync(host, due, error, cancellationToken);
         }
     }
 
@@ -1114,11 +1117,50 @@ internal static partial class EmbeddedWorkflowKernelStore
     {
         try
         {
+            host.Service?.BeforeDueWaitItemProbe?.Invoke(due);
             await ApplyKernelRunReadyAsync(host, due, cancellationToken);
         }
         catch (Exception error) when (IsDueWaitItemFailure(error, cancellationToken))
         {
             reportFailure(error);
+            await TryRecordDueWaitNoProgressFaultAsync(host, due, error, cancellationToken);
+        }
+    }
+
+    private static async ValueTask TryRecordDueWaitNoProgressFaultAsync(
+        KernelWaitHost host,
+        WorkflowKernel.DueSleepCursor due,
+        Exception error,
+        CancellationToken cancellationToken)
+    {
+        if (!WorkflowHostFaultClassifier.ShouldCountAsNoProgressFault(error, cancellationToken))
+        {
+            return;
+        }
+
+        var claimKind = due.QueueKind == WorkflowKernel.QueueKindRunReady
+            ? WorkflowKernel.NoProgressClaimKind.ParentWake
+            : WorkflowKernel.NoProgressClaimKind.DueTimer;
+        int limit = host.Service?.MaxNoProgressTurns ?? WorkflowHostFaultClassifier.DefaultMaxNoProgressTurns;
+        try
+        {
+            _ = await host.Kernel.RecordNoProgressFaultAsync(
+                due.Tenant,
+                due.Run,
+                due.Revision,
+                claimKind,
+                workId: null,
+                leaseId: null,
+                queueKind: due.QueueKind,
+                WorkflowHostFaultClassifier.FormatError(error),
+                due.CurrentNode,
+                due.CursorId.ToString("D"),
+                limit,
+                CancellationToken.None);
+        }
+        catch (Exception recordError) when (recordError is not OperationCanceledException)
+        {
+            host.ReportWakeFailure?.Invoke(recordError);
         }
     }
 

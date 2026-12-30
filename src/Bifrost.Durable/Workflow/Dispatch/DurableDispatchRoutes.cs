@@ -6,6 +6,7 @@ using System.Text.Json.Serialization;
 
 using Bifrost.Collections;
 using Bifrost.Durable.Allocation;
+using Bifrost.Durable.Workflow.Dispatch;
 using Bifrost.Durable.Workflow.Supervisor;
 using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
@@ -872,7 +873,13 @@ public sealed class DurableDispatchRoutes
             route = ResolveOperations(intent, replay, route);
         }
 
-        var key = this.ProjectFairnessKey(intent.Run.GraphDigest, intent.Job, intent.InputBytes.AsSpan());
+        var key = DurableWorkflowCodeGateway.ProjectFairnessKey(this, intent.Run.GraphDigest, intent.Job, intent.InputBytes.AsSpan()).Match(
+            static value => value,
+            static failure =>
+            {
+                failure.Throw();
+                throw failure.Exception;
+            });
         var selector = this.externalWork.GetValueOrDefault((route.GraphDigest, route.Job));
         if (selector is not null && selector.ResultSchema != intent.ResultSchema)
         {
@@ -943,7 +950,22 @@ public sealed class DurableDispatchRoutes
     /// <param name="inheritedEffectId">The worker effect identity that the step inherits, or null.</param>
     /// <param name="submission">The submission policy of the step, or null.</param>
     /// <returns>The pinned choices.</returns>
-    internal Kernel.PinnedSelection PinKernelSelection(DispatchIntent intent, Guid? inheritedEffectId, StandaloneSubmissionPolicy? submission = null)
+    internal Kernel.PinnedSelection PinKernelSelection(DispatchIntent intent, Guid? inheritedEffectId, StandaloneSubmissionPolicy? submission = null) =>
+        this.TryPinKernelSelection(intent, inheritedEffectId, submission).Match(
+            static pinned => pinned,
+            static failure =>
+            {
+                failure.Throw();
+                throw failure.Exception;
+            });
+
+    /// <summary>
+    /// Selects pinned choices for a kernel run step, returning a closed outcome if the fairness-key projection fails (U-12).
+    /// </summary>
+    internal WorkflowCodeOutcome<Kernel.PinnedSelection> TryPinKernelSelection(
+        DispatchIntent intent,
+        Guid? inheritedEffectId,
+        StandaloneSubmissionPolicy? submission = null)
     {
         ArgumentNullException.ThrowIfNull(intent);
         var route = this.Find(intent.Run.GraphDigest, intent.Job)
@@ -978,15 +1000,18 @@ public sealed class DurableDispatchRoutes
             throw new InvalidOperationException("A retained external operation requires its named resource quota.");
         }
 
-        return new Kernel.PinnedSelection
-        {
-            DependencyKey = dependencyKey,
-            Operations = operations,
-            ExternalWork = choice,
-            Submission = submission,
-            FairnessKey = this.ProjectFairnessKey(intent.Run.GraphDigest, intent.Job, intent.InputBytes.AsSpan()),
-            InheritedEffectId = inheritedEffectId,
-        };
+        return DurableWorkflowCodeGateway.ProjectFairnessKey(this, intent.Run.GraphDigest, intent.Job, intent.InputBytes.AsSpan()).Match(
+            (DependencyKey: dependencyKey, Operations: operations, Choice: choice, Submission: submission, InheritedEffectId: inheritedEffectId),
+            static (ctx, fairnessKey) => WorkflowCodeOutcome<Kernel.PinnedSelection>.Succeeded(new Kernel.PinnedSelection
+            {
+                DependencyKey = ctx.DependencyKey,
+                Operations = ctx.Operations,
+                ExternalWork = ctx.Choice,
+                Submission = ctx.Submission,
+                FairnessKey = fairnessKey,
+                InheritedEffectId = ctx.InheritedEffectId,
+            }),
+            static (_, failure) => WorkflowCodeOutcome<Kernel.PinnedSelection>.Failed(failure));
     }
 
     /// <summary>

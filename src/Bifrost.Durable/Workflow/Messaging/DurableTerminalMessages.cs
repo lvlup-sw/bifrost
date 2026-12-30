@@ -223,7 +223,13 @@ internal sealed class DurableTerminalMessages : IAsyncDisposable
         var receiptArgument = bindings is Execution.Portable.PortableFunctions
             ? Execution.Portable.PortableInputs.Receipt(completion)
             : JsonSerializer.SerializeToElement(completion, DurableWebJsonContext.Default.CompletionReceipt);
-        var projected = bindings.Invoke(emission.Projection, [run.State, receiptArgument]);
+        var projected = WorkflowCodeGateway.Invoke(bindings, emission.Projection, [run.State, receiptArgument], "terminal-projection").Match(
+            static value => value,
+            static failure =>
+            {
+                failure.Throw();
+                throw failure.Exception;
+            });
         if (projected.Deserialize(codec.Json) is not IWorkflowTerminalMessage message || message.GetType() != codec.Json.Type || message.EmissionId != id)
         {
             throw new InvalidDataException("A terminal projection must preserve its emission identity.");

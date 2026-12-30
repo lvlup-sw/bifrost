@@ -2162,14 +2162,15 @@ internal static partial class EmbeddedWorkflowKernelStore
         string canonicalStopReason = snapshot.HasLiveSlot
             ? "An authorized stop withdrew work before its first worker launch."
             : "An authorized stop withdrew work before its first worker lease.";
-        var transition = DurableCoordinator.PlanEmbeddedKernelContinuation(
+        var (transition, _) = DurableCoordinator.PlanEmbeddedKernelContinuationOrReview(
             activations,
             routes,
             stepPayload,
             workId,
             new AllocationOutcome(AllocationOutcomeKind.Cancelled, Reason: canonicalStopReason),
             result: null,
-            nowUtc);
+            nowUtc,
+            resultAlreadyCloned: false);
 
         string depId = stoppedIntent.Run.ActivationId ?? throw new InvalidOperationException(StoppedRunNamesNoActivation);
         var run = new WorkflowKernel.Run(
@@ -2178,13 +2179,17 @@ internal static partial class EmbeddedWorkflowKernelStore
         string stopMeta = string.Create(CultureInfo.InvariantCulture, $"{pool}|{effectiveTakenAt:O}|{decisionId:N}|{stoppedAttempt}");
         var stop = new WorkflowKernel.WorkStopRecord(
             WorkflowKernel.WorkId.From(workId), WorkflowKernel.DecisionId.From(decisionId), actor, reason, stopMeta, stoppedAttempt);
+        (WorkflowKernel.KernelSideRecord Record, IOutboxFlushHandle Wake, Guid EmissionId, string Schema)? message = null;
+        if (transition is { NextNode: null, Failure: null })
+        {
+            (transition, message) = ProjectWorkStopTerminalMessage(
+                terminalMessages, activations, transition, snapshot.RunOriginJson, snapshot.Revision, stoppedIntent.InvocationId, nowUtc);
+        }
+
         string? node = transition?.NextNode;
         bool dispatch = node is not null && transition is { HasDispatch: true } && !EntersComposition(transition);
         Guid invocation = dispatch && transition?.PreparedInvocationId is { } prepInv ? prepInv : Guid.CreateVersion7();
         string targetPool = dispatch && transition?.TargetPool is { } tp ? tp : pool;
-        var message = node is null && transition is not null
-            ? ProjectKernelTerminalMessage(terminalMessages, activations, transition, snapshot.RunOriginJson, snapshot.Revision + 1)
-            : null;
         IReadOnlyList<WorkflowKernel.KernelSideRecord> records = transition?.SideRecords ?? [];
         if (message is { } projected)
         {
@@ -2209,6 +2214,49 @@ internal static partial class EmbeddedWorkflowKernelStore
             Stop = stop,
         };
         return new KernelWorkStopPlan.Commit(ControlKernelFor(null, serviceSchema, pool), command, transition, pool, node is null ? null : targetPool, message);
+    }
+
+    private static (
+        DurableCoordinator.EmbeddedKernelTransition Transition,
+        (WorkflowKernel.KernelSideRecord Record, IOutboxFlushHandle Wake, Guid EmissionId, string Schema)? Message)
+        ProjectWorkStopTerminalMessage(
+            DurableTerminalMessages? terminalMessages,
+            WorkflowActivationCatalog activations,
+            DurableCoordinator.EmbeddedKernelTransition transition,
+            string? runOriginJson,
+            int expectedRevision,
+            Guid invocationId,
+            DateTimeOffset nowUtc)
+    {
+        var (projectedMsg, projectionFailure) = WorkflowCodeGateway.Run(
+            (TerminalMessages: terminalMessages, Activations: activations, Transition: transition, OriginJson: runOriginJson, NextRev: checked(expectedRevision + 1)),
+            static ctx => ProjectKernelTerminalMessage(ctx.TerminalMessages, ctx.Activations, ctx.Transition, ctx.OriginJson, ctx.NextRev),
+            "terminal-projection").Match(
+            static value => (value, (WorkflowCodeFailure?)null),
+            static err => (((WorkflowKernel.KernelSideRecord, IOutboxFlushHandle, Guid, string)?)null, (WorkflowCodeFailure?)err));
+        if (projectionFailure is null)
+        {
+            return (transition, projectedMsg);
+        }
+
+        var review = DurableCoordinator.ReviewEmbeddedKernelDecision(
+            expectedRevision,
+            transition.RunIdentity,
+            runOriginJson,
+            transition.StateElement,
+            transition.LoopIterations,
+            WorkflowKernel.DecisionFailure.Of(
+                projectionFailure.Exception,
+                WorkflowKernel.DecisionInputKind.Job,
+                transition.TerminalEndNode ?? string.Empty,
+                invocationId.ToString("D")),
+            nowUtc);
+        if (transition.CarriedRecords is { Count: > 0 } carried)
+        {
+            review.Carry(carried);
+        }
+
+        return (review, null);
     }
 
     /// <summary>The result of a work stop: its status and, for a stop that this call committed, its plan and outcome.</summary>

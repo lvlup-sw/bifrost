@@ -157,6 +157,7 @@
               "bifrost_server.park_timed_wait_v1",
               "bifrost_server.read_wake_plan_v1",
               "bifrost_server.read_workflow_snapshots_v1",
+              "bifrost_server.record_no_progress_fault_v1",
               "bifrost_server.register_wait_v1",
               "bifrost_server.release_carriers_v1",
               "bifrost_server.release_slot_v2",
@@ -702,6 +703,7 @@
         "Bifrost.Durable.Workflow.Supervisor.SupervisedVisit",
         "Bifrost.Durable.Workflow.Kernel.WorkflowKernel+BatchSettleCode",
         "Bifrost.Durable.Workflow.Kernel.WorkflowKernel+BatchMemberResult",
+        "Bifrost.Execution.Continuation.WorkflowCodeOutcome`1",
         "Bifrost.Server.LeaseFenceStatus"
       ]
     },
@@ -1653,6 +1655,81 @@
       "owners": [],
       "lists": {},
       "entryPoint": "using var, a [ResourcePrimitive] readonly struct scope, or a [RetryPolicy] driver"
+    },
+    "BFI027": {
+      "projects": [
+        "Bifrost",
+        "Bifrost.Agents",
+        "Bifrost.Agents.AgentFramework",
+        "Bifrost.Agents.AgentFramework.Npgsql",
+        "Bifrost.Agents.Mcp",
+        "Bifrost.AspNetCore",
+        "Bifrost.Aspire",
+        "Bifrost.Caching.Fusion",
+        "Bifrost.Client",
+        "Bifrost.Contracts",
+        "Bifrost.Contracts.Codegen",
+        "Bifrost.Durable",
+        "Bifrost.Durable.EntityFrameworkCore",
+        "Bifrost.Durable.RabbitMQ",
+        "Bifrost.Durable.Redis",
+        "Bifrost.Durable.Wolverine",
+        "Bifrost.Generators",
+        "Bifrost.Infrastructure",
+        "Bifrost.Inspector",
+        "Bifrost.Ontology",
+        "Bifrost.Ontology.Embeddings",
+        "Bifrost.Ontology.Generators",
+        "Bifrost.Ontology.MCP",
+        "Bifrost.Ontology.MCP.Hosting",
+        "Bifrost.Ontology.Npgsql",
+        "Bifrost.Platform.Contracts",
+        "Bifrost.Quartz",
+        "Bifrost.Schema",
+        "Bifrost.Schema.Tool",
+        "Bifrost.Server",
+        "Bifrost.Server.Sdk",
+        "Bifrost.Testing",
+        "Bifrost.WorkerRunner.Docker",
+        "Bifrost.WorkerRunner.Hosting",
+        "Bifrost.WorkerRunner.Testing"
+      ],
+      "restrictions": [
+        {
+          "symbols": [
+            "Bifrost.Execution.Continuation.IContinuationBindings.Invoke",
+            "Bifrost.Execution.Continuation.IActivatedContinuationBindings.Invoke"
+          ],
+          "owners": [
+            "Bifrost.Execution.Continuation.WorkflowCodeGateway",
+            "Bifrost.Execution.Continuation.WorkflowActivation+CapturedBindings",
+            "Bifrost.Execution.Portable.PortableFunctions",
+            "Bifrost.Durable.Workflow.DurableActivationExecutionCache+ThreadScopedBindings"
+          ],
+          "entryPoint": "WorkflowCodeGateway.Invoke or WorkflowCodeGateway.InvokeCloned"
+        },
+        {
+          "symbols": [
+            "Bifrost.Execution.Portable.PortableFrame.Test",
+            "Bifrost.Execution.Portable.PortableFrame.Apply",
+            "Bifrost.Execution.Portable.PortableFunctions.Duration"
+          ],
+          "owners": [
+            "Bifrost.Execution.Continuation.WorkflowCodeGateway"
+          ],
+          "entryPoint": "WorkflowCodeGateway.TestPortableGuard, WorkflowCodeGateway.ApplyPortableStep, or WorkflowCodeGateway.EvaluatePortableDuration"
+        },
+        {
+          "symbols": [
+            "Bifrost.Durable.Workflow.DurableDispatchRoutes.ProjectFairnessKey"
+          ],
+          "owners": [
+            "Bifrost.Durable.Workflow.Dispatch.DurableWorkflowCodeGateway"
+          ],
+          "entryPoint": "DurableWorkflowCodeGateway.ProjectFairnessKey"
+        }
+      ],
+      "entryPoint": "WorkflowCodeGateway, WorkflowPlanner.Try*, ContinuationPlanner.Try*, ChildSelectionRules.Try*, or DurableWorkflowCodeGateway"
     }
   }
 }

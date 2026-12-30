@@ -10,8 +10,11 @@ using Microsoft.Extensions.Logging;
 
 using Bifrost.Collections;
 using Bifrost.Durable.Allocation;
+using Bifrost.Durable.Workflow.Dispatch;
+using Bifrost.Durable.Workflow.Kernel;
 using Bifrost.Durable.Workflow.Recovery;
 using Bifrost.Execution;
+using Bifrost.Execution.Continuation;
 using Bifrost.Execution.Scheduling;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
@@ -180,8 +183,26 @@ public sealed class PostgresScheduleBindings
             return null;
         }
 
-        var key = route.Limits.FairnessKey is null ? null :
-            this.Routes.ProjectFairnessKey(occurrence.GraphDigest, occurrence.Job, Encoding.UTF8.GetBytes(input.GetRawText()));
+        string? key = null;
+        if (route.Limits.FairnessKey is not null)
+        {
+            var projected = DurableWorkflowCodeGateway.ProjectFairnessKey(
+                this.Routes, occurrence.GraphDigest, occurrence.Job, Encoding.UTF8.GetBytes(input.GetRawText()));
+            var (value, failure) = projected.Match(
+                static k => (k, (WorkflowCodeFailure?)null),
+                static err => ((string?)null, (WorkflowCodeFailure?)err));
+            if (failure is not null)
+            {
+                var decisionFailure = WorkflowKernel.DecisionFailureOutcome.NoRun(
+                    DurableWorkflowCodeGateway.ToDecisionFailure(
+                        failure, WorkflowKernel.DecisionInputKind.Position, occurrence.Scope.Key, occurrence.Id));
+                await journal.SettleFailedInputAsync(claim, decisionFailure, now, cancellationToken);
+                return null;
+            }
+
+            key = value;
+        }
+
         return await journal.AdmitBoundAsync(claim, route, input, key, now, retryDelay, cancellationToken);
     }
 

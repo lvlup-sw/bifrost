@@ -15,6 +15,7 @@ using Bifrost.Collections;
 using Bifrost.Concurrency;
 using Bifrost.Conventions;
 using Bifrost.Durable.Allocation;
+using Bifrost.Durable.Workflow.Dispatch;
 using Bifrost.Durable.Workflow.Kernel;
 using Bifrost.Durable.Workflow.Recovery;
 using Bifrost.Durable.Workflow.Registry;
@@ -1723,6 +1724,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
         InvalidState,
         NoLocalSlot,
         RestingPosition,
+        WorkflowCodeFailed,
     }
 
     /// <summary>
@@ -1732,6 +1734,14 @@ internal sealed partial class EmbeddedWorkflowKernelService(
     /// </summary>
     /// <param name="Step">The claimed run with its state.</param>
     internal sealed record KernelRestingRun(WorkflowKernel.RecoveredStep Step);
+
+    /// <summary>
+    /// The resident payload of a granted run whose workflow code threw while reconstructing its dispatch payload.
+    /// The lane immediately moves the run to <c>ReviewRequired</c> with evidence under its active step lease (U-12).
+    /// </summary>
+    /// <param name="Step">The claimed run.</param>
+    /// <param name="Failure">The captured workflow-code failure.</param>
+    internal sealed record KernelFailedReconstruction(WorkflowKernel.RecoveredStep Step, WorkflowCodeFailure Failure);
 
     /// <summary>What happened to a run that rested at a position that is not a dispatch.</summary>
     private enum RestingEntry
@@ -1777,7 +1787,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
     [ResourcePrimitive]
     private sealed class ExpiredClaimCleanupScope(EmbeddedWorkflowKernelService host, EmbeddedPoolKernel poolKernel) : IAsyncDisposable
     {
-        private List<(WorkflowKernel.RecoveredStep Step, PayloadReconstructionStatus Status)>? deferred;
+        private List<(WorkflowKernel.RecoveredStep Step, PayloadReconstructionStatus Status, WorkflowCodeFailure? Failure)>? deferred;
 
         public void HandleClaimedStep(WorkflowKernel.RecoveredStep step)
         {
@@ -1787,13 +1797,13 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                 staleLease.Cancel();
             }
 
-            var status = host.TryReconstructRecoveredStepPayload(step, out var hydrated);
+            var status = host.TryReconstructRecoveredStepPayload(step, out var hydrated, out var failure);
             if (status == PayloadReconstructionStatus.RestingPosition)
             {
                 step.Grant.ResidentPayload = new KernelRestingRun(step);
                 if (!poolKernel.TryDispatchClaimedStep(step.Grant))
                 {
-                    this.Defer(step, PayloadReconstructionStatus.NoLocalSlot);
+                    this.Defer(step, PayloadReconstructionStatus.NoLocalSlot, null);
                 }
 
                 return;
@@ -1801,14 +1811,14 @@ internal sealed partial class EmbeddedWorkflowKernelService(
 
             if (status != PayloadReconstructionStatus.Success || hydrated is null)
             {
-                this.Defer(step, status);
+                this.Defer(step, status, failure);
                 return;
             }
 
             step.Grant.ResidentPayload = hydrated;
             if (!poolKernel.TryDispatchClaimedStep(step.Grant))
             {
-                this.Defer(step, PayloadReconstructionStatus.NoLocalSlot);
+                this.Defer(step, PayloadReconstructionStatus.NoLocalSlot, null);
             }
         }
 
@@ -1821,12 +1831,12 @@ internal sealed partial class EmbeddedWorkflowKernelService(
 
             for (int i = 0; i < items.Count; i++)
             {
-                await host.SettleDeferredExpiredClaimAsync(poolKernel, items[i].Step, items[i].Status);
+                await host.SettleDeferredExpiredClaimAsync(poolKernel, items[i].Step, items[i].Status, items[i].Failure);
             }
         }
 
-        private void Defer(WorkflowKernel.RecoveredStep step, PayloadReconstructionStatus status) =>
-            (this.deferred ??= []).Add((step, status));
+        private void Defer(WorkflowKernel.RecoveredStep step, PayloadReconstructionStatus status, WorkflowCodeFailure? failure) =>
+            (this.deferred ??= []).Add((step, status, failure));
     }
 
     private async Task SweepSinglePoolCoreAsync(
@@ -1920,8 +1930,20 @@ internal sealed partial class EmbeddedWorkflowKernelService(
     private async Task SettleDeferredExpiredClaimAsync(
         EmbeddedPoolKernel poolKernel,
         WorkflowKernel.RecoveredStep step,
-        PayloadReconstructionStatus status)
+        PayloadReconstructionStatus status,
+        WorkflowCodeFailure? failure)
     {
+        if (status == PayloadReconstructionStatus.WorkflowCodeFailed && failure is not null)
+        {
+            WorkflowKernel.StepLeaseClaim? claim = step.Grant.Lease is { } lease
+                ? new WorkflowKernel.StepLeaseClaim(WorkflowKernel.WorkId.From(step.Grant.WorkId), WorkflowKernel.LeaseId.From(lease.LeaseId))
+                : null;
+            if (await this.CommitFailedReconstructionToReviewAsync(poolKernel, step, failure, claim, carrierClaim: null, CancellationToken.None))
+            {
+                return;
+            }
+        }
+
         if (status is PayloadReconstructionStatus.UnknownActivation or PayloadReconstructionStatus.NoLocalSlot)
         {
             await this.ReexpireUndispatchedClaimAsync(step);
@@ -1966,7 +1988,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
 
     private async ValueTask<bool> DispatchOrSettleQueuedStepAsync(EmbeddedPoolKernel poolKernel, WorkflowKernel.RecoveredStep qStep)
     {
-        var status = this.TryReconstructRecoveredStepPayload(qStep, out var hydrated);
+        var status = this.TryReconstructRecoveredStepPayload(qStep, out var hydrated, out var failure);
         qStep.Grant.ResidentPayload = status == PayloadReconstructionStatus.RestingPosition ? new KernelRestingRun(qStep) : hydrated;
         if (status == PayloadReconstructionStatus.RestingPosition)
         {
@@ -1976,6 +1998,17 @@ internal sealed partial class EmbeddedWorkflowKernelService(
         if (status == PayloadReconstructionStatus.Success && hydrated is not null)
         {
             return poolKernel.DispatchWithAlreadyReservedSlot(qStep.Grant);
+        }
+
+        if (status == PayloadReconstructionStatus.WorkflowCodeFailed && failure is not null)
+        {
+            WorkflowKernel.StepLeaseClaim? claim = qStep.Grant.Lease is { } lease
+                ? new WorkflowKernel.StepLeaseClaim(WorkflowKernel.WorkId.From(qStep.Grant.WorkId), WorkflowKernel.LeaseId.From(lease.LeaseId))
+                : null;
+            if (await this.CommitFailedReconstructionToReviewAsync(poolKernel, qStep, failure, claim, carrierClaim: null, CancellationToken.None))
+            {
+                return false;
+            }
         }
 
         if (status == PayloadReconstructionStatus.UnknownActivation)
@@ -2047,19 +2080,28 @@ internal sealed partial class EmbeddedWorkflowKernelService(
 
         for (int i = 0; i < intake.Steps.Count; i++)
         {
-            if (this.TryDispatchCarriedStep(poolKernel, intake.Steps[i]))
+            if (await this.TryDispatchCarriedStepAsync(poolKernel, intake.Steps[i], cancellationToken))
             {
                 slots.ConsumeOne();
             }
         }
     }
 
-    private bool TryDispatchCarriedStep(
+    private async ValueTask<bool> TryDispatchCarriedStepAsync(
         EmbeddedPoolKernel poolKernel,
-        WorkflowKernel.CarriedStep carried)
+        WorkflowKernel.CarriedStep carried,
+        CancellationToken cancellationToken)
     {
         var step = carried.Step;
-        if (this.TryReconstructRecoveredStepPayload(step, out var hydrated) != PayloadReconstructionStatus.Success || hydrated is null)
+        var status = this.TryReconstructRecoveredStepPayload(step, out var hydrated, out var failure);
+        if (status == PayloadReconstructionStatus.WorkflowCodeFailed && failure is not null)
+        {
+            _ = await this.CommitFailedReconstructionToReviewAsync(
+                poolKernel, step, failure, leaseClaim: null, carrierClaim: carried.Claim, cancellationToken);
+            return false;
+        }
+
+        if (status != PayloadReconstructionStatus.Success || hydrated is null)
         {
             return false;
         }
@@ -2152,8 +2194,14 @@ internal sealed partial class EmbeddedWorkflowKernelService(
         WorkflowKernel.RecoveredStep candidate,
         CancellationToken cancellationToken)
     {
-        if (this.TryReconstructRecoveredStepPayload(candidate, out var payload) != PayloadReconstructionStatus.Success ||
-            payload is null)
+        var status = this.TryReconstructRecoveredStepPayload(candidate, out var payload, out var failure);
+        if (status == PayloadReconstructionStatus.WorkflowCodeFailed && failure is not null)
+        {
+            _ = await this.CommitFailedReconstructionToReviewAsync(poolKernel, candidate, failure, leaseClaim: null, carrierClaim: null, cancellationToken);
+            return 0;
+        }
+
+        if (status != PayloadReconstructionStatus.Success || payload is null)
         {
             return 0;
         }
@@ -2161,14 +2209,22 @@ internal sealed partial class EmbeddedWorkflowKernelService(
         EmbeddedKernelStagedDispatch? staged = string.IsNullOrWhiteSpace(candidate.StagedJson)
             ? null
             : JsonSerializer.Deserialize(candidate.StagedJson, DurableDefaultJsonContext.Default.EmbeddedKernelStagedDispatch);
-        var carrier = this.CarrierFor(
+        var (carrier, carrierFailure) = this.TryCarrierFor(
             poolKernel,
             candidate.Grant.Tenant,
             candidate.Run,
             payload.Intent,
             staged?.InheritedEffectId,
             continuation: candidate.QueueKind == 3,
-            workClass: payload.WorkClass);
+            workClass: payload.WorkClass).Match(
+            static intent => (intent, (WorkflowCodeFailure?)null),
+            static err => ((CarrierIntent?)null, (WorkflowCodeFailure?)err));
+        if (carrierFailure is not null)
+        {
+            _ = await this.CommitFailedReconstructionToReviewAsync(poolKernel, candidate, carrierFailure, leaseClaim: null, carrierClaim: null, cancellationToken);
+            return 0;
+        }
+
         if (carrier is null)
         {
             return 0;
@@ -2310,10 +2366,11 @@ internal sealed partial class EmbeddedWorkflowKernelService(
 
     /// <summary>Gives the resident payload of a run that a lane claimed from the queue: its step, or the run itself when it rests at a position that is not a dispatch.</summary>
     internal object? HydrateQueuedGrant(WorkflowKernel.RecoveredStep step) =>
-        this.TryReconstructRecoveredStepPayload(step, out var payload) switch
+        this.TryReconstructRecoveredStepPayload(step, out var payload, out var failure) switch
         {
             PayloadReconstructionStatus.Success => payload,
             PayloadReconstructionStatus.RestingPosition => new KernelRestingRun(step),
+            PayloadReconstructionStatus.WorkflowCodeFailed when failure is not null => new KernelFailedReconstruction(step, failure),
             _ => null,
         };
 
@@ -2575,14 +2632,16 @@ internal sealed partial class EmbeddedWorkflowKernelService(
     }
 
     internal EmbeddedKernelStepPayload? TryReconstructRecoveredStepPayload(WorkflowKernel.RecoveredStep step) =>
-        this.TryReconstructRecoveredStepPayload(step, out var payload) == PayloadReconstructionStatus.Success
+        this.TryReconstructRecoveredStepPayload(step, out var payload, out _) == PayloadReconstructionStatus.Success
             ? payload
             : null;
 
     private PayloadReconstructionStatus TryReconstructRecoveredStepPayload(
         WorkflowKernel.RecoveredStep step,
-        out EmbeddedKernelStepPayload? payload)
+        out EmbeddedKernelStepPayload? payload,
+        out WorkflowCodeFailure? failure)
     {
+        failure = null;
         if (this.activations is null)
         {
             payload = null;
@@ -2662,14 +2721,23 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                     ? parsedDl
                     : step.Grant.AdmittedAt.AddHours(1);
             int compAttempt = Math.Max(1, staged.CompensationAttempt ?? (step.Attempt + 1));
-            var compPrepared = plan.Planner.PrepareCompensation(
+            var (compPrepared, compFailure) = plan.Planner.TryPrepareCompensation(
                 runIdentity,
                 step.CurrentNode,
                 cursorId,
                 state,
                 compCtx,
                 compDeadline,
-                compAttempt);
+                compAttempt).Match(
+                static intent => (intent, (WorkflowCodeFailure?)null),
+                static err => ((DispatchIntent?)null, (WorkflowCodeFailure?)err));
+            if (compFailure is not null || compPrepared is null)
+            {
+                payload = null;
+                failure = compFailure;
+                return PayloadReconstructionStatus.WorkflowCodeFailed;
+            }
+
             Guid compInvId = staged.InvocationId != Guid.Empty ? staged.InvocationId : step.Grant.InvocationId;
             var compIntent = compPrepared with
             {
@@ -2700,7 +2768,16 @@ internal sealed partial class EmbeddedWorkflowKernelService(
             return currentNode is null ? PayloadReconstructionStatus.InvalidState : PayloadReconstructionStatus.RestingPosition;
         }
 
-        var prepared = plan.Planner.Prepare(runIdentity, step.CurrentNode, cursorId, state);
+        var (prepared, prepareFailure) = plan.Planner.TryPrepare(runIdentity, step.CurrentNode, cursorId, state).Match(
+            static intent => (intent, (WorkflowCodeFailure?)null),
+            static err => ((DispatchIntent?)null, (WorkflowCodeFailure?)err));
+        if (prepareFailure is not null || prepared is null)
+        {
+            payload = null;
+            failure = prepareFailure;
+            return PayloadReconstructionStatus.WorkflowCodeFailed;
+        }
+
         Guid invocationId = staged?.InvocationId is { } sInv && sInv != Guid.Empty ? sInv : step.Grant.InvocationId;
         string operationKey = staged?.OperationKey ?? prepared.OperationKey;
         var intent = prepared with
@@ -2727,6 +2804,66 @@ internal sealed partial class EmbeddedWorkflowKernelService(
         return PayloadReconstructionStatus.Success;
     }
 
+    private async ValueTask<bool> CommitFailedReconstructionToReviewAsync(
+        EmbeddedPoolKernel poolKernel,
+        WorkflowKernel.RecoveredStep step,
+        WorkflowCodeFailure failure,
+        WorkflowKernel.StepLeaseClaim? leaseClaim,
+        WorkflowKernel.CarrierLeaseClaim? carrierClaim,
+        CancellationToken cancellationToken)
+    {
+        if (this.dataSource is null || this.documentStore is null)
+        {
+            return false;
+        }
+
+        var runIdentity = new WorkflowRunIdentity(
+            step.Grant.Tenant,
+            step.Run.Scope,
+            step.Run.Generation,
+            new VersionedKey(step.Run.WorkflowName, step.Run.WorkflowVersion),
+            step.Run.GraphDigest)
+        {
+            ActivationId = step.Run.DeploymentId,
+        };
+        JsonElement state = DetachedJson.ParseElement(step.StateJson);
+        var loops = string.IsNullOrWhiteSpace(step.LoopsJson) || step.LoopsJson == "{}"
+            ? ImmutableDictionary<string, int>.Empty
+            : JsonSerializer.Deserialize(step.LoopsJson, DurableDefaultJsonContext.Default.ImmutableDictionaryStringInt32)
+                ?? ImmutableDictionary<string, int>.Empty;
+        var review = DurableCoordinator.ReviewEmbeddedKernelDecision(
+            step.Revision,
+            runIdentity,
+            step.RunOriginJson,
+            state,
+            loops,
+            DurableWorkflowCodeGateway.ToDecisionFailure(
+                failure,
+                WorkflowKernel.DecisionInputKind.Position,
+                step.CurrentNode ?? string.Empty,
+                "reconstruct:" + step.Revision.ToString(CultureInfo.InvariantCulture)),
+            this.DatabaseNow);
+        var committed = await EmbeddedWorkflowKernelStore.CommitKernelTransitionAsync(
+            poolKernel,
+            poolKernel.PoolName,
+            step.Grant.Tenant,
+            step.Run,
+            step.Revision,
+            leaseClaim,
+            review,
+            review.SideRecords ?? [],
+            callerTransaction: null,
+            cancellationToken,
+            carrierClaim: carrierClaim,
+            carriers: this);
+        if (committed.Applied)
+        {
+            EmbeddedWorkflowKernelStore.NotifyKernelAfterTransitionCommit(this, committed);
+        }
+
+        return committed.Applied;
+    }
+
     /// <summary>Ends slot and carried-address ownership on every grant exit, including cancellation.</summary>
     [MustScopeResource]
     [ResourcePrimitive]
@@ -2734,6 +2871,15 @@ internal sealed partial class EmbeddedWorkflowKernelService(
     {
         public void Dispose() => host.CleanupFinishedGrantExecution(state);
     }
+
+    /// <summary>Gets or sets the stored turns-without-progress fault limit before moving a run to <c>ReviewRequired</c>.</summary>
+    internal int MaxNoProgressTurns { get; set; } = WorkflowHostFaultClassifier.DefaultMaxNoProgressTurns;
+
+    /// <summary>Gets or sets an internal test probe invoked before executing a step grant under its lease.</summary>
+    internal Action<WorkflowKernel.Run, int>? BeforeStepGrantExecutionProbe { get; set; }
+
+    /// <summary>Gets or sets an internal test probe invoked before processing a due timer or parent wake item.</summary>
+    internal Action<WorkflowKernel.DueSleepCursor>? BeforeDueWaitItemProbe { get; set; }
 
     /// <remarks>A busy retry can observe shutdown before the generation cancels the linked lease token.
     /// In either order the stopping host must expire the lease for its successor.</remarks>
@@ -2759,7 +2905,69 @@ internal sealed partial class EmbeddedWorkflowKernelService(
         catch (Exception error) when (!stoppingToken.IsCancellationRequested)
         {
             LogKernelStepExecutionFailure(logger, state.CurrentGrant.WorkId, error);
+            await this.TryRecordStepNoProgressFaultAsync(state, error, stoppingToken);
         }
+    }
+
+    private async ValueTask TryRecordStepNoProgressFaultAsync(
+        GrantExecutionState state,
+        Exception error,
+        CancellationToken stoppingToken)
+    {
+        if (!WorkflowHostFaultClassifier.ShouldCountAsNoProgressFault(error, stoppingToken))
+        {
+            return;
+        }
+
+        if (!TryExtractNoProgressStepTarget(state, out var target))
+        {
+            return;
+        }
+
+        try
+        {
+            _ = await state.PoolKernel.RecordNoProgressFaultAsync(
+                state.CurrentGrant.Tenant,
+                target.Run,
+                target.Revision,
+                target.ClaimKind,
+                state.CurrentGrant.WorkId,
+                state.CurrentLease.LeaseId,
+                queueKind: null,
+                WorkflowHostFaultClassifier.FormatError(error),
+                target.NodeKey,
+                target.InputId,
+                this.MaxNoProgressTurns,
+                CancellationToken.None);
+        }
+        catch (Exception recordError) when (recordError is not OperationCanceledException)
+        {
+            LogKernelStepExecutionFailure(logger, state.CurrentGrant.WorkId, recordError);
+        }
+    }
+
+    private static bool TryExtractNoProgressStepTarget(
+        GrantExecutionState state,
+        out (WorkflowKernel.Run Run, int Revision, string NodeKey, string InputId, WorkflowKernel.NoProgressClaimKind ClaimKind) target)
+    {
+        var claimKind = state.CurrentGrant.KernelLease
+            ? WorkflowKernel.NoProgressClaimKind.StepLease
+            : WorkflowKernel.NoProgressClaimKind.CarrierLease;
+        if (state.CurrentGrant.ResidentPayload is EmbeddedKernelStepPayload payload)
+        {
+            var run = state.EnsureKernelRun(payload.RunIdentity);
+            target = (run, payload.ExpectedRunRevision, payload.Intent.Node, payload.Intent.InvocationId.ToString("D"), claimKind);
+            return true;
+        }
+
+        if (state.CurrentGrant.ResidentPayload is KernelRestingRun resting)
+        {
+            target = (resting.Step.Run, resting.Step.Revision, resting.Step.CurrentNode ?? string.Empty, resting.Step.Grant.InvocationId.ToString("D"), claimKind);
+            return true;
+        }
+
+        target = default;
+        return false;
     }
 
     private async Task TryExpireLeaseOnShutdownAsync(GrantExecutionState state, CancellationToken stoppingToken)
@@ -2814,7 +3022,22 @@ internal sealed partial class EmbeddedWorkflowKernelService(
     {
         if (state.CurrentGrant.ResidentPayload is KernelRestingRun resting)
         {
+            this.BeforeStepGrantExecutionProbe?.Invoke(resting.Step.Run, resting.Step.Revision);
             await this.HandleRestingGrantIterationAsync(state, resting.Step, stoppingToken);
+            return false;
+        }
+
+        if (state.CurrentGrant.ResidentPayload is KernelFailedReconstruction failedReconstruction)
+        {
+            var claim = new WorkflowKernel.StepLeaseClaim(
+                WorkflowKernel.WorkId.From(state.CurrentGrant.WorkId),
+                WorkflowKernel.LeaseId.From(state.CurrentLease.LeaseId));
+            if (!await this.CommitFailedReconstructionToReviewAsync(
+                state.PoolKernel, failedReconstruction.Step, failedReconstruction.Failure, claim, carrierClaim: null, stoppingToken))
+            {
+                await this.ReleaseGrantAsync(state.PoolKernel, state.CurrentGrant, state.CurrentLease);
+            }
+
             return false;
         }
 
@@ -2827,6 +3050,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
 
         var kernelRun = state.EnsureKernelRun(payload.RunIdentity);
         var trackedLease = this.BindActiveGrantLease(state, kernelRun);
+        this.BeforeStepGrantExecutionProbe?.Invoke(kernelRun, payload.ExpectedRunRevision);
         var execResult = await this.ResolveOrExecuteStepAttemptsAsync(
             state,
             payload,
@@ -4151,7 +4375,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
         }
     }
 
-    private bool HasCarriedFairnessKeyChanged(
+    private WorkflowCodeOutcome<bool> TryHasCarriedFairnessKeyChanged(
         EmbeddedPoolKernel poolKernel,
         AllocationLease lease,
         WorkflowKernel.Run run,
@@ -4164,15 +4388,29 @@ internal sealed partial class EmbeddedWorkflowKernelService(
             transition.NextIntent is not { } nextIntent ||
             this.routes is null)
         {
-            return false;
+            return WorkflowCodeOutcome<bool>.Succeeded(false);
         }
 
-        string currentFairnessKey = (CarrierIntent.TryReadKernelSelection(lease.Payload, out var pinned) ? pinned.FairnessKey : null)
-            ?? this.routes.ProjectFairnessKey(run.GraphDigest, payload.Intent.Job, payload.Intent.InputBytes.AsSpan())
-            ?? string.Empty;
-        string nextFairnessKey = this.routes.ProjectFairnessKey(run.GraphDigest, nextIntent.Job, nextIntent.InputBytes.AsSpan())
-            ?? string.Empty;
-        return !string.Equals(currentFairnessKey, nextFairnessKey, StringComparison.Ordinal);
+        string? currentFairnessKey = CarrierIntent.TryReadKernelSelection(lease.Payload, out var pinned) ? pinned.FairnessKey : null;
+        if (currentFairnessKey is null)
+        {
+            var (projectedCurrent, currentFailure) = DurableWorkflowCodeGateway.ProjectFairnessKey(
+                this.routes, run.GraphDigest, payload.Intent.Job, payload.Intent.InputBytes.AsSpan()).Match(
+                static key => (key, (WorkflowCodeFailure?)null),
+                static err => ((string?)null, (WorkflowCodeFailure?)err));
+            if (currentFailure is not null)
+            {
+                return WorkflowCodeOutcome<bool>.Failed(currentFailure);
+            }
+
+            currentFairnessKey = projectedCurrent ?? string.Empty;
+        }
+
+        return DurableWorkflowCodeGateway.ProjectFairnessKey(
+            this.routes, run.GraphDigest, nextIntent.Job, nextIntent.InputBytes.AsSpan()).Match(
+            currentFairnessKey,
+            static (current, next) => WorkflowCodeOutcome<bool>.Succeeded(!string.Equals(current, next ?? string.Empty, StringComparison.Ordinal)),
+            static (_, failure) => WorkflowCodeOutcome<bool>.Failed(failure));
     }
 
     private async Task<CarriedOutcomeSettlement> SettleCarriedDispatchHandoffAsync(
@@ -4188,7 +4426,16 @@ internal sealed partial class EmbeddedWorkflowKernelService(
     {
         string nextPoolName = transition.TargetPool ?? poolKernel.PoolName;
         bool samePool = string.Equals(nextPoolName, poolKernel.PoolName, StringComparison.Ordinal);
-        bool fairnessKeyChanged = this.HasCarriedFairnessKeyChanged(poolKernel, lease, run, payload, transition, samePool);
+        var (fairnessKeyChanged, fairnessFailure) = this.TryHasCarriedFairnessKeyChanged(
+            poolKernel, lease, run, payload, transition, samePool).Match(
+            static changed => (changed, (WorkflowCodeFailure?)null),
+            static err => (false, (WorkflowCodeFailure?)err));
+        if (fairnessFailure is not null)
+        {
+            return await this.SettleCarriedFairnessFailureToReviewAsync(
+                poolKernel, payload, holder, grant, lease, run, transition, fairnessFailure);
+        }
+
         if (this.TryGetPoolKernel(nextPoolName, out var targetPoolKernel) && (!samePool || detached || fairnessKeyChanged))
         {
             return await this.SettleCrossPoolCarriedHandoffAsync(
@@ -4216,6 +4463,49 @@ internal sealed partial class EmbeddedWorkflowKernelService(
 
         Interlocked.Increment(ref this.carriedOutcomesSettled);
         return CarriedOutcomeSettlement.Continued(poolKernel, next);
+    }
+
+    private async Task<CarriedOutcomeSettlement> SettleCarriedFairnessFailureToReviewAsync(
+        EmbeddedPoolKernel poolKernel,
+        EmbeddedKernelStepPayload payload,
+        CarriedGrantHolder? holder,
+        AllocatedWorkGrant grant,
+        AllocationLease lease,
+        WorkflowKernel.Run run,
+        DurableCoordinator.EmbeddedKernelTransition transition,
+        WorkflowCodeFailure failure)
+    {
+        var review = DurableCoordinator.ReviewEmbeddedKernelStep(
+            payload,
+            DurableWorkflowCodeGateway.ToDecisionFailure(
+                failure, WorkflowKernel.DecisionInputKind.Job, payload.Intent.Node, payload.Intent.InvocationId.ToString("D")));
+        if (transition.SideRecords is { Count: > 0 } priorRecords)
+        {
+            review.Carry(priorRecords);
+        }
+
+        holder?.Tracked.InTransition = true;
+        bool applied = await poolKernel.EnqueueFusedTerminalStepAsync(
+            holder?.RootGrant ?? grant,
+            grant,
+            lease,
+            run,
+            previousResultReference: string.Empty,
+            review,
+            fromDispatcherWorker: holder is not null,
+            CancellationToken.None);
+        if (!applied)
+        {
+            return this.NotAppliedSettlement();
+        }
+
+        Interlocked.Increment(ref this.carriedOutcomesSettled);
+        if (EmbeddedWorkflowKernelStore.IsCascadingChildOrForkArmScope(run.Scope))
+        {
+            this.HintParentWake();
+        }
+
+        return CarriedOutcomeSettlement.Ended;
     }
 
     private async Task<CarriedOutcomeSettlement> SettleCrossPoolCarriedHandoffAsync(
@@ -4448,7 +4738,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
     private KernelSupervisedStep? ProjectSupervisedStep(WorkflowKernel.SupervisedCarrier carrier, DispatchAddress address, Guid workId)
     {
         if (this.routes is null ||
-            this.TryReconstructRecoveredStepPayload(carrier.Step, out var payload) != PayloadReconstructionStatus.Success ||
+            this.TryReconstructRecoveredStepPayload(carrier.Step, out var payload, out _) != PayloadReconstructionStatus.Success ||
             payload is null ||
             payload.CompensationStaged is not null ||
             payload.Intent.Address != address)
@@ -4880,13 +5170,30 @@ internal sealed partial class EmbeddedWorkflowKernelService(
         Guid? inheritedEffectId,
         bool continuation,
         TimeSpan? firstGrantDelay = null,
+        WorkflowWorkClass? workClass = null) =>
+        this.TryCarrierFor(target, tenant, run, next, inheritedEffectId, continuation, firstGrantDelay, workClass).Match(
+            static intent => intent,
+            static failure =>
+            {
+                failure.Throw();
+                throw failure.Exception;
+            });
+
+    internal WorkflowCodeOutcome<CarrierIntent?> TryCarrierFor(
+        EmbeddedPoolKernel target,
+        string tenant,
+        WorkflowKernel.Run run,
+        DispatchIntent next,
+        Guid? inheritedEffectId,
+        bool continuation,
+        TimeSpan? firstGrantDelay = null,
         WorkflowWorkClass? workClass = null)
     {
         ArgumentNullException.ThrowIfNull(next);
         if (!target.NeedsCarrier || this.routes is not { } dispatchRoutes ||
             (continuation && this.SuccessorCarrierDecisionOff))
         {
-            return null;
+            return WorkflowCodeOutcome<CarrierIntent?>.Succeeded(null);
         }
 
         var limits = target.ConfiguredAllocationLimits;
@@ -4902,34 +5209,40 @@ internal sealed partial class EmbeddedWorkflowKernelService(
             window = longest;
         }
 
-        var request = CarrierRequest(
-            dispatchRoutes,
-            tenant,
-            run,
-            next,
-            target.PoolName,
-            limits,
-            continuation,
-            dispatchRoutes.PinKernelSelection(next, inheritedEffectId),
-            workClass);
-        TimeSpan? pinnedDelay = ComputePinnedGrantDelay(request.FirstGrantAfter, now);
-        TimeSpan? grantDelay = CombineGrantDelays(firstGrantDelay, pinnedDelay);
-        var route = dispatchRoutes.Find(run.GraphDigest, next.Job);
-        var effectivePending = route is { } foundRoute
-            ? target.ConfiguredPendingLimits with
+        return dispatchRoutes.TryPinKernelSelection(next, inheritedEffectId).Match(
+            (Routes: dispatchRoutes, Tenant: tenant, Run: run, Next: next, Target: target, Limits: limits, Continuation: continuation, WorkClass: workClass, Now: now, Window: window, FirstGrantDelay: firstGrantDelay),
+            static (ctx, pinned) =>
             {
-                RoutePerTenant = foundRoute.Pending.RoutePerTenant ?? target.ConfiguredPendingLimits.RoutePerTenant,
-                ClassWatermarks = foundRoute.Pending.ClassWatermarks ?? target.ConfiguredPendingLimits.ClassWatermarks,
-                TenantClassWatermarks = foundRoute.Pending.TenantClassWatermarks ?? target.ConfiguredPendingLimits.TenantClassWatermarks,
-            }
-            : target.ConfiguredPendingLimits;
-        return CarrierIntent.For(
-            request,
-            effectivePending,
-            limits,
-            window,
-            grantDelay,
-            route?.Priority ?? 0);
+                var request = CarrierRequest(
+                    ctx.Routes,
+                    ctx.Tenant,
+                    ctx.Run,
+                    ctx.Next,
+                    ctx.Target.PoolName,
+                    ctx.Limits,
+                    ctx.Continuation,
+                    pinned,
+                    ctx.WorkClass);
+                TimeSpan? pinnedDelay = ComputePinnedGrantDelay(request.FirstGrantAfter, ctx.Now);
+                TimeSpan? grantDelay = CombineGrantDelays(ctx.FirstGrantDelay, pinnedDelay);
+                var route = ctx.Routes.Find(ctx.Run.GraphDigest, ctx.Next.Job);
+                var effectivePending = route is { } foundRoute
+                    ? ctx.Target.ConfiguredPendingLimits with
+                    {
+                        RoutePerTenant = foundRoute.Pending.RoutePerTenant ?? ctx.Target.ConfiguredPendingLimits.RoutePerTenant,
+                        ClassWatermarks = foundRoute.Pending.ClassWatermarks ?? ctx.Target.ConfiguredPendingLimits.ClassWatermarks,
+                        TenantClassWatermarks = foundRoute.Pending.TenantClassWatermarks ?? ctx.Target.ConfiguredPendingLimits.TenantClassWatermarks,
+                    }
+                    : ctx.Target.ConfiguredPendingLimits;
+                return WorkflowCodeOutcome<CarrierIntent?>.Succeeded(CarrierIntent.For(
+                    request,
+                    effectivePending,
+                    ctx.Limits,
+                    ctx.Window,
+                    grantDelay,
+                    route?.Priority ?? 0));
+            },
+            static (_, failure) => WorkflowCodeOutcome<CarrierIntent?>.Failed(failure));
     }
 
     private static TimeSpan? ComputePinnedGrantDelay(DateTimeOffset? firstGrantAfter, DateTimeOffset databaseNow)

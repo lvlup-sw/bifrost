@@ -473,7 +473,7 @@ Expected: empty. Any added or grown exception in test fixtures fails with one fi
 | U-9 | `BFI014` across all 87 Ring 1–3 projects, `BFI000` suppression guard, `lvlup-policy` |
 | U-10 | `BFI001` across all 10 Npgsql projects (0 exceptions), `PG001`–`PG008` |
 | U-11 | `BFI002`, `BFI003`, `PG004` |
-| U-12 | `BFI007` |
+| U-12 | `BFI007`, `BFI027` (`WorkflowCodeGateway` / `DurableWorkflowCodeGateway`) |
 | U-13 | `BFI004` (identities and wire durations), `BFI012`, `BFI017`, `BFI018`, `BFT001`–`BFT004` |
 | U-14 | `BFI006`, `BFI011` (`SlotReservation` / `WorkflowConnectionScope`), `PG003`, `PG005` |
 | U-15 | `BFI010` across 8 provider/runtime projects, `WorkflowCapabilityMatrixTests`, `SerializerAndExpressionDifferentialTests` |

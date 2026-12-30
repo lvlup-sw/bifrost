@@ -1532,10 +1532,19 @@ public sealed partial class ServerWorkflowRuntime
                 ? Guid.Empty
                 : (Guid.TryParse(payload.EffectScope, out Guid parsedEffect) ? parsedEffect : invocationId));
 
+    /// <summary>Gets or sets the stored turns-without-progress fault limit before moving a run to <c>ReviewRequired</c>.</summary>
+    internal int MaxNoProgressTurns { get; set; } = WorkflowHostFaultClassifier.DefaultMaxNoProgressTurns;
+
+    /// <summary>Gets or sets an internal test probe invoked before executing a step grant under its lease.</summary>
+    internal Action<WorkflowKernel.Run, int>? BeforeStepGrantExecutionProbe { get; set; }
+
+    /// <summary>Gets or sets an internal test probe invoked before processing a due timer or parent wake item.</summary>
+    internal Action<WorkflowKernel.DueSleepCursor>? BeforeDueWaitItemProbe { get; set; }
+
     /// <summary>
     /// Runs a grant in the lanes of a pool. When the host faults in a step of a run, for example because its database
     /// connection breaks, the lease stays as it is and the recovery runs the step again when the lease ends. A settled
-    /// work item would leave the run with no owner.
+    /// work item would leave the run with no owner. Non-database host faults count against the stored turns-without-progress limit.
     /// </summary>
     private async ValueTask<AllocationOutcome> ExecuteLaneGrantAsync(
         ServerPoolLane lane,
@@ -1550,8 +1559,79 @@ public sealed partial class ServerWorkflowRuntime
         catch (Exception error) when (!cancellationToken.IsCancellationRequested && (grant.KernelLease || grant.WorkflowStep))
         {
             StepFaulted(this.Logger, grant.InvocationId, error);
+            await this.TryRecordLaneGrantNoProgressFaultAsync(lane, grant, error, cancellationToken);
             return new AllocationOutcome(AllocationOutcomeKind.None, Reason: "StepFaulted");
         }
+    }
+
+    private async ValueTask TryRecordLaneGrantNoProgressFaultAsync(
+        ServerPoolLane lane,
+        AllocatedWorkGrant grant,
+        Exception error,
+        CancellationToken cancellationToken)
+    {
+        if (!WorkflowHostFaultClassifier.ShouldCountAsNoProgressFault(error, cancellationToken)
+            || grant.Lease is not { } lease
+            || grant.ResidentPayload is not DispatchedGrantPayload payload
+            || !TryBuildKernelRunFromGrantPayload(payload, out var run, out int revision, out string nodeKey))
+        {
+            return;
+        }
+
+        var claimKind = grant.KernelLease
+            ? WorkflowKernel.NoProgressClaimKind.StepLease
+            : WorkflowKernel.NoProgressClaimKind.CarrierLease;
+        try
+        {
+            var recorded = await lane.Kernel.RecordNoProgressFaultAsync(
+                grant.Tenant,
+                run,
+                revision,
+                claimKind,
+                grant.WorkId,
+                lease.LeaseId,
+                queueKind: null,
+                WorkflowHostFaultClassifier.FormatError(error),
+                nodeKey,
+                grant.InvocationId.ToString("D"),
+                this.MaxNoProgressTurns,
+                CancellationToken.None);
+            if (recorded.MovedToReview)
+            {
+                this.PulseAttachWaiters(grant.Tenant, run.WorkflowName, run.WorkflowVersion, run.Scope);
+            }
+        }
+        catch (Exception recordError) when (recordError is not OperationCanceledException)
+        {
+            StepFaulted(this.Logger, grant.InvocationId, recordError);
+        }
+    }
+
+    private static bool TryBuildKernelRunFromGrantPayload(
+        DispatchedGrantPayload payload,
+        out WorkflowKernel.Run run,
+        out int revision,
+        out string nodeKey)
+    {
+        string? scope = payload.WorkflowScope ?? payload.ContinuationContext?.Scope;
+        if (string.IsNullOrWhiteSpace(payload.WorkflowName) || string.IsNullOrWhiteSpace(scope))
+        {
+            run = default;
+            revision = 0;
+            nodeKey = string.Empty;
+            return false;
+        }
+
+        run = new WorkflowKernel.Run(
+            payload.WorkflowName,
+            payload.EffectiveWorkflowVersion,
+            scope,
+            payload.DeploymentId ?? payload.ContinuationContext?.DeploymentId ?? string.Empty,
+            payload.GraphDigest ?? payload.ContinuationContext?.GraphDigest ?? string.Empty,
+            Math.Max(1L, payload.EffectiveGeneration));
+        revision = payload.ContinuationContext?.ExpectedRunRevision ?? 0;
+        nodeKey = payload.ContinuationContext?.CurrentNode ?? string.Empty;
+        return true;
     }
 
     private async ValueTask<AllocationOutcome> ExecuteLaneGrantCoreAsync(
@@ -1573,6 +1653,13 @@ public sealed partial class ServerWorkflowRuntime
         }
 
         grant.WorkflowStep = payload.Kind is "workflow-step" or RestingRunKind;
+        grant.ResidentPayload = payload;
+        if (grant.WorkflowStep && this.BeforeStepGrantExecutionProbe is { } stepProbe
+            && TryBuildKernelRunFromGrantPayload(payload, out var probedRun, out int probedRev, out _))
+        {
+            stepProbe(probedRun, probedRev);
+        }
+
         if (string.Equals(payload.Kind, "workflow-step", StringComparison.Ordinal) &&
             payload.ContinuationContext is null &&
             !string.IsNullOrWhiteSpace(payload.WorkflowName) &&
