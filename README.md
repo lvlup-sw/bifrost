@@ -3,48 +3,42 @@
   <img src="docs/brand/bifrost-lockup-light.svg" alt="Bifrost" width="300">
 </picture>
 
-# Durable jobs and workflows for .NET on PostgreSQL
+# High-performance durable execution for .NET
 
 [![NuGet](https://badgen.net/nuget/v/LevelUp.Bifrost)](https://www.nuget.org/packages/LevelUp.Bifrost)
 [![Publish NuGet](https://img.shields.io/github/actions/workflow/status/lvlup-sw/bifrost/publish.yml?label=publish)](https://github.com/lvlup-sw/bifrost/actions/workflows/publish.yml)
 [![License: BSL 1.1 / Apache-2.0](https://img.shields.io/badge/License-BSL%201.1%20%2F%20Apache--2.0-007ec6)](LICENSE)
 
-**Bifrost lets you run durable jobs and workflows with just your .NET app and PostgreSQL.** You write the steps in C#. Bifrost queues the work, handles retries, and saves progress so a workflow can pick up where it left off after a crash or a deployment.
-
-Run Bifrost as a library inside your .NET app or deploy Bifrost.Server as a managed service with independent workers.
-
-- **Queue background jobs** and limit how many each customer can run at once.
-- **Pause a workflow** for a payment, a deadline, or a human decision without tying up a worker.
-- **Run AI agents** across many conversations in parallel while keeping each session's messages in order.
+**Bifrost is a durable execution runtime for background jobs, long-running workflows, and AI agents.** Write portable workflows in [C#](docs/src/content/docs/guide/workflow-routes.md) or [TypeScript](contracts/sdk/README.md) and run them with just your .NET app and PostgreSQL.
 
 [Install](#install) | [Try it without a database](#example) | [Documentation and benchmarks](https://bifrost.lvlup.software/)
 
-## Cap concurrent work with a bounded pool
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/overview-dark.svg">
+  <img src="docs/images/overview.svg" alt="Bifrost by Level Up Software brings durable execution to background jobs, long-running workflows, AI agents and event-driven applications." width="960">
+</picture>
 
-Suppose 100 users request a PDF just as the nightly batch starts. Your renderer handles **10 jobs at a time**. Put both kinds of work in the same pool and set two limits.
+## Why Bifrost?
 
-- **Concurrency** limits the renderer to 10 active jobs across all tenants.
-- **Queue capacity** lets another 50 jobs wait. Once the queue fills, callers can retry later.
-
-With keyed priority, tenants take turns. On each tenant's turn, a PDF someone is waiting for can go ahead of that tenant's queued batch work.
-
-Use an in-memory pool for work you can afford to lose on exit. For work that must survive a restart, use PostgreSQL. If the connection drops after acceptance, retry with the same delivery key to recover the original receipt.
+- **[Durable workflows](#example).** Wait days for an event or approval without losing progress when your app restarts.
+- **[Background jobs](#choose-a-dispatch-policy).** Schedule work, prioritize urgent requests, and set concurrency limits per customer.
+- **[Agent integration](docs/src/content/docs/reference/api/agents.md).** Combine AI models, tools, and [human approvals](docs/src/content/docs/guide/approvals.md) in durable workflows.
+- **[Type-safe authoring](docs/src/content/docs/guide/server.md#publish-and-run-a-portable-workflow).** Define workflows in [C#](docs/src/content/docs/guide/workflow-routes.md) or [TypeScript](contracts/sdk/README.md) and catch errors before deployment.
+- **[Performance](#benchmarks).** In our benchmarks, Bifrost outperformed DBOS and Restate on job throughput, workflow throughput, and p99 job latency.
 
 ## Choose a durable host
 
-Both hosts use the same PostgreSQL workflow engine. Choose based on where you want your code to run.
+- **Embed Bifrost in your .NET app** to run jobs and workflows without a separate service.
+- **Run [Bifrost.Server](docs/src/content/docs/guide/server.md)** to deploy and scale **stateless HTTP/2 workers** independently.
 
-- **Embed Bifrost** to run handlers in your application. You can commit an invoice and start its workflow in one transaction.
-- **Deploy Bifrost.Server** to let one service own the database. Teams can deploy stateless HTTP/2 workers independently, without giving them database credentials.
+With [on-demand hosting](docs/operations/on-demand-hosting.md), Bifrost.Server can **scale to zero** while your app stays online. Embedded Bifrost scales to zero only when the entire app does.
+
+On either host, you can [roll out a new workflow version](docs/src/content/docs/guide/change-a-workflow.md) while existing runs finish on their original version.
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/execution-ownership-dark.svg">
-  <img src="docs/images/execution-ownership.svg" alt="Embedded Bifrost admits on-demand and scheduled jobs to a bounded pool. A leased handler commits state and outbox messages together. The workflow can wait for approval or dispatch another job." width="960">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/deployment-dark.svg">
+  <img src="docs/images/deployment.svg" alt="Embedded Bifrost runs inside your .NET app. With Bifrost.Server, your app calls a separate service that connects to stateless workers over HTTP/2. Both hosts use PostgreSQL." width="960">
 </picture>
-
-Define a portable workflow in C# or TypeScript and run it on either host. Bifrost checks C# workflow routes at build time. New runs use the latest definition. Runs in progress keep the definition they started with.
-
-Hosts stay running by default. With on-demand hosting, an external controller can stop an idle host and wake it when work is due.
 
 ## Install
 
@@ -54,50 +48,62 @@ For a single process on .NET 10 or .NET 11, start with `LevelUp.Bifrost`.
 dotnet add package LevelUp.Bifrost
 ```
 
-[Submit your first job](eng/packaging/Bifrost/README.md#declare-bind-and-submit), then add packages as the service grows.
+[Submit your first job](eng/packaging/Bifrost/README.md#declare-bind-and-submit) in memory. Add PostgreSQL when queued work must survive restarts or you need to [recover a lost receipt](docs/src/content/docs/guide/dispatch-policy.md#commit-application-records-with-a-postgresql-job).
 
-| Package | Use it when… |
+| Package | What you can do |
 | --- | --- |
-| `LevelUp.Bifrost` | You define jobs or workflows and run bounded pools in your .NET 10 or .NET 11 app. |
-| `LevelUp.Bifrost.Durable` | Accepted work or paused workflows must survive restarts in an embedded .NET host. |
-| `LevelUp.Bifrost.Server` | You run a stateless HTTP/2 durable coordinator and dispatcher over PostgreSQL 16+. |
-| `LevelUp.Bifrost.Server.Sdk` | Your stateless worker hosts HTTP/2 job handlers, sub-step memos, and state upcasters. |
-| `LevelUp.Bifrost.Quartz` | You run scheduled work alongside on-demand pools. |
-| `LevelUp.Bifrost.AspNetCore` | You host an embedded job or workflow service over HTTP. |
-| `LevelUp.Bifrost.Client` | Your app calls a Bifrost service in another process. |
-| `LevelUp.Bifrost.Agents` | Workflows call LLMs and need reproducible audit trails. |
+| `LevelUp.Bifrost` | Run jobs and workflows in memory and limit how many jobs run at once. |
+| `LevelUp.Bifrost.Durable` | Keep queued jobs and resume paused workflows after your app restarts. |
+| `LevelUp.Bifrost.Server` | Coordinate work across independently deployed workers using PostgreSQL 16+. |
+| `LevelUp.Bifrost.Server.Sdk` | Build a worker that runs jobs for Bifrost.Server. |
+| `LevelUp.Bifrost.Quartz` | Schedule one-time or recurring jobs with [Quartz.NET](https://github.com/quartznet/quartznet). |
+| `LevelUp.Bifrost.AspNetCore` | Let other apps submit jobs and check their status over HTTP. |
+| `LevelUp.Bifrost.Client` | Submit jobs to a remote Bifrost service and retrieve results. |
+| `LevelUp.Bifrost.Agents` | Call language models from workflows and audit their decisions. |
 
 The [package reference](docs/src/content/docs/reference/packages.md) covers Aspire, the Inspector, knowledge and MCP tools, contracts, and the schema and recovery tools.
 
-**Upgrading from 4.1 to 4.2?** Finish or cancel Marten document runs before migrating. Update the runtime and contracts together. Review the [upgrade notes](CHANGELOG.md#unreleased) for changes to package dependencies and serialization.
-
 ## Choose a dispatch policy
 
-When a worker becomes available, the pool's dispatch policy decides which job runs next.
+When a worker becomes available, the pool's [dispatch policy](docs/src/content/docs/guide/dispatch-policy.md) decides which job runs next.
 
 | If you want to… | Choose |
 | --- | --- |
 | Start the oldest eligible job first | FIFO |
 | Pick the highest-ranked job across the whole pool | Exact priority |
-| Trade precise ordering for throughput by sampling a few queues | Relaxed priority |
-| Give tenants or chat sessions fair turns and limit concurrency for each | Keyed |
-| Give each tenant a turn and prioritize interactive requests within that turn | Keyed priority |
+| Favor throughput when approximate priority is enough | Relaxed priority |
+| Give each group a turn and select its oldest eligible job | Keyed |
+| Give each group a turn and select its next job by priority | Keyed priority |
+
+With either keyed policy, you choose how to group jobs and can limit concurrency per group.
 
 ## Schedules
 
-Use Quartz to run a job once, at regular intervals, or on a cron schedule. Scheduled jobs share the same pool limits as work your users submit. You decide what happens if a run is missed or the queue is full. [Try the scheduling sample](samples/Bifrost.RuntimeParity/README.md).
+Use [Quartz.NET](https://github.com/quartznet/quartznet) to run a job once, at regular intervals, or on a cron schedule. Scheduled jobs share the same pool limits as work your users submit. You decide what happens if a run is missed or the queue is full. [Try the scheduling sample](samples/Bifrost.RuntimeParity/README.md).
 
 ## Example
 
-Run the invoice example from a source checkout. It uses a simulated clock and an in-memory test harness, so you need neither a database nor a mail account.
+**Retry a failed ledger update without emailing the customer twice.**
+
+The [invoice sample](samples/Bifrost.SleepAndSignals/README.md) simulates three invoices, a mail service, and a ledger in memory. Run it from the repository root with no database or mail account.
 
 ```sh
 dotnet run --project samples/Bifrost.SleepAndSignals
 ```
 
-The reminder email goes out, then the ledger write fails. On retry, the handler reads the saved receipt and retries only the write. Look for `1 e-mail, 2 ledger attempts` and a final `PASS`.
+Follow the first invoice, `INV-1001`.
 
-To test recovery across processes, [reopen a saved run with PostgreSQL](docs/src/content/docs/examples/invoice-payment.md). For an offline example of per-session limits, try the [Agent Framework sample](samples/Bifrost.AgentFramework/README.md).
+1. After three simulated days, the [reminder job](samples/Bifrost.SleepAndSignals/SendReminder.cs) sends an email and saves its receipt.
+2. The ledger times out while recording the reminder. Bifrost retries the job. The job finds the saved receipt, skips the email, and successfully records the reminder.
+3. The [workflow](samples/Bifrost.SleepAndSignals/InvoiceReminderWorkflow.cs) waits for payment without holding a worker. The sample simulates a restart, then delivers the payment.
+
+```text
+INV-1001: paid after the reminder, 1 e-mail, 2 ledger attempts
+```
+
+The other two invoices test duplicate payment notifications and a missed payment deadline. The sample prints `PASS` when all three scenarios succeed.
+
+To test recovery across processes, [reopen a saved run with PostgreSQL](docs/src/content/docs/examples/invoice-payment.md).
 
 ## Benchmarks
 
@@ -109,14 +115,14 @@ The test timed Bifrost from submission through completion. Restate and DBOS star
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/workflow-throughput-dark.svg">
-  <img src="docs/images/workflow-throughput.svg" alt="Bifrost v4.1.0 baseline. Three-step workflows/s at 2,048 and 20,000 runs respectively. Bifrost embedded 5,371.1 and 5,813.8. Bifrost.Server 4,615.7 and 5,166.4. Restate .NET 3,692.1 and 3,483.9. Restate Go 2,060.4 and 1,967.1. DBOS Go 918.0 and 1,529.5." width="960">
+  <img src="docs/images/workflow-throughput.svg" alt="Bifrost v4.1.0 baseline. Three-step workflows/s at 2,048 and 20,000 runs respectively. Bifrost embedded 5,371.1 and 5,813.8. Bifrost.Server 4,615.7 and 5,166.4. Restate .NET 3,692.1 and 3,483.9. Restate Go 2,060.4 and 1,967.1. DBOS Go 918.0 and 1,529.5. At 20,000 workflows, Bifrost.Server delivered 1.48× the throughput of Restate .NET, 2.63× the throughput of Restate Go, and 3.38× the throughput of DBOS Go." width="960">
 </picture>
 
 ### Job throughput
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/benchmark-snapshot-dark.svg">
-  <img src="docs/images/benchmark-snapshot.svg" alt="Bifrost v4.1.0 baseline. Median durable jobs per second across five rounds. Bifrost FIFO (Embedded, PostgreSQL 16) 25,833, Bifrost Relaxed (Embedded, PostgreSQL 16) 15,123, Bifrost.Server (HTTP/2, PostgreSQL 16) 14,144, Bifrost KeyedRelaxed (Embedded, per-key limits) 12,725, Restate 1.8.1 (Go SDK, RocksDB) 5,697, Restate 1.8.1 (.NET SDK, RocksDB) 5,224, DBOS 1.10.0 (Go SDK, PostgreSQL 16) 4,069." width="960">
+  <img src="docs/images/benchmark-snapshot.svg" alt="Bifrost v4.1.0 baseline. Durable jobs/s for a batch of 20,000. FIFO, Relaxed and KeyedRelaxed are embedded policies. Bifrost FIFO 25,833. Bifrost Relaxed 15,123. Bifrost.Server 14,144. Bifrost KeyedRelaxed 12,725. Restate Go 5,697. Restate .NET 5,224. DBOS Go 4,069. At 20,000 jobs, Bifrost.Server delivered 2.71× the throughput of Restate .NET, 2.48× the throughput of Restate Go, and 3.48× the throughput of DBOS Go." width="960">
 </picture>
 
 In a batch of 20,000 jobs, embedded FIFO processed **25,833 jobs/s** and Bifrost.Server processed **14,144 jobs/s**.
@@ -125,7 +131,7 @@ In a batch of 20,000 jobs, embedded FIFO processed **25,833 jobs/s** and Bifrost
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/job-latency-dark.svg">
-  <img src="docs/images/job-latency.svg" alt="Bifrost v4.1.0 baseline. Job p99 in milliseconds at 100, 1,000 and 4,000 jobs/s. Bifrost.Server 6.57, 8.95, 42.89. Restate .NET 6.89, 10.85, 130.33. DBOS Go 1,012.56, 1,089.51, 1,576.58." width="960">
+  <img src="docs/images/job-latency.svg" alt="Bifrost v4.1.0 baseline. Job latency in milliseconds at 100, 1,000 and 4,000 jobs/s, respectively. Bifrost embedded FIFO p50 3.43, 3.96, 5.34, p99 5.94, 6.80, 29.80. Bifrost.Server p50 3.75, 5.05, 7.89, p99 6.57, 8.95, 42.89. Restate .NET p50 3.89, 5.85, 47.33, p99 6.89, 10.85, 130.33. DBOS Go p50 509.56, 636.83, 1,179.63, p99 1,012.56, 1,089.51, 1,576.58." width="960">
 </picture>
 
 At 1,000 jobs/s, p99 latency was **8.95 ms for Bifrost.Server**, **10.85 ms for Restate .NET** and **1,089.51 ms for DBOS Go**.
