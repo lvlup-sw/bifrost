@@ -14,3 +14,37 @@ updates:
       github-actions:
         patterns:
           - "*"
+
+  # Group security fixes without opening routine version PRs for each manifest.
+  - package-ecosystem: "npm"
+    directories:
+      - "/docs"
+      - "/contracts"
+      - "/contracts/sdk"
+      - "/src/Bifrost.Platform.Contracts"
+      - "/tools/conventions/typescript/tests"
+      - "/benchmarks/site"
+      - "/benchmarks/engines/postgres-dispatch/InngestBench"
+    schedule:
+      interval: "weekly"
+      day: "saturday"
+    open-pull-requests-limit: 0
+    groups:
+      npm-security:
+        applies-to: "security-updates"
+        patterns:
+          - "*"
+
+  - package-ecosystem: "gomod"
+    directories:
+      - "/benchmarks/engines/postgres-dispatch/DbosBench"
+      - "/benchmarks/engines/postgres-dispatch/RestateGoBench"
+    schedule:
+      interval: "weekly"
+      day: "saturday"
+    open-pull-requests-limit: 0
+    groups:
+      go-security:
+        applies-to: "security-updates"
+        patterns:
+          - "*"

@@ -44,8 +44,8 @@
   },
   "devDependencies": {
     "@apidevtools/json-schema-ref-parser": "^11.7.0",
-    "@typespec/compiler": "^1.11.0",
-    "@typespec/json-schema": "^1.11.0",
+    "@typespec/compiler": "^1.19.0",
+    "@typespec/json-schema": "^1.19.0",
     "ajv": "8.20.0",
     "json-schema-to-zod": "^2.6.1",
     "typescript": "^5.9.3",
