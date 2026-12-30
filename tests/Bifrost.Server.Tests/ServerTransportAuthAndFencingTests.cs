@@ -870,16 +870,10 @@ public sealed partial class ServerTransportAuthAndFencingTests
 
         public static async Task<PrivateDatabase> CreateAsync(string baseConnectionString)
         {
-            string dbName = $"bifrost_sec_{Guid.NewGuid():N}";
-            await using (var connScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(baseConnectionString))
-            {
-                var conn = connScope.Connection;
-                await using var cmd = new NpgsqlCommand(Bifrost.Tests.Shared.AsyncResourceStack.CreateDatabaseSql(dbName), conn);
-                await cmd.ExecuteNonQueryAsync();
-            }
-
-            var builder = new NpgsqlConnectionStringBuilder(baseConnectionString) { Database = dbName };
-            return new PrivateDatabase(baseConnectionString, dbName, builder.ConnectionString);
+            var (dbName, connectionString, adminConnectionString) = await ServerTemplateDatabase.CreateMigratedAsync(
+                baseConnectionString,
+                "bifrost_sec");
+            return new PrivateDatabase(adminConnectionString, dbName, connectionString);
         }
 
         public async ValueTask DisposeAsync()

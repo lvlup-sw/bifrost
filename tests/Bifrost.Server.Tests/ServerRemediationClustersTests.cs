@@ -1131,16 +1131,10 @@ public sealed partial class ServerRemediationClustersTests
 
     private static async Task<PrivateDb> CreatePrivateDatabaseAsync(string baseConn)
     {
-        string dbName = $"bifrost_srv_rem_{Guid.NewGuid():N}";
-        await using (var connScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(baseConn))
-        {
-            var conn = connScope.Connection;
-            await using var cmd = new NpgsqlCommand(Bifrost.Tests.Shared.AsyncResourceStack.CreateDatabaseSql(dbName), conn);
-            await cmd.ExecuteNonQueryAsync();
-        }
-
-        var csb = new NpgsqlConnectionStringBuilder(baseConn) { Database = dbName };
-        return new PrivateDb(baseConn, dbName, csb.ConnectionString);
+        var (dbName, connectionString, adminConnectionString) = await ServerTemplateDatabase.CreateMigratedAsync(
+            baseConn,
+            "bifrost_srv_rem");
+        return new PrivateDb(adminConnectionString, dbName, connectionString);
     }
 
     private sealed class MultiIdentityAuthHandler(

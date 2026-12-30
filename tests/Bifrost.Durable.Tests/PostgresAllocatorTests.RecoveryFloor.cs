@@ -24,17 +24,8 @@ public sealed class PostgresAllocatorRecoveryFloorTests
             throw new InvalidOperationException("Set BIFROST_ALLOCATION_TEST_CONN to a disposable PostgreSQL server.");
         }
 
-        var adminBuilder = new NpgsqlConnectionStringBuilder(baseConn);
-        string dbName = $"bifrost_rfloor_{Guid.NewGuid():N}"[..31];
-        await using (var adminScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(adminBuilder.ConnectionString, ct))
-        {
-            var admin = adminScope.Connection;
-            await using var create = new NpgsqlCommand(Bifrost.Tests.Shared.AsyncResourceStack.CreateDatabaseSql(dbName), admin);
-            await create.ExecuteNonQueryAsync(ct);
-        }
-
-        var testBuilder = new NpgsqlConnectionStringBuilder(baseConn) { Database = dbName };
-        var ds = BifrostNpgsqlDataSourceDefaults.CreatePooled(testBuilder.ConnectionString);
+        var (dbName, testConnectionString, adminConnectionString) = await CreateRecoveryFloorDatabaseAsync(baseConn, "bifrost_rfloor", ct);
+        var ds = BifrostNpgsqlDataSourceDefaults.CreatePooled(testConnectionString);
         try
         {
             if (await ProcessWorkflowConnectionScopeAsync(ct, ds))
@@ -45,15 +36,7 @@ public sealed class PostgresAllocatorRecoveryFloorTests
         finally
         {
             await ds.DisposeAsync();
-            await using var adminScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(adminBuilder.ConnectionString);
-            var admin = adminScope.Connection;
-            await using var terminate = new NpgsqlCommand(
-                "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()",
-                admin);
-            PgParamBuilder.For(terminate.Parameters).Text(dbName);
-            await terminate.ExecuteNonQueryAsync();
-            await using var drop = new NpgsqlCommand($"DROP DATABASE IF EXISTS {PgIdentifier.Quote(dbName)}", admin);
-            await drop.ExecuteNonQueryAsync();
+            await DropRecoveryFloorDatabaseAsync(adminConnectionString, dbName);
         }
 
         static async ValueTask SeedMixedFloorAsync(
@@ -327,17 +310,8 @@ public sealed class PostgresAllocatorRecoveryFloorTests
             throw new InvalidOperationException("Set BIFROST_ALLOCATION_TEST_CONN to a disposable PostgreSQL server.");
         }
 
-        var adminBuilder = new NpgsqlConnectionStringBuilder(baseConn);
-        string dbName = $"bifrost_disp_rf_{Guid.NewGuid():N}"[..31];
-        await using (var adminScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(adminBuilder.ConnectionString, ct))
-        {
-            var admin = adminScope.Connection;
-            await using var create = new NpgsqlCommand(Bifrost.Tests.Shared.AsyncResourceStack.CreateDatabaseSql(dbName), admin);
-            await create.ExecuteNonQueryAsync(ct);
-        }
-
-        var testBuilder = new NpgsqlConnectionStringBuilder(baseConn) { Database = dbName };
-        var ds = BifrostNpgsqlDataSourceDefaults.CreatePooled(testBuilder.ConnectionString);
+        var (dbName, testConnectionString, adminConnectionString) = await CreateRecoveryFloorDatabaseAsync(baseConn, "bifrost_disp_rf", ct);
+        var ds = BifrostNpgsqlDataSourceDefaults.CreatePooled(testConnectionString);
         try
         {
             await ProcessWorkflowConnectionScopeAsync(checkpointRecovery, ct, ds);
@@ -345,15 +319,7 @@ public sealed class PostgresAllocatorRecoveryFloorTests
         finally
         {
             await ds.DisposeAsync();
-            await using var adminScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(adminBuilder.ConnectionString);
-            var admin = adminScope.Connection;
-            await using var terminate = new NpgsqlCommand(
-                "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()",
-                admin);
-            PgParamBuilder.For(terminate.Parameters).Text(dbName);
-            await terminate.ExecuteNonQueryAsync();
-            await using var drop = new NpgsqlCommand($"DROP DATABASE IF EXISTS {PgIdentifier.Quote(dbName)}", admin);
-            await drop.ExecuteNonQueryAsync();
+            await DropRecoveryFloorDatabaseAsync(adminConnectionString, dbName);
         }
 
         static async ValueTask ProcessWorkflowConnectionScopeAsync(
@@ -550,30 +516,10 @@ public sealed class PostgresAllocatorRecoveryFloorTests
             throw new InvalidOperationException("Set BIFROST_ALLOCATION_TEST_CONN to a disposable PostgreSQL server.");
         }
 
-        var adminBuilder = new NpgsqlConnectionStringBuilder(baseConn);
-        string dbName = $"bifrost_rf_cap_{Guid.NewGuid():N}"[..31];
-        bool created = false;
-        NpgsqlDataSource? ds = null;
+        var (dbName, testConnectionString, adminConnectionString) = await CreateRecoveryFloorDatabaseAsync(baseConn, "bifrost_rf_cap", ct);
+        var ds = BifrostNpgsqlDataSourceDefaults.CreatePooled(testConnectionString);
         try
         {
-            await using (var adminScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(adminBuilder.ConnectionString, ct))
-            {
-                var admin = adminScope.Connection;
-                await using var create = new NpgsqlCommand(Bifrost.Tests.Shared.AsyncResourceStack.CreateDatabaseSql(dbName), admin);
-                await create.ExecuteNonQueryAsync(ct);
-                created = true;
-            }
-
-            var testBuilder = new NpgsqlConnectionStringBuilder(baseConn) { Database = dbName };
-            ds = BifrostNpgsqlDataSourceDefaults.CreatePooled(testBuilder.ConnectionString);
-            await using (var connScope = await WorkflowConnectionScope.OpenAsync(ds, ct))
-            await using (var tx = await connScope.Connection.BeginTransactionAsync(ct))
-            {
-                await SchemaMigrator.ApplyAsync("allocator", SchemaMigrator.CurrentTarget("allocator"), tx, ct);
-                await SchemaMigrator.ApplyAsync("workflow", SchemaMigrator.CurrentTarget("workflow"), tx, ct);
-                await FencedCommit.CommitOnceAsync(tx, ct);
-            }
-
             const string pool = "cap-floor-pool";
             await using (var connScope = await WorkflowConnectionScope.OpenAsync(ds, ct))
             await using (var tx = await connScope.Connection.BeginTransactionAsync(ct))
@@ -612,23 +558,8 @@ public sealed class PostgresAllocatorRecoveryFloorTests
         }
         finally
         {
-            if (ds is not null)
-            {
-                await ds.DisposeAsync();
-            }
-
-            if (created)
-            {
-                await using var adminScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(adminBuilder.ConnectionString);
-                var admin = adminScope.Connection;
-                await using var terminate = new NpgsqlCommand(
-                    "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()",
-                    admin);
-                PgParamBuilder.For(terminate.Parameters).Text(dbName);
-                await terminate.ExecuteNonQueryAsync();
-                await using var drop = new NpgsqlCommand($"DROP DATABASE IF EXISTS {PgIdentifier.Quote(dbName)}", admin);
-                await drop.ExecuteNonQueryAsync();
-            }
+            await ds.DisposeAsync();
+            await DropRecoveryFloorDatabaseAsync(adminConnectionString, dbName);
         }
 
         static async ValueTask SeedCapFloorAsync(string pool, CancellationToken ct, WorkflowConnectionScope connScope, NpgsqlTransaction tx)
@@ -792,5 +723,32 @@ public sealed class PostgresAllocatorRecoveryFloorTests
             await Assert.That(code).IsEqualTo((short)1);
             await FencedCommit.CommitOnceAsync(tx, ct);
         }
+    }
+
+    private static Task<(string DatabaseName, string ConnectionString, string AdminConnectionString)> CreateRecoveryFloorDatabaseAsync(
+        string baseConnection,
+        string prefix,
+        CancellationToken ct) =>
+        Bifrost.Tests.Shared.PostgresTestTemplateDatabase.CreateFromTemplateAsync(
+            baseConnection,
+            "recovery-floor-stores-v1",
+            prefix,
+            InstallRecoveryFloorStoresAsync,
+            ct);
+
+    private static async Task InstallRecoveryFloorStoresAsync(string templateConnection, CancellationToken ct)
+    {
+        await using var connScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(templateConnection, ct);
+        await using var tx = await connScope.Connection.BeginTransactionAsync(ct);
+        await SchemaMigrator.ApplyAsync("allocator", SchemaMigrator.CurrentTarget("allocator"), tx, ct);
+        await SchemaMigrator.ApplyAsync("workflow", SchemaMigrator.CurrentTarget("workflow"), tx, ct);
+        await FencedCommit.CommitOnceAsync(tx, ct);
+    }
+
+    private static async Task DropRecoveryFloorDatabaseAsync(string adminConnection, string dbName)
+    {
+        await using var adminScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(adminConnection);
+        await using var drop = new NpgsqlCommand($"DROP DATABASE IF EXISTS {PgIdentifier.Quote(dbName)} WITH (FORCE)", adminScope.Connection);
+        await drop.ExecuteNonQueryAsync();
     }
 }

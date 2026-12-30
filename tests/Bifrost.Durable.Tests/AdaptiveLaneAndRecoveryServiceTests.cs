@@ -26,32 +26,14 @@ public sealed class AdaptiveLaneAndRecoveryServiceTests
             throw new InvalidOperationException("Set BIFROST_ALLOCATION_TEST_CONN to a disposable PostgreSQL server.");
         }
 
-        var adminBuilder = new NpgsqlConnectionStringBuilder(baseConn);
-        string dbName = $"bifrost_lane_{Guid.NewGuid():N}"[..31];
-        await using (var adminScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(adminBuilder.ConnectionString, ct))
-        {
-            var admin = adminScope.Connection;
-            await using var create = new NpgsqlCommand(Bifrost.Tests.Shared.AsyncResourceStack.CreateDatabaseSql(dbName), admin);
-            await create.ExecuteNonQueryAsync(ct);
-        }
-
-        var testBuilder = new NpgsqlConnectionStringBuilder(baseConn) { Database = dbName };
-        var ds = BifrostNpgsqlDataSourceDefaults.CreatePooled(testBuilder.ConnectionString);
-        try
-        {
-            await using var connScope = await WorkflowConnectionScope.OpenAsync(ds, ct);
-            var conn = connScope.Connection;
-            await using var tx = await conn.BeginTransactionAsync(ct);
-            await SchemaMigrator.ApplyAsync("allocator", SchemaMigrator.CurrentTarget("allocator"), tx, ct);
-            await SchemaMigrator.ApplyAsync("workflow", SchemaMigrator.CurrentTarget("workflow"), tx, ct);
-            await FencedCommit.CommitOnceAsync(tx, ct);
-            return (ds, dbName, adminBuilder.ConnectionString);
-        }
-        catch
-        {
-            await DropDatabaseAsync(ds, dbName, adminBuilder.ConnectionString);
-            throw;
-        }
+        var (dbName, testConnection, adminConnection) = await PostgresTestTemplateDatabase.CreateFromTemplateAsync(
+            baseConn,
+            "coordinator-all-stores-v1",
+            "bifrost_lane",
+            WorkflowTransactionTests.OwnedDatabase.InstallCoreStoresAsync,
+            ct);
+        var ds = BifrostNpgsqlDataSourceDefaults.CreatePooled(testConnection);
+        return (ds, dbName, adminConnection);
     }
 
     private static async Task DropDatabaseAsync(NpgsqlDataSource ds, string dbName, string adminConn)

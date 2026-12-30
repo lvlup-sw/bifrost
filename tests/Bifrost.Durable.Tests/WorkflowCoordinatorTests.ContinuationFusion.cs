@@ -59,13 +59,12 @@ public sealed partial class WorkflowCoordinatorTests
 
         await Assert.That(Volatile.Read(ref executedSteps)).IsEqualTo(2);
 
-        string schemaPrefix = fixture.Documents.Options.DatabaseSchemaName[..^3];
         long outgoingCount = (long)(await fixture.ExecuteEffectFixtureSqlAsync(
-            $"SELECT count(*) FROM {schemaPrefix}msg.wolverine_outgoing_envelopes"))!;
+            $"SELECT count(*) FROM {fixture.MessageSchema}.wolverine_outgoing_envelopes"))!;
         long outcomeTableCount = (long)(await fixture.ExecuteEffectFixtureSqlAsync(
-            $"SELECT count(to_regclass('{schemaPrefix}queue.wolverine_queue_bifrost_workflow_outcome'))"))!;
+            $"SELECT count(to_regclass('{fixture.QueueSchema}.wolverine_queue_bifrost_workflow_outcome'))"))!;
         long admitQueueCount = (long)(await fixture.ExecuteEffectFixtureSqlAsync(
-            $"SELECT count(*) FROM {schemaPrefix}queue.wolverine_queue_bifrost_workflow_admit"))!;
+            $"SELECT count(*) FROM {fixture.QueueSchema}.wolverine_queue_bifrost_workflow_admit"))!;
 
         await Assert.That(outgoingCount).IsEqualTo(0L);
         await Assert.That(outcomeTableCount).IsEqualTo(0L);
@@ -118,13 +117,12 @@ public sealed partial class WorkflowCoordinatorTests
 
         await Assert.That(Volatile.Read(ref executedSteps)).IsEqualTo(2);
 
-        string schemaPrefix = fixture.Documents.Options.DatabaseSchemaName[..^3];
         var outgoingCount = await fixture.ExecuteEffectFixtureSqlAsync(
-            $"SELECT count(*) FROM {schemaPrefix}msg.wolverine_outgoing_envelopes");
+            $"SELECT count(*) FROM {fixture.MessageSchema}.wolverine_outgoing_envelopes");
         var outcomeTableCount = await fixture.ExecuteEffectFixtureSqlAsync(
-            $"SELECT count(to_regclass('{schemaPrefix}queue.wolverine_queue_bifrost_workflow_outcome'))");
+            $"SELECT count(to_regclass('{fixture.QueueSchema}.wolverine_queue_bifrost_workflow_outcome'))");
         var admitQueueCount = await fixture.ExecuteEffectFixtureSqlAsync(
-            $"SELECT count(*) FROM {schemaPrefix}queue.wolverine_queue_bifrost_workflow_admit");
+            $"SELECT count(*) FROM {fixture.QueueSchema}.wolverine_queue_bifrost_workflow_admit");
 
         await Assert.That(outgoingCount).IsEqualTo(0L);
         await Assert.That(outcomeTableCount).IsEqualTo(0L);

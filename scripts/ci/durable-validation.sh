@@ -211,8 +211,12 @@ if [[ "$mode" == source || "$mode" == source-with-coverage ]]; then
     dotnet samples/Bifrost.ManagedWork/bin/Release/net10.0/Bifrost.ManagedWork.dll verify-replay --runtime both
   fi
 
-  # The default test host exercises the compatibility wrapper. Also persist a native union.
-  if [[ $(dotnet --version) == 11.* ]]; then
+  # The default test host exercises the compatibility wrapper. Also persist a native union
+  # when the change touches authoring, contracts, generators, durable runtime or build config.
+  if [[ $(dotnet --version) == 11.* ]] && {
+    [[ "$mode" != source-with-coverage ]] ||
+    touches '^(src/(Bifrost|Bifrost\.Contracts|Bifrost\.Generators|Bifrost\.Durable|Bifrost\.Schema)/|tests/Bifrost\.Durable\.Tests/(Authoring|PublicWorkflowSymbols|CompiledExtensions)|Directory\.(Build|Packages)|global\.json)'
+  }; then
     echo "--- Verifying C# 15 payment decisions on PostgreSQL"
     dotnet build tests/Bifrost.Durable.Tests -c Release -p:BifrostMultiTarget=true -f net11.0
     dotnet tests/Bifrost.Durable.Tests/bin/Release/net11.0/Bifrost.Durable.Tests.dll \

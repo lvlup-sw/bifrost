@@ -865,6 +865,90 @@ public sealed partial class ServerDeploymentRegistryTests
         await AssertNothingIsHeldAsync(db.ConnectionString);
     }
 
+    /// <summary>
+    /// A child run or fork arm queued while another host holds the pool's only place starts as soon as the peer releases
+    /// that place, both with background recovery disabled (isolating the cross-host wake) and enabled (fallback, #728).
+    /// </summary>
+    /// <param name="workflow">The parent workflow (<c>leaf-flow</c> for a child run or <c>fork-flow</c> for fork arms).</param>
+    /// <param name="enableRecovery">Whether background recovery sweeps are enabled on both hosts.</param>
+    /// <returns>A task that completes when the test ends.</returns>
+    [Test]
+    [Arguments("leaf-flow", false)]
+    [Arguments("fork-flow", false)]
+    [Arguments("leaf-flow", true)]
+    [Arguments("fork-flow", true)]
+    public async Task AnotherHostFreeingAPlaceWakesAQueuedChildOrForkArm(string workflow, bool enableRecovery)
+    {
+        await using var db = await PrivateDatabase.CreateAsync(RequireDatabase());
+        var holdEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseHold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        long queuedStartedAt = 0;
+        await using var worker = await StartCompositionWorkerAsync((context, ct) =>
+        {
+            if (context.OperationKey == "hold-1")
+            {
+                holdEntered.TrySetResult();
+                return new ValueTask(releaseHold.Task.WaitAsync(ct));
+            }
+
+            if (context.OperationKey is "child-5" or "arm0-5" or "arm1-5")
+            {
+                Interlocked.CompareExchange(ref queuedStartedAt, System.Diagnostics.Stopwatch.GetTimestamp(), 0);
+            }
+
+            return ValueTask.CompletedTask;
+        });
+        string workflows = Flow("hold-flow", "hold", Dispatch("hold", "finish", "finish", Result())) + "," +
+            ForkFlow(2, asEntry: true) + "," +
+            SubworkflowFlow(asEntry: true) + "," +
+            Flow("leaf-flow", "call", Call("call", "child-flow", "finish"));
+        Action<BifrostServerOptions> configure = opts =>
+        {
+            opts.DefaultPoolCapacity = 1;
+            opts.EnableBackgroundRecovery = enableRecovery;
+        };
+        await using var hostA = await StartRetryHostAsync(db.ConnectionString, worker, workflows, configure);
+        await using var hostB = await StartPortableHostAsync(db.ConnectionString, counter: null, configure: configure);
+        var runtimeA = hostA.App.Services.GetRequiredService<ServerWorkflowRuntime>();
+        var runtimeB = hostB.App.Services.GetRequiredService<ServerWorkflowRuntime>();
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+
+        if (!enableRecovery)
+        {
+            runtimeA.PlaceRecheckTimeout = TimeSpan.FromMinutes(1);
+        }
+
+        await runtimeB.StartWorkflowAsync(PortableTenant, PortableStart("hold-flow", "peer-hold", count: 1));
+        await holdEntered.Task.WaitAsync(limit.Token);
+
+        await runtimeA.StartWorkflowAsync(PortableTenant, PortableStart(workflow, "peer-wake", count: 5));
+        await runtimeA.DrainDueTimedWaitsAsync(limit.Token);
+        while (!runtimeA.IsTimedSweepQuiescent)
+        {
+            await Task.Delay(TimeSpan.FromMilliseconds(5), limit.Token);
+        }
+
+        await Assert.That(await CountAsync(db.ConnectionString, QueueRows, PortableTenant)).IsGreaterThanOrEqualTo(1L);
+        long placeEpochBefore = runtimeA.ReadPlaceWakeEpoch();
+        long peerWakesBefore = runtimeA.PeerPlaceWakeCount;
+
+        releaseHold.TrySetResult();
+
+        var held = await AttachAsync(runtimeB, "hold-flow", "peer-hold", seconds: 10);
+        var finished = await AttachAsync(runtimeA, workflow, "peer-wake", seconds: 10);
+
+        await Assert.That(held.Status).IsEqualTo(ServerWorkflowRunStatus.Succeeded);
+        await Assert.That(finished.Status).IsEqualTo(ServerWorkflowRunStatus.Succeeded).Because(await DecisionFailuresAsync(db.ConnectionString));
+        await Assert.That(Volatile.Read(ref queuedStartedAt)).IsGreaterThan(0L);
+        if (!enableRecovery)
+        {
+            await Assert.That(runtimeA.ReadPlaceWakeEpoch()).IsGreaterThan(placeEpochBefore);
+            await Assert.That(runtimeA.PeerPlaceWakeCount).IsGreaterThan(peerWakesBefore);
+        }
+
+        await AssertNothingIsHeldAsync(db.ConnectionString);
+    }
+
     /// <summary>A parent that starts all its children in one commit, and a child of one dispatch and then one signal wait.</summary>
     private static string ParkedChildrenFlows(int children)
     {

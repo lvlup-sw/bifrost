@@ -634,7 +634,7 @@ public sealed partial class WorkflowCoordinatorTests
             static (_, value, _, _) => ValueTask.FromResult(value + 100));
         try
         {
-            await host.Services.MigrateBifrostWorkflowStorageAsync(ct);
+            await EnsureWorkflowStorageAsync(host.Services, ct);
             await host.StartAsync(ct);
             await using var scope = host.Services.CreateAsyncScope();
             var runs = scope.ServiceProvider.GetRequiredService<IWorkflowRunClient>();
@@ -711,7 +711,7 @@ public sealed partial class WorkflowCoordinatorTests
             static (_, value, _, _) => ValueTask.FromResult(value + 100));
         try
         {
-            await host.Services.MigrateBifrostWorkflowStorageAsync(ct);
+            await EnsureWorkflowStorageAsync(host.Services, ct);
             await host.StartAsync(ct);
             await using var scope = host.Services.CreateAsyncScope();
             var runs = scope.ServiceProvider.GetRequiredService<IWorkflowRunClient>();
@@ -784,7 +784,7 @@ public sealed partial class WorkflowCoordinatorTests
             static (_, value, _, _) => ValueTask.FromResult(value + 200));
         try
         {
-            await host.Services.MigrateBifrostWorkflowStorageAsync(ct);
+            await EnsureWorkflowStorageAsync(host.Services, ct);
             await host.StartAsync(ct);
             await using var scope = host.Services.CreateAsyncScope();
             var runs = scope.ServiceProvider.GetRequiredService<IWorkflowRunClient>();
@@ -917,7 +917,7 @@ public sealed partial class WorkflowCoordinatorTests
             static (_, value, _, _) => ValueTask.FromResult(value));
         try
         {
-            await host.Services.MigrateBifrostWorkflowStorageAsync(ct);
+            await EnsureWorkflowStorageAsync(host.Services, ct);
             await host.StartAsync(ct);
             await using var scope = host.Services.CreateAsyncScope();
             var runs = scope.ServiceProvider.GetRequiredService<IWorkflowRunClient>();
@@ -977,12 +977,6 @@ public sealed partial class WorkflowCoordinatorTests
     {
         var service = KernelSignalsApprovalsCatalog.CompiledService;
         var serializers = JsonSerializerOptions.Web;
-        var schemas = new DurableWorkflowSchemas
-        {
-            Documents = prefix + "doc",
-            Messages = prefix + "msg",
-            Queues = prefix + "queue",
-        };
         var deployment = new WorkflowDeployment
         {
             Bindings = new KernelSignalsApprovalsCatalogContinuationBindings(serializers).Activate(service.Coordinator, Digest(Schema)),
@@ -990,7 +984,6 @@ public sealed partial class WorkflowCoordinatorTests
             Settings = JsonSerializer.SerializeToElement(new { }),
             Capabilities = [],
         };
-
         var routes = new DurableDispatchRoutes(
             [service.Dispatcher],
             [.. service.Dispatcher.Jobs.Select(job => new DurableJobRoute(
@@ -1006,6 +999,7 @@ public sealed partial class WorkflowCoordinatorTests
             .ConfigureLogging(logging => logging.ClearProviders())
             .UseWolverine(options =>
             {
+                var schemas = AcquirePooledWolverineSchemas(options.Services, source, prefix);
                 services?.Invoke(options.Services);
                 options.Services.AddSingleton<IDurableWorkflowStartPolicy, KernelTestAllowAllStartPolicy>();
                 options.Services.AddScoped(_ => new RemoteJobPrincipal { TenantId = tenant, ActorId = "author" });

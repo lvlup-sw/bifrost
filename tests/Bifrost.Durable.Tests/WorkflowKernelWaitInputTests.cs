@@ -1204,46 +1204,15 @@ public sealed partial class WorkflowKernelWaitInputTests
                     "Set BIFROST_ALLOCATION_TEST_CONN to a disposable PostgreSQL server. A wait-input case that does not run is a failure.");
             }
 
-            string name = $"bifrost_wi_{Guid.NewGuid():N}";
-            string admin = new NpgsqlConnectionStringBuilder(baseConnection) { Database = "postgres" }.ConnectionString;
-            await using (var connectionScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(admin))
-            {
-                var connection = connectionScope.Connection;
-                await using var create = new NpgsqlCommand(Bifrost.Tests.Shared.AsyncResourceStack.CreateDatabaseSql(name), connection);
-                await create.ExecuteNonQueryAsync();
-            }
+            var (name, connectionString, admin) = await PostgresTestTemplateDatabase.CreateFromTemplateAsync(
+                baseConnection,
+                "kernel-wait-input-v1",
+                "bifrost_wi",
+                InitializeTemplateAsync);
 
-            var bench = new Bench(admin, new NpgsqlConnectionStringBuilder(baseConnection) { Database = name }.ConnectionString, name);
+            var bench = new Bench(admin, connectionString, name);
             try
             {
-                return await ProcessWorkflowConnectionScopeAsync(bench);
-            }
-            catch
-            {
-                await bench.DisposeAsync();
-                throw;
-            }
-
-            static async ValueTask<Bench> ProcessWorkflowConnectionScopeAsync(Bench bench)
-            {
-                await using (var connectionScope = await WorkflowConnectionScope.OpenAsync(bench.observer))
-                {
-                    var connection = connectionScope.Connection;
-                    await using (var transaction = await connection.BeginTransactionAsync())
-                    {
-                        await new PostgresAllocator().InitializeAsync(transaction, CancellationToken.None);
-                        await FencedCommit.CommitOnceAsync(transaction);
-                    }
-
-                    foreach (string store in (string[])["effects", "workflow"])
-                    {
-                        await using var transaction = await connection.BeginTransactionAsync();
-                        await SchemaMigrator.ApplyAsync(store, SchemaMigrator.CurrentTarget(store), transaction, CancellationToken.None);
-                        await FencedCommit.CommitOnceAsync(transaction);
-                    }
-                }
-
-                await bench.ExecuteAsync(Fixture);
                 await using (var warmScope = await WorkflowConnectionScope.OpenAsync(bench.kernelSource))
                 {
                     var warm = warmScope.Connection;
@@ -1252,6 +1221,32 @@ public sealed partial class WorkflowKernelWaitInputTests
                 }
 
                 return bench;
+            }
+            catch
+            {
+                await bench.DisposeAsync();
+                throw;
+            }
+
+            static async Task InitializeTemplateAsync(string templateConnection, CancellationToken ct)
+            {
+                await using var connectionScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(templateConnection, ct);
+                var connection = connectionScope.Connection;
+                await using (var transaction = await connection.BeginTransactionAsync(ct))
+                {
+                    await new PostgresAllocator().InitializeAsync(transaction, ct);
+                    await FencedCommit.CommitOnceAsync(transaction, ct);
+                }
+
+                foreach (string store in (string[])["effects", "workflow"])
+                {
+                    await using var transaction = await connection.BeginTransactionAsync(ct);
+                    await SchemaMigrator.ApplyAsync(store, SchemaMigrator.CurrentTarget(store), transaction, ct);
+                    await FencedCommit.CommitOnceAsync(transaction, ct);
+                }
+
+                await using var fixtureCmd = new NpgsqlCommand(Fixture, connection);
+                await fixtureCmd.ExecuteNonQueryAsync(ct);
             }
         }
 

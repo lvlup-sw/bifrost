@@ -61,6 +61,7 @@ internal sealed class ScopeFile
             [BfiCatalog.Bfi024] = SubstrateKeys,
             [BfiCatalog.Bfi025] = SubstrateKeys,
             [BfiCatalog.Bfi026] = SubstrateKeys,
+            [BfiCatalog.Bfi027] = ImmutableArray.Create("projects", "restrictions", "entryPoint"),
         }.ToImmutableDictionary(StringComparer.Ordinal);
 
     /// <summary>

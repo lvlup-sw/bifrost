@@ -23,7 +23,7 @@ namespace Bifrost.Durable.Tests;
 /// Each case uses a private database, because the statistics of a shared table hide the plan of a new store. The session
 /// reads one time on the empty store, so a kept plan comes from that moment.
 /// </remarks>
-[NotInParallel]
+[NotInParallel(nameof(KernelRunLookupTests))]
 public sealed class KernelRunLookupTests
 {
     private const string Service = "svc";
@@ -178,38 +178,12 @@ public sealed class KernelRunLookupTests
             string adminConnectionString = Environment.GetEnvironmentVariable("BIFROST_ALLOCATION_TEST_CONN") is { Length: > 0 } value
                 ? value
                 : throw new InvalidOperationException("Set BIFROST_ALLOCATION_TEST_CONN: a database case that does not run is a failure.");
-            string name = $"bifrost_rl_{Guid.NewGuid():N}";
-            await using (var adminScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(adminConnectionString))
-            {
-                var admin = adminScope.Connection;
-                await ExecuteAsync(admin, Bifrost.Tests.Shared.AsyncResourceStack.CreateDatabaseSql(name));
-            }
-
-            var database = new LookupDatabase(adminConnectionString, name);
-            try
-            {
-                await using var connectionScope = await WorkflowConnectionScope.OpenAsync(database.Source);
-                var connection = connectionScope.Connection;
-                await using (var allocator = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted))
-                {
-                    await new PostgresAllocator().InitializeAsync(allocator, CancellationToken.None);
-                    await FencedCommit.CommitOnceAsync(allocator);
-                }
-
-                foreach (string store in (string[])["effects", "workflow"])
-                {
-                    await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted);
-                    await SchemaMigrator.ApplyAsync(store, SchemaMigrator.CurrentTarget(store), transaction, CancellationToken.None);
-                    await FencedCommit.CommitOnceAsync(transaction);
-                }
-
-                return database;
-            }
-            catch
-            {
-                await database.DisposeAsync();
-                throw;
-            }
+            var (name, _, admin) = await PostgresTestTemplateDatabase.CreateFromTemplateAsync(
+                adminConnectionString,
+                "coordinator-all-stores-v1",
+                "bifrost_rl",
+                WorkflowTransactionTests.OwnedDatabase.InstallCoreStoresAsync);
+            return new LookupDatabase(admin, name);
         }
 
         public async ValueTask DisposeAsync()

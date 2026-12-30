@@ -444,6 +444,7 @@ public sealed partial class WorkflowCoordinatorTests
         /// </summary>
         private sealed class CarrierBench : IAsyncDisposable
         {
+            private const string CarrierTemplatePrefix = "carrier_tpl";
             private readonly string adminConnectionString;
             private readonly string databaseName;
             private readonly string ownerConnectionString;
@@ -513,24 +514,18 @@ public sealed partial class WorkflowCoordinatorTests
             public static async Task<CarrierBench> StartAsync(bool carried, TimeSpan retryDelay, TimeSpan lease, bool parkable = false)
             {
                 string baseConnectionString = LockWaitHarness.RequireConnectionString();
-                string databaseName = "carrier_lease_" + Guid.NewGuid().ToString("N");
-                string admin = new NpgsqlConnectionStringBuilder(baseConnectionString) { Pooling = false }.ConnectionString;
-                await ExecuteOnAsync(admin, Bifrost.Tests.Shared.AsyncResourceStack.CreateDatabaseSql(databaseName));
-                string owner = new NpgsqlConnectionStringBuilder(baseConnectionString) { Database = databaseName }.ConnectionString;
+                var (databaseName, owner, admin) = await Bifrost.Tests.Shared.PostgresTestTemplateDatabase.CreateFromTemplateAsync(
+                    baseConnectionString,
+                    "carrier-wolverine-stores-v1",
+                    "carrier_lease",
+                    InstallCarrierTemplateAsync);
                 CarrierBench? bench = null;
                 LockWaitWorkloadRole? role = null;
                 try
                 {
                     string tenant = "t" + Guid.NewGuid().ToString("N");
-                    string prefix = "p" + Guid.NewGuid().ToString("N");
-                    using (IHost installer = BuildHost(owner, tenant, prefix, retryDelay, lease, static (_, _, _, _) => ValueTask.FromResult(0)))
-                    {
-                        await installer.Services.MigrateBifrostWorkflowStorageAsync();
-                        await installer.Services.MigrateBifrostWorkflowEffectsAsync();
-                    }
-
                     role = await LockWaitWorkloadRole.CreateAsync(owner, await SchemasAsync(owner));
-                    bench = new CarrierBench(admin, databaseName, owner, role, tenant, prefix, carried, retryDelay, lease);
+                    bench = new CarrierBench(admin, databaseName, owner, role, tenant, CarrierTemplatePrefix, carried, retryDelay, lease);
                     await bench.host.StartAsync();
                     await bench.StartRunAsync();
                     await ExecuteOnAsync(owner, bench.UpdateRowSql(parkable ? "supervisor_waiting = false" : "supervisor_waiting = NULL"));
@@ -774,6 +769,19 @@ public sealed partial class WorkflowCoordinatorTests
 
                     await ExecuteOnAsync(this.adminConnectionString, $"DROP DATABASE IF EXISTS {PgIdentifier.Quote(this.databaseName)} WITH (FORCE)");
                 }
+            }
+
+            private static async Task InstallCarrierTemplateAsync(string templateConnection, CancellationToken cancellationToken)
+            {
+                using IHost installer = BuildHost(
+                    templateConnection,
+                    "carrier-tpl-tenant",
+                    CarrierTemplatePrefix,
+                    TimeSpan.Zero,
+                    TimeSpan.FromMinutes(1),
+                    static (_, _, _, _) => ValueTask.FromResult(0));
+                await installer.Services.MigrateBifrostWorkflowStorageAsync(cancellationToken);
+                await installer.Services.MigrateBifrostWorkflowEffectsAsync(cancellationToken);
             }
 
             private static IHost BuildHost(

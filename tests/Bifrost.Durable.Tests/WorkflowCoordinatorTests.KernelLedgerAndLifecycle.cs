@@ -217,7 +217,7 @@ public sealed partial class WorkflowCoordinatorTests
                     ("fail", static (_, _, _, _) => throw new NonRetryableJobException("klc-boom")),
                 ],
                 kernelLeaseDuration: TimeSpan.FromSeconds(2));
-            await first.Services.MigrateBifrostWorkflowStorageAsync(ct);
+            await EnsureWorkflowStorageAsync(first.Services, ct);
             await first.StartAsync(ct);
             var firstKernel = first.Services.GetRequiredService<EmbeddedWorkflowKernelService>();
             var oldGeneration = firstKernel.CurrentGeneration!;

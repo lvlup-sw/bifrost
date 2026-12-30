@@ -229,6 +229,12 @@ public sealed class ConventionAnalyzer : DiagnosticAnalyzer
                 UniversalLifecycleAndRetryCeremonyRule.Register(start, lifecycle, symbols, reporter, ruleProblems);
             }
 
+            if (configuration.ActiveFor(BfiCatalog.Bfi027, project) is { } workflowGateway)
+            {
+                active = true;
+                WorkflowCodeGatewayRule.Register(start, workflowGateway, reporter, ruleProblems);
+            }
+
             foreach (var problem in ruleProblems)
             {
                 problems.Add((ScopeFile.RelativePath, problem));

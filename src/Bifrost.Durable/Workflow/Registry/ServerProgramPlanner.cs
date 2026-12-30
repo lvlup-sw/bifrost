@@ -347,28 +347,40 @@ internal sealed class ServerProgram
     /// <param name="state">The state at the sleep node.</param>
     /// <param name="now">The evaluation timestamp.</param>
     /// <returns>The sleep duration, or null when the node is not a sleep node of the program.</returns>
-    internal TimeSpan? TryEvaluateSleepDuration(WorkflowRunIdentity run, string node, JsonElement state, DateTimeOffset now)
+    internal TimeSpan? TryEvaluateSleepDuration(WorkflowRunIdentity run, string node, JsonElement state, DateTimeOffset now) =>
+        this.TryEvaluateSleepDurationOutcome(run, node, state, now).Match(
+            static duration => duration,
+            static failure =>
+            {
+                failure.Throw();
+                throw failure.Exception;
+            });
+
+    /// <summary>Evaluates the full <see cref="TimeSpan"/> duration of a sleep node, returning a closed outcome on workflow-code failure.</summary>
+    internal WorkflowCodeOutcome<TimeSpan?> TryEvaluateSleepDurationOutcome(WorkflowRunIdentity run, string node, JsonElement state, DateTimeOffset now)
     {
         if (this.Table(run.Workflow.Name, run.Workflow.Version) is not { } table
             || !table.Nodes.TryGetValue(node, out var definition)
             || definition.Kind != NodeKind.Sleep)
         {
-            return null;
+            return WorkflowCodeOutcome<TimeSpan?>.Succeeded(null);
         }
 
         if (definition.Timeout is { } authored)
         {
-            return authored;
+            return WorkflowCodeOutcome<TimeSpan?>.Succeeded(authored);
         }
 
         var execution = DurableCoordinator.CreateKernelExecutionStatic(this.Catalog, run, null, now);
         if (execution is null)
         {
-            return null;
+            return WorkflowCodeOutcome<TimeSpan?>.Succeeded(null);
         }
 
         using var budget = DurableCoordinator.BeginTransitionBudget(execution.Bindings);
-        return execution.Walker.SleepDuration(node, definition, state);
+        return execution.Walker.TrySleepDuration(node, definition, state).Match(
+            static duration => WorkflowCodeOutcome<TimeSpan?>.Succeeded(duration),
+            static failure => WorkflowCodeOutcome<TimeSpan?>.Failed(failure));
     }
 
     /// <summary>

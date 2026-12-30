@@ -277,13 +277,19 @@ public sealed class WorkflowTransitionTable
         for (int i = 0; i < cases.Length; i++)
         {
             var candidate = cases[i];
-            if (!functions.Guard(candidate.Function!, node, i, in state))
+            if (functions.Guard(candidate.Function!, node, i, in state))
+            {
+                targetIndex = targets[i];
+                return candidate;
+            }
+
+            if (functions.Failure is null)
             {
                 continue;
             }
 
-            targetIndex = targets[i];
-            return candidate;
+            targetIndex = -1;
+            return slot.OtherwiseEdge!;
         }
 
         targetIndex = slot.OtherwiseTarget;
@@ -314,17 +320,17 @@ public sealed class WorkflowTransitionTable
                 return slot.IterateEdge!;
             }
 
-            targetIndex = slot.ExitTarget;
+            targetIndex = functions.Failure is not null ? -1 : slot.ExitTarget;
             return slot.ExitEdge!;
         }
 
         var selected = SelectLoopUnvalidated(slot.Definition, node, completedIterations, ref functions, in state);
-        targetIndex = this.ResolveTargetIndex(selected.Target);
+        targetIndex = functions.Failure is not null ? -1 : this.ResolveTargetIndex(selected.Target);
         return selected;
     }
 
     private static bool EvaluateWalkGuard(ref (WalkFunctions Functions, int Node, JsonElement State) context, BindingReference guard) =>
-        context.Functions.Guard(guard, context.Node, -1, in context.State);
+        context.Functions.Failure is null && context.Functions.Guard(guard, context.Node, -1, in context.State);
 
     /// <summary>Selects a branch edge of a node that was not checked when the table was built.</summary>
     private static EdgeDefinition SelectBranchUnvalidated(NodeDefinition branch, int node, ref WalkFunctions functions, in JsonElement state)

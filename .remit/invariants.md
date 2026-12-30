@@ -403,8 +403,13 @@ invariants:
       awaiting a child or effect, paused, registration interrupted) is committed
       with the evidence that a fresh host needs to find the next action. A
       position without that evidence, or without a binding for persistence,
-      discovery and recovery, does not build. Enforcement in v4.2.0: BFI007 is
-      active for the workflow path. The recovery suite covers the server, the
+      discovery and recovery, does not build. Workflow-authored code executes
+      only through WorkflowCodeGateway / DurableWorkflowCodeGateway returning
+      closed WorkflowCodeOutcome<T> values (BFI027), and repeated non-database
+      host faults on one run revision are bounded by a stored turns-without-progress
+      limit (record_no_progress_fault_v1) that moves the run to ReviewRequired
+      with evidence. Enforcement in v4.2.0: BFI007 is active for the workflow
+      path and BFI027 across Ring 1. The recovery suite covers the server, the
       embedded host, the supervisor and managed recovery. The lifecycle cases for
       kernel lanes and sweepers apply.
     references:

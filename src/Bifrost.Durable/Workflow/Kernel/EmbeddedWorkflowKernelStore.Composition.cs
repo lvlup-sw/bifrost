@@ -200,7 +200,13 @@ internal static partial class EmbeddedWorkflowKernelStore
         }
 
         Guid call = DurableCoordinator.ChildCallId(current.RunIdentity, idRevision, nextNode);
-        JsonElement input = parent.Bindings.Invoke(link.Input, [current.StateElement]).Clone();
+        JsonElement input = WorkflowCodeGateway.InvokeCloned(parent.Bindings, link.Input, [current.StateElement], "child-input").Match(
+            static value => value,
+            static failure =>
+            {
+                failure.Throw();
+                throw failure.Exception;
+            });
         if (input.ValueKind == JsonValueKind.Undefined)
         {
             throw new InvalidOperationException("The subworkflow input must be valid state for the pinned schema.");
@@ -1159,7 +1165,13 @@ internal static partial class EmbeddedWorkflowKernelStore
         WorkflowKernel.ChildCallId? consumed,
         DateTimeOffset now)
     {
-        var selection = ChildSelectionRules.Read(parent.Bindings.Invoke(link.Input, [state]), retained.Select(static member => member.Key), limit);
+        var selection = ChildSelectionRules.TryRead(parent.Bindings, link.Input, state, retained.Select(static member => member.Key), limit).Match(
+            static plan => plan,
+            static failure =>
+            {
+                failure.Throw();
+                throw failure.Exception;
+            });
         if (selection.Complete)
         {
             var resolved = DurableCoordinator.ResolveKernelCursorStatic(

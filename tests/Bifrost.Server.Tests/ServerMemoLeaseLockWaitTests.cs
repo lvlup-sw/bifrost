@@ -1040,10 +1040,7 @@ public sealed class ServerMemoLeaseLockWaitTests
         public static async Task<MemoBench> StartAsync(bool carrierLease, TimeSpan stepLease, bool drain = false)
         {
             string baseConnectionString = LockWaitHarness.RequireConnectionString();
-            string databaseName = "memo_lease_" + Guid.NewGuid().ToString("N");
-            string admin = new NpgsqlConnectionStringBuilder(baseConnectionString) { Pooling = false }.ConnectionString;
-            await ExecuteAsync(admin, Bifrost.Tests.Shared.AsyncResourceStack.CreateDatabaseSql(databaseName));
-            string owner = new NpgsqlConnectionStringBuilder(baseConnectionString) { Database = databaseName }.ConnectionString;
+            var (databaseName, owner, admin) = await ServerTemplateDatabase.CreateMigratedAsync(baseConnectionString, "memo_lease");
             byte[] leaseKey = RandomNumberGenerator.GetBytes(32);
             byte[] transportKey = RandomNumberGenerator.GetBytes(32);
             var entered = new TaskCompletionSource<(string LeaseToken, string EffectScope)>(TaskCreationOptions.RunContinuationsAsynchronously);

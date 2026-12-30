@@ -70,6 +70,13 @@ internal static class DurableActivationExecutionCache
             this.Bound(planner.Prepare(bindings, run, node, cursorId, state));
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public WorkflowCodeOutcome<DispatchIntent> TryPrepare(WorkflowRunIdentity run, string node, Guid cursorId, JsonElement state) =>
+            planner.TryPrepare(bindings, run, node, cursorId, state).Match(
+                this,
+                static (self, intent) => WorkflowCodeOutcome<DispatchIntent>.Succeeded(self.Bound(intent)),
+                static (_, failure) => WorkflowCodeOutcome<DispatchIntent>.Failed(failure));
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public DispatchIntent PrepareCompensation(
             WorkflowRunIdentity run,
             string node,
@@ -79,6 +86,17 @@ internal static class DurableActivationExecutionCache
             DateTimeOffset defaultDeadline,
             int attempt = 1) =>
             planner.PrepareCompensation(bindings, run, node, cursorId, state, context, defaultDeadline, attempt);
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public WorkflowCodeOutcome<DispatchIntent> TryPrepareCompensation(
+            WorkflowRunIdentity run,
+            string node,
+            Guid cursorId,
+            JsonElement state,
+            CompensationContext context,
+            DateTimeOffset defaultDeadline,
+            int attempt = 1) =>
+            planner.TryPrepareCompensation(bindings, run, node, cursorId, state, context, defaultDeadline, attempt);
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public ContinuationDecision Plan(OutcomeNotification notice, ContinuationObservation observation)
@@ -114,6 +132,17 @@ internal static class DurableActivationExecutionCache
             return this.planner.Prepare(run, node, cursorId, state);
         }
 
+        public WorkflowCodeOutcome<DispatchIntent> TryPrepare(
+            IContinuationBindings bindings,
+            WorkflowRunIdentity run,
+            string node,
+            Guid cursorId,
+            JsonElement state)
+        {
+            using var scope = this.proxy.Push(bindings);
+            return this.planner.TryPrepare(run, node, cursorId, state);
+        }
+
         public DispatchIntent PrepareCompensation(
             IContinuationBindings bindings,
             WorkflowRunIdentity run,
@@ -126,6 +155,20 @@ internal static class DurableActivationExecutionCache
         {
             using var scope = this.proxy.Push(bindings);
             return this.planner.PrepareCompensation(run, node, cursorId, state, context, defaultDeadline, attempt);
+        }
+
+        public WorkflowCodeOutcome<DispatchIntent> TryPrepareCompensation(
+            IContinuationBindings bindings,
+            WorkflowRunIdentity run,
+            string node,
+            Guid cursorId,
+            JsonElement state,
+            CompensationContext context,
+            DateTimeOffset defaultDeadline,
+            int attempt)
+        {
+            using var scope = this.proxy.Push(bindings);
+            return this.planner.TryPrepareCompensation(run, node, cursorId, state, context, defaultDeadline, attempt);
         }
 
         public ContinuationDecision Plan(IContinuationBindings bindings, OutcomeNotification notice, ContinuationObservation observation)

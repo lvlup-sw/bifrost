@@ -20,7 +20,7 @@ public sealed partial class PostgresAllocatorTests
     [Test]
     public async Task AnEmptyPumpClaimWakesTheCallerThatWaitsForAPlace()
     {
-        await using var database = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(CancellationToken.None);
+        await using var database = await WorkflowTransactionTests.OwnedDatabase.CreateMigratedAsync(CancellationToken.None);
         await using var dataSource = BifrostNpgsqlDataSourceDefaults.CreatePooled(database.ConnectionString);
         string pool = $"pump-window-{Guid.NewGuid():N}";
         await using var connectionScope = await WorkflowConnectionScope.OpenAsync(dataSource);
@@ -82,7 +82,7 @@ public sealed partial class PostgresAllocatorTests
     [Test]
     public async Task WakeClaimFusesSynchronousHandlerIntoSingleCommitAndSupportsAsyncHandlers()
     {
-        await using var database = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(CancellationToken.None);
+        await using var database = await WorkflowTransactionTests.OwnedDatabase.CreateMigratedAsync(CancellationToken.None);
         await using var dataSource = BifrostNpgsqlDataSourceDefaults.CreatePooled(database.ConnectionString);
         string pool = $"w4-wake-{Guid.NewGuid():N}";
         string scopeName = $"scope-{pool}";
@@ -192,7 +192,7 @@ public sealed partial class PostgresAllocatorTests
     [Test]
     public async Task StartAndClaimCommitsNewWorkAlreadyLeasedAndSpillsOverflowToPending()
     {
-        await using var database = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(CancellationToken.None);
+        await using var database = await WorkflowTransactionTests.OwnedDatabase.CreateMigratedAsync(CancellationToken.None);
         await using var dataSource = BifrostNpgsqlDataSourceDefaults.CreatePooled(database.ConnectionString);
         string pool = $"w4-colocated-{Guid.NewGuid():N}";
         string scopeName = $"scope-{pool}";
@@ -283,7 +283,7 @@ public sealed partial class PostgresAllocatorTests
     [Test]
     public async Task ContinuousShardedDispatcherParksEmptyShardsWithoutGrantCommitsAndWakesOnNotify()
     {
-        await using var database = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(CancellationToken.None);
+        await using var database = await WorkflowTransactionTests.OwnedDatabase.CreateMigratedAsync(CancellationToken.None);
         await using var dataSource = BifrostNpgsqlDataSourceDefaults.CreatePooled(database.ConnectionString);
         string pool = $"d2-sharded-{Guid.NewGuid():N}";
         string scopeName = $"scope-{pool}";
@@ -407,7 +407,7 @@ public sealed partial class PostgresAllocatorTests
     [Test]
     public async Task LiveArrivalFifoDispatcherSustainsSyncAndAsyncArrivalWavesInFifoOrder()
     {
-        await using var database = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(CancellationToken.None);
+        await using var database = await WorkflowTransactionTests.OwnedDatabase.CreateMigratedAsync(CancellationToken.None);
         await using var dataSource = BifrostNpgsqlDataSourceDefaults.CreatePooled(database.ConnectionString);
         string pool = $"d1-fifo-live-{Guid.NewGuid():N}";
         string scopeName = $"scope-{pool}";
@@ -498,7 +498,7 @@ public sealed partial class PostgresAllocatorTests
     [Test]
     public async Task StrictSmallCapFifoDispatcherCoalescesConcurrentSlotCompletionsIntoBatchHandoffs()
     {
-        await using var database = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(CancellationToken.None);
+        await using var database = await WorkflowTransactionTests.OwnedDatabase.CreateMigratedAsync(CancellationToken.None);
         await using var dataSource = BifrostNpgsqlDataSourceDefaults.CreatePooled(database.ConnectionString);
         string pool = $"d3-strict4-{Guid.NewGuid():N}";
         string scopeName = $"scope-{pool}";

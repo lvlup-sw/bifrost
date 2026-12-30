@@ -13,6 +13,7 @@ using System.Text.Json;
 using Bifrost.Buffers;
 using Bifrost.Contracts;
 using Bifrost.Durable.Allocation;
+using Bifrost.Durable.Workflow.Dispatch;
 using Bifrost.Durable.Workflow.Effects;
 using Bifrost.Durable.Workflow.Kernel;
 using Bifrost.Durable.Workflow.Recovery;
@@ -987,7 +988,13 @@ internal static partial class EmbeddedWorkflowKernelStore
             var syncFn = compDef.Function
                 ?? throw new InvalidOperationException($"Node '{entry.NodeKey}' declares neither a synchronous nor an asynchronous compensation.");
             var ctxElem = execution.Walker.CompensationArgument(compContext);
-            JsonElement reduced = execution.Bindings.Invoke(syncFn, [state, ctxElem]).Clone();
+            JsonElement reduced = WorkflowCodeGateway.InvokeCloned(execution.Bindings, syncFn, [state, ctxElem], "compensation-sync").Match(
+                static value => value,
+                static failure =>
+                {
+                    failure.Throw();
+                    throw failure.Exception;
+                });
             if (reduced.ValueKind == JsonValueKind.Undefined)
             {
                 throw new InvalidOperationException("The compensation binding did not return a valid workflow state.");
@@ -1272,7 +1279,13 @@ internal static partial class EmbeddedWorkflowKernelStore
         if (outcome.Kind == AllocationOutcomeKind.Succeeded)
         {
             JsonElement nextState = compDispatch.OnSuccess is { } reducer && typedResult is not null
-                ? execution.Bindings.Invoke(reducer, [payload.State, typedResult.Value]).Clone()
+                ? WorkflowCodeGateway.InvokeCloned(execution.Bindings, reducer, [payload.State, typedResult.Value], "compensation-reducer").Match(
+                    static value => value,
+                    static failure =>
+                    {
+                        failure.Throw();
+                        throw failure.Exception;
+                    })
                 : payload.State.Clone();
             Guid? entryRun = compStaged.CompensationEntryRunId;
             long? entryStep = compStaged.CompensationStepOrd;
@@ -1493,11 +1506,31 @@ internal static partial class EmbeddedWorkflowKernelStore
 
         JsonElement currentState = ParseState(snap.StateJson);
         var ctxJson = execution.Walker.CompensationArgument(new CompensationContext(compensation.Invocation, compensation.Effect));
-        JsonElement rawCompResult = execution.Bindings.Invoke(compFn, [currentState, ctxJson]);
-        JsonElement compState = rawCompResult.Clone();
-        if (compState.ValueKind == JsonValueKind.Undefined)
+        var (compState, compFailure) = WorkflowCodeGateway.InvokeCloned(execution.Bindings, compFn, [currentState, ctxJson], "compensation-sync").Match(
+            static value => value.ValueKind == JsonValueKind.Undefined
+                ? (default(JsonElement), new WorkflowCodeFailure(
+                    new InvalidOperationException("The compensation requires a valid workflow state result."),
+                    "compensation-sync"))
+                : (value, (WorkflowCodeFailure?)null),
+            static err => (default(JsonElement), (WorkflowCodeFailure?)err));
+        if (compFailure is not null)
         {
-            throw new InvalidOperationException("The compensation requires a valid workflow state result.");
+            await CommitOperatorWorkflowFailureToReviewAsync(
+                transactions,
+                activations,
+                pinnedRun,
+                snap.DeploymentId,
+                run.GraphDigest,
+                snap.CurrentRevision,
+                snap.OriginJson,
+                currentState,
+                ParseLoops(snap.LoopsJson),
+                snap.LedgerNode,
+                request.DecisionId.ToString("D"),
+                compFailure,
+                transactions.Clock.GetUtcNow(),
+                cancellationToken);
+            return new DurableCompensationResult(false, Reason: compFailure.Reason);
         }
 
         return await CommitSucceededRunCompensationAsync(
@@ -1518,6 +1551,53 @@ internal static partial class EmbeddedWorkflowKernelStore
             snap.LoopsJson,
             transactions.Clock,
             cancellationToken);
+    }
+
+    private static async Task CommitOperatorWorkflowFailureToReviewAsync(
+        WorkflowTransactions transactions,
+        WorkflowActivationCatalog activations,
+        WorkflowRunIdentity pinnedRun,
+        string deploymentId,
+        string graphDigest,
+        int expectedRevision,
+        string? originJson,
+        JsonElement currentState,
+        ImmutableDictionary<string, int> loops,
+        string node,
+        string inputIdentity,
+        WorkflowCodeFailure failure,
+        DateTimeOffset nowUtc,
+        CancellationToken cancellationToken)
+    {
+        string serviceSchema = transactions.DocumentStore.Options.DatabaseSchemaName;
+        string defaultPool = ResolveDefaultKernelPool(transactions, activations, pinnedRun);
+        var kernelRun = new WorkflowKernel.Run(
+            pinnedRun.Workflow.Name, pinnedRun.Workflow.Version, pinnedRun.Scope, deploymentId, graphDigest, pinnedRun.Generation);
+        var review = DurableCoordinator.ReviewEmbeddedKernelDecision(
+            expectedRevision,
+            pinnedRun,
+            originJson,
+            currentState,
+            loops,
+            DurableWorkflowCodeGateway.ToDecisionFailure(failure, WorkflowKernel.DecisionInputKind.Position, node, inputIdentity),
+            nowUtc);
+        var committed = await CommitKernelTransitionAsync(
+            ControlKernelFor(transactions.DataSource, serviceSchema, defaultPool),
+            defaultPool,
+            pinnedRun.Tenant,
+            kernelRun,
+            expectedRevision,
+            claim: null,
+            review,
+            extraRecords: review.SideRecords ?? [],
+            callerTransaction: null,
+            cancellationToken,
+            fromSucceeded: true,
+            carriers: transactions.EmbeddedKernel);
+        if (committed.Applied)
+        {
+            NotifyKernelAfterTransitionCommit(transactions, committed);
+        }
     }
 
     private sealed record SucceededRunCompensationSnapshot(
@@ -1885,9 +1965,37 @@ internal static partial class EmbeddedWorkflowKernelStore
 
         string defaultPool = ResolveDefaultKernelPool(transactions, activations, pinnedRun);
         var kernelRun = new WorkflowKernel.Run(run.Workflow.Name, run.Workflow.Version, run.Scope, snap.DeploymentId, snap.GraphDigest, run.Generation);
-        var step = PlanKernelRollbackStep(
-            execution, routes, defaultPool, pinnedRun, snap.CurrentRev, ParseState(snap.StateJson), ParseLoops(snap.LoopsJson), pending,
-            new KernelRollbackIdentity(request.DecisionId, request.Actor, request.Reason, "Cancelled"), nowUtc);
+        JsonElement currentState = ParseState(snap.StateJson);
+        var currentLoops = ParseLoops(snap.LoopsJson);
+        var rollbackIdentity = new KernelRollbackIdentity(request.DecisionId, request.Actor, request.Reason, "Cancelled");
+        var (step, rollbackFailure) = WorkflowCodeGateway.Run(
+            (Execution: execution, Routes: routes, DefaultPool: defaultPool, PinnedRun: pinnedRun, CurrentRev: snap.CurrentRev, State: currentState, Loops: currentLoops, Pending: pending, Identity: rollbackIdentity, NowUtc: nowUtc),
+            static ctx => PlanKernelRollbackStep(
+                ctx.Execution, ctx.Routes, ctx.DefaultPool, ctx.PinnedRun, ctx.CurrentRev, ctx.State, ctx.Loops, ctx.Pending, ctx.Identity, ctx.NowUtc),
+            "rollback").Match(
+            static planned => (planned, (WorkflowCodeFailure?)null),
+            static err => ((KernelRollbackStep?)null, (WorkflowCodeFailure?)err));
+        if (rollbackFailure is not null || step is null)
+        {
+            var failure = rollbackFailure ?? new WorkflowCodeFailure(new InvalidOperationException("Unable to plan workflow rollback."), "rollback");
+            await CommitOperatorWorkflowFailureToReviewAsync(
+                transactions,
+                activations,
+                pinnedRun,
+                snap.DeploymentId,
+                snap.GraphDigest,
+                snap.CurrentRev,
+                originJson: null,
+                currentState,
+                currentLoops,
+                pending.Count > 0 ? pending[0].NodeKey : string.Empty,
+                request.DecisionId.ToString("D"),
+                failure,
+                nowUtc,
+                cancellationToken);
+            return new DurableRollbackResult(false, Reason: failure.Reason);
+        }
+
         var unwound = await CommitKernelTransitionAsync(
             ControlKernelFor(dataSource, serviceSchema, defaultPool),
             defaultPool,
@@ -2187,8 +2295,20 @@ internal static partial class EmbeddedWorkflowKernelStore
         if (kernelWork is null ||
             kernelWork.RunRow.Scope != address.Scope ||
             kernelWork.RunRow.Generation != address.Generation ||
-            kernelWork.InvocationId != address.InvocationId ||
-            DurableCoordinator.ReconstructKernelIntentStatic(activations, kernelWork) is not { } originalIntent ||
+            kernelWork.InvocationId != address.InvocationId)
+        {
+            return new WorkflowWorkRerunResult(WorkflowWorkRerunStatus.NotFound);
+        }
+
+        var (reconstructedIntent, reconstructFailure) = DurableCoordinator.TryReconstructKernelIntentStatic(activations, kernelWork).Match(
+            static intent => (intent, (WorkflowCodeFailure?)null),
+            static err => ((DispatchIntent?)null, (WorkflowCodeFailure?)err));
+        if (reconstructFailure is not null)
+        {
+            return new WorkflowWorkRerunResult(WorkflowWorkRerunStatus.Ineligible);
+        }
+
+        if (reconstructedIntent is not { } originalIntent ||
             !await access.AllowsAsync(principal, originalIntent, request, cancellationToken))
         {
             return new WorkflowWorkRerunResult(WorkflowWorkRerunStatus.NotFound);

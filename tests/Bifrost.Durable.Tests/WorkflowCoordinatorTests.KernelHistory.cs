@@ -133,7 +133,7 @@ public sealed partial class WorkflowCoordinatorTests
             services => services.AddSingleton<ITransactionObserver>(observer));
         try
         {
-            await host.Services.MigrateBifrostWorkflowStorageAsync(ct);
+            await EnsureWorkflowStorageAsync(host.Services, ct);
             await host.StartAsync(ct);
             await using var scope = host.Services.CreateAsyncScope();
             var runs = scope.ServiceProvider.GetRequiredService<IWorkflowRunClient>();
@@ -246,7 +246,7 @@ public sealed partial class WorkflowCoordinatorTests
             ]);
         try
         {
-            await host.Services.MigrateBifrostWorkflowStorageAsync(ct);
+            await EnsureWorkflowStorageAsync(host.Services, ct);
             await host.StartAsync(ct);
             await using var scope = host.Services.CreateAsyncScope();
             var runs = scope.ServiceProvider.GetRequiredService<IWorkflowRunClient>();
@@ -331,7 +331,7 @@ public sealed partial class WorkflowCoordinatorTests
             static (_, value, _, _) => ValueTask.FromResult(value + 100));
         try
         {
-            await host.Services.MigrateBifrostWorkflowStorageAsync(ct);
+            await EnsureWorkflowStorageAsync(host.Services, ct);
             await host.StartAsync(ct);
             await using var scope = host.Services.CreateAsyncScope();
             var runs = scope.ServiceProvider.GetRequiredService<IWorkflowRunClient>();
@@ -404,7 +404,7 @@ public sealed partial class WorkflowCoordinatorTests
             ]);
         try
         {
-            await host.Services.MigrateBifrostWorkflowStorageAsync(ct);
+            await EnsureWorkflowStorageAsync(host.Services, ct);
             await host.StartAsync(ct);
             await using var scope = host.Services.CreateAsyncScope();
             var runs = scope.ServiceProvider.GetRequiredService<IWorkflowRunClient>();
@@ -530,7 +530,7 @@ public sealed partial class WorkflowCoordinatorTests
             ]);
         try
         {
-            await host.Services.MigrateBifrostWorkflowStorageAsync(ct);
+            await EnsureWorkflowStorageAsync(host.Services, ct);
             var sweeper = host.Services.GetServices<IHostedService>().OfType<WorkflowPendingDeadlineSweeper>().Single();
             sweeper.SettlementsLeftUnstamped = broken;
             await host.StartAsync(ct);
@@ -675,7 +675,7 @@ public sealed partial class WorkflowCoordinatorTests
                 static (_, value, _, _) => ValueTask.FromResult(value));
             try
             {
-                await dying.Services.MigrateBifrostWorkflowStorageAsync(ct);
+                await EnsureWorkflowStorageAsync(dying.Services, ct);
                 await dying.StartAsync(ct);
                 await using var scope = dying.Services.CreateAsyncScope();
                 var runs = scope.ServiceProvider.GetRequiredService<IWorkflowRunClient>();
@@ -958,7 +958,7 @@ public sealed partial class WorkflowCoordinatorTests
             ]);
         try
         {
-            await host.Services.MigrateBifrostWorkflowStorageAsync(ct);
+            await EnsureWorkflowStorageAsync(host.Services, ct);
             await host.StartAsync(ct);
             await using var scope = host.Services.CreateAsyncScope();
             var runs = scope.ServiceProvider.GetRequiredService<IWorkflowRunClient>();
@@ -991,7 +991,7 @@ public sealed partial class WorkflowCoordinatorTests
             ]);
         try
         {
-            await host.Services.MigrateBifrostWorkflowStorageAsync(ct);
+            await EnsureWorkflowStorageAsync(host.Services, ct);
             await host.StartAsync(ct);
             await using var scope = host.Services.CreateAsyncScope();
             var runs = scope.ServiceProvider.GetRequiredService<IWorkflowRunClient>();
@@ -1022,7 +1022,7 @@ public sealed partial class WorkflowCoordinatorTests
             static (_, value, _, _) => ValueTask.FromResult(value));
         try
         {
-            await host.Services.MigrateBifrostWorkflowStorageAsync(ct);
+            await EnsureWorkflowStorageAsync(host.Services, ct);
             await host.StartAsync(ct);
             await using var scope = host.Services.CreateAsyncScope();
             var runs = scope.ServiceProvider.GetRequiredService<IWorkflowRunClient>();

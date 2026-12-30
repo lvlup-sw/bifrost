@@ -38,7 +38,7 @@ public sealed partial class WorkflowCoordinatorTests
             static (_, value, _, _) => ValueTask.FromResult(value + 100));
         try
         {
-            await host.Services.MigrateBifrostWorkflowStorageAsync(ct);
+            await EnsureWorkflowStorageAsync(host.Services, ct);
             await host.StartAsync(ct);
             await using var scope = host.Services.CreateAsyncScope();
             var runs = scope.ServiceProvider.GetRequiredService<IWorkflowRunClient>();

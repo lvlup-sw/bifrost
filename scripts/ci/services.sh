@@ -26,10 +26,12 @@ start_service() {
 }
 
 # start_postgres VARIABLE IMAGE [SERVER_OPTIONS...]
+# Extra container flags (such as --tmpfs) can be supplied via postgres_run_args.
+postgres_run_args=()
 start_postgres() {
   local destination=$1 image=$2 container
   shift 2
-  container=$("$engine" run --detach --publish "127.0.0.1::5432" "${service_args[@]}" \
+  container=$("$engine" run --detach --publish "127.0.0.1::5432" "${service_args[@]}" "${postgres_run_args[@]}" \
     --env POSTGRES_HOST_AUTH_METHOD=trust "$image" -c max_connections=400 "$@")
   containers+=("$container")
   printf -v "$destination" '%s' "$container"
@@ -54,7 +56,16 @@ wait_postgres() {
 # Start the services of the source tests, except the witness server: the workload server with
 # pgvector, the performance test servers, the scheduler emulator, the three RESP backends and a password server.
 start_source_services() {
-  start_postgres workload "$vector_image"
+  local tmpfs_size="${BIFROST_POSTGRES_TMPFS_SIZE:-2g}"
+  if [[ "$tmpfs_size" != "0" && "$tmpfs_size" != "none" ]]; then
+    # Keep fsync/synchronous_commit/full_page_writes at production defaults while
+    # backing the disposable workload container with RAM to avoid overlayfs/EBS fsync stalls.
+    postgres_run_args=(--tmpfs "/var/lib/postgresql/data:rw,size=$tmpfs_size")
+    start_postgres workload "$vector_image" -c max_wal_size=512MB
+    postgres_run_args=()
+  else
+    start_postgres workload "$vector_image"
+  fi
   # WAL positions span databases, and other sessions can delay heap pruning.
   # The Server and Durable test lanes take these measurements concurrently.
   start_postgres server_perf "$vector_image"

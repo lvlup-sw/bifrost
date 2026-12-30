@@ -2767,7 +2767,7 @@ public sealed partial class BifrostServerTests
         }
     }
 
-    private sealed class PrivateDatabase : IAsyncDisposable
+    internal sealed class PrivateDatabase : IAsyncDisposable
     {
         private readonly string adminConnectionString;
         private readonly string dbName;
@@ -2783,8 +2783,17 @@ public sealed partial class BifrostServerTests
 
         public static async Task<PrivateDatabase> CreateAsync(string baseConnectionString)
         {
+            var (dbName, connectionString, adminConnectionString) = await ServerTemplateDatabase.CreateMigratedAsync(
+                baseConnectionString,
+                "bifrost_srv");
+            return new PrivateDatabase(adminConnectionString, dbName, connectionString);
+        }
+
+        public static async Task<PrivateDatabase> CreateEmptyAsync(string baseConnectionString)
+        {
             string dbName = $"bifrost_srv_{Guid.NewGuid():N}";
-            await using (var connScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(baseConnectionString))
+            string adminConnectionString = new NpgsqlConnectionStringBuilder(baseConnectionString) { Database = "postgres", Pooling = false }.ConnectionString;
+            await using (var connScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(adminConnectionString))
             {
                 var conn = connScope.Connection;
                 await using var cmd = new NpgsqlCommand(Bifrost.Tests.Shared.AsyncResourceStack.CreateDatabaseSql(dbName), conn);
@@ -2795,7 +2804,7 @@ public sealed partial class BifrostServerTests
             {
                 Database = dbName,
             };
-            return new PrivateDatabase(baseConnectionString, dbName, builder.ConnectionString);
+            return new PrivateDatabase(adminConnectionString, dbName, builder.ConnectionString);
         }
 
         public static async Task<PrivateDatabase> CloneFromAsync(string baseConnectionString, PrivateDatabase source)

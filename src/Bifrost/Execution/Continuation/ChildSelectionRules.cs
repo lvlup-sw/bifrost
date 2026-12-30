@@ -44,15 +44,46 @@ internal static class ChildSelectionRules
         return plan;
     }
 
-    internal static JsonElement Fold(IContinuationBindings bindings, SubworkflowDefinition link, JsonElement state,
+    internal static WorkflowCodeOutcome<ChildSelection<JsonElement>> TryRead(
+        IContinuationBindings bindings,
+        BindingReference input,
+        JsonElement state,
+        IEnumerable<string> owned,
+        int limit) =>
+        WorkflowCodeGateway.Invoke(bindings, input, [state], "child-input").Match(
+            (Owned: owned, Limit: limit, Id: input.Id),
+            static (ctx, value) => WorkflowCodeGateway.Run(
+                (Value: value, ctx.Owned, ctx.Limit),
+                static s => Read(s.Value, s.Owned, s.Limit),
+                "child-input",
+                ctx.Id),
+            static (_, failure) => WorkflowCodeOutcome<ChildSelection<JsonElement>>.Failed(failure));
+
+    internal static WorkflowCodeOutcome<JsonElement> TryFold(
+        IContinuationBindings bindings,
+        SubworkflowDefinition link,
+        JsonElement state,
         ChildCompletion<JsonElement> outcome)
     {
         if (outcome.Outcome is not (EdgeKind.Success or EdgeKind.Cancelled or EdgeKind.Failure))
         {
-            throw new InvalidOperationException("A child wait requires a final success, cancellation or failure.");
+            return WorkflowCodeOutcome<JsonElement>.Failed(new WorkflowCodeFailure(
+                new InvalidOperationException("A child wait requires a final success, cancellation or failure."),
+                "child-completion",
+                link.Completion.Id));
         }
 
         var payload = JsonSerializer.SerializeToElement(outcome, ContinuationJsonContext.Default.ChildCompletion);
-        return bindings.Invoke(link.Completion, [state, payload]).Clone();
+        return WorkflowCodeGateway.InvokeCloned(bindings, link.Completion, [state, payload], "child-completion");
     }
+
+    internal static JsonElement Fold(IContinuationBindings bindings, SubworkflowDefinition link, JsonElement state,
+        ChildCompletion<JsonElement> outcome) =>
+        TryFold(bindings, link, state, outcome).Match(
+            static value => value,
+            static failure =>
+            {
+                System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure.Exception).Throw();
+                return default;
+            });
 }

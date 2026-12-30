@@ -30,6 +30,14 @@ internal abstract partial class WorkflowKernel
 
     internal void ClearPotentialTimedWaits() => Volatile.Write(ref this.pendingTimedWaits, 0);
 
+    internal int ReadPotentialQueuedWaiters() => Volatile.Read(ref this.pendingQueuedStarts);
+
+    internal bool TryClearPotentialQueuedWaiters(int expected) =>
+        Interlocked.CompareExchange(ref this.pendingQueuedStarts, 0, expected) == expected;
+
+    internal void EnsurePotentialQueuedWaiters() =>
+        _ = Interlocked.CompareExchange(ref this.pendingQueuedStarts, 1, 0);
+
     internal void RecordQueuedStartsClaimed(int count)
     {
         if (count <= 0)
@@ -47,6 +55,31 @@ internal abstract partial class WorkflowKernel
             }
         }
     }
+
+    internal async Task<bool> HasRunnableQueuedWorkAsync(string pool, CancellationToken cancellationToken)
+    {
+        await using var connScope = await WorkflowConnectionScope.OpenAsync(this.DataSource, cancellationToken);
+        await using var cmd = new NpgsqlCommand(HasRunnableQueuedWorkSql, connScope.Connection);
+        PgParamBuilder.For(cmd.Parameters).Text(pool);
+        return await cmd.ExecuteScalarAsync(cancellationToken) is true;
+    }
+
+    private const string HasRunnableQueuedWorkSql = """
+        SELECT EXISTS (
+            SELECT 1
+            FROM bifrost_server.workflow_queue
+            WHERE pool = $1
+              AND not_before IS NULL
+              AND queue_kind IN (0, 1, 3)
+        ) OR EXISTS (
+            SELECT 1
+            FROM bifrost_server.workflow_queue
+            WHERE pool = $1
+              AND not_before IS NOT NULL
+              AND not_before <= clock_timestamp()
+              AND queue_kind IN (0, 1, 3)
+        )
+        """;
 
     protected virtual void OnTimedWaitScheduled(string pool, DateTimeOffset wakeAtUtc)
     {
@@ -2174,4 +2207,83 @@ internal abstract partial class WorkflowKernel
 
     private static async ValueTask<short> ReadAdmitQueuedCarrierCodeAsync(NpgsqlDataReader reader, CancellationToken ct) =>
         await reader.ReadAsync(ct) ? PgRowReader.Over(reader).Int16(0) : (short)0;
+
+    /// <summary>The claim fence checked by <c>bifrost_server.record_no_progress_fault_v1</c>.</summary>
+    internal enum NoProgressClaimKind : short
+    {
+        /// <summary>A kernel step lease in <c>workflow_slot</c>.</summary>
+        StepLease = 0,
+
+        /// <summary>A due timer row in <c>workflow_queue</c> (kinds 2, 4 or 5).</summary>
+        DueTimer = 1,
+
+        /// <summary>A parent-wake run-ready row in <c>workflow_queue</c> (kind 6).</summary>
+        ParentWake = 2,
+
+        /// <summary>A carrier lease in <c>bifrost_allocation.intent</c>.</summary>
+        CarrierLease = 3,
+    }
+
+    /// <summary>Result of recording one non-database host fault against a run revision.</summary>
+    /// <param name="Applied">True when the run and active claim fence matched and the counter updated.</param>
+    /// <param name="MovedToReview">True when the fault reached the limit and moved the run to <c>ReviewRequired</c>.</param>
+    /// <param name="FaultCount">The updated consecutive no-progress fault count for the revision.</param>
+    internal readonly record struct NoProgressFaultOutcome(bool Applied, bool MovedToReview, int FaultCount);
+
+    private const string RecordNoProgressFaultCallSql =
+        "SELECT applied, moved_to_review, fault_count FROM bifrost_server.record_no_progress_fault_v1($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)";
+
+    /// <summary>
+    /// Atomically increments the stored turns-without-progress counter for a run revision under its active
+    /// claim fence, moving the run to <c>ReviewRequired</c> with evidence once <paramref name="faultLimit"/> is reached (#708, U-12).
+    /// </summary>
+    internal async ValueTask<NoProgressFaultOutcome> RecordNoProgressFaultAsync(
+        string tenant,
+        Run run,
+        int expectedRevision,
+        NoProgressClaimKind claimKind,
+        Guid? workId,
+        Guid? leaseId,
+        short? queueKind,
+        string errorText,
+        string? nodeKey,
+        string? inputId,
+        int faultLimit,
+        CancellationToken cancellationToken)
+    {
+        await using var cmd = new NpgsqlCommand(RecordNoProgressFaultCallSql);
+        PgParamBuilder.For(cmd.Parameters)
+            .Text(this.ServiceSchema)
+            .Text(tenant)
+            .Text(run.WorkflowName)
+            .Int(run.WorkflowVersion)
+            .Text(run.Scope)
+            .BigInt(run.Generation)
+            .Int(expectedRevision)
+            .SmallInt((short)claimKind)
+            .Uuid(workId)
+            .Uuid(leaseId)
+            .SmallInt(queueKind)
+            .Text(errorText)
+            .Text(nodeKey)
+            .Text(inputId)
+            .Int(faultLimit);
+        return await this.CallAsync(
+            cmd,
+            callerTransaction: null,
+            ReadNoProgressFaultOutcomeAsync,
+            cancellationToken,
+            this.IsBucketFencingActive ? [this.BucketIdFor(tenant, run.Scope)] : null);
+    }
+
+    private static async ValueTask<NoProgressFaultOutcome> ReadNoProgressFaultOutcomeAsync(NpgsqlDataReader reader, CancellationToken ct)
+    {
+        if (!await reader.ReadAsync(ct))
+        {
+            return default;
+        }
+
+        var row = PgRowReader.Over(reader);
+        return new NoProgressFaultOutcome(row.Boolean(0), row.Boolean(1), row.Int32(2));
+    }
 }

@@ -174,7 +174,7 @@ public sealed partial class WorkflowCoordinatorTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         var ct = timeout.Token;
-        await using var db = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(ct);
+        await using var db = await WorkflowTransactionTests.OwnedDatabase.CreateMigratedAsync(ct);
         await using var host = await Fixture.StartAsync(
             service: Compile(terminalFirst: true), connectionString: db.ConnectionString,
             productionFastPath: true, useWorkflowKernel: true,
@@ -215,7 +215,7 @@ public sealed partial class WorkflowCoordinatorTests
     public async Task StandaloneWakeRequiresAnAutonomousOwnerForEveryPool(bool manual, string missing)
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
-        await using var db = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(timeout.Token);
+        await using var db = await WorkflowTransactionTests.OwnedDatabase.CreateMigratedAsync(timeout.Token);
         string pool = "remote-" + Guid.NewGuid().ToString("N");
         var failure = await Assert.ThrowsAsync<InvalidOperationException>(async () =>
         {
@@ -257,7 +257,7 @@ public sealed partial class WorkflowCoordinatorTests
     public async Task SupervisedWakeCoversEachActivationSharingThePool(string dispatch, bool complete)
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
-        await using var db = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(timeout.Token);
+        await using var db = await WorkflowTransactionTests.OwnedDatabase.CreateMigratedAsync(timeout.Token);
         var compiled = Compile(terminalFirst: true);
         var retained = new WorkflowActivation(WorkerActivation(compiled), compiled, new FixtureBindings(compiled.Coordinator));
         string pool = "shared-" + Guid.NewGuid().ToString("N");
@@ -312,7 +312,7 @@ public sealed partial class WorkflowCoordinatorTests
     public async Task SupervisedWakeChecksEachGraphSharingThePool(bool routeRetained, bool dispatchCurrent)
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
-        await using var db = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(timeout.Token);
+        await using var db = await WorkflowTransactionTests.OwnedDatabase.CreateMigratedAsync(timeout.Token);
         var current = Compile(terminalFirst: true);
         var older = Compile();
         var retained = new WorkflowActivation(WorkerActivation(older), older, new FixtureBindings(older.Coordinator));
@@ -352,7 +352,7 @@ public sealed partial class WorkflowCoordinatorTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
         var ct = timeout.Token;
-        await using var database = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(ct);
+        await using var database = await WorkflowTransactionTests.OwnedDatabase.CreateMigratedAsync(ct);
         string connection = database.ConnectionString;
         string schema = "p" + Guid.NewGuid().ToString("N");
         string pool = Pool + schema;

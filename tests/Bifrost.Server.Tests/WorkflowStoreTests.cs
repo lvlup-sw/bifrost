@@ -32,7 +32,7 @@ public sealed class WorkflowStoreTests
 
         var plan = await PlanAsync(dataSource);
         await Assert.That(plan.State).IsEqualTo("current");
-        await Assert.That(await ScalarAsync<long>(dataSource, "SELECT count(*) FROM bifrost_workflow_history.history")).IsEqualTo(14L);
+        await Assert.That(await ScalarAsync<long>(dataSource, "SELECT count(*) FROM bifrost_workflow_history.history")).IsEqualTo(16L);
         await Assert.That(await ScalarAsync<long>(
             dataSource,
             "SELECT count(*) FROM pg_proc WHERE pronamespace = 'bifrost_server'::regnamespace AND proname IN (" +
@@ -74,7 +74,7 @@ public sealed class WorkflowStoreTests
 
         var before = await PlanAsync(dataSource);
         await Assert.That(before.State).IsEqualTo("legacy");
-        await Assert.That(before.Adopt.Count).IsEqualTo(14);
+        await Assert.That(before.Adopt.Count).IsEqualTo(16);
         await Assert.That(before.Apply.Count).IsEqualTo(0);
 
         await ServerWorkflowRuntime.InitializeStorageAsync(dataSource);
@@ -89,6 +89,8 @@ public sealed class WorkflowStoreTests
 
     [Test]
     [Arguments("ALTER TABLE bifrost_server.workflow_run ADD COLUMN extra integer NULL")]
+    [Arguments("ALTER TABLE bifrost_server.workflow_run DROP COLUMN derived_history")]
+    [Arguments("ALTER TABLE bifrost_server.workflow_run ALTER COLUMN format TYPE bigint")]
     [Arguments("CREATE FUNCTION bifrost_server.extra() RETURNS integer LANGUAGE sql AS 'SELECT 1'")]
     [Arguments("ALTER FUNCTION bifrost_server.lower_pool_counts_v1(text[], text[]) RESET jit")]
     [Arguments("CREATE INDEX workflow_run_later_idx ON bifrost_server.workflow_run (run_id)")]
@@ -107,6 +109,60 @@ public sealed class WorkflowStoreTests
             await ServerWorkflowRuntime.InitializeStorageAsync(dataSource));
 
         await Assert.That(error!.Message).Contains("Unrecognized workflow schema shape");
+    }
+
+    /// <summary>Swapping the logical column order changes the dense-position digest even when names and types match.</summary>
+    [Test]
+    public async Task ReorderedLogicalColumnsStopTheServer()
+    {
+        string? baseConn = Environment.GetEnvironmentVariable("BIFROST_ALLOCATION_TEST_CONN");
+        Skip.When(string.IsNullOrEmpty(baseConn), "Set BIFROST_ALLOCATION_TEST_CONN to a disposable PostgreSQL server.");
+
+        await using var db = await PrivateDatabase.CreateAsync(baseConn!);
+        await using var dataSource = BifrostNpgsqlDataSourceDefaults.CreatePooled(db.ConnectionString);
+        await ServerWorkflowRuntime.InitializeStorageAsync(dataSource);
+        await ExecuteAsync(
+            dataSource,
+            """
+            ALTER TABLE bifrost_server.workflow_run DROP COLUMN format, DROP COLUMN derived_history;
+            ALTER TABLE bifrost_server.workflow_run
+                ADD COLUMN derived_history boolean NOT NULL DEFAULT false,
+                ADD COLUMN format smallint NOT NULL DEFAULT 0;
+            """);
+
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+            await ServerWorkflowRuntime.InitializeStorageAsync(dataSource));
+
+        await Assert.That(error!.Message).Contains("Unrecognized workflow schema shape");
+    }
+
+    /// <summary>A physical template copy keeps its dropped-column attnum gaps and still validates all four workload stores.</summary>
+    [Test]
+    public async Task PhysicalTemplateCopyMatchesAllFourWorkloadStores()
+    {
+        string? baseConn = Environment.GetEnvironmentVariable("BIFROST_ALLOCATION_TEST_CONN");
+        Skip.When(string.IsNullOrEmpty(baseConn), "Set BIFROST_ALLOCATION_TEST_CONN to a disposable PostgreSQL server.");
+
+        await using var sourceDb = await PrivateDatabase.CreateAsync(baseConn!);
+        await using (var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(sourceDb.ConnectionString))
+        {
+            await ApplyStoreAsync(source, "allocator");
+            await ApplyStoreAsync(source, "effects");
+            await ApplyStoreAsync(source, "workflow");
+            await ApplyStoreAsync(source, "scheduler");
+        }
+
+        await using var copyDb = await PrivateDatabase.CloneFromAsync(baseConn!, sourceDb);
+        await using var copy = BifrostNpgsqlDataSourceDefaults.CreatePooled(copyDb.ConnectionString);
+
+        await Assert.That(await ScalarAsync<short>(
+            copy,
+            "SELECT attnum FROM pg_attribute WHERE attrelid = 'bifrost_server.workflow_checkpoint'::regclass AND attname = 'generation'"))
+            .IsEqualTo((short)5);
+        await Assert.That((await PlanStoreAsync(copy, "allocator")).State).IsEqualTo("current");
+        await Assert.That((await PlanStoreAsync(copy, "effects")).State).IsEqualTo("current");
+        await Assert.That((await PlanStoreAsync(copy, "workflow")).State).IsEqualTo("current");
+        await Assert.That((await PlanStoreAsync(copy, "scheduler")).State).IsEqualTo("current");
     }
 
     /// <summary>A waiting host must see the other host's committed slot before admitting the same tenant.</summary>
@@ -159,12 +215,23 @@ public sealed class WorkflowStoreTests
         await Assert.That(await ScalarAsync<int>(source, "SELECT active_count FROM bifrost_allocation.pool WHERE pool = 'race'")).IsEqualTo(1);
     }
 
-    private static async Task<SchemaPlan> PlanAsync(NpgsqlDataSource dataSource)
+    private static Task<SchemaPlan> PlanAsync(NpgsqlDataSource dataSource) => PlanStoreAsync(dataSource, "workflow");
+
+    private static async Task<SchemaPlan> PlanStoreAsync(NpgsqlDataSource dataSource, string store)
     {
         await using var connectionScope = await WorkflowConnectionScope.OpenAsync(dataSource);
         var connection = connectionScope.Connection;
         await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted);
-        return await SchemaMigrator.PlanAsync("workflow", transaction);
+        return await SchemaMigrator.PlanAsync(store, transaction);
+    }
+
+    private static async Task ApplyStoreAsync(NpgsqlDataSource dataSource, string store)
+    {
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(dataSource);
+        var connection = connectionScope.Connection;
+        await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted);
+        await SchemaMigrator.ApplyAsync(store, SchemaMigrator.CurrentTarget(store), transaction);
+        await FencedCommit.CommitOnceAsync(transaction);
     }
 
     private static async Task ExecuteAsync(NpgsqlDataSource dataSource, string sql)
@@ -200,6 +267,24 @@ public sealed class WorkflowStoreTests
             {
                 var conn = connScope.Connection;
                 await using var cmd = new NpgsqlCommand(Bifrost.Tests.Shared.AsyncResourceStack.CreateDatabaseSql(dbName), conn);
+                await cmd.ExecuteNonQueryAsync();
+            }
+
+            var builder = new NpgsqlConnectionStringBuilder(baseConnectionString)
+            {
+                Database = dbName,
+            };
+            return new PrivateDatabase(baseConnectionString, dbName, builder.ConnectionString);
+        }
+
+        public static async Task<PrivateDatabase> CloneFromAsync(string baseConnectionString, PrivateDatabase source)
+        {
+            WorkflowConnectionScope.ClearPool(source.ConnectionString);
+            string dbName = $"bifrost_srv_{Guid.NewGuid():N}";
+            await using (var connScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(baseConnectionString))
+            {
+                var conn = connScope.Connection;
+                await using var cmd = new NpgsqlCommand(Bifrost.Tests.Shared.AsyncResourceStack.CreateDatabaseSql(dbName, source.dbName), conn);
                 await cmd.ExecuteNonQueryAsync();
             }
 

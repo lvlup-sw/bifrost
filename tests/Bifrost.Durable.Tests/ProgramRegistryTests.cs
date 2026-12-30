@@ -35,7 +35,7 @@ namespace Bifrost.Durable.Tests;
 /// Each test installs the stores in a private database. The programs are the shared format 4 fixtures. The exchange
 /// counts come from the driver log of a counted data source, not from the code under test.
 /// </remarks>
-[NotInParallel]
+[NotInParallel(nameof(ProgramRegistryTests))]
 public sealed class ProgramRegistryTests
 {
     private const string Fixture = """
@@ -608,47 +608,19 @@ public sealed class ProgramRegistryTests
                     "Set BIFROST_ALLOCATION_TEST_CONN to a disposable PostgreSQL server. A registry case that does not run is a failure.");
             }
 
-            string name = $"bifrost_reg_{Guid.NewGuid():N}";
-            string admin = new NpgsqlConnectionStringBuilder(baseConnection) { Database = "postgres" }.ConnectionString;
-            await using (var connectionScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(admin))
-            {
-                var connection = connectionScope.Connection;
-                await using var create = new NpgsqlCommand(Bifrost.Tests.Shared.AsyncResourceStack.CreateDatabaseSql(name), connection);
-                await create.ExecuteNonQueryAsync();
-            }
+            var (name, connectionString, admin) = await PostgresTestTemplateDatabase.CreateFromTemplateAsync(
+                baseConnection,
+                "program-registry-v1",
+                "bifrost_reg",
+                InitializeTemplateAsync);
+            return new Bench(admin, connectionString, name);
 
-            var bench = new Bench(admin, new NpgsqlConnectionStringBuilder(baseConnection) { Database = name }.ConnectionString, name);
-            try
+            static async Task InitializeTemplateAsync(string templateConnection, CancellationToken ct)
             {
-                await using (var connectionScope = await WorkflowConnectionScope.OpenAsync(bench.observer))
-                {
-                    await ProcessConnectionAsync(connectionScope);
-                }
-
-                await bench.ExecuteAsync(Fixture);
-                return bench;
-            }
-            catch
-            {
-                await bench.DisposeAsync();
-                throw;
-            }
-
-            static async ValueTask ProcessConnectionAsync(WorkflowConnectionScope connectionScope)
-            {
-                var connection = connectionScope.Connection;
-                await using (var transaction = await connection.BeginTransactionAsync())
-                {
-                    await new PostgresAllocator().InitializeAsync(transaction, CancellationToken.None);
-                    await FencedCommit.CommitOnceAsync(transaction);
-                }
-
-                foreach (string store in (string[])["effects", "workflow"])
-                {
-                    await using var transaction = await connection.BeginTransactionAsync();
-                    await SchemaMigrator.ApplyAsync(store, SchemaMigrator.CurrentTarget(store), transaction, CancellationToken.None);
-                    await FencedCommit.CommitOnceAsync(transaction);
-                }
+                await WorkflowTransactionTests.OwnedDatabase.InstallCoreStoresAsync(templateConnection, ct);
+                await using var connScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(templateConnection, ct);
+                await using var cmd = new NpgsqlCommand(Fixture, connScope.Connection);
+                await cmd.ExecuteNonQueryAsync(ct);
             }
         }
 

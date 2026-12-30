@@ -61,7 +61,7 @@ public sealed partial class BifrostServerTests
     [Test]
     public async Task RunsOfAReleasedStoreContinueAfterTheCutover()
     {
-        await using var db = await PrivateDatabase.CreateAsync(RequireWaitProtocolDatabase());
+        await using var db = await PrivateDatabase.CreateEmptyAsync(RequireWaitProtocolDatabase());
         string direct = Unpooled(db.ConnectionString);
         await BuildReleasedStoreAsync(direct);
         await SeedReleasedRunsAsync(direct, withRunning: true);
@@ -133,7 +133,7 @@ public sealed partial class BifrostServerTests
     [Test]
     public async Task AdoptionResumesAfterAKillAndASecondStartChangesNothing()
     {
-        await using var db = await PrivateDatabase.CreateAsync(RequireWaitProtocolDatabase());
+        await using var db = await PrivateDatabase.CreateEmptyAsync(RequireWaitProtocolDatabase());
         string direct = Unpooled(db.ConnectionString);
         await BuildReleasedStoreAsync(direct);
         await SeedReleasedRunsAsync(direct, withRunning: false);
@@ -198,7 +198,7 @@ public sealed partial class BifrostServerTests
     [Test]
     public async Task AServerStartDoesNotUpgradeAPopulatedReleasedStore()
     {
-        await using var db = await PrivateDatabase.CreateAsync(RequireWaitProtocolDatabase());
+        await using var db = await PrivateDatabase.CreateEmptyAsync(RequireWaitProtocolDatabase());
         string direct = Unpooled(db.ConnectionString);
         await BuildReleasedStoreAsync(direct);
         await SeedReleasedRunsAsync(direct, withRunning: true);
@@ -235,7 +235,7 @@ public sealed partial class BifrostServerTests
     [Test]
     public async Task TheMigrationRefusesWhileAnotherSessionIsConnected()
     {
-        await using var db = await PrivateDatabase.CreateAsync(RequireWaitProtocolDatabase());
+        await using var db = await PrivateDatabase.CreateEmptyAsync(RequireWaitProtocolDatabase());
         string direct = Unpooled(db.ConnectionString);
         await BuildReleasedStoreAsync(direct);
         await SeedReleasedRunsAsync(direct, withRunning: true);
@@ -289,7 +289,7 @@ public sealed partial class BifrostServerTests
     [Test]
     public async Task ADatabaseWithUnfinishedDocumentRunsMigratesAndKeepsThoseTables()
     {
-        await using var db = await PrivateDatabase.CreateAsync(RequireWaitProtocolDatabase());
+        await using var db = await PrivateDatabase.CreateEmptyAsync(RequireWaitProtocolDatabase());
         string direct = Unpooled(db.ConnectionString);
         await BuildReleasedStoreAsync(direct);
         await SeedReleasedRunsAsync(direct, withRunning: true);
