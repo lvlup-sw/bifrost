@@ -499,14 +499,108 @@ public sealed partial class PlPgSqlProtocolChecksTests
             RecordedTenantCount: 3,
             ActualTenantOpenWorkRows: 3,
             RecordedCarrierCount: 2,
-            ActualCarrierRows: 2);
+            ActualCarrierRows: 2,
+            RecordedPoolPendingCount: 12,
+            ActualPoolQueueRows: 12,
+            RecordedTenantPendingCount: 4,
+            ActualTenantQueueRows: 4);
         await Assert.That(CheckCounterConservation(validSnapshot)).IsEmpty();
+        await Assert.That(schemaText).Contains("workflow_pool_pending_count");
+        await Assert.That(schemaText).Contains("workflow_pool_tenant_pending_count");
 
-        var drifted = validSnapshot with { RecordedPoolCount = 17, ActualTenantOpenWorkRows = 4 };
+        var drifted = validSnapshot with
+        {
+            RecordedPoolCount = 17,
+            ActualTenantOpenWorkRows = 4,
+            RecordedPoolPendingCount = 10,
+            ActualTenantQueueRows = 5,
+        };
         var problems = CheckCounterConservation(drifted);
         await Assert.That(problems).Contains(p => p.Contains("pool_count", StringComparison.Ordinal));
         await Assert.That(problems).Contains(p => p.Contains("ceiling", StringComparison.Ordinal));
         await Assert.That(problems).Contains(p => p.Contains("tenant_count", StringComparison.Ordinal));
+        await Assert.That(problems).Contains(p => p.Contains("workflow_pending_count", StringComparison.Ordinal));
+        await Assert.That(problems).Contains(p => p.Contains("workflow_tenant_pending_count", StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// PG009: forbids un-<c>LIMIT</c>ed <c>COUNT(*)</c>, <c>SUM</c>, <c>MIN</c>, or <c>MAX</c> scans over hot runtime
+    /// tables in the active PL/pgSQL functions under <c>src/Bifrost.Schema/Workflow/Migrations/</c>, with broken controls
+    /// proving violations are rejected and <c>LIMIT</c>-bounded probes or maintained counters pass (#770 PR 1.1).
+    /// </summary>
+    [Test]
+    public async Task PG009_HotRuntimeSqlFunctionsContainNoUnboundedHotTableAggregates_WithBrokenControl()
+    {
+        var latestFunctions = DiscoverLatestWorkflowSchemaFunctions();
+        await Assert.That(latestFunctions).IsNotEmpty();
+
+        var violations = new List<string>();
+        foreach (var (name, body) in latestFunctions.OrderBy(static kv => kv.Key, StringComparer.Ordinal))
+        {
+            if (IsExemptHistoricalOrColdHorizonFunction(name))
+            {
+                continue;
+            }
+
+            violations.AddRange(CheckNoUnboundedHotTableAggregates(name, body));
+        }
+
+        await Assert.That(violations).IsEmpty()
+            .Because("PG009: hot runtime SQL functions must not execute un-LIMITed aggregates over hot runtime tables:\n" + string.Join("\n", violations));
+
+        const string brokenQueueCount = """
+            BEGIN
+                RETURN (SELECT count(*)::int FROM bifrost_server.workflow_queue AS wq WHERE wq.pool = $1);
+            END;
+            """;
+        const string brokenRunSum = """
+            BEGIN
+                RETURN (SELECT sum(attempt)::int FROM bifrost_server.workflow_run AS wr WHERE wr.tenant = $1);
+            END;
+            """;
+        const string validCounterAndBoundedProbe = """
+            BEGIN
+                RETURN COALESCE((SELECT pc.pending_count FROM bifrost_server.workflow_pool_pending_count AS pc WHERE pc.pool = $1), 0)
+                    + (SELECT count(*)::int FROM (SELECT 1 FROM bifrost_allocation.workflow_pending AS wp WHERE wp.pool = $1 LIMIT $2) AS lim);
+            END;
+            """;
+
+        await Assert.That(CheckNoUnboundedHotTableAggregates("bifrost_server.broken_queue_count_v1", brokenQueueCount)).IsNotEmpty();
+        await Assert.That(CheckNoUnboundedHotTableAggregates("bifrost_server.broken_run_sum_v1", brokenRunSum)).IsNotEmpty();
+        await Assert.That(CheckNoUnboundedHotTableAggregates("bifrost_server.valid_counter_v1", validCounterAndBoundedProbe)).IsEmpty();
+    }
+
+    private static bool IsExemptHistoricalOrColdHorizonFunction(string functionName) =>
+        functionName.Equals("bifrost_server.advance_leases_v1", StringComparison.OrdinalIgnoreCase)
+        || functionName.Equals("bifrost_server.read_wake_plan_v1", StringComparison.OrdinalIgnoreCase);
+
+    private static Dictionary<string, string> DiscoverLatestWorkflowSchemaFunctions()
+    {
+        var functions = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var dir = RepoTree.RequireDirectory("src/Bifrost.Schema/Workflow/Migrations");
+        foreach (var cs in Directory.EnumerateFiles(dir, "*.cs", SearchOption.TopDirectoryOnly).Order(StringComparer.Ordinal))
+        {
+            var text = File.ReadAllText(cs);
+            foreach (Match match in CreateFunctionBodyRegex().Matches(text))
+            {
+                functions[match.Groups[1].Value] = match.Groups[3].Value;
+            }
+        }
+
+        return functions;
+    }
+
+    private static List<string> CheckNoUnboundedHotTableAggregates(string functionName, string body)
+    {
+        var problems = new List<string>();
+        foreach (Match match in UnboundedHotTableAggregateRegex().Matches(body))
+        {
+            var agg = match.Groups[1].Value;
+            var table = match.Groups[2].Value;
+            problems.Add($"PG009: {functionName} executes un-LIMITed {agg}(...) directly FROM {table}");
+        }
+
+        return problems;
     }
 
     private static List<string> ReadLockWaitCaseLines()
@@ -614,6 +708,16 @@ public sealed partial class PlPgSqlProtocolChecksTests
             problems.Add($"PG005: tenant_count ({snapshot.RecordedTenantCount}) exceeds per-tenant ceiling ({snapshot.PerTenantCeiling})");
         }
 
+        if (snapshot.RecordedPoolPendingCount != snapshot.ActualPoolQueueRows || snapshot.RecordedPoolPendingCount < 0)
+        {
+            problems.Add($"PG005: workflow_pending_count ({snapshot.RecordedPoolPendingCount}) != COUNT(*) workflow_queue ({snapshot.ActualPoolQueueRows})");
+        }
+
+        if (snapshot.RecordedTenantPendingCount != snapshot.ActualTenantQueueRows || snapshot.RecordedTenantPendingCount < 0)
+        {
+            problems.Add($"PG005: workflow_tenant_pending_count ({snapshot.RecordedTenantPendingCount}) != COUNT(*) tenant workflow_queue ({snapshot.ActualTenantQueueRows})");
+        }
+
         return problems;
     }
 
@@ -625,7 +729,11 @@ public sealed partial class PlPgSqlProtocolChecksTests
         int RecordedTenantCount,
         int ActualTenantOpenWorkRows,
         int RecordedCarrierCount,
-        int ActualCarrierRows);
+        int ActualCarrierRows,
+        int RecordedPoolPendingCount = 0,
+        int ActualPoolQueueRows = 0,
+        int RecordedTenantPendingCount = 0,
+        int ActualTenantQueueRows = 0);
 
     [GeneratedRegex(@"\bFOR\s+(?:NO\s+KEY\s+)?UPDATE\b", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
     private static partial Regex ForUpdateRegex();
@@ -635,6 +743,12 @@ public sealed partial class PlPgSqlProtocolChecksTests
 
     [GeneratedRegex(@"CREATE\s+(?:OR\s+REPLACE\s+)?FUNCTION\s+(bifrost_[a-z0-9_]+\.[a-z0-9_]+)\s*\(([^)]*)\)", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase | RegexOptions.Singleline)]
     private static partial Regex CreateFunctionRegex();
+
+    [GeneratedRegex(@"CREATE\s+(?:OR\s+REPLACE\s+)?FUNCTION\s+(bifrost_[a-z0-9_]+\.[a-z0-9_]+)\s*\([^)]*\).*?AS\s+(\$[a-z0-9_]*\$)(.*?)\2\s*;", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase | RegexOptions.Singleline)]
+    private static partial Regex CreateFunctionBodyRegex();
+
+    [GeneratedRegex(@"\b(count|sum|min|max)\s*\([^)]*\)\s*(?:FILTER\s*\([^)]*\)\s*)?(?:::[a-z0-9_]+\s*)?FROM\s+(bifrost_server\.workflow_run|bifrost_server\.workflow_queue|bifrost_server\.workflow_checkpoint|bifrost_allocation\.workflow_pending|bifrost_allocation\.open_work|bifrost_allocation\.intent|bifrost_effects\.attempt_step_memo)\b", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase | RegexOptions.Singleline)]
+    private static partial Regex UnboundedHotTableAggregateRegex();
 
     [GeneratedRegex(@"CREATE\s+(?:OR\s+REPLACE\s+)?FUNCTION\s+(bifrost_[a-z0-9_]+\.[a-z0-9_]+)\s*\([^)]*\).*?\$\$;", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase | RegexOptions.Singleline)]
     private static partial Regex CreateFunctionHeaderRegex();

@@ -395,30 +395,56 @@ internal static partial class EmbeddedWorkflowKernelStore
                 LIMIT 1) THEN 4 ELSE 0 END)
         """;
 
-    private const string ReadOpenInspectedKernelRunsSql =
+    private const string ReadOpenInspectedKernelRunsByTenantSql =
         "SELECT " + KernelRunProjectionColumns + """
          FROM bifrost_server.workflow_run AS wr
-        WHERE wr.service_schema = $1
+        WHERE wr.tenant = $4
           AND wr.workflow_name = $2
           AND wr.workflow_version = $3
-          AND ($4::text IS NULL OR wr.tenant = $4)
+          AND wr.service_schema = $1
           AND POSITION(E'\x1ffork:' IN wr.scope) = 0
+          AND wr.status IN ('Running', 'Waiting', 'Paused', 'ReviewRequired')
           AND wr.status IN ('Running', 'Waiting', 'Paused')
         ORDER BY wr.started_at DESC
         LIMIT $5
         """;
 
-    private const string ReadClosedInspectedKernelRunsSql =
+    private const string ReadOpenInspectedKernelRunsAllTenantsSql =
         "SELECT " + KernelRunProjectionColumns + """
          FROM bifrost_server.workflow_run AS wr
-        WHERE wr.service_schema = $1
+        WHERE wr.workflow_name = $2
+          AND wr.workflow_version = $3
+          AND wr.service_schema = $1
+          AND POSITION(E'\x1ffork:' IN wr.scope) = 0
+          AND wr.status IN ('Running', 'Waiting', 'Paused', 'ReviewRequired')
+          AND wr.status IN ('Running', 'Waiting', 'Paused')
+        ORDER BY wr.started_at DESC
+        LIMIT $4
+        """;
+
+    private const string ReadClosedInspectedKernelRunsByTenantSql =
+        "SELECT " + KernelRunProjectionColumns + """
+         FROM bifrost_server.workflow_run AS wr
+        WHERE wr.tenant = $4
           AND wr.workflow_name = $2
           AND wr.workflow_version = $3
-          AND ($4::text IS NULL OR wr.tenant = $4)
+          AND wr.service_schema = $1
           AND POSITION(E'\x1ffork:' IN wr.scope) = 0
           AND wr.status NOT IN ('Running', 'Waiting', 'Paused')
         ORDER BY wr.started_at DESC
         LIMIT $5
+        """;
+
+    private const string ReadClosedInspectedKernelRunsAllTenantsSql =
+        "SELECT " + KernelRunProjectionColumns + """
+         FROM bifrost_server.workflow_run AS wr
+        WHERE wr.workflow_name = $2
+          AND wr.workflow_version = $3
+          AND wr.service_schema = $1
+          AND POSITION(E'\x1ffork:' IN wr.scope) = 0
+          AND wr.status NOT IN ('Running', 'Waiting', 'Paused')
+        ORDER BY wr.started_at DESC
+        LIMIT $4
         """;
 
     private const string ReadUnfinishedKernelRunsForCensusSql = """
@@ -1206,7 +1232,7 @@ internal static partial class EmbeddedWorkflowKernelStore
         var open = await ReadInspectedKernelRunPageAsync(
             conn,
             tx.Transaction,
-            ReadOpenInspectedKernelRunsSql,
+            tenant is not null ? ReadOpenInspectedKernelRunsByTenantSql : ReadOpenInspectedKernelRunsAllTenantsSql,
             serviceSchema,
             workflow,
             tenant,
@@ -1216,7 +1242,7 @@ internal static partial class EmbeddedWorkflowKernelStore
             ? await ReadInspectedKernelRunPageAsync(
                 conn,
                 tx.Transaction,
-                ReadClosedInspectedKernelRunsSql,
+                tenant is not null ? ReadClosedInspectedKernelRunsByTenantSql : ReadClosedInspectedKernelRunsAllTenantsSql,
                 serviceSchema,
                 workflow,
                 tenant,
@@ -1240,12 +1266,16 @@ internal static partial class EmbeddedWorkflowKernelStore
     {
         var page = new List<WorkflowInspectedRun>();
         await using var cmd = new NpgsqlCommand(sql, conn, tx);
-        PgParamBuilder.For(cmd.Parameters)
+        var parameters = PgParamBuilder.For(cmd.Parameters)
             .Text(serviceSchema)
             .Text(workflow.Name)
-            .Int(workflow.Version)
-            .Text(tenant)
-            .Int(limit);
+            .Int(workflow.Version);
+        if (tenant is not null)
+        {
+            parameters.Text(tenant);
+        }
+
+        parameters.Int(limit);
 
         await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
