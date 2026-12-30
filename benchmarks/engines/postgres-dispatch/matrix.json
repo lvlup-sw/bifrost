@@ -489,7 +489,7 @@
           "bifrost-c1-keyed-relaxed-noisy-neighbor": "diagnostic"
         },
         "bifrost-server": {
-          "bifrost-server-c1-tenant-cap-noisy-neighbor": "diagnostic"
+          "bifrost-server-c1-tenant-cap-noisy-neighbor": "ranked"
         },
         "dbos": {
           "dbos-c1-global-partition-noisy-neighbor": "ranked",

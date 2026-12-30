@@ -1,1 +1,10 @@
 #nullable enable
+Bifrost.Server.BifrostServerOptions.AddPool(string! pool, System.Action<Bifrost.Server.ServerPoolOptions!>! configure) -> Bifrost.Server.BifrostServerOptions!
+Bifrost.Server.BifrostServerOptions.DefaultPoolPerTenantCapacity.get -> int?
+Bifrost.Server.BifrostServerOptions.DefaultPoolPerTenantCapacity.set -> void
+Bifrost.Server.ServerPoolOptions
+Bifrost.Server.ServerPoolOptions.Capacity.get -> int
+Bifrost.Server.ServerPoolOptions.Capacity.set -> void
+Bifrost.Server.ServerPoolOptions.PerTenantCapacity.get -> int?
+Bifrost.Server.ServerPoolOptions.PerTenantCapacity.set -> void
+Bifrost.Server.ServerPoolOptions.ServerPoolOptions() -> void
