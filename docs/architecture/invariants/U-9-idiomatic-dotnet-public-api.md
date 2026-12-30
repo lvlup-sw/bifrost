@@ -24,7 +24,7 @@ The [shared vocabulary](../../../eng/api/workflow-vocabulary.yml) connects each 
 ## Acceptance questions
 
 - Does the diff add a packable project without `PublicAPI/net10.0` and `PublicAPI/net11.0` baselines and the analyzer supplied by Lvlup.Build?
-- Does it silence RS0016, RS0017, RS0036, RS0037 or RS0041, through `NoWarn`, a global analyzer config, an `.editorconfig` section or a `#pragma`?
+- Does it silence RS0016, RS0017, RS0026, RS0027, RS0036, RS0037 or RS0041, through `NoWarn`, a global analyzer config, an `.editorconfig` section or a `#pragma`?
 - Does it add a public `JsonSerializerContext` or another source-generated public type, so generated members enter the baseline?
 - Does it add a `~` (oblivious) line to a baseline?
 - For a new public seam: which BCL, Microsoft.Extensions or ecosystem API does it mirror (Npgsql's `AddNpgsqlDataSource`, `IHttpClientFactory`, `ChatClientBuilder`), and do its parameter shapes and names match?
@@ -34,7 +34,7 @@ The [shared vocabulary](../../../eng/api/workflow-vocabulary.yml) connects each 
 ## Repo-grounded checks
 
 - `27` packable `src/` libraries, each with `PublicAPI/net10.0` and `PublicAPI/net11.0` baselines and one analyzer supplied by Lvlup.Build (check 9.1). The package excludes .NET tools and non-packable projects
-- No `src/` project silences a PublicAPI tracking rule (check 9.2)
+- No `src/` project silences a PublicAPI tracking or overload rule (check 9.2)
 - `src/Bifrost` tracks its whole public surface (about 3,300 lines). The allowlist scoping (`PublicApi.globalconfig` plus `src/Bifrost/.editorconfig`) was removed
 - `src/Bifrost/Services/Scheduling/ScheduleOccurrenceCalculator.cs`: `ScheduleJsonContext` is `internal`; `src/Bifrost.Durable/Workflow/Supervisor/HttpIsolatedWorkerLauncher.cs`: `SupervisorWireContext` is `internal` (check 9.3)
 - No `~` line in any baseline (check 9.4)

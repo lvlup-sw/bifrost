@@ -335,15 +335,15 @@ done
 
 Expected: empty.
 
-### Check 9.2: No PublicAPI tracking rule is silenced
+### Check 9.2: No PublicAPI tracking or overload rule is silenced
 
 ```bash
-grep -rnE '<NoWarn>.*\bRS00(16|17|36|37|41)\b|dotnet_diagnostic\.RS00(16|17|36|37|41)\.severity\s*=\s*(none|silent|suggestion)|#pragma\s+warning\s+disable\b.*\bRS00(16|17|36|37|41)\b|SuppressMessage\(.*\bRS00(16|17|36|37|41)\b' \
-  src/ Directory.Build.props Directory.Build.targets .editorconfig \
+grep -rnE '<NoWarn>.*\bRS00(16|17|26|27|36|37|41)\b|dotnet_diagnostic\.RS00(16|17|26|27|36|37|41)\.severity\s*=\s*(none|silent|suggestion)|#pragma\s+warning\s+disable\b.*\bRS00(16|17|26|27|36|37|41)\b|SuppressMessage\(.*\bRS00(16|17|26|27|36|37|41)\b' \
+  src/ Directory.Build.props Directory.Build.targets eng/analyzers/api-conventions.globalconfig .editorconfig \
   --include='*.csproj' --include='*.props' --include='*.targets' --include='*.globalconfig' --include='.editorconfig' --include='*.cs'
 ```
 
-Expected: empty. RS0026 and RS0027 (optional-parameter overload rules) are still suppressed. Turning them on is a separate API change across many optional-parameter overloads.
+Expected: empty. The check includes RS0026 and RS0027 for overloads with optional parameters.
 
 ### Check 9.3: No public source-generated JSON context
 

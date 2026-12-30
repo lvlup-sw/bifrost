@@ -30,6 +30,7 @@ namespace Bifrost.Architecture.Tests;
 /// </remarks>
 public class DeterministicChecksTests
 {
+    private const string PublicApiRulePattern = @"\bRS00(16|17|26|27|36|37|41)\b";
     private const string BfCatalogPath = "eng/diagnostics/bf-catalog.json";
 
     private static readonly string[] SealedByDefaultDirectories =
@@ -92,8 +93,10 @@ public class DeterministicChecksTests
     private static readonly Regex ConfigureAwaitFalse = new(@"\.ConfigureAwait\(\s*false\s*\)", RegexOptions.CultureInvariant);
     private static readonly Regex NotPackable = new(@"<IsPackable>\s*false\s*</IsPackable>|<PackAsTool>\s*true\s*</PackAsTool>", RegexOptions.CultureInvariant);
     private static readonly Regex PublicApiAnalyzersReference = new(@"<PackageReference\s+Include=""Microsoft\.CodeAnalysis\.PublicApiAnalyzers""", RegexOptions.CultureInvariant);
-    private static readonly Regex TrackingRuleId = new(@"\bRS00(16|17|36|37|41)\b", RegexOptions.CultureInvariant);
-    private static readonly Regex SilencedTrackingRule = new(@"<NoWarn>.*\bRS00(16|17|36|37|41)\b|dotnet_diagnostic\.RS00(16|17|36|37|41)\.severity\s*=\s*(none|silent|suggestion)|#pragma\s+warning\s+disable\b.*\bRS00(16|17|36|37|41)\b|SuppressMessage\(.*\bRS00(16|17|36|37|41)\b", RegexOptions.CultureInvariant);
+    private static readonly Regex PublicApiRuleId = new(PublicApiRulePattern, RegexOptions.CultureInvariant);
+    private static readonly Regex SilencedPublicApiRule = new(
+        $@"<NoWarn>.*{PublicApiRulePattern}|dotnet_diagnostic\.{PublicApiRulePattern}\.severity\s*=\s*(none|silent|suggestion)|#pragma\s+warning\s+disable\b.*{PublicApiRulePattern}|SuppressMessage\(.*{PublicApiRulePattern}",
+        RegexOptions.CultureInvariant);
     private static readonly Regex PublicJsonContext = new(@"^\s*public\s+(?:\w+\s+)*class\s+\w+\s*:\s*(?:System\.Text\.Json\.Serialization\.)?JsonSerializerContext\b", RegexOptions.CultureInvariant);
     private static readonly Regex ObliviousBaselineLine = new(@"^~", RegexOptions.CultureInvariant);
     private static readonly Regex MisnamedCancellationToken = new(@"System\.Threading\.CancellationToken (?!cancellationToken\b)\w+", RegexOptions.CultureInvariant);
@@ -577,8 +580,8 @@ public class DeterministicChecksTests
     }
 
     /// <summary>
-    /// U-9 / 9.2: no project silences a PublicAPI tracking rule (RS0016, RS0017, RS0036, RS0037,
-    /// RS0041) through NoWarn, an analyzer config, a pragma or a SuppressMessage.
+    /// U-9 / 9.2: no project silences a PublicAPI tracking or overload rule (RS0016, RS0017, RS0026,
+    /// RS0027, RS0036, RS0037, RS0041) through NoWarn, an analyzer config, a pragma or a SuppressMessage.
     /// </summary>
     [Test]
     public async Task Check_9_2_NoPublicApiTrackingRuleIsSilenced()
@@ -587,11 +590,12 @@ public class DeterministicChecksTests
             .Concat([
                 RepoTree.RequireFile("Directory.Build.props"),
                 RepoTree.RequireFile("Directory.Build.targets"),
+                RepoTree.RequireFile("eng/analyzers/api-conventions.globalconfig"),
                 RepoTree.RequireFile(".editorconfig"),
             ]);
-        var hits = RepoTree.Grep(files, SilencedTrackingRule, lineFilter: TrackingRuleId.IsMatch);
+        var hits = RepoTree.Grep(files, SilencedPublicApiRule, lineFilter: PublicApiRuleId.IsMatch);
 
-        await AssertNoHits("9.2", "the PublicAPI baselines are complete only if RS0016/RS0017/RS0036/RS0037/RS0041 stay on everywhere in src/", hits);
+        await AssertNoHits("9.2", "public API tracking and optional overload rules must stay on throughout src/", hits);
     }
 
     /// <summary>
