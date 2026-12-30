@@ -1867,7 +1867,7 @@ public sealed partial class LocalWorkflowRunner : IWorkflowIdentitySource
             return;
         }
 
-        await Task.Yield();
+        await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
         cancellationToken.ThrowIfCancellationRequested();
     }
 

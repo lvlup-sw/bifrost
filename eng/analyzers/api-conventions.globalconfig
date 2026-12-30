@@ -1,63 +1,6 @@
 is_global = true
-global_level = 1
-dotnet_code_quality.api_surface = public, protected
-# Every Design and Naming rule is on, including rules a future SDK adds, so a new rule fails the build and forces a decision.
-# The explicit lines below keep the rules this profile has always named; opt-outs at the end of the file say why.
-dotnet_analyzer_diagnostic.category-Design.severity = warning
-dotnet_analyzer_diagnostic.category-Naming.severity = warning
-# Optional parameters on overloads (FDG parameter design; checklist P4).
-dotnet_diagnostic.RS0026.severity = warning
-dotnet_diagnostic.RS0027.severity = warning
-dotnet_diagnostic.CA1002.severity = warning
-dotnet_diagnostic.CA1003.severity = warning
-dotnet_diagnostic.CA1008.severity = warning
-dotnet_diagnostic.CA1010.severity = warning
-dotnet_diagnostic.CA1012.severity = warning
-dotnet_diagnostic.CA1018.severity = warning
-dotnet_diagnostic.CA1019.severity = warning
-dotnet_diagnostic.CA1027.severity = warning
-dotnet_diagnostic.CA1033.severity = warning
-dotnet_diagnostic.CA1036.severity = warning
-dotnet_diagnostic.CA1041.severity = warning
-dotnet_diagnostic.CA1043.severity = warning
-dotnet_diagnostic.CA1044.severity = warning
-dotnet_diagnostic.CA1050.severity = warning
-dotnet_diagnostic.CA1051.severity = warning
-dotnet_diagnostic.CA1052.severity = warning
-dotnet_diagnostic.CA1054.severity = warning
-dotnet_diagnostic.CA1055.severity = warning
-dotnet_diagnostic.CA1056.severity = warning
-dotnet_diagnostic.CA1061.severity = warning
-dotnet_diagnostic.CA1062.severity = warning
-dotnet_diagnostic.CA1063.severity = warning
-dotnet_diagnostic.CA1065.severity = warning
-dotnet_diagnostic.CA1066.severity = warning
-dotnet_diagnostic.CA1067.severity = warning
-dotnet_diagnostic.CA1069.severity = warning
-dotnet_diagnostic.CA1070.severity = warning
-dotnet_diagnostic.CA1707.severity = warning
-dotnet_diagnostic.CA1708.severity = warning
-dotnet_diagnostic.CA1710.severity = warning
-dotnet_diagnostic.CA1712.severity = warning
-dotnet_diagnostic.CA1714.severity = warning
-dotnet_diagnostic.CA1715.severity = warning
-dotnet_diagnostic.CA1717.severity = warning
-dotnet_diagnostic.CA1721.severity = warning
-dotnet_diagnostic.CA1725.severity = warning
-dotnet_diagnostic.CA1727.severity = warning
-dotnet_diagnostic.CA1510.severity = warning
-dotnet_diagnostic.CA1511.severity = warning
-dotnet_diagnostic.CA1512.severity = warning
-dotnet_diagnostic.CA1513.severity = warning
-dotnet_diagnostic.CA1815.severity = warning
-dotnet_diagnostic.CA1819.severity = warning
-dotnet_diagnostic.CA2012.severity = warning
-dotnet_diagnostic.CA2016.severity = warning
-dotnet_diagnostic.CA2208.severity = warning
-dotnet_diagnostic.CA2217.severity = warning
-dotnet_diagnostic.CA2227.severity = warning
-dotnet_diagnostic.CA2231.severity = warning
-dotnet_diagnostic.CA2234.severity = warning
+global_level = 2
+
 # Opt-outs from the Design and Naming categories. Each is a decision; remove a line to revisit it.
 # CA1716: names that are Visual Basic keywords (End, Loop, Step, Then, Property). The workflow DSL uses these domain words on purpose (U-4), and Bifrost ships for C#.
 dotnet_diagnostic.CA1716.severity = none

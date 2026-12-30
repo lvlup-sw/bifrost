@@ -30,6 +30,7 @@ namespace Bifrost.Architecture.Tests;
 /// </remarks>
 public class DeterministicChecksTests
 {
+    private const string PublicApiRulePattern = @"\bRS00(16|17|26|27|36|37|41)\b";
     private const string BfCatalogPath = "eng/diagnostics/bf-catalog.json";
 
     private static readonly string[] SealedByDefaultDirectories =
@@ -92,8 +93,10 @@ public class DeterministicChecksTests
     private static readonly Regex ConfigureAwaitFalse = new(@"\.ConfigureAwait\(\s*false\s*\)", RegexOptions.CultureInvariant);
     private static readonly Regex NotPackable = new(@"<IsPackable>\s*false\s*</IsPackable>|<PackAsTool>\s*true\s*</PackAsTool>", RegexOptions.CultureInvariant);
     private static readonly Regex PublicApiAnalyzersReference = new(@"<PackageReference\s+Include=""Microsoft\.CodeAnalysis\.PublicApiAnalyzers""", RegexOptions.CultureInvariant);
-    private static readonly Regex TrackingRuleId = new(@"\bRS00(16|17|36|37|41)\b", RegexOptions.CultureInvariant);
-    private static readonly Regex SilencedTrackingRule = new(@"<NoWarn>.*\bRS00(16|17|36|37|41)\b|dotnet_diagnostic\.RS00(16|17|36|37|41)\.severity\s*=\s*(none|silent|suggestion)|#pragma\s+warning\s+disable\b.*\bRS00(16|17|36|37|41)\b|SuppressMessage\(.*\bRS00(16|17|36|37|41)\b", RegexOptions.CultureInvariant);
+    private static readonly Regex PublicApiRuleId = new(PublicApiRulePattern, RegexOptions.CultureInvariant);
+    private static readonly Regex SilencedPublicApiRule = new(
+        $@"<NoWarn>.*{PublicApiRulePattern}|dotnet_diagnostic\.{PublicApiRulePattern}\.severity\s*=\s*(none|silent|suggestion)|#pragma\s+warning\s+disable\b.*{PublicApiRulePattern}|SuppressMessage\(.*{PublicApiRulePattern}",
+        RegexOptions.CultureInvariant);
     private static readonly Regex PublicJsonContext = new(@"^\s*public\s+(?:\w+\s+)*class\s+\w+\s*:\s*(?:System\.Text\.Json\.Serialization\.)?JsonSerializerContext\b", RegexOptions.CultureInvariant);
     private static readonly Regex ObliviousBaselineLine = new(@"^~", RegexOptions.CultureInvariant);
     private static readonly Regex MisnamedCancellationToken = new(@"System\.Threading\.CancellationToken (?!cancellationToken\b)\w+", RegexOptions.CultureInvariant);
@@ -115,7 +118,6 @@ public class DeterministicChecksTests
         RegexOptions.CultureInvariant);
     private static readonly Regex PrimitiveParameterType = new(
         @"^(?:int|long|double|float|decimal|bool|string[!?]|System\.TimeSpan|System\.Guid)\??$", RegexOptions.CultureInvariant);
-    private static readonly Regex WithCancellationConfigureAwaitFalse = new(@"\.WithCancellation\([^)]*\)\s*\.ConfigureAwait\(\s*false\s*\)", RegexOptions.CultureInvariant);
 
     /// <summary>
     /// Every project under <c>src/</c> and <c>tests/</c> except the three that necessarily
@@ -532,7 +534,7 @@ public class DeterministicChecksTests
 
     /// <summary>
     /// U-9 / 9.1: every packable <c>src/</c> library has net10.0 and net11.0 PublicAPI baselines
-    /// and references the analyzer that enforces them. Projects are found by scanning, so a new
+    /// and gets its analyzer from Lvlup.Build. Projects are found by scanning, so a new
     /// package is covered by default; only <c>IsPackable=false</c> projects and dotnet tools are skipped.
     /// </summary>
     [Test]
@@ -556,9 +558,9 @@ public class DeterministicChecksTests
         static void ProcessCsproj(List<string> problems, string csproj)
         {
             var directory = Path.GetDirectoryName(csproj)!;
-            if (!PublicApiAnalyzersReference.IsMatch(File.ReadAllText(csproj)))
+            if (PublicApiAnalyzersReference.IsMatch(File.ReadAllText(csproj)))
             {
-                problems.Add($"{RepoTree.Relative(csproj)}: no Microsoft.CodeAnalysis.PublicApiAnalyzers PackageReference");
+                problems.Add($"{RepoTree.Relative(csproj)}: Lvlup.Build already provides PublicApiAnalyzers");
             }
 
             foreach (var tfm in (string[])["net10.0", "net11.0"])
@@ -578,8 +580,8 @@ public class DeterministicChecksTests
     }
 
     /// <summary>
-    /// U-9 / 9.2: no project silences a PublicAPI tracking rule (RS0016, RS0017, RS0036, RS0037,
-    /// RS0041) through NoWarn, an analyzer config, a pragma or a SuppressMessage.
+    /// U-9 / 9.2: no project silences a PublicAPI tracking or overload rule (RS0016, RS0017, RS0026,
+    /// RS0027, RS0036, RS0037, RS0041) through NoWarn, an analyzer config, a pragma or a SuppressMessage.
     /// </summary>
     [Test]
     public async Task Check_9_2_NoPublicApiTrackingRuleIsSilenced()
@@ -588,11 +590,12 @@ public class DeterministicChecksTests
             .Concat([
                 RepoTree.RequireFile("Directory.Build.props"),
                 RepoTree.RequireFile("Directory.Build.targets"),
+                RepoTree.RequireFile("eng/analyzers/api-conventions.globalconfig"),
                 RepoTree.RequireFile(".editorconfig"),
             ]);
-        var hits = RepoTree.Grep(files, SilencedTrackingRule, lineFilter: TrackingRuleId.IsMatch);
+        var hits = RepoTree.Grep(files, SilencedPublicApiRule, lineFilter: PublicApiRuleId.IsMatch);
 
-        await AssertNoHits("9.2", "the PublicAPI baselines are complete only if RS0016/RS0017/RS0036/RS0037/RS0041 stay on everywhere in src/", hits);
+        await AssertNoHits("9.2", "public API tracking and optional overload rules must stay on throughout src/", hits);
     }
 
     /// <summary>
@@ -965,10 +968,8 @@ public class DeterministicChecksTests
             : [];
 
     /// <summary>
-    /// Lvlup.Build injects <c>ConfigureAwait(false)</c> at compile time for plain <c>Task</c>,
-    /// <c>ValueTask</c>, and <c>IAsyncEnumerable</c> awaits; reject redundant source calls except
-    /// after <c>.WithCancellation(...)</c>, which returns a pre-configured awaitable the IL rewriter
-    /// intentionally leaves alone.
+    /// Lvlup.Build configures plain awaits and direct <c>WithCancellation</c> loops
+    /// to avoid capturing the synchronization context.
     /// </summary>
     [Test]
     public async Task NoRedundantConfigureAwaitFalseCalls()
@@ -977,13 +978,12 @@ public class DeterministicChecksTests
         var hits = RepoTree.Grep(files, ConfigureAwaitFalse)
             .Where(hit =>
                 !hit.Path.StartsWith("tests/Bifrost.Architecture.Tests/", StringComparison.Ordinal)
-                && !IsCommentLine(hit.Text)
-                && !WithCancellationConfigureAwaitFalse.IsMatch(hit.Text))
+                && !IsCommentLine(hit.Text))
             .ToList();
 
         await AssertNoHits(
             "ConfigureAwait",
-            "Lvlup.Build applies ConfigureAwait(false) at compile time; remove redundant .ConfigureAwait(false) calls (only keep after .WithCancellation(...))",
+            "Remove redundant .ConfigureAwait(false) calls. Keep the cancellation token on WithCancellation loops.",
             hits);
     }
 

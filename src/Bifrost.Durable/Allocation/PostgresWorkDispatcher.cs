@@ -2344,7 +2344,7 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
             return;
         }
 
-        await Task.Yield();
+        await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
     }
 
     private async Task WaitWhileBatchLeasesOutstandingAsync(
@@ -2369,7 +2369,7 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
 
         if (Volatile.Read(ref ctx.State.OutstandingLeases) == 0)
         {
-            await Task.Yield();
+            await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
             return;
         }
 
@@ -2719,7 +2719,7 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
         long strictStart = Stopwatch.GetTimestamp();
         for (int spin = 0; spin < 3 && this.ShouldCoalesceMore(buffer.Count, state, liveArrivals: false); spin++)
         {
-            await Task.Yield();
+            await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
             DrainAvailableCompletions(reader, buffer, this.options.CompletionBatchSize);
         }
 
@@ -2827,7 +2827,7 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
             return (canRead, yieldSpins);
         }
 
-        await Task.Yield();
+        await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
         return (true, yieldSpins + 1);
     }
 
@@ -3052,7 +3052,7 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
     {
         if (this.options.PollDelay <= TimeSpan.Zero)
         {
-            await Task.Yield();
+            await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
             return;
         }
 
@@ -3917,7 +3917,7 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
             return;
         }
 
-        await Task.Yield();
+        await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
         if (!ctx.StopWhenDrained)
         {
             ctx.ForceFallbackProbe = true;
@@ -4457,7 +4457,7 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
         long strictStart = Stopwatch.GetTimestamp();
         for (int spin = 0; spin < 3 && this.ShouldCoalesceShardMore(buffer.Count, shardIndex, shardFlushThreshold, stopWhenDrained, lowDepthThreshold, state); spin++)
         {
-            await Task.Yield();
+            await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
             DrainAvailableCompletions(reader, buffer, this.options.CompletionBatchSize);
         }
 
@@ -4530,7 +4530,7 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
             return await ChannelCoalesceReader.WaitToReadBoundedAsync(reader, remaining, cancellationToken);
         }
 
-        await Task.Yield();
+        await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
         return true;
     }
 

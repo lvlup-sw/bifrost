@@ -318,11 +318,13 @@ Expected: at least one match. Zero means the polyglot path is unexercised by tes
 
 ### Check 9.1: Every packable library has PublicAPI baselines
 
+After restore, verify the evaluated analyzer and baseline items. The build repeats this check on every target framework.
+
 ```bash
 for csproj in $(find src -name '*.csproj'); do
   grep -qE '<IsPackable>\s*false|<PackAsTool>\s*true' "$csproj" && continue
   dir=$(dirname "$csproj")
-  grep -q 'Include="Microsoft.CodeAnalysis.PublicApiAnalyzers"' "$csproj" || echo "$csproj: no analyzer"
+  dotnet msbuild "$csproj" -nologo -t:VerifyBifrostAnalyzerProfiles -p:TargetFramework=net10.0
   for tfm in net10.0 net11.0; do
     for f in PublicAPI.Shipped.txt PublicAPI.Unshipped.txt; do
       [ -f "$dir/PublicAPI/$tfm/$f" ] || echo "$dir/PublicAPI/$tfm/$f: missing"
@@ -333,15 +335,15 @@ done
 
 Expected: empty.
 
-### Check 9.2: No PublicAPI tracking rule is silenced
+### Check 9.2: No PublicAPI tracking or overload rule is silenced
 
 ```bash
-grep -rnE '<NoWarn>.*\bRS00(16|17|36|37|41)\b|dotnet_diagnostic\.RS00(16|17|36|37|41)\.severity\s*=\s*(none|silent|suggestion)|#pragma\s+warning\s+disable\b.*\bRS00(16|17|36|37|41)\b|SuppressMessage\(.*\bRS00(16|17|36|37|41)\b' \
-  src/ Directory.Build.props Directory.Build.targets .editorconfig \
+grep -rnE '<NoWarn>.*\bRS00(16|17|26|27|36|37|41)\b|dotnet_diagnostic\.RS00(16|17|26|27|36|37|41)\.severity\s*=\s*(none|silent|suggestion)|#pragma\s+warning\s+disable\b.*\bRS00(16|17|26|27|36|37|41)\b|SuppressMessage\(.*\bRS00(16|17|26|27|36|37|41)\b' \
+  src/ Directory.Build.props Directory.Build.targets eng/analyzers/api-conventions.globalconfig .editorconfig \
   --include='*.csproj' --include='*.props' --include='*.targets' --include='*.globalconfig' --include='.editorconfig' --include='*.cs'
 ```
 
-Expected: empty. RS0026 and RS0027 (optional-parameter overload rules) are still suppressed. Turning them on is a separate API change across many optional-parameter overloads.
+Expected: empty. The check includes RS0026 and RS0027 for overloads with optional parameters.
 
 ### Check 9.3: No public source-generated JSON context
 

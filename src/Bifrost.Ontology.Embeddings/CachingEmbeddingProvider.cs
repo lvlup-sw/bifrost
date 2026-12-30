@@ -274,7 +274,7 @@ public sealed class CachingEmbeddingProvider : IEmbeddingProvider
             tasks[n++] = entry.Completion.Task;
         }
 
-        await foreach (var completed in Task.WhenEach(tasks).WithCancellation(cancellationToken).ConfigureAwait(false))
+        await foreach (var completed in Task.WhenEach(tasks).WithCancellation(cancellationToken))
         {
             await completed;
         }

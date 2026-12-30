@@ -36,30 +36,6 @@
     <PackageReference Include="System.Numerics.Tensors" />
   </ItemGroup>
 
-  <!--
-    #152 (DR-11) API-stability tracking. Microsoft.CodeAnalysis.PublicApiAnalyzers
-    tracks the whole public surface against PublicAPI.{Shipped,Unshipped}.txt; the
-    package auto-globs those root files as AdditionalFiles. New public API trips
-    RS0016/RS0017 and must be reflected in PublicAPI.Unshipped.txt in the same change.
-    The scope of this bootstrap is DECLARE/REMOVE tracking (RS0016/RS0017); the
-    backcompat overload-design opinions (RS0026/RS0027) fire on stable pre-existing
-    ontology overloads and are out of scope — disable them here rather than redesign
-    a public surface #152 must leave untouched.
-  -->
-  <PropertyGroup>
-    <NoWarn>$(NoWarn);RS0026;RS0027</NoWarn>
-  </PropertyGroup>
-  <ItemGroup>
-    <PackageReference Include="Microsoft.CodeAnalysis.PublicApiAnalyzers">
-      <PrivateAssets>all</PrivateAssets>
-      <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
-    </PackageReference>
-    <AdditionalFiles Include="PublicAPI/net10.0/PublicAPI.Shipped.txt" Condition="'$(TargetFramework)' == 'net10.0'" />
-    <AdditionalFiles Include="PublicAPI/net10.0/PublicAPI.Unshipped.txt" Condition="'$(TargetFramework)' == 'net10.0'" />
-    <AdditionalFiles Include="PublicAPI/net11.0/PublicAPI.Shipped.txt" Condition="'$(TargetFramework)' == 'net11.0'" />
-    <AdditionalFiles Include="PublicAPI/net11.0/PublicAPI.Unshipped.txt" Condition="'$(TargetFramework)' == 'net11.0'" />
-  </ItemGroup>
-
   <ItemGroup>
     <None Include="LevelUp.Bifrost.Knowledge.targets" Pack="true" PackagePath="buildTransitive/" />
     <BundleAnalyzer Include="../Bifrost.Ontology.Generators/Bifrost.Ontology.Generators.csproj" />

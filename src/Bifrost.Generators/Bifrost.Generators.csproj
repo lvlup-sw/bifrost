@@ -11,8 +11,6 @@
     <EnforceExtendedAnalyzerRules>true</EnforceExtendedAnalyzerRules>
     <IsRoslynComponent>true</IsRoslynComponent>
     <IncludeBuildOutput>false</IncludeBuildOutput>
-    <!-- Disable analyzers that don't work with netstandard2.0 -->
-    <EnableNETAnalyzers>false</EnableNETAnalyzers>
     <!-- RS2008: Analyzer release tracking not needed for internal generator -->
     <!-- RS2008: Analyzer release tracking; CS8602/CS8604: netstandard2.0 lacks nullable annotations -->
     <NoWarn>$(NoWarn);RS2008;CS8602;CS8604;NU5128</NoWarn>

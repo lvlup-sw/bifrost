@@ -84,7 +84,7 @@ public sealed class IngestionPipeline<T> : IIngestionPipeline<T>
         var sw = Stopwatch.StartNew();
 
         var allChunks = new List<TextChunk>();
-        await foreach (var text in texts.WithCancellation(cancellationToken).ConfigureAwait(false))
+        await foreach (var text in texts.WithCancellation(cancellationToken))
         {
             var chunks = _chunker.Chunk(text, _chunkOptions);
             allChunks.AddRange(chunks);

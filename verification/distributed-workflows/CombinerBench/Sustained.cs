@@ -261,7 +261,7 @@ internal sealed class Sustained(string socket, string policy, int cap, string fa
         int seen = Depth();
         while (!TryCompleteFillPoll(target, began, ref seen, ref changed))
         {
-            await Task.Yield();
+            await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
         }
     }
 
