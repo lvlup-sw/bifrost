@@ -52,8 +52,8 @@
     "ajv-formats": "3.0.1"
   },
   "devDependencies": {
-    "@typespec/compiler": "1.12.0",
-    "@typespec/json-schema": "1.12.0",
+    "@typespec/compiler": "1.19.0",
+    "@typespec/json-schema": "1.19.0",
     "typescript": "5.9.3",
     "oxfmt": "0.81.0",
     "oxlint": "1.96.0",

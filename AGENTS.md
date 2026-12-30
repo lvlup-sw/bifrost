@@ -149,7 +149,9 @@ A shape that two runtimes share lives in the contracts and nowhere else.
 
 ## Security
 
-Never commit a secret. Dependabot covers only `github-actions` and Renovate has never run here, so clear npm and NuGet advisories by hand.
+Never commit a secret. Dependabot checks GitHub Actions weekly. When GitHub security updates are enabled, it groups npm and Go security fixes. Add new npm and Go projects to `.github/dependabot.yml`. Handle NuGet advisories and blocked updates by hand.
+
+Review open alerts each week. Check each affected lockfile and verify the fix on main after the dependency graph refreshes. For published dependencies, check the consumer lockfile too. Buildkite already runs dependency review at PR admission.
 
 ## Releases
 
