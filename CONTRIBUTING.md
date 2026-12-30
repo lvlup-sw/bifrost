@@ -55,6 +55,12 @@ awaits. Starting in 2.1.0 it also handles iteration and disposal in
 Keep the cancellation token and omit the trailing `.ConfigureAwait(false)`.
 Use `.ConfigureAwait(true)` when the loop needs the original context.
 
+Non-test projects enable `LvlupStrictAsync` so LVLUP004–007 fail the build.
+For an intentional yield without context capture, use
+`await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);`.
+Test projects keep the default checks until the
+[TUnit migration](https://github.com/lvlup-sw/bifrost/issues/771) is complete.
+
 ## Public API baselines
 
 Every packable library under `src/` tracks its whole public surface in
@@ -62,6 +68,10 @@ Every packable library under `src/` tracks its whole public surface in
 `Microsoft.CodeAnalysis.PublicApiAnalyzers` (invariant
 [U-9](docs/architecture/invariants/U-9-idiomatic-dotnet-public-api.md)). A public
 change without a matching baseline line fails the build with RS0016 or RS0017.
+
+For packable libraries, `LvlupPublicApiConventions` supplies the analyzer and
+includes the baseline files for each target framework. Keep the files on disk
+and omit duplicate package references and `AdditionalFiles` entries.
 
 When you add, change or remove a public member:
 

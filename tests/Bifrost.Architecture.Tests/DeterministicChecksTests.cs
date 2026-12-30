@@ -531,7 +531,7 @@ public class DeterministicChecksTests
 
     /// <summary>
     /// U-9 / 9.1: every packable <c>src/</c> library has net10.0 and net11.0 PublicAPI baselines
-    /// and references the analyzer that enforces them. Projects are found by scanning, so a new
+    /// and gets its analyzer from Lvlup.Build. Projects are found by scanning, so a new
     /// package is covered by default; only <c>IsPackable=false</c> projects and dotnet tools are skipped.
     /// </summary>
     [Test]
@@ -555,9 +555,9 @@ public class DeterministicChecksTests
         static void ProcessCsproj(List<string> problems, string csproj)
         {
             var directory = Path.GetDirectoryName(csproj)!;
-            if (!PublicApiAnalyzersReference.IsMatch(File.ReadAllText(csproj)))
+            if (PublicApiAnalyzersReference.IsMatch(File.ReadAllText(csproj)))
             {
-                problems.Add($"{RepoTree.Relative(csproj)}: no Microsoft.CodeAnalysis.PublicApiAnalyzers PackageReference");
+                problems.Add($"{RepoTree.Relative(csproj)}: Lvlup.Build already provides PublicApiAnalyzers");
             }
 
             foreach (var tfm in (string[])["net10.0", "net11.0"])

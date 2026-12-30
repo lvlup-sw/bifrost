@@ -140,7 +140,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
         long changed = started;
         while (true)
         {
-            await Task.Yield();
+            await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
             long now = Stopwatch.GetTimestamp();
             var (count, nextOrdTicks, nextRecTicks) = sampleState(this);
             oldestOrdTicks = nextOrdTicks;
@@ -205,7 +205,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
         long started = Stopwatch.GetTimestamp();
         while (Stopwatch.GetElapsedTime(started).TotalMicroseconds < waitCapUs)
         {
-            await Task.Yield();
+            await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
             lock (this.workflowPoolSlotGate)
             {
                 if (this.recoveryTerminalQueue.Count > 0)

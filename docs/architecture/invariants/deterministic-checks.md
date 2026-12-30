@@ -318,11 +318,13 @@ Expected: at least one match. Zero means the polyglot path is unexercised by tes
 
 ### Check 9.1: Every packable library has PublicAPI baselines
 
+After restore, verify the evaluated analyzer and baseline items. The build repeats this check on every target framework.
+
 ```bash
 for csproj in $(find src -name '*.csproj'); do
   grep -qE '<IsPackable>\s*false|<PackAsTool>\s*true' "$csproj" && continue
   dir=$(dirname "$csproj")
-  grep -q 'Include="Microsoft.CodeAnalysis.PublicApiAnalyzers"' "$csproj" || echo "$csproj: no analyzer"
+  dotnet msbuild "$csproj" -nologo -t:VerifyBifrostAnalyzerProfiles -p:TargetFramework=net10.0
   for tfm in net10.0 net11.0; do
     for f in PublicAPI.Shipped.txt PublicAPI.Unshipped.txt; do
       [ -f "$dir/PublicAPI/$tfm/$f" ] || echo "$dir/PublicAPI/$tfm/$f: missing"

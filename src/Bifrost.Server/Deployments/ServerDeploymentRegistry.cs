@@ -1257,7 +1257,7 @@ public sealed class ServerDeploymentRegistry : IDisposable
     {
         while (true)
         {
-            await Task.Yield();
+            await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
 
             TaskCompletionSource<bool> currentTcs;
             lock (this.refreshGate)

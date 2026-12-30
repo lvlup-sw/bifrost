@@ -313,7 +313,7 @@ internal sealed class LocalWorkflowEntry : IAsyncDisposable
     private async Task<LocalWorkflowJsonResult> ExecuteAsync()
     {
         using var execution = this.Lifetime.Enter(default);
-        await Task.Yield();
+        await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
         return await this.runner.RunJsonAsync(this.Identity.Workflow, this.scope, this.Initial, this.Lifetime.Forward);
     }
 }

@@ -10,9 +10,23 @@
     <BifrostConventionRing Condition="'$(_BifrostIsRing4Exclusion)' != 'true' And $(_BifrostProjectPath.StartsWith('src/'))">Product</BifrostConventionRing>
     <BifrostConventionRing Condition="'$(_BifrostIsRing4Exclusion)' != 'true' And '$(BifrostConventionRing)' == '' And ($(_BifrostProjectPath.StartsWith('tests/')) Or '$(IsTestProject)' == 'true')">Test</BifrostConventionRing>
     <BifrostConventionRing Condition="'$(_BifrostIsRing4Exclusion)' != 'true' And '$(BifrostConventionRing)' == ''">Tool</BifrostConventionRing>
+    <!-- Evaluate after the project declares IsTestProject. TUnit assertions expose a custom awaiter. -->
+    <LvlupStrictAsync Condition="'$(IsTestProject)' != 'true'">true</LvlupStrictAsync>
+    <LvlupPublicApiConventions Condition="'$(BifrostConventionRing)' == 'Product'">true</LvlupPublicApiConventions>
   </PropertyGroup>
   <Import Project="$(MSBuildThisFileDirectory)eng/Bifrost.Analyzers/Bifrost.Analyzers.targets"
           Condition="'$(_BifrostIsRing4Exclusion)' != 'true'" />
+  <!-- Check the evaluated compiler inputs, including the package's per-framework baseline items. -->
+  <Target Name="VerifyBifrostAnalyzerProfiles" BeforeTargets="CoreCompile" Condition="'$(BifrostConventionRing)' == 'Product'">
+    <Error Condition="'@(GlobalAnalyzerConfigFiles->WithMetadataValue('Filename', 'Lvlup.Build.StrictAsync')->Count())' != '1'"
+           Text="Bifrost requires the Lvlup.Build strict async profile." />
+    <Error Condition="'$(IsPackable)' != 'false' and '$(PackAsTool)' != 'true' and (
+                      '@(GlobalAnalyzerConfigFiles->WithMetadataValue('Filename', 'Lvlup.Build.PublicApi')->Count())' != '1' or
+                      '@(Analyzer->WithMetadataValue('Filename', 'Microsoft.CodeAnalysis.PublicApiAnalyzers')->Count())' != '1' or
+                      '@(AdditionalFiles->WithMetadataValue('Filename', 'PublicAPI.Shipped')->Count())' != '1' or
+                      '@(AdditionalFiles->WithMetadataValue('Filename', 'PublicAPI.Unshipped')->Count())' != '1')"
+           Text="Each packable Bifrost library requires one public API profile, one analyzer and both baselines for $(TargetFramework)." />
+  </Target>
   <!-- Reconcile two-ring package licensing (BSL LICENSE file or Apache-2.0 expression) after project-level properties (e.g. PackageLicenseExpression,
        PackageLicenseFile, or IsPackable) are evaluated in the individual .csproj. -->
   <PropertyGroup Condition="'$(_BifrostDefaultedPackageLicenseFile)' == 'true' and ('$(PackageLicenseExpression)' != '' or '$(IsPackable)' == 'false')">

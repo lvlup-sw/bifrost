@@ -12,7 +12,7 @@ internal static class Lane
         long start = Stopwatch.GetTimestamp(), changed = start;
         while (seen > 0 && seen < cap)
         {
-            await Task.Yield();
+            await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
             long now = Stopwatch.GetTimestamp();
             int count = depth();
             if (count != seen)
