@@ -63,6 +63,25 @@ dotnet add package LevelUp.Bifrost
 
 The [package reference](docs/src/content/docs/reference/packages.md) covers Aspire, the Inspector, knowledge and MCP tools, contracts, and the schema and recovery tools.
 
+## Examples
+
+Install the .NET 10 SDK, clone this repository, and change into `samples/`. No database or API keys required.
+
+```sh
+dotnet run --project <sample>
+```
+
+| Project and arguments | What it demonstrates |
+| --- | --- |
+| [`Bifrost.SleepAndSignals`](samples/Bifrost.SleepAndSignals/README.md) | Retry a ledger update without sending a second invoice reminder. |
+| [`Bifrost.RuntimeParity`](samples/Bifrost.RuntimeParity/README.md) `-- memory` | Run a scheduled job once even if you trigger it twice. |
+| [`Bifrost.AgentFramework`](samples/Bifrost.AgentFramework/README.md) | Resume an agent session when a customer replies. |
+| [`AgenticCoder`](samples/AgenticCoder/README.md) | Use test failures to refine generated code before human review. |
+| [`ContentPipeline`](samples/ContentPipeline/README.md) | Publish an approved draft and retract it if a later step fails. |
+| [`MultiModelRouter`](samples/MultiModelRouter/README.md) | Route requests to models based on past ratings. |
+
+[Browse all samples](samples/README.md) for setup instructions, integrations, and recovery with PostgreSQL.
+
 ## Choose a dispatch policy
 
 When a worker becomes available, the pool's [dispatch policy](docs/src/content/docs/guide/dispatch-policy.md) decides which job runs next.
@@ -80,27 +99,6 @@ With either keyed policy, you choose how to group jobs and can limit concurrency
 ## Schedules
 
 Use [Quartz.NET](https://github.com/quartznet/quartznet) to run a job once, at regular intervals, or on a cron schedule. Scheduled jobs share the same pool limits as work your users submit. You decide what happens if a run is missed or the queue is full. [Try the scheduling sample](samples/Bifrost.RuntimeParity/README.md).
-
-## Examples
-
-Install the .NET 10 SDK and clone this repository. These examples run without a database or API keys.
-
-Run this command from `samples/`. Replace `<sample>` with the project name and any arguments in the first column.
-
-```sh
-dotnet run --project <sample>
-```
-
-| Project and arguments | What it demonstrates |
-| --- | --- |
-| [`Bifrost.SleepAndSignals`](samples/Bifrost.SleepAndSignals/README.md) | Retry a ledger update without sending a second invoice reminder. |
-| [`Bifrost.RuntimeParity`](samples/Bifrost.RuntimeParity/README.md) `-- memory` | Run a scheduled job once even if you trigger it twice. |
-| [`Bifrost.AgentFramework`](samples/Bifrost.AgentFramework/README.md) | Resume an agent session when a customer replies. |
-| [`AgenticCoder`](samples/AgenticCoder/README.md) | Use test failures to refine generated code before human review. |
-| [`ContentPipeline`](samples/ContentPipeline/README.md) | Publish an approved draft and retract it if a later step fails. |
-| [`MultiModelRouter`](samples/MultiModelRouter/README.md) | Route requests to models based on past ratings. |
-
-[Browse all samples](samples/README.md) for setup instructions, integrations, and recovery with PostgreSQL.
 
 ## Benchmarks
 
