@@ -1279,11 +1279,12 @@ internal static partial class EmbeddedWorkflowKernelStore
         WorkflowKernel.ChildRunStart run, DurableCoordinator.EmbeddedKernelTransition first, string defaultPool, string? runOriginJson)
     {
         bool dispatch = first.HasDispatch && first.NextNode is not null;
+        string firstStagedJson = first.StagedDispatch.ToStoredJson();
         return run with
         {
             Node = first.NextNode,
             EffectScope = dispatch ? run.Invocation.Value.ToString("N") : null,
-            StagedJson = dispatch && !string.IsNullOrEmpty(first.StagedJson) ? first.StagedJson : null,
+            StagedJson = dispatch && !string.IsNullOrEmpty(firstStagedJson) ? firstStagedJson : null,
             LoopsJson = first.NextNode is null ? null : first.LoopsJson,
             OriginJson = runOriginJson,
             Pool = dispatch ? first.TargetPool ?? defaultPool : defaultPool,

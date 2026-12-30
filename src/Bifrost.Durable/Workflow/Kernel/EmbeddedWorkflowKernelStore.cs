@@ -2226,7 +2226,8 @@ internal static partial class EmbeddedWorkflowKernelStore
             records = [.. records, projected.Record];
         }
 
-        bool keepStaged = dispatch || (node is null && !string.IsNullOrEmpty(transition?.StagedJson));
+        string? transitionStagedJson = transition?.StagedDispatch.ToStoredJson();
+        bool keepStaged = dispatch || (node is null && !string.IsNullOrEmpty(transitionStagedJson));
         var command = new WorkflowKernel.TransitionCommit
         {
             Run = KeyOf(tenant, run),
@@ -2237,7 +2238,7 @@ internal static partial class EmbeddedWorkflowKernelStore
             EffectScope = node is null ? null : invocation.ToString("N"),
             StateJson = transition?.StateJson ?? snapshot.StateJson,
             LoopsJson = transition?.LoopsJson ?? snapshot.LoopsJson,
-            StagedJson = keepStaged ? transition?.StagedJson : null,
+            StagedJson = keepStaged ? transitionStagedJson : null,
             Pool = node is null ? null : targetPool,
             Invocation = node is null ? null : WorkflowKernel.InvocationId.From(invocation),
             SideRecords = records,

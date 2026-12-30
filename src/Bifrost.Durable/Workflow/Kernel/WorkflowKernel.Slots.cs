@@ -534,7 +534,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
             .Text(continuation.LoopsJson)
             .Text(operationKey ?? string.Empty)
             .Text(Guid.CreateVersion7().ToString("N"))
-            .Text(continuation.StagedJson)
+            .Text(continuation.StagedDispatch.ToStoredJson())
             .Text(this.PrefixGenerationScope ? string.Empty : continuation.RunOriginJson ?? string.Empty)
             .Text(this.ServiceSchema)
             .Text(this.DefaultPool)
@@ -1818,7 +1818,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
         state.Step1InvIds[i] = invId;
         Guid effectId = FastUuidV7.CreateWithHex(out string effectScope);
         state.EffectScopes[i] = effectScope;
-        state.StagedJsons[i] = entry.Continuation.StagedJson;
+        state.StagedJsons[i] = entry.Continuation.StagedDispatch.ToStoredJson();
         if (entry.Continuation.HasDispatch &&
             entry.Continuation.NextNode is not null &&
             !this.AdmitThroughAllocatorOnly &&

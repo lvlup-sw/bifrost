@@ -285,8 +285,9 @@ public sealed partial class ServerWorkflowRuntime
         ServerProgram program, StateEnvelopeV1 envelope, EmbeddedWorkflowKernelStore.KernelRollbackStep step)
     {
         var planned = step.Transition;
-        string stagedJson = planned.StagedJson;
+        string stagedJson = planned.StagedDispatch.ToStoredJson();
         ServerPoolLane? target = null;
+        string storedState = this.ToStoredState(envelope, planned.StateJson, out JsonElement statePayload);
         if (planned.NextIntent is { } intent)
         {
             target = this.LaneOf(this.ServedPoolOf(program, intent.Job));
@@ -297,7 +298,12 @@ public sealed partial class ServerWorkflowRuntime
             }
 
             var stored = JsonNode.Parse(stagedJson)!.AsObject();
-            foreach (var (name, value) in JsonNode.Parse(SerializeStoredStagedDispatch(ToStagedDispatch(intent)))!.AsObject())
+            string compDispatchJson = BuildStagedDispatchEnvelope(
+                ToStagedDispatch(intent),
+                envelope,
+                statePayload,
+                isPortableProgram: false).ToStoredJson();
+            foreach (var (name, value) in JsonNode.Parse(compDispatchJson)!.AsObject())
             {
                 stored[name] = value?.DeepClone();
             }
@@ -314,7 +320,7 @@ public sealed partial class ServerWorkflowRuntime
                 ingressActor: null,
                 workClass: null,
                 planned.Status,
-                DetachedJson.ParseElement(this.ToStoredState(envelope, planned.StateJson)),
+                DetachedJson.ParseElement(storedState),
                 planned.LoopIterations,
                 nextCursorId: null,
                 planned.NextIntent,

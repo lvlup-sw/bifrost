@@ -294,6 +294,38 @@ internal sealed class ServerProgram
     }
 
     /// <summary>
+    /// Deterministically reconstructs the step input payload for <paramref name="nodeKey"/> from the
+    /// committed <paramref name="state"/> using the pinned portable program (U-12).
+    /// </summary>
+    /// <param name="run">The run identity.</param>
+    /// <param name="nodeKey">The dispatch node key.</param>
+    /// <param name="state">The committed state payload.</param>
+    /// <param name="input">Receives the reconstructed step input element.</param>
+    /// <returns>True when the dispatch node was found and its input was reconstructed.</returns>
+    internal bool TryPrepareDispatchInput(WorkflowRunIdentity run, string nodeKey, JsonElement state, out JsonElement input)
+    {
+        var pinned = run with { ActivationId = this.Activation.Manifest.Identity };
+        if (DurableCoordinator.CreateKernelExecutionStatic(this.Catalog, pinned, null, DateTimeOffset.UnixEpoch) is not { } execution)
+        {
+            input = default;
+            return false;
+        }
+
+        using var budget = DurableCoordinator.BeginTransitionBudget(execution.Bindings);
+        var prepared = execution.Planner.TryPrepare(pinned, nodeKey, Guid.CreateVersion7(), state).Match(
+            static intent => intent,
+            static _ => (DispatchIntent?)null);
+        if (prepared is null)
+        {
+            input = default;
+            return false;
+        }
+
+        input = DetachedJson.ParseElement(prepared.InputBytes.AsSpan());
+        return true;
+    }
+
+    /// <summary>
     /// Plans the first position of a child or of a fork arm that its parent started at a position that is not a dispatch:
     /// a wait, a composition or an end. The pool that claimed the run plans it under the lease.
     /// </summary>

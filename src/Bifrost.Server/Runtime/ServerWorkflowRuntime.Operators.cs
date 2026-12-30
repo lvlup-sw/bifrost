@@ -162,6 +162,8 @@ public sealed partial class ServerWorkflowRuntime
             workflowVersion,
             scope,
             current.CurrentNode,
+            current.DeploymentId,
+            current.GraphDigest,
             cancellationToken);
 
         string targetGraphDigest = current.GraphDigest;
@@ -415,6 +417,8 @@ public sealed partial class ServerWorkflowRuntime
             workflowVersion,
             scope,
             request.FromNode,
+            current.DeploymentId,
+            current.GraphDigest,
             cancellationToken)
             ?? throw new KeyNotFoundException(
                 $"Node '{request.FromNode}' has no committed U-7 checkpoint in workflow run '{scope}'.");
@@ -506,7 +510,13 @@ public sealed partial class ServerWorkflowRuntime
         int newRevision;
         string stateJson = JsonSerializer.Serialize(restoredState, WireOptions);
         string loopsJson = JsonSerializer.Serialize(restoredLoops, WireOptions);
-        string? restoredStagedJson = restoredDispatch is not null ? JsonSerializer.Serialize(restoredDispatch, WireOptions) : null;
+        string? restoredStagedJson = restoredDispatch is not null
+            ? BuildStagedDispatchEnvelope(
+                restoredDispatch,
+                restoredState,
+                UnwrapOrSerializeJsonElement(restoredState.Payload),
+                ServerProgramPlanner.IsProgramDeployment(targetDeploymentId)).ToStoredJson()
+            : null;
 
         string allocatorScope = FormatWorkflowAllocatorScope(workflowName, workflowVersion, scope);
         DateTimeOffset? restartedWaitDue = null;
@@ -822,7 +832,7 @@ public sealed partial class ServerWorkflowRuntime
                 Node = plan.Node!,
                 StateJson = transition.StateJson,
                 LoopsJson = transition.LoopsJson,
-                StagedJson = transition.StagedJson,
+                StagedJson = transition.StagedDispatch.ToStoredJson(),
                 MigrationDigest = plan.MigrationDigest!,
                 Actor = actor,
                 Reason = request.Reason,
@@ -968,6 +978,8 @@ public sealed partial class ServerWorkflowRuntime
         int workflowVersion,
         string scope,
         string? nodeKey,
+        string deploymentId,
+        string graphDigest,
         CancellationToken cancellationToken)
     {
         var checkpoint = await this.kernel.LoadLatestCheckpointForNodeAsync(
@@ -984,7 +996,25 @@ public sealed partial class ServerWorkflowRuntime
             ? JsonSerializer.Deserialize<Dictionary<string, int>>(loopsJson, WireOptions)
                 ?? new Dictionary<string, int>(StringComparer.Ordinal)
             : new Dictionary<string, int>(StringComparer.Ordinal);
-        var staged = checkpoint.StagedJson is { } json ? DeserializeStoredStagedDispatch(json) : null;
+        bool needsProgramInput = false;
+        var staged = checkpoint.StagedJson is { } json
+            ? DeserializeStoredStagedDispatch(json, state.Payload, out needsProgramInput)
+            : null;
+        if (needsProgramInput && staged is not null && nodeKey is not null)
+        {
+            staged = await this.ReconstructProgramStagedDispatchAsync(
+                tenant,
+                deploymentId,
+                graphDigest,
+                workflowName,
+                workflowVersion,
+                scope,
+                nodeKey,
+                state.Payload,
+                staged,
+                cancellationToken);
+        }
+
         return new StoredCheckpoint(
             checkpoint.Revision,
             checkpoint.EffectScope,

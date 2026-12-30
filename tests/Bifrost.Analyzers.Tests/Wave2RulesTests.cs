@@ -403,6 +403,40 @@ public sealed class Wave2RulesTests
     }
 
     [Test]
+    public async Task Bfi015RejectsRawStringStagedJsonOnCanonicalTransition()
+    {
+        var scope = AnalyzerHarness.Scope(BfiCatalog.Bfi015, string.Empty);
+        const string source = """
+            using Bifrost.Conventions;
+            namespace Fixture;
+
+            [ClosedOutcome]
+            public abstract record StagedDispatchEnvelope
+            {
+                public sealed record Reconstructible(string Metadata) : StagedDispatchEnvelope;
+                public sealed record Explicit(string Json) : StagedDispatchEnvelope;
+            }
+
+            [CanonicalTransition]
+            public sealed class BadTransition
+            {
+                public string StagedJson => "{}";
+            }
+
+            [CanonicalTransition]
+            public sealed class GoodTransition
+            {
+                public StagedDispatchEnvelope StagedDispatch => new StagedDispatchEnvelope.Reconstructible("{}");
+            }
+            """;
+
+        var result = await AnalyzerHarness.RunAsync(source, scope, markers: true);
+
+        await Assert.That(result.CompilerErrors).IsEmpty();
+        await Assert.That(result.Ids).IsEquivalentTo([BfiCatalog.Bfi015]);
+    }
+
+    [Test]
     public async Task Bfi016RejectsBareReplayKeyAndAllowsContentCheckedOperation()
     {
         var scope = AnalyzerHarness.Scope(BfiCatalog.Bfi016, """

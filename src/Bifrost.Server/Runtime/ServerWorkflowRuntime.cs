@@ -1989,7 +1989,7 @@ public sealed partial class ServerWorkflowRuntime
     {
         if (value is JsonElement element)
         {
-            return element.Clone();
+            return element.ValueKind == JsonValueKind.Undefined ? default : element.Clone();
         }
 
         return JsonSerializer.SerializeToElement(value, WireOptions);
@@ -2243,7 +2243,8 @@ public sealed partial class ServerWorkflowRuntime
                     planned.SleepDelay,
                     admissionDeadline,
                     children: null,
-                    endsFailed: false);
+                    endsFailed: false,
+                    isPortableProgram: planned.IsPortableProgram);
             return await this.LaneOf(planned?.Pool).Kernel.EnqueueNewWorkflowRunCommitAsync(
                 tenant,
                 new WorkflowKernel.Run(workflowName, workflowVersion, scope, binding.DeploymentId, binding.GraphDigest, 1),
@@ -3050,13 +3051,28 @@ public sealed partial class ServerWorkflowRuntime
         var state = DeserializeStoredStateEnvelope(hydrated.StateJson);
         var loops = JsonSerializer.Deserialize<Dictionary<string, int>>(hydrated.LoopsJson, WireOptions)
             ?? new Dictionary<string, int>(StringComparer.Ordinal);
-        var staged = DeserializeStoredStagedDispatch(hydrated.StagedJson);
+        var staged = DeserializeStoredStagedDispatch(hydrated.StagedJson, state?.Payload, out bool needsProgramInput);
         string resolvedScope = hydrated.Scope;
         string resolvedWfName = hydrated.WorkflowName;
         int resolvedWfVer = hydrated.WorkflowVersion;
         if (state is null || staged is null)
         {
             return null;
+        }
+
+        if (needsProgramInput)
+        {
+            staged = await this.ReconstructProgramStagedDispatchAsync(
+                tenant,
+                deploymentId,
+                graphDigest,
+                resolvedWfName,
+                resolvedWfVer,
+                resolvedScope,
+                currentNode,
+                state.Payload,
+                staged,
+                cancellationToken);
         }
 
         var baseStub = stub ?? new DispatchedGrantPayload
@@ -3507,7 +3523,37 @@ public sealed partial class ServerWorkflowRuntime
         };
     }
 
+    private const string RequestSourceState = "s";
+    private const string RequestSourceProgram = "p";
+
+    internal static StagedDispatchEnvelope BuildStagedDispatchEnvelope(
+        StagedDispatchIntentV1 staged,
+        StateEnvelopeV1 stateEnvelope,
+        JsonElement statePayload,
+        bool isPortableProgram)
+    {
+        JsonElement requestEl = UnwrapOrSerializeJsonElement(staged.Request);
+        if (string.Equals(stateEnvelope.Encoding, "inline", StringComparison.Ordinal)
+            && JsonElementsHaveIdenticalUtf8(requestEl, statePayload))
+        {
+            return new StagedDispatchEnvelope.ReconstructibleFromCheckpoint(
+                SerializeCompactStagedDispatch(staged, request: null, RequestSourceState));
+        }
+
+        if (isPortableProgram && string.Equals(stateEnvelope.Encoding, "inline", StringComparison.Ordinal))
+        {
+            return new StagedDispatchEnvelope.ReconstructibleFromCheckpoint(
+                SerializeCompactStagedDispatch(staged, request: null, RequestSourceProgram));
+        }
+
+        return new StagedDispatchEnvelope.ExplicitPayload(
+            SerializeCompactStagedDispatch(staged, requestEl, requestSource: null));
+    }
+
     internal static string SerializeStoredStagedDispatch(StagedDispatchIntentV1 staged) =>
+        SerializeCompactStagedDispatch(staged, UnwrapOrSerializeJsonElement(staged.Request), requestSource: null);
+
+    private static string SerializeCompactStagedDispatch(StagedDispatchIntentV1 staged, JsonElement? request, string? requestSource) =>
         HttpStepExecutor.SerializeToString(
             new CompactStoredStagedDispatch
             {
@@ -3516,11 +3562,22 @@ public sealed partial class ServerWorkflowRuntime
                 OperationKey = staged.OperationKey,
                 RequestSchemaId = staged.RequestSchemaId,
                 DeadlineUtc = staged.DeadlineUtc,
-                Request = UnwrapOrSerializeJsonElement(staged.Request),
+                Request = request,
+                RequestSource = requestSource,
                 FairnessKey = string.IsNullOrEmpty(staged.FairnessKey) ? null : staged.FairnessKey,
                 Pool = string.IsNullOrEmpty(staged.Pool) ? null : staged.Pool,
             },
             ServerWireJson.CompactStoredStagedDispatch);
+
+    private static bool JsonElementsHaveIdenticalUtf8(JsonElement left, JsonElement right)
+    {
+        if (left.ValueKind == JsonValueKind.Undefined || right.ValueKind == JsonValueKind.Undefined)
+        {
+            return false;
+        }
+
+        return JsonMarshal.GetRawUtf8Value(left).SequenceEqual(JsonMarshal.GetRawUtf8Value(right));
+    }
 
     private static string ComputePayloadSha256Hex(string payloadJson) => Utf8Sha256.HexLower(payloadJson);
 
@@ -3706,8 +3763,15 @@ public sealed partial class ServerWorkflowRuntime
         }
     }
 
-    internal static StagedDispatchIntentV1? DeserializeStoredStagedDispatch(string json)
+    internal static StagedDispatchIntentV1? DeserializeStoredStagedDispatch(string json, object? statePayload = null) =>
+        DeserializeStoredStagedDispatch(json, statePayload, out _);
+
+    internal static StagedDispatchIntentV1? DeserializeStoredStagedDispatch(
+        string json,
+        object? statePayload,
+        out bool needsProgramInput)
     {
+        needsProgramInput = false;
         if (string.IsNullOrWhiteSpace(json))
         {
             return null;
@@ -3725,10 +3789,13 @@ public sealed partial class ServerWorkflowRuntime
             return null;
         }
 
-        return HydrateCompactStagedDispatchElement(root);
+        return HydrateCompactStagedDispatchElement(root, statePayload, out needsProgramInput);
     }
 
-    private static StagedDispatchIntentV1 HydrateCompactStagedDispatchElement(JsonElement el) =>
+    private static StagedDispatchIntentV1 HydrateCompactStagedDispatchElement(
+        JsonElement el,
+        object? statePayload,
+        out bool needsProgramInput) =>
         new()
         {
             JobName = el.GetProperty("j").GetString()!,
@@ -3736,10 +3803,96 @@ public sealed partial class ServerWorkflowRuntime
             OperationKey = el.GetProperty("k").GetString()!,
             RequestSchemaId = el.GetProperty("s").GetString()!,
             DeadlineUtc = el.GetProperty("u").GetString()!,
-            Request = el.TryGetProperty("q", out var qProp) ? qProp.Clone() : default(JsonElement),
+            Request = ResolveCompactRequest(el, statePayload, out needsProgramInput),
             FairnessKey = el.TryGetProperty("f", out var fProp) && fProp.ValueKind == JsonValueKind.String ? fProp.GetString() : null,
             Pool = el.TryGetProperty("o", out var oProp) && oProp.ValueKind == JsonValueKind.String ? oProp.GetString() : null,
         };
+
+    private static JsonElement ResolveCompactRequest(JsonElement el, object? statePayload, out bool needsProgramInput)
+    {
+        needsProgramInput = false;
+        if (el.TryGetProperty("q", out var qProp) && qProp.ValueKind != JsonValueKind.Undefined)
+        {
+            return qProp.Clone();
+        }
+
+        if (!el.TryGetProperty("r", out var rProp) || rProp.ValueKind != JsonValueKind.String)
+        {
+            return default;
+        }
+
+        string? source = rProp.GetString();
+        if (string.Equals(source, RequestSourceState, StringComparison.Ordinal))
+        {
+            return statePayload is not null ? UnwrapOrSerializeJsonElement(statePayload).Clone() : default;
+        }
+
+        if (string.Equals(source, RequestSourceProgram, StringComparison.Ordinal))
+        {
+            needsProgramInput = true;
+        }
+
+        return default;
+    }
+
+    private async ValueTask<StagedDispatchIntentV1> ReconstructProgramStagedDispatchAsync(
+        string tenant,
+        string deploymentId,
+        string graphDigest,
+        string workflowName,
+        int workflowVersion,
+        string scope,
+        string currentNode,
+        object? statePayload,
+        StagedDispatchIntentV1 staged,
+        CancellationToken cancellationToken)
+    {
+        if (await this.ResolveProgramAsync(tenant, deploymentId, graphDigest, cancellationToken) is not { } program)
+        {
+            return staged;
+        }
+
+        var runIdentity = new WorkflowRunIdentity(
+            tenant,
+            scope,
+            1L,
+            new VersionedKey(workflowName, workflowVersion),
+            graphDigest)
+        {
+            ActivationId = deploymentId,
+        };
+        JsonElement stateEl = statePayload is not null ? UnwrapOrSerializeJsonElement(statePayload) : default;
+        return program.TryPrepareDispatchInput(runIdentity, currentNode, stateEl, out var reconstructed)
+            ? staged with { Request = reconstructed }
+            : staged;
+    }
+
+    private static DispatchedGrantPayload ReconstructProgramStepInput(
+        string tenant,
+        ServerProgram program,
+        DispatchedGrantPayload payload)
+    {
+        if (payload.ContinuationContext is not { } context
+            || string.IsNullOrEmpty(context.CurrentNode)
+            || context.CurrentState is null)
+        {
+            return payload with { NeedsProgramInputReconstruction = false };
+        }
+
+        var runIdentity = new WorkflowRunIdentity(
+            tenant,
+            context.Scope,
+            Math.Max(1L, payload.EffectiveGeneration),
+            new VersionedKey(context.WorkflowName, context.WorkflowVersion),
+            context.GraphDigest)
+        {
+            ActivationId = context.DeploymentId,
+        };
+        JsonElement stateEl = UnwrapOrSerializeJsonElement(context.CurrentState.Payload);
+        return program.TryPrepareDispatchInput(runIdentity, context.CurrentNode, stateEl, out var reconstructed)
+            ? payload with { Input = reconstructed, NeedsProgramInputReconstruction = false }
+            : payload with { NeedsProgramInputReconstruction = false };
+    }
 
     /// <summary>The binding of a workflow to the deployment or program that a new run pins.</summary>
     /// <param name="DeploymentId">The deployment id that the run stores.</param>
@@ -3766,6 +3919,9 @@ public sealed partial class ServerWorkflowRuntime
 
         [JsonIgnore]
         internal bool HasParsedEffectId { get; init; }
+
+        [JsonIgnore]
+        internal bool NeedsProgramInputReconstruction { get; init; }
 
         [JsonPropertyName("deploymentId")]
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -3973,7 +4129,12 @@ internal sealed record CompactStoredStagedDispatch
     public required string DeadlineUtc { get; init; }
 
     [JsonPropertyName("q")]
-    public required JsonElement Request { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public JsonElement? Request { get; init; }
+
+    [JsonPropertyName("r")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? RequestSource { get; init; }
 
     [JsonPropertyName("f")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]

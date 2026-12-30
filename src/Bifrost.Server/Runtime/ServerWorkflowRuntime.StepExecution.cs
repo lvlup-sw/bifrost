@@ -115,6 +115,12 @@ public sealed partial class ServerWorkflowRuntime
                 return null;
             }
 
+            if (payload.NeedsProgramInputReconstruction && program is not null)
+            {
+                payload = ReconstructProgramStepInput(this.currentGrant.Tenant, program, payload);
+                this.currentPayload = payload;
+            }
+
             var contract = program?.JobContract(payload.JobName, payload.JobVersion);
             var (deploymentId, runServes, refusal) = await this.ResolveRouteAsync(workflowStep, program, contract);
             if (program is null && refusal is null && !string.IsNullOrWhiteSpace(deploymentId) &&

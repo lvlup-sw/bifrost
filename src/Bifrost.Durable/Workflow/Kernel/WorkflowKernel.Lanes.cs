@@ -656,7 +656,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
 
         internal abstract string VisitedJson { get; }
 
-        internal abstract string StagedJson { get; }
+        internal abstract StagedDispatchEnvelope StagedDispatch { get; }
 
         internal virtual Guid? DeterministicRunId => null;
 

@@ -705,6 +705,7 @@
         "Bifrost.Durable.Workflow.Kernel.WorkflowKernel+BatchMemberResult",
         "Bifrost.Execution.Continuation.WorkflowCodeOutcome`1",
         "Bifrost.Durable.Workflow.PoolExecutionOwner",
+        "Bifrost.Durable.Workflow.Kernel.StagedDispatchEnvelope",
         "Bifrost.Server.LeaseFenceStatus"
       ]
     },

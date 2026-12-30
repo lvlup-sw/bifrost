@@ -140,7 +140,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
             slot.StateJsons[i] = entry.Continuation.StateJson;
             slot.LoopsJsons[i] = entry.Continuation.LoopsJson;
             slot.NextEffectScopes[i] = nextEffectScope;
-            slot.StagedJsons[i] = entry.Continuation.StagedJson;
+            slot.StagedJsons[i] = entry.Continuation.StagedDispatch.ToStoredJson();
             slot.NextLeaseIds[i] = Guid.CreateVersion7();
             slot.NextPayloads[i] = entry.Continuation.CreatePayload(entry.Run, expectedRev + 1, carrierInvId, nextEffectId, nextEffectScope);
         }
@@ -620,7 +620,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
             state.StateJsons[i] = entry.Continuation.StateJson;
             state.LoopsJsons[i] = entry.Continuation.LoopsJson;
             state.NextEffectScopes[i] = nextEffectScope;
-            state.StagedJsons[i] = entry.Continuation.StagedJson;
+            state.StagedJsons[i] = entry.Continuation.StagedDispatch.ToStoredJson();
             state.NextLeaseIds[i] = Guid.CreateVersion7();
             state.NextPayloadObjects[i] = entry.Continuation.CreatePayload(
                 entry.Run,
@@ -1263,7 +1263,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
             state.LoopsJsons[i] = entry.Continuation.LoopsJson;
             state.NextEffectIds[i] = Guid.CreateVersion7();
             state.NextEffectScopes[i] = state.NextEffectIds[i].ToString("N");
-            state.StagedJsons[i] = entry.Continuation.StagedJson;
+            state.StagedJsons[i] = entry.Continuation.StagedDispatch.ToStoredJson();
             state.SourcePools[i] = this.DefaultPool;
             state.TargetPools[i] = entry.Target.Pool;
             state.Reserved[i] = entry.Target.Reserved;

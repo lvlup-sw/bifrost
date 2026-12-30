@@ -1802,7 +1802,7 @@ public sealed class WorkflowKernelLaneProtocolTests
 
         internal override string VisitedJson => "[]";
 
-        internal override string StagedJson => "{}";
+        internal override StagedDispatchEnvelope StagedDispatch => new StagedDispatchEnvelope.ExplicitPayload("{}");
 
         internal override IReadOnlyList<WorkflowKernel.KernelSideRecord>? SideRecords => sideRecords;
 

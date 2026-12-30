@@ -128,11 +128,15 @@ public sealed partial class ServerWorkflowRuntime
                     $"The pool '{lane.Name}' admits work only through the allocator, and a child run or a fork arm starts from the queue of its pool.");
             }
 
+            var childEnvelope = planned.Call is null ? parent : parent with { SchemaId = planned.StateSchema, SchemaVersion = 1 };
+            string storedChildState = this.ToStoredState(childEnvelope, planned.StateJson, out JsonElement childPayload);
             runs[i] = planned with
             {
                 DeploymentId = deploymentId,
-                StateJson = this.ToStoredState(planned.Call is null ? parent : parent with { SchemaId = planned.StateSchema, SchemaVersion = 1 }, planned.StateJson),
-                StagedJson = planned.FirstDispatch is { } dispatch ? SerializeStoredStagedDispatch(ToStagedDispatch(dispatch)) : null,
+                StateJson = storedChildState,
+                StagedJson = planned.FirstDispatch is { } dispatch
+                    ? BuildStagedDispatchEnvelope(ToStagedDispatch(dispatch), childEnvelope, childPayload, isPortableProgram: true).ToStoredJson()
+                    : null,
                 Pool = lane.Name,
             };
         }
@@ -140,10 +144,13 @@ public sealed partial class ServerWorkflowRuntime
         return start with { Runs = runs, StateJson = this.ToStoredState(parent, start.StateJson) };
     }
 
-    private string ToStoredState(StateEnvelopeV1 envelope, string stateJson)
+    private string ToStoredState(StateEnvelopeV1 envelope, string stateJson) =>
+        this.ToStoredState(envelope, stateJson, out _);
+
+    private string ToStoredState(StateEnvelopeV1 envelope, string stateJson, out JsonElement payload)
     {
-        using var document = JsonDocument.Parse(stateJson);
-        var next = envelope with { Payload = document.RootElement, Digest = ComputeFastPrefixedSha256(document.RootElement) };
+        payload = Bifrost.Buffers.DetachedJson.ParseElement(stateJson);
+        var next = envelope with { Payload = payload, Digest = ComputeFastPrefixedSha256(payload) };
         var validated = this.ValidateAndPrepareStateEnvelope(next);
         return SerializeStoredStateEnvelope(next, validated.Payload, validated.IsCompactInline);
     }
@@ -170,7 +177,8 @@ public sealed partial class ServerWorkflowRuntime
             sleepDelay: null,
             admissionDeadline: null,
             children: children,
-            endsFailed: false);
+            endsFailed: false,
+            isPortableProgram: true);
     }
 
     /// <summary>Sends one start of children or arms: the state and the wait of the parent, its links or its barrier, and the new runs.</summary>

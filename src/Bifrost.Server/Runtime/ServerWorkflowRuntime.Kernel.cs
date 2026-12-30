@@ -303,9 +303,10 @@ public sealed partial class ServerWorkflowRuntime
         private readonly ServerWorkflowRunStatus resolvedStatus;
         private readonly IReadOnlyDictionary<string, int> snappedLoops;
         private readonly IReadOnlyList<WorkflowKernel.KernelSideRecord>? sideRecords;
+        private readonly bool isPortableProgram;
         private string? cachedStateJson;
         private string? cachedLoopsJson;
-        private string? cachedStagedJson;
+        private StagedDispatchEnvelope? cachedStagedEnvelope;
 
         public ServerTransition(
             ServerWorkflowRuntime runtime,
@@ -318,7 +319,8 @@ public sealed partial class ServerWorkflowRuntime
             TimeSpan? sleepDelay,
             DateTimeOffset? admissionDeadline,
             EmbeddedWorkflowKernelStore.KernelCompositionPlan.Start? children,
-            bool endsFailed)
+            bool endsFailed,
+            bool isPortableProgram)
         {
             this.runtime = runtime;
             this.continuation = continuation;
@@ -332,6 +334,7 @@ public sealed partial class ServerWorkflowRuntime
             this.AdmissionDeadline = admissionDeadline;
             this.Children = children;
             this.EndsFailed = endsFailed;
+            this.isPortableProgram = isPortableProgram;
         }
 
         public static ServerTransition FromContinuation(
@@ -350,7 +353,11 @@ public sealed partial class ServerWorkflowRuntime
                 sleepDelay: SleepDelayFromMs(continuation.SleepDurationMs),
                 admissionDeadline: admissionDeadline,
                 children: null,
-                endsFailed: false);
+                endsFailed: false,
+                isPortableProgram: false);
+
+        /// <summary>Gets a value indicating whether this transition belongs to a published portable program.</summary>
+        internal bool IsPortableProgram => this.isPortableProgram;
 
         /// <summary>Gets the checked state of the transition.</summary>
         internal ValidatedStateEnvelope ValidatedState => this.validatedState;
@@ -442,9 +449,9 @@ public sealed partial class ServerWorkflowRuntime
             ? HttpStepExecutor.SerializeToString([node], ServerWireJson.StringArray)
             : "[]";
 
-        internal override string StagedJson => this.cachedStagedJson ??= this.continuation.NextDispatch is { } staged
-            ? SerializeStoredStagedDispatch(staged)
-            : string.Empty;
+        internal override StagedDispatchEnvelope StagedDispatch => this.cachedStagedEnvelope ??= this.continuation.NextDispatch is { } staged
+            ? BuildStagedDispatchEnvelope(staged, this.continuation.NextState, this.validatedState.Payload, this.isPortableProgram)
+            : StagedDispatchEnvelope.None.Instance;
 
         internal override ServerWorkflowSnapshot Started(string tenant, WorkflowKernel.Run run, Guid runId, DateTimeOffset startedAt) =>
             new()
