@@ -675,6 +675,8 @@ public sealed class CanonicalJsonBufferRuleTests
             (LineOf(source, "bufferWriter;"), "bufferWriter"),
             (LineOf(source, "jsonWriter;"), "jsonWriter"),
             (LineOf(source, "new Utf8JsonWriter(buffer)"), "new Utf8JsonWriter(buffer)"),
+            (LineOf(source, "StringComparer.Ordinal.Compare(x.Name, y.Name)"), "x.Name"),
+            (LineOf(source, "StringComparer.Ordinal.Compare(x.Name, y.Name)"), "y.Name"),
         ]);
         await Assert.That(result.Ids.Distinct().ToList()).IsEquivalentTo([BfiCatalog.Bfi022]);
     }
@@ -796,7 +798,7 @@ public sealed class CanonicalJsonBufferRuleTests
                 internal static class CanonicalJson
                 {
                     public static void Order(JsonProperty[] rented, int count) =>
-                        Array.Sort(rented, 0, count, Comparer<JsonProperty>.Create(static (a, b) => string.CompareOrdinal(a.Name, b.Name)));
+                        Array.Sort(rented, 0, count, Comparer<JsonProperty>.Create(static (a, b) => a.NameEquals("a"u8) == b.NameEquals("a"u8) ? 0 : 1));
                 }
             }
             """;

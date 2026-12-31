@@ -6,6 +6,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Collections.Immutable;
 using Bifrost.Analyzers.Configuration;
 using Bifrost.Analyzers.Shared;
 using Microsoft.CodeAnalysis;
@@ -40,6 +41,12 @@ internal static class UnbatchedHotPathPersistenceRule
         "Npgsql.NpgsqlCommand",
         "Npgsql.NpgsqlBatch",
     };
+
+    /// <summary>Gets the string list names read from the rule scope (none for BFI028).</summary>
+    public static ImmutableArray<string> ListNames => ImmutableArray<string>.Empty;
+
+    /// <summary>Gets the setting names read from the rule scope (none for BFI028).</summary>
+    public static ImmutableArray<string> SettingNames => ImmutableArray<string>.Empty;
 
     /// <summary>Registers BFI028 for one compilation.</summary>
     /// <param name="start">The compilation start context.</param>

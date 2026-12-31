@@ -110,17 +110,19 @@ internal static class AmbientTimeRule
 
         foreach (var argument in invocation.Arguments)
         {
-            if (HasWakeDeadlinePadding(argument.Value, invocation))
+            if (!HasWakeDeadlinePadding(argument.Value, invocation))
             {
-                reporter.Report(
-                    context.ReportDiagnostic,
-                    BfiCatalog.AmbientTime,
-                    argument.Syntax.GetLocation(),
-                    "positive TimeSpan wake padding",
-                    context.ContainingSymbol?.ContainingType?.Name ?? "caller",
-                    "Bifrost.Concurrency.WakeHorizonPolicy.ExactTarget");
-                return;
+                continue;
             }
+
+            reporter.Report(
+                context.ReportDiagnostic,
+                BfiCatalog.AmbientTime,
+                argument.Syntax.GetLocation(),
+                "positive TimeSpan wake padding",
+                context.ContainingSymbol?.ContainingType?.Name ?? "caller",
+                "Bifrost.Concurrency.WakeHorizonPolicy.ExactTarget");
+            return;
         }
     }
 

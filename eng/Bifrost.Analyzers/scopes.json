@@ -1768,6 +1768,7 @@
       ],
       "entryPoint": "WorkflowCodeGateway, WorkflowPlanner.Try*, ContinuationPlanner.Try*, ChildSelectionRules.Try*, or DurableWorkflowCodeGateway"
     },
+
     "BFI028": {
       "projects": [
         "Bifrost.Durable",
