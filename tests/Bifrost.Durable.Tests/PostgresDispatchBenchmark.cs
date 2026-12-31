@@ -39,6 +39,7 @@ public sealed class PostgresDispatchBenchmark
     }
 
     [Test]
+    [NotInParallel]
     [DispatchBenchmarkRequested]
     public async Task MeasureDispatchPolicies()
     {

@@ -64,18 +64,19 @@ internal sealed class BatchedRetryLanes : Microsoft.EntityFrameworkCore.Migratio
                 FOR NO KEY UPDATE OF wr
             ),
             timing AS MATERIALIZED (
-                SELECT locked.*, clock_timestamp() AS now
-                FROM locked
+                SELECT clock_timestamp() AS now
+                FROM (SELECT count(*) AS locked_rows FROM locked) AS lock_barrier
             ),
             rotated AS MATERIALIZED (
                 UPDATE bifrost_server.workflow_run AS wr
-                SET lease_id = t.next_lease,
-                    lease_expires_at = t.now + t.duration,
+                SET lease_id = l.next_lease,
+                    lease_expires_at = t.now + l.duration,
                     attempt = wr.attempt + 1
-                FROM timing AS t
-                WHERE wr.run_id = t.run_id
-                  AND t.lease_expires_at > t.now
-                RETURNING t.ord, t.tenant, t.work_id, wr.lease_expires_at, wr.attempt, t.now, wr.run_id, wr.revision
+                FROM locked AS l
+                CROSS JOIN timing AS t
+                WHERE wr.run_id = l.run_id
+                  AND l.lease_expires_at > t.now
+                RETURNING l.ord, l.tenant, l.work_id, wr.lease_expires_at, wr.attempt, t.now, wr.run_id, wr.revision
             ),
             journal AS (
                 INSERT INTO bifrost_server.workflow_attempt_event (tenant, work_id, attempt, recorded_at, run_id, revision)

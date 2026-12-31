@@ -51,7 +51,10 @@ internal struct PooledJsonWriterScope : IDisposable
     private static Utf8JsonWriter? cachedRelaxedWriter;
 
     [ThreadStatic]
-    private static Utf8JsonWriter? cachedDefaultWriter;
+    private static Utf8JsonWriter? cachedValidatedRelaxedWriter;
+
+    [ThreadStatic]
+    private static Utf8JsonWriter? cachedDefaultEscapingWriter;
 
     [ThreadStatic]
     private static Utf8JsonWriter? cachedSerializerWriter;
@@ -61,25 +64,27 @@ internal struct PooledJsonWriterScope : IDisposable
 
     private const int SerializerDepth = 64;
 
+    private const byte SlotNone = 0;
+    private const byte SlotCanonicalRelaxed = 1;
+    private const byte SlotValidatedRelaxed = 2;
+    private const byte SlotDefaultEscaping = 3;
+
     private PooledByteBufferWriter? ownedTarget;
 
     private ArrayBufferWriter<byte>? buffer;
     private readonly PooledLeaseToken lease;
     private Utf8JsonWriter? writer;
-    private bool isRelaxedSlot;
-    private bool cacheableWriter;
+    private byte writerSlot;
 
     private PooledJsonWriterScope(
         ArrayBufferWriter<byte>? buffer,
         Utf8JsonWriter writer,
-        bool isRelaxedSlot,
-        bool cacheableWriter)
+        byte writerSlot)
     {
         this.buffer = buffer;
         this.lease = PooledLeaseToken.Acquire();
         this.writer = writer;
-        this.isRelaxedSlot = isRelaxedSlot;
-        this.cacheableWriter = cacheableWriter;
+        this.writerSlot = writerSlot;
     }
 
     /// <summary>Gets the active <see cref="Utf8JsonWriter"/>.</summary>
@@ -101,7 +106,7 @@ internal struct PooledJsonWriterScope : IDisposable
     /// <summary>Gets the number of written UTF-8 bytes when rented in buffered mode.</summary>
     public readonly int WrittenCount => this.lease.IsActive ? this.buffer?.WrittenCount ?? this.ownedTarget?.WrittenCount ?? 0 : 0;
 
-    /// <summary>Default validated UTF-8 JSON writer options with relaxed escaping.</summary>
+    /// <summary>Default validated UTF-8 JSON writer options with relaxed escaping for wire payloads.</summary>
     public static readonly JsonWriterOptions DefaultRelaxedOptions = new()
     {
         Indented = false,
@@ -109,31 +114,33 @@ internal struct PooledJsonWriterScope : IDisposable
         Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
     };
 
-    /// <summary>Rents an in-memory buffered <see cref="PooledJsonWriterScope"/> using default validated relaxed-escaping options.</summary>
+    /// <summary>Validated UTF-8 JSON writer options using <see cref="JavaScriptEncoder.Default"/> for persisted identity keys and hashes.</summary>
+    public static readonly JsonWriterOptions DefaultEscapingOptions = new()
+    {
+        Indented = false,
+        SkipValidation = false,
+        Encoder = JavaScriptEncoder.Default,
+    };
+
+    /// <summary>Rents an in-memory buffered <see cref="PooledJsonWriterScope"/> using validated relaxed-escaping options for wire JSON.</summary>
     /// <returns>A scoped writer handle.</returns>
-    public static PooledJsonWriterScope Rent() => RentCore(DefaultRelaxedOptions, useRelaxedSlot: false, cacheable: true);
+    public static PooledJsonWriterScope RentValidatedRelaxed() => RentCore(DefaultRelaxedOptions, SlotValidatedRelaxed);
+
+    /// <summary>Rents an in-memory buffered <see cref="PooledJsonWriterScope"/> using <see cref="JavaScriptEncoder.Default"/> for persisted identity keys and hashes.</summary>
+    /// <returns>A scoped writer handle.</returns>
+    public static PooledJsonWriterScope RentDefaultEscaping() => RentCore(DefaultEscapingOptions, SlotDefaultEscaping);
 
     /// <summary>Rents an in-memory buffered <see cref="PooledJsonWriterScope"/> using <see cref="CanonicalRelaxedOptions"/>.</summary>
     /// <returns>A scoped writer handle.</returns>
-    public static PooledJsonWriterScope RentRelaxed() => RentCore(CanonicalRelaxedOptions, useRelaxedSlot: true, cacheable: true);
+    public static PooledJsonWriterScope RentRelaxed() => RentCore(CanonicalRelaxedOptions, SlotCanonicalRelaxed);
 
-    /// <summary>Rents an in-memory buffered <see cref="PooledJsonWriterScope"/> using custom <paramref name="options"/>.</summary>
+    /// <summary>Rents an in-memory buffered <see cref="PooledJsonWriterScope"/> using explicit <paramref name="options"/>.</summary>
     /// <param name="options">The JSON writer options.</param>
     /// <returns>A scoped writer handle.</returns>
     public static PooledJsonWriterScope Rent(JsonWriterOptions options)
     {
-        options = NormalizeOptions(options);
-        bool isCanonicalRelaxed = !options.Indented
-            && options.SkipValidation
-            && ReferenceEquals(options.Encoder, JavaScriptEncoder.UnsafeRelaxedJsonEscaping)
-            && options.MaxDepth == 0;
-        if (isCanonicalRelaxed)
-        {
-            return RentRelaxed();
-        }
-
-        bool isDefault = IsDefault(options);
-        return RentCore(options, useRelaxedSlot: false, cacheable: isDefault);
+        byte slot = ResolveWriterSlot(options);
+        return RentCore(options, slot);
     }
 
     /// <summary>Buffers at most the requested number of committed bytes with relaxed UTF-8 JSON encoding.</summary>
@@ -147,13 +154,13 @@ internal struct PooledJsonWriterScope : IDisposable
     private PooledJsonWriterScope(int maxBytes, bool measure)
     {
         this.ownedTarget = PooledByteBufferWriter.RentForJson(ref idleTarget, maxBytes, measure);
-        this.cacheableWriter = true;
+        this.writerSlot = measure ? SlotNone : SlotDefaultEscaping;
         try
         {
             this.lease = PooledLeaseToken.Acquire();
             this.writer = measure
                 ? RentForSerializer(this.ownedTarget)
-                : RentWriter(this.ownedTarget, DefaultRelaxedOptions, true);
+                : RentWriter(this.ownedTarget, DefaultEscapingOptions, SlotDefaultEscaping);
         }
         catch
         {
@@ -176,9 +183,9 @@ internal struct PooledJsonWriterScope : IDisposable
         return active;
     }
 
-    private static Utf8JsonWriter RentWriter(IBufferWriter<byte> target, JsonWriterOptions options, bool cacheable)
+    private static Utf8JsonWriter RentWriter(IBufferWriter<byte> target, JsonWriterOptions options, byte slot)
     {
-        var writer = cacheable ? DetachDefaultWriter() : null;
+        var writer = DetachWriter(slot);
         if (writer is null)
         {
             return new Utf8JsonWriter(target, options);
@@ -195,10 +202,8 @@ internal struct PooledJsonWriterScope : IDisposable
     public static PooledJsonWriterScope RentForTarget(IBufferWriter<byte> target, JsonWriterOptions options = default)
     {
         ArgumentNullException.ThrowIfNull(target);
-        options = NormalizeOptions(options);
-        bool isDefault = IsDefault(options);
-        return new PooledJsonWriterScope(buffer: null, RentWriter(target, options, isDefault),
-            isRelaxedSlot: false, cacheableWriter: isDefault);
+        byte slot = ResolveWriterSlot(options);
+        return new PooledJsonWriterScope(buffer: null, RentWriter(target, options, slot), slot);
     }
 
     /// <summary>Rents a pooled <see cref="Utf8JsonWriter"/> bound directly to <paramref name="stream"/> without intermediate RAM buffering.</summary>
@@ -208,9 +213,8 @@ internal struct PooledJsonWriterScope : IDisposable
     public static PooledJsonWriterScope RentForStream(Stream stream, JsonWriterOptions options = default)
     {
         ArgumentNullException.ThrowIfNull(stream);
-        options = NormalizeOptions(options);
-        bool isDefault = IsDefault(options);
-        Utf8JsonWriter? rentedWriter = isDefault ? DetachDefaultWriter() : null;
+        byte slot = ResolveWriterSlot(options);
+        Utf8JsonWriter? rentedWriter = DetachWriter(slot);
         if (rentedWriter is null)
         {
             rentedWriter = new Utf8JsonWriter(stream, options);
@@ -220,7 +224,7 @@ internal struct PooledJsonWriterScope : IDisposable
             rentedWriter.Reset(stream);
         }
 
-        return new PooledJsonWriterScope(buffer: null, rentedWriter, isRelaxedSlot: false, cacheableWriter: isDefault);
+        return new PooledJsonWriterScope(buffer: null, rentedWriter, slot);
     }
 
     /// <summary>Resets and reattaches the writer and buffer to the thread-local cache when within retention bounds.</summary>
@@ -238,7 +242,7 @@ internal struct PooledJsonWriterScope : IDisposable
 
         if (activeWriter is not null)
         {
-            ReturnWriter(activeWriter, this.isRelaxedSlot, this.cacheableWriter);
+            ReturnWriter(activeWriter, this.writerSlot);
         }
 
         if (this.ownedTarget is { } target)
@@ -257,7 +261,7 @@ internal struct PooledJsonWriterScope : IDisposable
         cachedBuffer = activeBuffer;
     }
 
-    private static PooledJsonWriterScope RentCore(JsonWriterOptions options, bool useRelaxedSlot, bool cacheable)
+    private static PooledJsonWriterScope RentCore(JsonWriterOptions options, byte slot)
     {
         var rentedBuffer = cachedBuffer;
         cachedBuffer = null;
@@ -270,12 +274,7 @@ internal struct PooledJsonWriterScope : IDisposable
             rentedBuffer.ResetWrittenCount();
         }
 
-        Utf8JsonWriter? rentedWriter = null;
-        if (cacheable)
-        {
-            rentedWriter = useRelaxedSlot ? DetachRelaxedWriter() : DetachDefaultWriter();
-        }
-
+        Utf8JsonWriter? rentedWriter = DetachWriter(slot);
         if (rentedWriter is null)
         {
             rentedWriter = new Utf8JsonWriter(rentedBuffer, options);
@@ -285,30 +284,58 @@ internal struct PooledJsonWriterScope : IDisposable
             rentedWriter.Reset(rentedBuffer);
         }
 
-        return new PooledJsonWriterScope(rentedBuffer, rentedWriter, useRelaxedSlot, cacheable);
+        return new PooledJsonWriterScope(rentedBuffer, rentedWriter, slot);
     }
 
-    private static JsonWriterOptions NormalizeOptions(JsonWriterOptions options) =>
-        options.Encoder is null ? options with { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping } : options;
-
-    private static bool IsDefault(JsonWriterOptions options) =>
-        !options.Indented
-        && !options.SkipValidation
-        && options.MaxDepth == 0
-        && (options.Encoder is null || ReferenceEquals(options.Encoder, JavaScriptEncoder.UnsafeRelaxedJsonEscaping));
-
-    private static Utf8JsonWriter? DetachRelaxedWriter()
+    private static byte ResolveWriterSlot(JsonWriterOptions options)
     {
-        var w = cachedRelaxedWriter;
-        cachedRelaxedWriter = null;
-        return w;
+        if (options.Indented || options.MaxDepth != 0)
+        {
+            return SlotNone;
+        }
+
+        if (options.SkipValidation && ReferenceEquals(options.Encoder, JavaScriptEncoder.UnsafeRelaxedJsonEscaping))
+        {
+            return SlotCanonicalRelaxed;
+        }
+
+        if (!options.SkipValidation && ReferenceEquals(options.Encoder, JavaScriptEncoder.UnsafeRelaxedJsonEscaping))
+        {
+            return SlotValidatedRelaxed;
+        }
+
+        if (!options.SkipValidation && (options.Encoder is null || ReferenceEquals(options.Encoder, JavaScriptEncoder.Default)))
+        {
+            return SlotDefaultEscaping;
+        }
+
+        return SlotNone;
     }
 
-    private static Utf8JsonWriter? DetachDefaultWriter()
+    private static Utf8JsonWriter? DetachWriter(byte slot)
     {
-        var w = cachedDefaultWriter;
-        cachedDefaultWriter = null;
-        return w;
+        if (slot == SlotCanonicalRelaxed)
+        {
+            var w = cachedRelaxedWriter;
+            cachedRelaxedWriter = null;
+            return w;
+        }
+
+        if (slot == SlotValidatedRelaxed)
+        {
+            var w = cachedValidatedRelaxedWriter;
+            cachedValidatedRelaxedWriter = null;
+            return w;
+        }
+
+        if (slot != SlotDefaultEscaping)
+        {
+            return null;
+        }
+
+        var defaultWriter = cachedDefaultEscapingWriter;
+        cachedDefaultEscapingWriter = null;
+        return defaultWriter;
     }
 
     private static void ReturnSerializerWriter(Utf8JsonWriter activeWriter)
@@ -322,30 +349,37 @@ internal struct PooledJsonWriterScope : IDisposable
         activeWriter.Dispose();
     }
 
-    private static void ReturnWriter(Utf8JsonWriter activeWriter, bool isRelaxedSlot, bool cacheable)
+    private static void ReturnWriter(Utf8JsonWriter activeWriter, byte slot)
     {
-        if (!cacheable)
+        if (activeWriter.Options.MaxDepth == SerializerDepth)
+        {
+            activeWriter.Reset(DetachedTarget);
+            ReturnSerializerWriter(activeWriter);
+            return;
+        }
+
+        if (slot == SlotNone)
         {
             activeWriter.Dispose();
             return;
         }
 
         activeWriter.Reset(DetachedTarget);
-        if (activeWriter.Options.MaxDepth == SerializerDepth)
-        {
-            ReturnSerializerWriter(activeWriter);
-            return;
-        }
-
-        if (isRelaxedSlot && cachedRelaxedWriter is null)
+        if (slot == SlotCanonicalRelaxed && cachedRelaxedWriter is null)
         {
             cachedRelaxedWriter = activeWriter;
             return;
         }
 
-        if (!isRelaxedSlot && cachedDefaultWriter is null)
+        if (slot == SlotValidatedRelaxed && cachedValidatedRelaxedWriter is null)
         {
-            cachedDefaultWriter = activeWriter;
+            cachedValidatedRelaxedWriter = activeWriter;
+            return;
+        }
+
+        if (slot == SlotDefaultEscaping && cachedDefaultEscapingWriter is null)
+        {
+            cachedDefaultEscapingWriter = activeWriter;
             return;
         }
 

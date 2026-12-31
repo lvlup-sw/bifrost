@@ -558,7 +558,7 @@ public static class ScheduleOccurrenceCalculator
     public static string RegistrationFingerprint(WorkflowSchedule schedule)
     {
 #if !BIFROST_ANALYZER
-        using var json = Bifrost.Buffers.PooledJsonWriterScope.Rent();
+        using var json = Bifrost.Buffers.PooledJsonWriterScope.RentDefaultEscaping();
         JsonSerializer.Serialize(json.Writer, schedule, ScheduleJsonContext.Default.WorkflowSchedule);
         json.Writer.Flush();
         return Bifrost.Buffers.Utf8Sha256.HexLower(json.WrittenSpan);

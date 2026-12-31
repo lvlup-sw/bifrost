@@ -1,6 +1,4 @@
 using System.Text;
-using System.Text.Encodings.Web;
-using System.Text.Json;
 
 using Bifrost.Buffers;
 using Bifrost.Postgres;
@@ -11,13 +9,6 @@ namespace Bifrost.Durable.Workflow.Recovery;
 /// <summary>Identifies an external destination at the same granularity as the effect journal.</summary>
 public static class RecoveryEffectDestination
 {
-    private static readonly JsonWriterOptions IdentityWriterOptions = new()
-    {
-        Indented = false,
-        SkipValidation = false,
-        Encoder = JavaScriptEncoder.Default,
-    };
-
     /// <summary>Computes the opaque identity used in independent destination evidence.</summary>
     public static string Key(string destination, string account, string adapterVersion)
     {
@@ -52,7 +43,7 @@ public static class RecoveryEffectDestination
             return Utf8Sha256.HexLower(ascii[..pos]);
         }
 
-        using var json = PooledJsonWriterScope.Rent(IdentityWriterOptions);
+        using var json = PooledJsonWriterScope.RentDefaultEscaping();
         json.Writer.WriteStartArray();
         json.Writer.WriteStringValue(destination);
         json.Writer.WriteStringValue(account);

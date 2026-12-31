@@ -90,9 +90,9 @@ internal static class PortableServiceWriter
     internal static string Write(ServiceDefinition graph, IReadOnlyDictionary<string, string> expressions, IReadOnlyDictionary<string, string> shapes)
     {
 #if !BIFROST_ANALYZER
-        using var scope = Bifrost.Buffers.PooledJsonWriterScope.Rent();
+        using var scope = Bifrost.Buffers.PooledJsonWriterScope.RentDefaultEscaping();
 #else
-        using var scope = Bifrost.Generators.Helpers.PooledJsonWriterScope.Rent();
+        using var scope = Bifrost.Generators.Helpers.PooledJsonWriterScope.RentDefaultEscaping();
 #endif
         new Document(scope.Writer, expressions).Write(graph, shapes);
         scope.Writer.Flush();

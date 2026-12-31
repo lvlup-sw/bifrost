@@ -190,6 +190,40 @@ public sealed class FusedBatchSingleMintConcurrencyTests
         await Assert.That(noKernelOwners["pool-supervised"]).IsTypeOf<PoolExecutionOwner.Supervised>();
     }
 
+    [Test]
+    public async Task ResolvePoolOwners_DowngradesMixedGraphsWithNonCarriedSupervisedPools()
+    {
+        var compiled = CompileMultiPoolService();
+        var jobs = compiled.Dispatcher.Jobs.ToDictionary(static j => j.Key.Name, StringComparer.Ordinal);
+        var routes = new DurableDispatchRoutes(
+            [compiled.Dispatcher],
+            [
+                new DurableJobRoute(compiled.Digest, jobs["plain"].Key, "pool-direct", new AllocationLimits { Pool = 16, PerTenant = 8 }),
+                new DurableJobRoute(compiled.Digest, jobs["fifo"].Key, "pool-carried", new AllocationLimits { Pool = 16, PerTenant = 8, FirstInFirstOut = true }),
+                new DurableJobRoute(compiled.Digest, jobs["spent"].Key, "pool-supervised", new AllocationLimits { Pool = 16, PerTenant = 8 })
+                {
+                    LaunchSpend = 1,
+                    HandlerReentryPolicy = "reentry-v1",
+                },
+            ]);
+        var activations = CreateActivations(compiled);
+        var graphs = new HashSet<string>(StringComparer.Ordinal) { compiled.Digest };
+
+        var owners = routes.ResolvePoolOwners(
+            graphs,
+            customLaunchers: null,
+            recoveryEnabled: false,
+            activations: activations,
+            customEffectReconciler: false,
+            kernelTimedRetries: true,
+            kernelEnabled: true,
+            hasStandaloneJobs: false);
+
+        await Assert.That(owners["pool-direct"]).IsTypeOf<PoolExecutionOwner.LegacyDocument>();
+        await Assert.That(owners["pool-carried"]).IsTypeOf<PoolExecutionOwner.LegacyDocument>();
+        await Assert.That(owners["pool-supervised"]).IsTypeOf<PoolExecutionOwner.Supervised>();
+    }
+
     private static CompiledService CompileMultiPoolService()
     {
         var definition = Service.Create("pool-ownership-test");

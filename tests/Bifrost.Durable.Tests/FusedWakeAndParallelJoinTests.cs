@@ -88,6 +88,14 @@ public sealed class FusedWakeAndParallelJoinTests
                 ct);
             await Assert.That(dupResult.Code).IsEqualTo(WorkflowKernel.WaitInputCode.Duplicate);
 
+            var conflictNameResult = await kernel.DeliverSignalAndClaimAsync(
+                new WorkflowKernel.FusedSignalClaimRequest(
+                    pool, sigRun.Key, 1, 1, sigRun.CursorId, "dedup-late-1", "different-signal-name",
+                    "sig.v1", "sha-late-1", "{\"ok\":true}", "tester", "Running", "post_signal_step",
+                    nextInv.ToString("N"), "{\"approved\":true}", "{}", null, nextInv, nextWork, nextLease, true),
+                ct);
+            await Assert.That(conflictNameResult.Code).IsEqualTo(WorkflowKernel.WaitInputCode.Conflict);
+
             var appRun = await SeedWaitingApprovalRunAsync(source, tenant, pool, "app-late-1", ct);
             Guid appDecisionId = Guid.CreateVersion7();
             Guid appInv = Guid.CreateVersion7();

@@ -99,7 +99,7 @@ public static class BifrostAgentToolBridge
 
         private static JsonElement SerializeArgumentsObject(AIFunctionArguments? arguments, JsonSerializerOptions options)
         {
-            using var writerScope = PooledJsonWriterScope.Rent();
+            using var writerScope = PooledJsonWriterScope.RentValidatedRelaxed();
             var writer = writerScope.Writer;
             writer.WriteStartObject();
             WriteArgumentProperties(writer, arguments, options);
@@ -127,7 +127,7 @@ public static class BifrostAgentToolBridge
 
         private static JsonElement SerializeDeniedStatus(AgentToolStatus status)
         {
-            using var writerScope = PooledJsonWriterScope.Rent();
+            using var writerScope = PooledJsonWriterScope.RentValidatedRelaxed();
             var writer = writerScope.Writer;
             writer.WriteStartObject();
             writer.WriteString("error", status.ToString());

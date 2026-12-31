@@ -2247,7 +2247,7 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
 
     internal static string SerializeToString<T>(T value, JsonTypeInfo<T> typeInfo)
     {
-        using var jsonScope = PooledJsonWriterScope.Rent();
+        using var jsonScope = PooledJsonWriterScope.RentValidatedRelaxed();
         JsonSerializer.Serialize(jsonScope.Writer, value, typeInfo);
         jsonScope.Writer.Flush();
         return Encoding.UTF8.GetString(jsonScope.WrittenSpan);

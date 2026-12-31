@@ -135,6 +135,17 @@ internal sealed partial class CanonicalJsonBufferChecker
             return;
         }
 
+        if (method.Name is "RentRelaxed" or "RentValidatedRelaxed"
+            && method.ContainingType is { Name: "PooledJsonWriterScope" }
+            && TypeNames.EnclosingIn(context.ContainingSymbol, this.sortOwners) is null
+            && TypeNames.EnclosingIn(context.ContainingSymbol, this.writerOwners) is null
+            && TypeNames.EnclosingIn(context.ContainingSymbol, this.zeroAllocTargets) is null
+            && BodyCallsSha256(Root(invocation)))
+        {
+            this.ReportTarget(context, "PooledJsonWriterScope." + method.Name + "()", "PooledJsonWriterScope.RentDefaultEscaping()");
+            return;
+        }
+
         if (method.Name == "Clone")
         {
             this.CheckClone(context, invocation);
@@ -151,6 +162,20 @@ internal sealed partial class CanonicalJsonBufferChecker
         {
             this.CheckSortedInsert(context, invocation);
         }
+    }
+
+    private static bool BodyCallsSha256(IOperation root)
+    {
+        foreach (var op in root.Descendants())
+        {
+            if (op is IInvocationOperation call
+                && call.TargetMethod.ContainingType is { Name: "Utf8Sha256" or "SHA256" })
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private void ReportTarget(OperationAnalysisContext context, string call, string entryPoint) =>

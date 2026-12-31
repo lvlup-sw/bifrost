@@ -64,7 +64,7 @@ internal sealed class WorkflowSignalCatalog
             return settings;
         }
 
-        using var writerScope = Bifrost.Buffers.PooledJsonWriterScope.Rent();
+        using var writerScope = Bifrost.Buffers.PooledJsonWriterScope.RentValidatedRelaxed();
         var writer = writerScope.Writer;
         writer.WriteStartObject();
         foreach (var property in settings.EnumerateObject())
@@ -139,7 +139,7 @@ internal sealed class WorkflowSignalCatalog
             using var readers = BoundedGraphWalk<JsonTypeInfo>.Create(ReferenceEqualityComparer.Instance, maxVisited: 4096);
             var graph = new ReaderShape(readers);
             graph.Index(root);
-            using var writerScope = Bifrost.Buffers.PooledJsonWriterScope.Rent();
+            using var writerScope = Bifrost.Buffers.PooledJsonWriterScope.RentDefaultEscaping();
             var writer = writerScope.Writer;
             writer.WriteStartArray();
             while (readers.TryDequeueBfs(out var reader))

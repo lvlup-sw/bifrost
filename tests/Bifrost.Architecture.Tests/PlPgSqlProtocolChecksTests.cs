@@ -942,11 +942,318 @@ public sealed partial class PlPgSqlProtocolChecksTests
         return problems;
     }
 
+    /// <summary>
+    /// PG001 (U-10 extension): batch CTE functions that lock lease rows must sample <c>clock_timestamp()</c>
+    /// once in a 1-row timing CTE or scalar assignment, never per-row inside a CTE scanning <c>locked</c>.
+    /// </summary>
+    [Test]
+    public async Task Pg001_LockedLeaseCtesSampleStorageTimeOncePerOperation_WithBrokenControl()
+    {
+        var bodies = DiscoverLatestWorkflowSchemaFunctions();
+        var violations = new List<string>();
+        foreach (var (name, body) in bodies.OrderBy(static kv => kv.Key, StringComparer.Ordinal))
+        {
+            violations.AddRange(CheckPerRowLockedClockRead(name, body));
+        }
+
+        await Assert.That(violations).IsEmpty()
+            .Because("PG001: CTEs reading locked lease rows must sample storage time once (U-10):\n" + string.Join("\n", violations));
+
+        const string brokenPerRowClock = """
+            BEGIN
+                RETURN QUERY
+                WITH locked AS MATERIALIZED (
+                    SELECT r.ord FROM req AS r FOR SHARE
+                ),
+                checked AS MATERIALIZED (
+                    SELECT l.ord, clock_timestamp() AS observed_at
+                    FROM locked AS l
+                    WHERE l.lease_expires_at > clock_timestamp()
+                )
+                SELECT ord FROM checked;
+            END;
+            """;
+
+        await Assert.That(CheckPerRowLockedClockRead("broken_per_row_clock", brokenPerRowClock)).IsNotEmpty();
+    }
+
+    /// <summary>
+    /// PG007 (U-13 extension): PL/pgSQL functions updating <c>workflow_signal_cursor</c> or
+    /// <c>workflow_approval</c> by UUID must bind full parent-run identity
+    /// (<c>tenant</c>, <c>workflow_name</c>, <c>workflow_version</c>, <c>scope</c>, <c>generation</c>, <c>revision</c>).
+    /// </summary>
+    [Test]
+    public async Task Pg007_PlPgSqlChildArtifactUpdatesBindParentRunIdentity_WithBrokenControl()
+    {
+        var bodies = DiscoverLatestWorkflowSchemaFunctions();
+        var violations = new List<string>();
+        foreach (var (name, body) in bodies.OrderBy(static kv => kv.Key, StringComparer.Ordinal))
+        {
+            violations.AddRange(CheckPlPgSqlChildArtifactIdentity(name, body));
+        }
+
+        await Assert.That(violations).IsEmpty()
+            .Because("PG007: PL/pgSQL child artifact updates must bind full parent-run identity (U-13):\n" + string.Join("\n", violations));
+
+        const string brokenUnboundApproval = """
+            BEGIN
+                UPDATE bifrost_server.workflow_approval
+                SET status = 'Approved'
+                WHERE approval_id = p_approval_id
+                  AND status = 'Pending';
+            END;
+            """;
+
+        await Assert.That(CheckPlPgSqlChildArtifactIdentity("broken_unbound_approval", brokenUnboundApproval)).IsNotEmpty();
+    }
+
+    /// <summary>
+    /// PG011 (U-12, U-13, U-14): enforces (a) shared <c>*_batch_v*</c> functions locking <c>workflow_run</c>
+    /// support <c>SKIP LOCKED</c>; (b) <c>bifrost_server.*</c> functions incrementing
+    /// <c>bifrost_allocation.pool.active_count</c> lock pool rows before <c>workflow_run</c> and check ceilings;
+    /// and (c) functions inserting <c>bifrost_allocation.generation ... ON CONFLICT DO NOTHING</c> before
+    /// <c>INSERT INTO bifrost_server.workflow_run</c> fence generation 1 with <c>FOR SHARE</c>.
+    /// </summary>
+    [Test]
+    public async Task Pg011_BatchSkipLockedCapacityAndGenerationFencing_WithBrokenControl()
+    {
+        var bodies = DiscoverLatestWorkflowSchemaFunctions();
+        var violations = new List<string>();
+        foreach (var (name, body) in bodies.OrderBy(static kv => kv.Key, StringComparer.Ordinal))
+        {
+            violations.AddRange(CheckPg011Protocol(name, body));
+        }
+
+        await Assert.That(violations).IsEmpty()
+            .Because("PG011: PL/pgSQL batch lock, capacity, and generation-1 fencing invariants:\n" + string.Join("\n", violations));
+
+        const string brokenBlockingBatch = """
+            BEGIN
+                PERFORM 1 FROM bifrost_server.workflow_run WHERE tenant = ANY(p_tenant) FOR NO KEY UPDATE;
+            END;
+            """;
+        const string brokenUncappedIncrement = """
+            BEGIN
+                PERFORM 1 FROM bifrost_server.workflow_run WHERE run_id = p_run_id FOR NO KEY UPDATE;
+                UPDATE bifrost_allocation.pool SET active_count = active_count + 1 WHERE pool = p_pool;
+            END;
+            """;
+        const string brokenUnfencedGen1 = """
+            BEGIN
+                INSERT INTO bifrost_allocation.generation (tenant, scope, generation)
+                VALUES (p_tenant, p_scope, 1)
+                ON CONFLICT DO NOTHING;
+                INSERT INTO bifrost_server.workflow_run (run_id) VALUES (p_run_id);
+            END;
+            """;
+
+        await Assert.That(CheckPg011Protocol("bifrost_server.broken_batch_v1", brokenBlockingBatch)).IsNotEmpty();
+        await Assert.That(CheckPg011Protocol("bifrost_server.broken_uncapped_v1", brokenUncappedIncrement)).IsNotEmpty();
+        await Assert.That(CheckPg011Protocol("bifrost_server.broken_unfenced_v1", brokenUnfencedGen1)).IsNotEmpty();
+    }
+
+    /// <summary>
+    /// PG012: forbids partial-index-defeating <c>(not_before IS NULL OR not_before &lt;= ...)</c> predicates
+    /// on <c>bifrost_server.workflow_queue</c>, requiring separate ready/due partial-index probes.
+    /// </summary>
+    [Test]
+    public async Task Pg012_WorkflowQueueQueriesAvoidPartialIndexBreakingOr_WithBrokenControl()
+    {
+        var bodies = DiscoverLatestWorkflowSchemaFunctions();
+        var violations = new List<string>();
+        foreach (var (name, body) in bodies.OrderBy(static kv => kv.Key, StringComparer.Ordinal))
+        {
+            violations.AddRange(CheckWorkflowQueuePartialIndexOr(name, body));
+        }
+
+        await Assert.That(violations).IsEmpty()
+            .Because("PG012: workflow_queue predicates must split ready and due partial-index probes:\n" + string.Join("\n", violations));
+
+        const string brokenQueueOr = """
+            BEGIN
+                PERFORM 1
+                FROM bifrost_server.workflow_queue AS q
+                WHERE q.pool = $1
+                  AND (q.not_before IS NULL OR q.not_before <= v_now);
+            END;
+            """;
+
+        await Assert.That(CheckWorkflowQueuePartialIndexOr("bifrost_server.broken_queue_or_v1", brokenQueueOr)).IsNotEmpty();
+    }
+
+    private static List<string> CheckPerRowLockedClockRead(string fnName, string body)
+    {
+        var problems = new List<string>();
+        if (PerRowLockedClockRegex().IsMatch(body))
+        {
+            problems.Add($"PG001: '{fnName}' calls clock_timestamp() directly in a CTE scanning locked rows instead of sampling storage time once.");
+        }
+
+        return problems;
+    }
+
+    private static List<string> CheckPlPgSqlChildArtifactIdentity(string fnName, string body)
+    {
+        var problems = new List<string>();
+        foreach (Match match in ChildArtifactUpdateByIdRegex().Matches(body))
+        {
+            string table = match.Groups[1].Value;
+            string statement = match.Value;
+            if (HasFullParentRunIdentityPredicates(statement) || HasPriorLockedParentRunIdentityCheck(body, match.Index, table))
+            {
+                continue;
+            }
+
+            problems.Add($"PG007: '{fnName}' updates {table} by UUID without binding tenant, workflow_name, workflow_version, scope, generation, and revision.");
+        }
+
+        return problems;
+    }
+
+    private static bool HasPriorLockedParentRunIdentityCheck(string body, int updateIndex, string table)
+    {
+        string prefix = body[..updateIndex];
+        bool locksTable = prefix.Contains($"bifrost_server.{table}", StringComparison.OrdinalIgnoreCase)
+            && ForUpdateRegex().IsMatch(prefix);
+        return locksTable && HasFullParentRunIdentityPredicates(prefix);
+    }
+
+    private static bool HasFullParentRunIdentityPredicates(string statement) =>
+        statement.Contains("tenant", StringComparison.OrdinalIgnoreCase)
+        && statement.Contains("workflow_name", StringComparison.OrdinalIgnoreCase)
+        && statement.Contains("workflow_version", StringComparison.OrdinalIgnoreCase)
+        && statement.Contains("scope", StringComparison.OrdinalIgnoreCase)
+        && statement.Contains("generation", StringComparison.OrdinalIgnoreCase)
+        && statement.Contains("revision", StringComparison.OrdinalIgnoreCase);
+
+    private static List<string> CheckPg011Protocol(string fnName, string body)
+    {
+        var problems = new List<string>();
+        CheckBatchSkipLocked(fnName, body, problems);
+        CheckPoolIncrementCapAndLockOrder(fnName, body, problems);
+        CheckGenerationOneAdmissionFence(fnName, body, problems);
+        return problems;
+    }
+
+    private static void CheckBatchSkipLocked(string fnName, string body, List<string> problems)
+    {
+        bool isBatchFunction = fnName.Contains("_batch_v", StringComparison.OrdinalIgnoreCase);
+        bool locksWorkflowRun = WorkflowRunLockRegex().IsMatch(body);
+        if (isBatchFunction && locksWorkflowRun && !body.Contains("SKIP LOCKED", StringComparison.OrdinalIgnoreCase))
+        {
+            problems.Add($"PG011: batch function '{fnName}' locks workflow_run without SKIP LOCKED (head-of-line blocking hazard).");
+        }
+    }
+
+    private static void CheckPoolIncrementCapAndLockOrder(string fnName, string body, List<string> problems)
+    {
+        if (!PoolActiveCountIncrementRegex().IsMatch(body))
+        {
+            return;
+        }
+
+        int poolLockIndex = PoolTableLockRegex().Match(body) is { Success: true } pm ? pm.Index : -1;
+        int runLockIndex = WorkflowRunLockRegex().Match(body) is { Success: true } rm ? rm.Index : -1;
+        if (runLockIndex >= 0 && (poolLockIndex < 0 || poolLockIndex > runLockIndex))
+        {
+            problems.Add($"PG011: '{fnName}' increments bifrost_allocation.pool.active_count without locking pool before workflow_run.");
+        }
+
+        bool checksCap = body.Contains("pool_cap", StringComparison.OrdinalIgnoreCase)
+            || body.Contains("p_pool_cap", StringComparison.OrdinalIgnoreCase)
+            || body.Contains("v_room", StringComparison.OrdinalIgnoreCase)
+            || body.Contains("pool_limit", StringComparison.OrdinalIgnoreCase)
+            || body.Contains("p_pool_limit", StringComparison.OrdinalIgnoreCase)
+            || body.Contains("v_pool_limit", StringComparison.OrdinalIgnoreCase)
+            || body.Contains("$4::integer", StringComparison.OrdinalIgnoreCase);
+        if (!checksCap)
+        {
+            problems.Add($"PG011: '{fnName}' increments bifrost_allocation.pool.active_count without checking pool capacity limits.");
+        }
+    }
+
+    private static void CheckGenerationOneAdmissionFence(string fnName, string body, List<string> problems)
+    {
+        if (!GenerationInsertDoNothingRegex().IsMatch(body) || !WorkflowRunInsertRegex().IsMatch(body))
+        {
+            return;
+        }
+
+        bool hasForShareFence = GenerationForShareRegex().IsMatch(body)
+            && (body.Contains("IS DISTINCT FROM 1", StringComparison.OrdinalIgnoreCase)
+                || body.Contains("<> 1", StringComparison.OrdinalIgnoreCase)
+                || body.Contains("!= 1", StringComparison.OrdinalIgnoreCase)
+                || body.Contains("= 1", StringComparison.OrdinalIgnoreCase));
+        bool hasRowCountGuard = RowCountDiagnosticsRegex().IsMatch(body);
+        if (!hasForShareFence && !hasRowCountGuard)
+        {
+            problems.Add($"PG011: '{fnName}' inserts into bifrost_allocation.generation ON CONFLICT DO NOTHING before workflow_run without FOR SHARE generation-1 fencing.");
+        }
+    }
+
+    private static List<string> CheckWorkflowQueuePartialIndexOr(string fnName, string body)
+    {
+        var problems = new List<string>();
+        if (!body.Contains("bifrost_server.workflow_queue", StringComparison.OrdinalIgnoreCase))
+        {
+            return problems;
+        }
+
+        foreach (Match match in WorkflowQueueNotBeforeOrRegex().Matches(body))
+        {
+            int fromIndex = body.LastIndexOf("bifrost_server.workflow_queue", match.Index, StringComparison.OrdinalIgnoreCase);
+            if (fromIndex < 0)
+            {
+                continue;
+            }
+
+            string window = body[fromIndex..match.Index];
+            if (window.Contains("queued_seq =", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            problems.Add($"PG012: '{fnName}' uses (not_before IS NULL OR not_before <= ...) on workflow_queue, defeating partial indexes.");
+        }
+
+        return problems;
+    }
+
     [GeneratedRegex(@"\bFOR\s+(?:NO\s+KEY\s+)?UPDATE\b", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
     private static partial Regex ForUpdateRegex();
 
     [GeneratedRegex(@"(?:\bINSERT\s+INTO\s+(?:bifrost_allocation\.pool(?:_tenant_active)?|bifrost_server\.workflow_pool(?:_tenant)?_pending_count)\b|(?:FROM|UPDATE)\s+(?:bifrost_allocation\.pool(?:_tenant_active)?|bifrost_server\.workflow_pool(?:_tenant)?_pending_count)\b[\s\S]{0,240}?(?:FOR\s+(?:NO\s+KEY\s+)?UPDATE|SET\s+))", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
     private static partial Regex CallerTxSharedPoolLockRegex();
+
+    [GeneratedRegex(@"\bSELECT\b(?:(?!\bFROM\s*\().){0,400}?\bclock_timestamp\s*\(\s*\)(?:(?!\bFROM\s*\().){0,200}?\bFROM\s+locked\b", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase | RegexOptions.Singleline)]
+    private static partial Regex PerRowLockedClockRegex();
+
+    [GeneratedRegex(@"\bUPDATE\s+bifrost_server\.(workflow_signal_cursor|workflow_approval)\b[\s\S]{0,600}?\bWHERE\b[^;]+?\b(?:cursor_id|approval_id)\s*=\s*[^;]+;", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
+    private static partial Regex ChildArtifactUpdateByIdRegex();
+
+    [GeneratedRegex(@"\bFROM\s+bifrost_server\.workflow_run\b[\s\S]{0,400}?\bFOR\s+(?:NO\s+KEY\s+)?UPDATE\b", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
+    private static partial Regex WorkflowRunLockRegex();
+
+    [GeneratedRegex(@"\bFROM\s+bifrost_allocation\.pool\b[\s\S]{0,240}?\bFOR\s+(?:NO\s+KEY\s+)?UPDATE\b", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
+    private static partial Regex PoolTableLockRegex();
+
+    [GeneratedRegex(@"\b(?:UPDATE|INSERT\s+INTO)\s+bifrost_allocation\.pool\b[\s\S]{0,300}?\bactive_count\s*=\s*(?:bifrost_allocation\.pool\.)?active_count\s*\+", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
+    private static partial Regex PoolActiveCountIncrementRegex();
+
+    [GeneratedRegex(@"\bINSERT\s+INTO\s+bifrost_allocation\.generation\b[\s\S]{0,240}?\bON\s+CONFLICT[\s\S]{0,80}?\bDO\s+NOTHING\b", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
+    private static partial Regex GenerationInsertDoNothingRegex();
+
+    [GeneratedRegex(@"\bINSERT\s+INTO\s+bifrost_server\.workflow_run\b", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
+    private static partial Regex WorkflowRunInsertRegex();
+
+    [GeneratedRegex(@"\bFROM\s+bifrost_allocation\.generation\b[\s\S]{0,240}?\bFOR\s+SHARE\b", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
+    private static partial Regex GenerationForShareRegex();
+
+    [GeneratedRegex(@"\bGET\s+DIAGNOSTICS\s+[a-z0-9_]+\s*=\s*ROW_COUNT\b", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
+    private static partial Regex RowCountDiagnosticsRegex();
+
+    [GeneratedRegex(@"\bnot_before\s+IS\s+NULL\s+OR\s+[a-z0-9_.]*not_before\s*<=", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
+    private static partial Regex WorkflowQueueNotBeforeOrRegex();
 
     [GeneratedRegex(@"\b(?:clock_timestamp|statement_timestamp|now)\s*\(\s*\)", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
     private static partial Regex ClockReadRegex();

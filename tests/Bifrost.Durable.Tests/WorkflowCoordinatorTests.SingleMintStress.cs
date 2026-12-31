@@ -70,17 +70,11 @@ public sealed partial class WorkflowCoordinatorTests
         int runCount,
         CancellationToken token)
     {
-        using var sweepStop = CancellationTokenSource.CreateLinkedTokenSource(token);
-        var sweeper = RunReclaimSweepStormAsync(kernel, host.PhysicalPool, sweepStop.Token);
-        try
-        {
-            await StartAndSettleSingleMintRunsAsync(host, handle, runCount, token);
-        }
-        finally
-        {
-            await sweepStop.CancelAsync();
-            await sweeper;
-        }
+        await using var resources = new Bifrost.Tests.Shared.AsyncResourceStack();
+        _ = resources.StartBackgroundTask(
+            stopToken => RunReclaimSweepStormAsync(kernel, host.PhysicalPool, stopToken),
+            token);
+        await StartAndSettleSingleMintRunsAsync(host, handle, runCount, token);
     }
 
     private static async Task StartAndSettleSingleMintRunsAsync(

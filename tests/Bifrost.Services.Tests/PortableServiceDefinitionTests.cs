@@ -10,6 +10,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 
+using Bifrost.Execution.Portable;
 using Bifrost.Services.Compilation;
 
 namespace Bifrost.Services.Tests;
@@ -67,6 +68,140 @@ public sealed class PortableServiceDefinitionTests
         broken["ServiceJobV4"]!["required"]!.AsArray().Add("handler");
         await Assert.That(ContractDifferences(described, broken)).IsEquivalentTo(["ServiceJobV4"]);
     }
+
+    /// <summary>
+    /// Every <c>PortableExpressionV1</c> property declared in <c>ServiceDefinitionV4.json</c> must have both a valid
+    /// fixture and a <c>BF105</c> type-error fixture in <c>cases.json</c>, and every valid service-definition expression
+    /// fixture must bind its <see cref="PortableServiceReader.ExpressionId"/> in the compiled service graph so no
+    /// contract expression field can ever be silently dropped by the reader or type-checker.
+    /// </summary>
+    /// <returns>A task that completes after the assertions.</returns>
+    [Test]
+    public async Task EveryPortableExpressionV1PropertyInSchemaHasValidAndTypeErrorFixturesAndBindsInReader()
+    {
+        var schemas = LoadSchemaDefinitions();
+        var fixtures = PortableDeclarationFixtures.Load();
+        var missing = UncoveredPortableExpressionProperties(schemas, fixtures);
+        await Assert.That(missing).IsEmpty();
+
+        var brokenSchemas = schemas.ToDictionary(entry => entry.Key, entry => entry.Value.DeepClone());
+        brokenSchemas["WorkflowSleepStepV4"]!["properties"]!["undocumentedExpr"] =
+            JsonNode.Parse("""{"$ref":"PortableExpressionV1.json#/$defs/PortableExpressionV1"}""");
+        await Assert.That(UncoveredPortableExpressionProperties(brokenSchemas, fixtures))
+            .Contains("WorkflowSleepStepV4.undocumentedExpr (missing valid fixture)");
+
+        var validServiceFixtures = fixtures
+            .Where(static fixture => fixture.Valid
+                && fixture.Root == PortableServiceReader.DefinitionRoot
+                && fixture.FirstFeature is null
+                && fixture.Pointer.Length != 0)
+            .ToArray();
+        foreach (var fixture in validServiceFixtures)
+        {
+            var document = CanonicalGraphJsonConformance.FixtureDocument(fixture.Name);
+            if (!HasExpressionAtPointer(document, fixture.Pointer))
+            {
+                continue;
+            }
+
+            var service = Compile(document);
+            var functions = new PortableFunctions(service);
+            string expectedId = PortableServiceReader.ExpressionId(fixture.Pointer);
+            await Assert.That(HasCompiledExpressionId(functions, fixture.Pointer, expectedId)).IsTrue()
+                .Because($"PortableServiceReader/PortableFunctions dropped expression '{expectedId}' for fixture '{fixture.Name}'.");
+        }
+    }
+
+    private static bool HasExpressionAtPointer(JsonObject document, string pointer)
+    {
+        JsonNode? current = document;
+        foreach (string segment in pointer.Split('/', StringSplitOptions.RemoveEmptyEntries))
+        {
+            current = StepJsonPointer(current, segment);
+            if (current is null)
+            {
+                return false;
+            }
+        }
+
+        return current is JsonObject;
+    }
+
+    private static JsonNode? StepJsonPointer(JsonNode? current, string segment) => current switch
+    {
+        JsonObject obj => obj[segment],
+        JsonArray arr when int.TryParse(segment, out int index) && index >= 0 && index < arr.Count => arr[index],
+        _ => null,
+    };
+
+    private static List<string> UncoveredPortableExpressionProperties(
+        IReadOnlyDictionary<string, JsonNode> schemas,
+        IReadOnlyList<PortableDeclarationFixture> fixtures)
+    {
+        var validSegments = new HashSet<string>(StringComparer.Ordinal);
+        var bf105Segments = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var fixture in fixtures)
+        {
+            if (fixture.Pointer.Length == 0)
+            {
+                continue;
+            }
+
+            string segment = fixture.Pointer[(fixture.Pointer.LastIndexOf('/') + 1)..];
+            if (fixture.Valid)
+            {
+                validSegments.Add(segment);
+            }
+            else if (fixture.ErrorId == "BF105")
+            {
+                bf105Segments.Add(segment);
+            }
+        }
+
+        var missing = new List<string>();
+        foreach (var (modelName, schema) in schemas.OrderBy(static entry => entry.Key, StringComparer.Ordinal))
+        {
+            CollectUncoveredModelExpressions(modelName, schema, validSegments, bf105Segments, missing);
+        }
+
+        return missing;
+    }
+
+    private static void CollectUncoveredModelExpressions(
+        string modelName,
+        JsonNode schema,
+        HashSet<string> validSegments,
+        HashSet<string> bf105Segments,
+        List<string> missing)
+    {
+        if (modelName.StartsWith("Portable", StringComparison.Ordinal) || schema["properties"] is not JsonObject props)
+        {
+            return;
+        }
+
+        foreach (var property in props.OrderBy(static p => p.Key, StringComparer.Ordinal))
+        {
+            string? reference = (string?)property.Value?["$ref"];
+            if (reference is null || !reference.EndsWith("/PortableExpressionV1", StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            if (!validSegments.Contains(property.Key))
+            {
+                missing.Add($"{modelName}.{property.Key} (missing valid fixture)");
+            }
+
+            if (!bf105Segments.Contains(property.Key))
+            {
+                missing.Add($"{modelName}.{property.Key} (missing BF105 fixture)");
+            }
+        }
+    }
+
+    private static bool HasCompiledExpressionId(PortableFunctions functions, string pointer, string expectedId) =>
+        functions.HasCompiledProgram(expectedId)
+        || (pointer.Contains("/migrations/", StringComparison.Ordinal) && functions.CompiledMigrationCount > 0);
 
     /// <summary>
     /// Each valid service fixture compiles once the two base members that the graph validator refuses are removed.

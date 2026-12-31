@@ -74,14 +74,25 @@ internal static class UnbatchedHotPathPersistenceRule
         RuleReporter reporter)
     {
         if (context.ContainingSymbol is not IMethodSymbol caller
-            || IsOwner(caller.ContainingType, owners)
-            || !IsHotExecutionPath(caller, invocation))
+            || IsOwner(caller.ContainingType, owners))
         {
             return;
         }
 
         var target = invocation.TargetMethod;
-        if (!IsForbiddenSingleRowPersistence(target))
+        if (IsUnscopedBatchFenceCall(caller, target))
+        {
+            reporter.Report(
+                context.ReportDiagnostic,
+                BfiCatalog.UnbatchedHotPathPersistence,
+                invocation.Syntax.GetLocation(),
+                FormatMember(target),
+                FormatMember(caller),
+                "EnterFenceAsync(cancellationToken, tenants, scopes)");
+            return;
+        }
+
+        if (!IsHotExecutionPath(caller, invocation) || !IsForbiddenSingleRowPersistence(target))
         {
             return;
         }
@@ -93,6 +104,26 @@ internal static class UnbatchedHotPathPersistenceRule
             FormatMember(target),
             FormatMember(caller),
             entryPoint);
+    }
+
+    private static bool IsUnscopedBatchFenceCall(IMethodSymbol caller, IMethodSymbol target) =>
+        target.Name == "EnterFenceAsync"
+        && target.Parameters.Length == 1
+        && HasReadOnlyMemoryParameter(caller);
+
+    private static bool HasReadOnlyMemoryParameter(IMethodSymbol caller)
+    {
+        foreach (var parameter in caller.Parameters)
+        {
+            if (parameter.Type is INamedTypeSymbol named
+                && named.IsGenericType
+                && TypeNames.FullName(named.OriginalDefinition) == "System.ReadOnlyMemory`1")
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private static string FormatMember(IMethodSymbol method) =>

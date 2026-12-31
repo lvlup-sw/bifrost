@@ -335,7 +335,7 @@ public sealed partial class DurableCoordinator(
         JsonElement seed,
         ImmutableArray<KernelForkArmOutcome> arms)
     {
-        using var json = PooledJsonWriterScope.Rent();
+        using var json = PooledJsonWriterScope.RentValidatedRelaxed();
         var writer = json.Writer;
         writer.WriteStartArray();
         foreach (var arm in arms)

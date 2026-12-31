@@ -97,7 +97,7 @@ public sealed class InMemoryArtifactStore : IArtifactStore
         byte[] storedBytes;
         if (_compression.Enabled)
         {
-            using var writerScope = PooledJsonWriterScope.Rent();
+            using var writerScope = PooledJsonWriterScope.RentValidatedRelaxed();
             JsonSerializer.Serialize(writerScope.Writer, artifact);
             writerScope.Writer.Flush();
             storedBytes = VersionedBlobCodec.Encode(writerScope.WrittenSpan, _compression);

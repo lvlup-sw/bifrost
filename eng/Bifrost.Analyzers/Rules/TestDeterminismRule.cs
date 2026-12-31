@@ -188,8 +188,10 @@ internal static class TestDeterminismRule
                 "CREATE DATABASE",
                 context.ContainingSymbol?.Name ?? "test",
                 "AsyncResourceStack (" + entryPoint + ")");
+            return;
         }
-        else if (text.IndexOf("CREATE ROLE", StringComparison.OrdinalIgnoreCase) >= 0)
+
+        if (text.IndexOf("CREATE ROLE", StringComparison.OrdinalIgnoreCase) >= 0)
         {
             reporter.Report(
                 context.ReportDiagnostic,
@@ -198,7 +200,74 @@ internal static class TestDeterminismRule
                 "CREATE ROLE",
                 context.ContainingSymbol?.Name ?? "test",
                 "AsyncResourceStack (" + entryPoint + ")");
+            return;
         }
+
+        if (!IsBenchmarkDriverFile(literal.Syntax.SyntaxTree.FilePath)
+            && text.IndexOf("pg_stat_database", StringComparison.OrdinalIgnoreCase) >= 0
+            && text.IndexOf("xact_commit", StringComparison.OrdinalIgnoreCase) >= 0)
+        {
+            reporter.Report(
+                context.ReportDiagnostic,
+                BfiCatalog.TestDeterminism,
+                literal.Syntax.GetLocation(),
+                "pg_stat_database.xact_commit",
+                context.ContainingSymbol?.Name ?? "test",
+                "ExchangeCounter / RunScopedExchangeCounter (" + entryPoint + ")");
+            return;
+        }
+
+        if (text.IndexOf("pg_wal_lsn_diff", StringComparison.OrdinalIgnoreCase) >= 0
+            && IsTestMethodWithoutNotInParallel(context.ContainingSymbol))
+        {
+            reporter.Report(
+                context.ReportDiagnostic,
+                BfiCatalog.TestDeterminism,
+                literal.Syntax.GetLocation(),
+                "pg_wal_lsn_diff without [NotInParallel]",
+                context.ContainingSymbol?.Name ?? "test",
+                "[NotInParallel] to isolate cluster-wide WAL measurement (" + entryPoint + ")");
+        }
+    }
+
+    private static bool IsBenchmarkDriverFile(string? filePath) =>
+        filePath is { Length: > 0 } path
+        && path.EndsWith("Benchmark.cs", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsTestMethodWithoutNotInParallel(ISymbol? symbol)
+    {
+        if (symbol is not IMethodSymbol method || !HasAttributeShortName(method, "TestAttribute"))
+        {
+            return false;
+        }
+
+        if (HasAttributeShortName(method, "NotInParallelAttribute"))
+        {
+            return false;
+        }
+
+        for (var type = method.ContainingType; type is not null; type = type.ContainingType)
+        {
+            if (HasAttributeShortName(type, "NotInParallelAttribute"))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static bool HasAttributeShortName(ISymbol symbol, string attributeName)
+    {
+        foreach (var attribute in symbol.GetAttributes())
+        {
+            if (attribute.AttributeClass?.Name == attributeName)
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private static bool HasTimeProviderParameter(IMethodSymbol method, BfiSymbolCache symbols) =>

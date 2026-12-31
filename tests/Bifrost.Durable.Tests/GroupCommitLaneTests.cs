@@ -182,6 +182,47 @@ public sealed class GroupCommitLaneTests
         await Assert.ThrowsAsync<ObjectDisposedException>(async () => await lane.EnqueueAsync(43));
     }
 
+    [Test]
+    public async Task PerItemFaultIsolationFaultsOnlyPoisonedCallerWhileSiblingsSucceed()
+    {
+        var clock = new ManualTimeProvider();
+        await using var lane = new GroupCommitLane<string, string>(
+            executeBatchAsync: static (inputs, outputs, _) =>
+            {
+                for (int i = 0; i < inputs.Length; i++)
+                {
+                    if (inputs.Span[i] == "poison")
+                    {
+                        throw new FormatException("bad-payload");
+                    }
+
+                    outputs.Span[i] = inputs.Span[i].ToUpperInvariant();
+                }
+
+                return ValueTask.CompletedTask;
+            },
+            clock: clock,
+            maxBatchSize: 8,
+            maxConcurrency: 1,
+            minLinger: TimeSpan.FromMilliseconds(5),
+            maxLinger: TimeSpan.FromMilliseconds(5),
+            isolateItemAsync: static (item, _) => item == "poison"
+                ? ValueTask.FromException<string>(new FormatException("bad-payload"))
+                : ValueTask.FromResult(item.ToUpperInvariant()),
+            isItemFault: static ex => ex is FormatException);
+
+        Task<string> first = lane.EnqueueAsync("alpha").AsTask();
+        Task<string> bad = lane.EnqueueAsync("poison").AsTask();
+        Task<string> second = lane.EnqueueAsync("beta").AsTask();
+        clock.Advance(TimeSpan.FromMilliseconds(5));
+
+        await Assert.That(await first).IsEqualTo("ALPHA");
+        await Assert.That(await second).IsEqualTo("BETA");
+        var error = await Assert.ThrowsAsync<FormatException>(() => bad.WaitAsync(TimeSpan.FromSeconds(5)));
+        await Assert.That(error!.Message).IsEqualTo("bad-payload");
+        await Assert.That(lane.CompletedCount).IsEqualTo(3L);
+    }
+
     private sealed class ManualTimeProvider : TimeProvider
     {
         private readonly Lock gate = new();
