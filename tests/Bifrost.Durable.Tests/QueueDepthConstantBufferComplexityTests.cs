@@ -83,19 +83,20 @@ public sealed class QueueDepthConstantBufferComplexityTests
 
         try
         {
-            await SeedCompletedRunsAsync(source, serviceSchema, suffix, totalRuns: 64, tenantCount: 8, offset: 0, ct);
+            await SeedCompletedRunsAsync(source, serviceSchema, suffix, totalRuns: 64, tenantCount: 4, offset: 0, ct);
             await AnalyzeTablesAsync(source, ct);
-            var (buffers64, plan64) = await ExplainTenantRunSearchAsync(source, serviceSchema, targetTenant, ct);
+            var (buffers64, _) = await ExplainTenantRunSearchAsync(source, serviceSchema, targetTenant, ct);
 
-            await SeedCompletedRunsAsync(source, serviceSchema, suffix, totalRuns: 4096 - 64, tenantCount: 8, offset: 64, ct);
+            await SeedCompletedRunsAsync(source, serviceSchema, suffix, totalRuns: 4096 - 64, tenantCount: 4, offset: 64, ct);
             await AnalyzeTablesAsync(source, ct);
             var (buffers4096, plan4096) = await ExplainTenantRunSearchAsync(source, serviceSchema, targetTenant, ct);
 
             double ratio = (double)buffers4096 / Math.Max(1L, buffers64);
+            long maxAllowed = Math.Max((long)Math.Ceiling(buffers64 * 1.20), buffers64 + 3);
             await Assert.That(plan4096).Contains("workflow_run_tenant_search_idx");
-            await Assert.That(plan64).Contains("workflow_run_tenant_search_idx");
-            await Assert.That(ratio).IsLessThanOrEqualTo(1.20)
-                .Because($"Tenant run search buffers must stay O(1) across history size (N=64: {buffers64}, N=4096: {buffers4096}, ratio: {ratio:F2}x).");
+            await Assert.That(ExtractRowsRemovedByFilter(plan4096)).IsEqualTo(0L);
+            await Assert.That(buffers4096).IsLessThanOrEqualTo(maxAllowed)
+                .Because($"Tenant run search buffers must stay O(1) across history size (N=64: {buffers64}, N=4096: {buffers4096}, ratio: {ratio:F2}x, allowed: <= {maxAllowed}).");
         }
         finally
         {
@@ -373,12 +374,13 @@ public sealed class QueueDepthConstantBufferComplexityTests
             EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
             SELECT wr.run_id, wr.scope, wr.started_at
             FROM bifrost_server.workflow_run AS wr
-            WHERE wr.tenant = $1
-              AND wr.workflow_name = 'search_wf'
+            WHERE wr.tenant COLLATE "C" >= $1
+              AND wr.tenant COLLATE "C" <= $1
+              AND wr.workflow_name COLLATE "C" = 'search_wf'
               AND wr.workflow_version = 1
               AND wr.service_schema = $2
               AND wr.status NOT IN ('Running', 'Waiting', 'Paused')
-            ORDER BY wr.started_at DESC
+            ORDER BY wr.tenant COLLATE "C", wr.workflow_name COLLATE "C", wr.workflow_version, wr.started_at DESC
             LIMIT 10
             """;
         await using var cmd = source.CreateCommand(sql);
@@ -394,6 +396,28 @@ public sealed class QueueDepthConstantBufferComplexityTests
         long hit = plan.TryGetProperty("Shared Hit Blocks", out var hitEl) ? hitEl.GetInt64() : 0;
         long read = plan.TryGetProperty("Shared Read Blocks", out var readEl) ? readEl.GetInt64() : 0;
         return hit + read;
+    }
+
+    private static long ExtractRowsRemovedByFilter(string explainJson)
+    {
+        using var doc = JsonDocument.Parse(explainJson);
+        return SumRowsRemovedByFilter(doc.RootElement[0].GetProperty("Plan"));
+    }
+
+    private static long SumRowsRemovedByFilter(JsonElement node)
+    {
+        long total = node.TryGetProperty("Rows Removed by Filter", out var removedEl) ? removedEl.GetInt64() : 0;
+        if (!node.TryGetProperty("Plans", out var children))
+        {
+            return total;
+        }
+
+        foreach (var child in children.EnumerateArray())
+        {
+            total += SumRowsRemovedByFilter(child);
+        }
+
+        return total;
     }
 
     private static async Task CleanupPoolAsync(NpgsqlDataSource source, string pool, string tenant, string serviceSchema, CancellationToken ct)

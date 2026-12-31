@@ -558,20 +558,20 @@ internal sealed partial class ServerWorkflowStore
                 SELECT wr.run_id, wr.tenant, wr.scope, wr.generation, wr.status, wr.current_node,
                        wr.started_at, wr.updated_at, true AS is_open
                 FROM bifrost_server.workflow_run AS wr
-                WHERE wr.tenant = $4::text
-                  AND wr.workflow_name = $1 AND wr.workflow_version = $2
+                WHERE wr.tenant COLLATE "C" >= $4::text AND wr.tenant COLLATE "C" <= $4::text
+                  AND wr.workflow_name COLLATE "C" = $1 AND wr.workflow_version = $2
                   AND wr.status IN ('Running', 'Waiting', 'Paused', 'ReviewRequired')
-                ORDER BY wr.started_at DESC
+                ORDER BY wr.tenant COLLATE "C", wr.workflow_name COLLATE "C", wr.workflow_version, wr.started_at DESC
                 LIMIT $3
             ),
             closed_runs AS (
                 SELECT wr.run_id, wr.tenant, wr.scope, wr.generation, wr.status, wr.current_node,
                        wr.started_at, wr.updated_at, false AS is_open
                 FROM bifrost_server.workflow_run AS wr
-                WHERE wr.tenant = $4::text
-                  AND wr.workflow_name = $1 AND wr.workflow_version = $2
+                WHERE wr.tenant COLLATE "C" >= $4::text AND wr.tenant COLLATE "C" <= $4::text
+                  AND wr.workflow_name COLLATE "C" = $1 AND wr.workflow_version = $2
                   AND wr.status NOT IN ('Running', 'Waiting', 'Paused', 'ReviewRequired')
-                ORDER BY wr.started_at DESC
+                ORDER BY wr.tenant COLLATE "C", wr.workflow_name COLLATE "C", wr.workflow_version, wr.started_at DESC
                 LIMIT GREATEST(0, $3 - (SELECT count(*)::integer FROM open_runs))
             ),
             combined AS (
@@ -594,7 +594,7 @@ internal sealed partial class ServerWorkflowStore
                 SELECT wr.run_id, wr.tenant, wr.scope, wr.generation, wr.status, wr.current_node,
                        wr.started_at, wr.updated_at, true AS is_open
                 FROM bifrost_server.workflow_run AS wr
-                WHERE wr.workflow_name = $1 AND wr.workflow_version = $2
+                WHERE wr.workflow_name COLLATE "C" = $1 AND wr.workflow_version = $2
                   AND wr.status IN ('Running', 'Waiting', 'Paused', 'ReviewRequired')
                 ORDER BY wr.started_at DESC
                 LIMIT $3

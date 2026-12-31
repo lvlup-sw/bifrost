@@ -398,21 +398,22 @@ internal static partial class EmbeddedWorkflowKernelStore
     private const string ReadOpenInspectedKernelRunsByTenantSql =
         "SELECT " + KernelRunProjectionColumns + """
          FROM bifrost_server.workflow_run AS wr
-        WHERE wr.tenant = $4
-          AND wr.workflow_name = $2
+        WHERE wr.tenant COLLATE "C" >= $4
+          AND wr.tenant COLLATE "C" <= $4
+          AND wr.workflow_name COLLATE "C" = $2
           AND wr.workflow_version = $3
           AND wr.service_schema = $1
           AND POSITION(E'\x1ffork:' IN wr.scope) = 0
           AND wr.status IN ('Running', 'Waiting', 'Paused', 'ReviewRequired')
           AND wr.status IN ('Running', 'Waiting', 'Paused')
-        ORDER BY wr.started_at DESC
+        ORDER BY wr.tenant COLLATE "C", wr.workflow_name COLLATE "C", wr.workflow_version, wr.started_at DESC
         LIMIT $5
         """;
 
     private const string ReadOpenInspectedKernelRunsAllTenantsSql =
         "SELECT " + KernelRunProjectionColumns + """
          FROM bifrost_server.workflow_run AS wr
-        WHERE wr.workflow_name = $2
+        WHERE wr.workflow_name COLLATE "C" = $2
           AND wr.workflow_version = $3
           AND wr.service_schema = $1
           AND POSITION(E'\x1ffork:' IN wr.scope) = 0
@@ -425,13 +426,14 @@ internal static partial class EmbeddedWorkflowKernelStore
     private const string ReadClosedInspectedKernelRunsByTenantSql =
         "SELECT " + KernelRunProjectionColumns + """
          FROM bifrost_server.workflow_run AS wr
-        WHERE wr.tenant = $4
-          AND wr.workflow_name = $2
+        WHERE wr.tenant COLLATE "C" >= $4
+          AND wr.tenant COLLATE "C" <= $4
+          AND wr.workflow_name COLLATE "C" = $2
           AND wr.workflow_version = $3
           AND wr.service_schema = $1
           AND POSITION(E'\x1ffork:' IN wr.scope) = 0
           AND wr.status NOT IN ('Running', 'Waiting', 'Paused')
-        ORDER BY wr.started_at DESC
+        ORDER BY wr.tenant COLLATE "C", wr.workflow_name COLLATE "C", wr.workflow_version, wr.started_at DESC
         LIMIT $5
         """;
 
