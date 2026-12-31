@@ -185,6 +185,7 @@ internal static partial class EmbeddedWorkflowKernelStore
     /// <summary>
     /// Stages the start of a kernel run in the transaction of a caller. The host plans the first position, the children
     /// and the terminal message before it writes, so no binding runs once the run row exists in that transaction.
+    /// For an append, the producer fenced this transaction and inserted the generation under the delivery lock.
     /// </summary>
     /// <returns>The outcome, and the relay wakes to flush after the caller commits.</returns>
     internal static async Task<(KernelAppliedTransitionOutcome Outcome, IReadOnlyList<IOutboxFlushHandle> Wakes)> TryStageKernelStartOnExistingTransactionAsync(
@@ -202,7 +203,8 @@ internal static partial class EmbeddedWorkflowKernelStore
         string initialStateJson,
         Guid deliveryId,
         DateTimeOffset nowUtc,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        EmbeddedWorkflowKernelService.EmbeddedPoolKernel? appendTo = null)
     {
         _ = deliveryId;
         Guid runId = transition.DeterministicRunId ?? Guid.CreateVersion7();
@@ -210,6 +212,25 @@ internal static partial class EmbeddedWorkflowKernelStore
         if (planned is null)
         {
             return (NotApplied, []);
+        }
+
+        if (appendTo is not null)
+        {
+            if (transition.NextIntent is not { } dispatch || planned.Composition is not null ||
+                planned.Records.Count > 0 || transition.SideRecords is { Count: > 0 })
+            {
+                throw new InvalidOperationException("Append-only admission requires a single first dispatch.");
+            }
+
+            var appended = await appendTo.EnqueueCallerTxRunAsync(tx, new WorkflowKernel.CallerTxRunRequest(
+                poolName, KeyOf(tenant, run), runId, run.DeploymentId, run.GraphDigest, 0,
+                transition.Status, transition.NextNode, operationKey, dispatch.InvocationId.ToString("N"),
+                transition.StateJson, transition.LoopsJson, transition.StagedDispatch.ToStoredJson(),
+                transition.RunOriginJson, dispatch.InvocationId, InitialStateJson: initialStateJson,
+                Limits: appendTo.ConfiguredPendingLimits), cancellationToken);
+            return (appended.Admitted
+                ? new KernelAppliedTransitionOutcome(true, dispatch, poolName, null, true)
+                : new KernelAppliedTransitionOutcome(false, null, null, null, false, PendingOverloaded: appended.Full), []);
         }
 
         var fast = await TryStageCallerTxFastPathAsync(

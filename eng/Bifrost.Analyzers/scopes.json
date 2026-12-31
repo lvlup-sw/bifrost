@@ -145,6 +145,7 @@
               "bifrost_server.domain_invocation_inbox",
               "bifrost_server.domain_invocation_outbox",
               "bifrost_server.enqueue_caller_tx_run_v1",
+              "bifrost_server.finish_parallel_arms_v1",
               "bifrost_server.finish_carriers_v2",
               "bifrost_server.hand_off_cross_pool_v1",
               "bifrost_server.hand_off_lease_compact_v1",
@@ -206,8 +207,8 @@
               "bifrost_server.workflow_emission_receipt",
               "bifrost_server.workflow_history",
               "bifrost_server.workflow_join_barrier",
+              "bifrost_server.workflow_open_run_keys",
               "bifrost_server.workflow_operator_event",
-              "bifrost_server.workflow_parked_run",
               "bifrost_server.workflow_queue",
               "bifrost_server.workflow_rollback",
               "bifrost_server.workflow_run",
@@ -305,8 +306,8 @@
               "bifrost_server.workflow_checkpoint",
               "bifrost_server.workflow_child_link",
               "bifrost_server.workflow_join_barrier",
+              "bifrost_server.workflow_open_run_keys",
               "bifrost_server.workflow_operator_event",
-              "bifrost_server.workflow_parked_run",
               "bifrost_server.workflow_queue",
               "bifrost_server.workflow_run",
               "bifrost_server.workflow_signal",
@@ -649,6 +650,7 @@
         "Bifrost.Server"
       ],
       "deterministic": [
+        "Bifrost.Concurrency.WakeHorizonPolicy",
         "Bifrost.Execution.Continuation.WorkflowPlanner",
         "Bifrost.Execution.Portable.PortableFunctions",
         "Bifrost.Execution.Portable.PortableWorkflowPlan",
@@ -947,7 +949,8 @@
         "Bifrost.WorkerRunner.Testing.Tests"
       ],
       "owners": [
-        "Bifrost.Durable.Tests.WorkflowCoordinatorTests+HostedDrainBenchmarkCounters"
+        "Bifrost.Durable.Tests.WorkflowCoordinatorTests+HostedDrainBenchmarkCounters",
+        "Bifrost.Tests.Shared.PostgresCommitCounter"
       ],
       "entryPoint": "DeterministicLatch, async/await, StrictSequenceAssert, and AsyncResourceStack"
     },

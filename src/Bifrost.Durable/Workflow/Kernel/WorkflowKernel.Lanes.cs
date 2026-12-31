@@ -634,6 +634,9 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
     /// </summary>
     internal abstract class Transition
     {
+        /// <summary>Gets or sets the parent to resume only after the lane confirms this settlement.</summary>
+        internal InlineJoin? CommittedJoin { get; set; }
+
         internal abstract int ExpectedRunRevision { get; }
 
         internal abstract string? NextNode { get; }

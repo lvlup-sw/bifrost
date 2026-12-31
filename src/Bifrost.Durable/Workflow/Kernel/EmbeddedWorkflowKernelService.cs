@@ -95,7 +95,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
     private readonly ConcurrentDictionary<Guid, CarriedGrantAddress> carriedAddresses = new();
     private readonly KeyedAsyncMutex<VersionedKey> scopeInitializers = new();
     private readonly ConcurrentDictionary<string, (bool Timed, bool Reclaim)> pendingResweepPools = new(StringComparer.Ordinal);
-    private readonly KeyedAsyncMutex<string> sweepGates = new(StringComparer.Ordinal);
+    private readonly KeyedAsyncMutex<string> sweepGate = new(StringComparer.Ordinal);
     private readonly AsyncMutex initGate = new();
     private DatabaseClockSample? databaseClock;
     private bool planOnHostClock;
@@ -129,7 +129,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
 
     internal bool Quiescent() =>
         this.isReady && this.startupSweepDone.Task.IsCompletedSuccessfully &&
-        this.sweepGates.ActiveKeyCount == 0 && this.pendingResweepPools.IsEmpty &&
+        this.sweepGate.ActiveKeyCount == 0 && this.pendingResweepPools.IsEmpty &&
         this.CurrentGeneration is not { HasGrants: true } && this.activeLeases.IsEmpty;
 
     internal TimeProvider Clock => clock;
@@ -978,11 +978,22 @@ internal sealed partial class EmbeddedWorkflowKernelService(
         public void Dispose() => completion.TrySetResult();
     }
 
+    /// <summary>Wait for each owner and drain any wakes that arrived while this waiter held its gate.</summary>
     private async ValueTask WaitForSweepGateAsync(CancellationToken cancellationToken)
     {
-        foreach (string poolName in this.poolKernels.Keys)
+        foreach (var poolKernel in this.poolKernels.Values)
         {
-            using var lease = await this.sweepGates.AcquireAsync(poolName, cancellationToken);
+            if (poolKernel.SubmitOnly)
+            {
+                continue;
+            }
+
+            using (await this.sweepGate.AcquireAsync(poolKernel.PoolName, cancellationToken))
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+            }
+
+            await this.DrainPoolResweepsAsync(poolKernel, cancellationToken);
         }
     }
 
@@ -1037,7 +1048,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
         var stopping = this.CurrentGeneration?.BeginStop() ?? Task.CompletedTask;
         var pending = this.ExecuteTask is { IsCompleted: false } executing ? Task.WhenAll(executing, stopping) : stopping;
         TrackedLoopOwner.DisposeAfter(pending, this.scopeInitializers);
-        TrackedLoopOwner.DisposeAfter(pending, this.sweepGates);
+        TrackedLoopOwner.DisposeAfter(pending, this.sweepGate);
         TrackedLoopOwner.DisposeAfter(pending, this.initGate);
     }
 
@@ -1066,7 +1077,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                 continue;
             }
 
-            if (this.pendingResweepPools.IsEmpty && this.CurrentGeneration is not { HasGrants: true })
+            if (this.sweepGate.ActiveKeyCount == 0 && this.pendingResweepPools.IsEmpty && this.CurrentGeneration is not { HasGrants: true })
             {
                 return;
             }
@@ -1148,6 +1159,23 @@ internal sealed partial class EmbeddedWorkflowKernelService(
         }
     }
 
+    /// <summary>Take the next epoch before sweeping. A release observed during the sweep needs its own turn.</summary>
+    internal static async ValueTask<(bool Woken, long Epoch)> WaitAndSweepAsync<T>(
+        IPoolWakeNotifier notifier, string lane, long observed, TimeSpan fallback, T state,
+        Func<T, bool, CancellationToken, Task> sweep, CancellationToken token)
+    {
+        bool woken = await notifier.WaitForWakeAsync(lane, observed, fallback, token);
+        long beforeSweep = woken ? notifier.ReadEpoch(lane) : observed;
+        await sweep(state, !woken, token);
+        return (woken, beforeSweep);
+    }
+
+    private static Task SweepWokenPoolAsync(
+        (EmbeddedWorkflowKernelService Host, string Pool) state,
+        bool reclaim,
+        CancellationToken token) =>
+        state.Host.SweepPoolAsync(state.Pool, reclaim, token, checkTimedHorizon: true);
+
     private async Task RunKernelPoolWakeLoopAsync(
         string pool,
         IPoolWakeNotifier wakeNotifier,
@@ -1156,11 +1184,12 @@ internal sealed partial class EmbeddedWorkflowKernelService(
         TimeSpan reclaimInterval = TimeSpan.FromSeconds(Math.Clamp(this.leaseDuration.TotalSeconds * 0.25, 0.05, 2.0));
         try
         {
+            long epoch = wakeNotifier.ReadEpoch(pool);
             while (!stoppingToken.IsCancellationRequested)
             {
-                long epoch = wakeNotifier.ReadEpoch(pool);
-                bool woken = await wakeNotifier.WaitForWakeAsync(pool, epoch, reclaimInterval, stoppingToken);
-                await this.SweepPoolAsync(pool, reclaimExpired: !woken, stoppingToken, checkTimedHorizon: true);
+                var wake = await WaitAndSweepAsync(wakeNotifier, pool, epoch, reclaimInterval, (Host: this, Pool: pool),
+                    SweepWokenPoolAsync, stoppingToken);
+                epoch = wake.Epoch;
             }
         }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
@@ -1645,61 +1674,31 @@ internal sealed partial class EmbeddedWorkflowKernelService(
             return;
         }
 
+        cancellationToken.ThrowIfCancellationRequested();
         this.pendingResweepPools.AddOrUpdate(
             pool,
             static (_, request) => request,
             static (_, prior, request) => (prior.Timed || request.Timed, prior.Reclaim || request.Reclaim),
             (Timed: checkTimedHorizon, Reclaim: reclaimExpired));
-        cancellationToken.ThrowIfCancellationRequested();
-        if (!this.sweepGates.TryAcquire(pool, out var gateLease))
-        {
-            return;
-        }
-
-        while (true)
-        {
-            await this.RunPoolSweepPassAsync(pool, poolKernel, gateLease, cancellationToken);
-            if (cancellationToken.IsCancellationRequested ||
-                !this.pendingResweepPools.ContainsKey(pool) ||
-                !this.sweepGates.TryAcquire(pool, out gateLease))
-            {
-                break;
-            }
-        }
+        await this.DrainPoolResweepsAsync(poolKernel, cancellationToken);
     }
 
-    private async Task RunPoolSweepPassAsync(
-        string pool,
-        EmbeddedPoolKernel poolKernel,
-        KeyedAsyncMutex<string>.Lease gateLease,
-        CancellationToken cancellationToken)
+    /// <summary>A wake that finds its gate occupied merges its flags and returns. Check again
+    /// after releasing the gate to cover a wake between the last removal and release.</summary>
+    private async ValueTask DrainPoolResweepsAsync(EmbeddedPoolKernel poolKernel, CancellationToken cancellationToken)
     {
-        using var scope = gateLease;
-        try
-        {
-            await this.DrainPendingSinglePoolResweepsAsync(pool, poolKernel, cancellationToken);
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-        }
-        catch (Exception error)
-        {
-            LogKernelSweepFailure(logger, pool, error);
-            poolKernel.ArmLocalWakeTimer(WakeHorizonPolicy.RetryBackoffTarget(clock.GetUtcNow(), TimeSpan.FromSeconds(1)), notifyPeers: false);
-        }
-    }
-
-    private async Task DrainPendingSinglePoolResweepsAsync(
-        string pool,
-        EmbeddedPoolKernel poolKernel,
-        CancellationToken cancellationToken)
-    {
+        string pool = poolKernel.PoolName;
         while (!cancellationToken.IsCancellationRequested &&
-            this.pendingResweepPools.TryRemove(pool, out var pending))
+            this.pendingResweepPools.ContainsKey(pool) &&
+            this.sweepGate.TryAcquire(pool, out var lease))
         {
-            if (!await this.SweepSinglePoolSafeAsync(poolKernel, pending.Reclaim, pending.Timed, cancellationToken))
+            using (lease)
             {
-                return;
+                if (this.pendingResweepPools.TryRemove(pool, out var pending) &&
+                    !await this.SweepSinglePoolSafeAsync(poolKernel, pending.Reclaim, pending.Timed, cancellationToken))
+                {
+                    return;
+                }
             }
         }
     }
@@ -1712,6 +1711,11 @@ internal sealed partial class EmbeddedWorkflowKernelService(
     {
         try
         {
+            if (this.BeforePoolSweepProbe is { } probe)
+            {
+                await probe(poolKernel.PoolName, reclaimExpired, refreshTimedHorizon, cancellationToken);
+            }
+
             await this.SweepSinglePoolCoreAsync(poolKernel, reclaimExpired, cancellationToken, refreshTimedHorizon);
             return true;
         }
@@ -1736,58 +1740,20 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                 continue;
             }
 
-            if (!await this.SweepPoolUnderGateAsync(poolKernel, reclaimExpired, cancellationToken))
+            using (await this.sweepGate.AcquireAsync(poolKernel.PoolName, cancellationToken))
             {
-                return;
-            }
-        }
-    }
-
-    private async ValueTask<bool> SweepPoolUnderGateAsync(
-        EmbeddedPoolKernel poolKernel,
-        bool reclaimExpired,
-        CancellationToken cancellationToken)
-    {
-        if (!await this.RunInitialPoolSweepPassAsync(poolKernel, reclaimExpired, cancellationToken))
-        {
-            return false;
-        }
-
-        string pool = poolKernel.PoolName;
-        while (!cancellationToken.IsCancellationRequested &&
-            this.pendingResweepPools.ContainsKey(pool) &&
-            this.sweepGates.TryAcquire(pool, out var followupLease))
-        {
-            await this.RunPoolSweepPassAsync(pool, poolKernel, followupLease, cancellationToken);
-        }
-
-        return !cancellationToken.IsCancellationRequested;
-    }
-
-    private async ValueTask<bool> RunInitialPoolSweepPassAsync(
-        EmbeddedPoolKernel poolKernel,
-        bool reclaimExpired,
-        CancellationToken cancellationToken)
-    {
-        try
-        {
-            using var gateLease = await this.sweepGates.AcquireAsync(poolKernel.PoolName, cancellationToken);
-            this.pendingResweepPools.TryRemove(poolKernel.PoolName, out var pending);
-            if (!await this.SweepSinglePoolSafeAsync(
-                poolKernel,
-                reclaimExpired || pending.Reclaim,
-                refreshTimedHorizon: true,
-                cancellationToken))
-            {
-                return false;
+                this.pendingResweepPools.TryRemove(poolKernel.PoolName, out var pending);
+                if (!await this.SweepSinglePoolSafeAsync(
+                    poolKernel,
+                    reclaimExpired || pending.Reclaim,
+                    refreshTimedHorizon: true,
+                    cancellationToken))
+                {
+                    return;
+                }
             }
 
-            await this.DrainPendingSinglePoolResweepsAsync(poolKernel.PoolName, poolKernel, cancellationToken);
-            return true;
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-            return false;
+            await this.DrainPoolResweepsAsync(poolKernel, cancellationToken);
         }
     }
 
@@ -2499,6 +2465,50 @@ internal sealed partial class EmbeddedWorkflowKernelService(
             _ => null,
         };
 
+    /// <summary>A committed final arm owns the first attempt at the join. Other parents retain their ordinary wake.</summary>
+    private async ValueTask ResumeOrHintParentAsync(EmbeddedPoolKernel pool, WorkflowKernel.Run run, DurableCoordinator.EmbeddedKernelTransition transition)
+    {
+        if (transition.CommittedJoin is { } join)
+        {
+            await this.ResumeInlineJoinAsync(pool, join);
+            return;
+        }
+
+        if (EmbeddedWorkflowKernelStore.IsCascadingChildOrForkArmScope(run.Scope))
+        {
+            this.HintParentWake();
+        }
+    }
+
+    /// <summary>A failed proposal leaves its durable claim for recovery and never retries the committed arm.</summary>
+    private async ValueTask ResumeInlineJoinAsync(EmbeddedPoolKernel pool, WorkflowKernel.InlineJoin join)
+    {
+        pool.RecordTimedWaitParked();
+        pool.ArmLocalWakeTimer(join.Until, notifyPeers: false);
+        try
+        {
+            this.BeforeInlineJoinProbe?.Invoke(join);
+            var host = this.CreateWaitHost(pool);
+            var key = WorkflowKernel.RunKey.From(join.Tenant, join.Parent.WorkflowName, join.Parent.WorkflowVersion, join.Parent.Scope);
+            var view = await host.Kernel.ReadRunSnapshotAsync(key, null, CancellationToken.None);
+            if (view is null || !join.Matches(view))
+            {
+                return;
+            }
+
+            var parent = join.Parent;
+            var identity = new WorkflowRunIdentity(join.Tenant, parent.Scope, parent.Generation, new VersionedKey(parent.WorkflowName, parent.WorkflowVersion), parent.GraphDigest)
+            {
+                ActivationId = parent.DeploymentId,
+            };
+            await EmbeddedWorkflowKernelStore.ApplyKernelParentWakeAsync(host, join.Tenant, parent, identity, view, CancellationToken.None);
+        }
+        catch (Exception error)
+        {
+            pool.ReportSweepFailure(error);
+        }
+    }
+
     /// <summary>
     /// Tells every pool of this host, and its peers, that a run-ready row can be due now. A child or a fork arm that
     /// ends writes the wake of its parent in its own commit, in the pool of the parent, and the host that ended the
@@ -2750,10 +2760,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
             await this.CompleteKernelTerminalMessageAsync(poolKernel, transition, staged, CancellationToken.None);
         }
 
-        if (EmbeddedWorkflowKernelStore.IsCascadingChildOrForkArmScope(step.Run.Scope))
-        {
-            this.HintParentWake();
-        }
+        await this.ResumeOrHintParentAsync(poolKernel, step.Run, transition);
 
         return RestingEntry.EndedOnLane;
     }
@@ -3006,8 +3013,14 @@ internal sealed partial class EmbeddedWorkflowKernelService(
     /// <summary>Gets or sets an internal test probe invoked before executing a step grant under its lease.</summary>
     internal Action<WorkflowKernel.Run, int>? BeforeStepGrantExecutionProbe { get; set; }
 
+    /// <summary>Gets or sets a test probe under the pool gate, after removing the current wake.</summary>
+    internal Func<string, bool, bool, CancellationToken, ValueTask>? BeforePoolSweepProbe { get; set; }
+
     /// <summary>Gets or sets an internal test probe invoked before processing a due timer or parent wake item.</summary>
     internal Action<WorkflowKernel.DueSleepCursor>? BeforeDueWaitItemProbe { get; set; }
+
+    /// <summary>Gets or sets the test observation at handoff, after the arm settlement commits.</summary>
+    internal Action<WorkflowKernel.InlineJoin>? BeforeInlineJoinProbe { get; set; }
 
     /// <remarks>A busy retry can observe shutdown before the generation cancels the linked lease token.
     /// In either order the stopping host must expire the lease for its successor.</remarks>
@@ -3123,7 +3136,10 @@ internal sealed partial class EmbeddedWorkflowKernelService(
             this.RemoveOwnedCarriedAddress(tracked.WorkId, state.InitialRootGrant);
         }
 
-        this.RemoveOwnedCarriedAddress(state.InitialRootGrant.WorkId, state.InitialRootGrant);
+        if (!state.DuplicateGrant)
+        {
+            this.RemoveOwnedCarriedAddress(state.InitialRootGrant.WorkId, state.InitialRootGrant);
+        }
 
         if (state.LocalSlotOwned)
         {
@@ -3178,6 +3194,11 @@ internal sealed partial class EmbeddedWorkflowKernelService(
 
         var kernelRun = state.EnsureKernelRun(payload.RunIdentity);
         var trackedLease = this.BindActiveGrantLease(state, kernelRun);
+        if (trackedLease is null)
+        {
+            return false;
+        }
+
         this.BeforeStepGrantExecutionProbe?.Invoke(kernelRun, payload.ExpectedRunRevision);
         var execResult = await this.ResolveOrExecuteStepAttemptsAsync(
             state,
@@ -3246,7 +3267,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
         }
     }
 
-    private ActiveKernelLease BindActiveGrantLease(GrantExecutionState state, WorkflowKernel.Run kernelRun)
+    private ActiveKernelLease? BindActiveGrantLease(GrantExecutionState state, WorkflowKernel.Run kernelRun)
     {
         var existing = state.TrackedLease;
         if (existing is not null && existing.WorkId == state.CurrentGrant.WorkId)
@@ -3269,10 +3290,19 @@ internal sealed partial class EmbeddedWorkflowKernelService(
             state.CurrentGrant.WorkId,
             state.CurrentLease.LeaseId,
             state.PerLeaseCts);
-        this.activeLeases[state.CurrentGrant.WorkId] = tracked;
+        if (!this.activeLeases.TryAdd(tracked.WorkId, tracked) && !this.ReplaceCanceledOwner(tracked))
+        {
+            state.DuplicateGrant = true;
+            return null;
+        }
+
         state.TrackedLease = tracked;
         return tracked;
     }
+
+    private bool ReplaceCanceledOwner(ActiveKernelLease replacement) =>
+        this.activeLeases.TryGetValue(replacement.WorkId, out var previous) && previous.IsCanceled &&
+        previous.LeaseId != replacement.LeaseId && this.activeLeases.TryUpdate(replacement.WorkId, replacement, previous);
 
     private readonly record struct StepAttemptResolution(
         bool ContinueToSettlement,
@@ -4181,11 +4211,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
             await this.CompleteKernelTerminalMessageAsync(state.PoolKernel, transition, staged, CancellationToken.None);
         }
 
-        if (EmbeddedWorkflowKernelStore.IsCascadingChildOrForkArmScope(kernelRun.Scope))
-        {
-            this.HintParentWake();
-        }
-
+        await this.ResumeOrHintParentAsync(state.PoolKernel, kernelRun, transition);
         return false;
     }
 
@@ -4205,6 +4231,8 @@ internal sealed partial class EmbeddedWorkflowKernelService(
         public AllocatedWorkGrant CurrentGrant { get; set; } = initialRootGrant;
 
         public AllocationLease CurrentLease { get; set; } = initialRootGrant.Lease!;
+
+        public bool DuplicateGrant { get; set; }
 
         public bool LocalSlotOwned { get; set; } = true;
 
@@ -4526,10 +4554,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
             await this.CompleteKernelTerminalMessageAsync(poolKernel, transition, staged, CancellationToken.None);
         }
 
-        if (EmbeddedWorkflowKernelStore.IsCascadingChildOrForkArmScope(run.Scope))
-        {
-            this.HintParentWake();
-        }
+        await this.ResumeOrHintParentAsync(poolKernel, run, transition);
 
         return CarriedOutcomeSettlement.Ended;
     }
@@ -4746,10 +4771,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
         }
 
         Interlocked.Increment(ref this.carriedOutcomesSettled);
-        if (EmbeddedWorkflowKernelStore.IsCascadingChildOrForkArmScope(run.Scope))
-        {
-            this.HintParentWake();
-        }
+        await this.ResumeOrHintParentAsync(poolKernel, run, review);
 
         return CarriedOutcomeSettlement.Ended;
     }
@@ -6120,6 +6142,11 @@ internal sealed partial class EmbeddedWorkflowKernelService(
         protected override bool PrefixGenerationScope => false;
 
         protected override int InProcessStartTargetWaitMicroseconds => 400;
+
+        protected override bool SignalLoadedStartBatches => true;
+
+        /// <summary>A loaded local commit includes a durable flush. Release the next round as soon as it finishes.</summary>
+        protected override int InProcessRoundCapMilliseconds => 12;
 
         protected override IKernelWorkerPool WorkerPool => this.workerPool;
 

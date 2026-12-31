@@ -191,6 +191,9 @@ internal abstract partial class WorkflowKernel
         /// <summary>Gets the number of records.</summary>
         internal int Count => this.records.Count;
 
+        /// <summary>Gets a value indicating whether this flush carries any settled fork arms.</summary>
+        internal bool HasSettledArm => this.records.Exists(static record => record.Kind == 3);
+
         /// <summary>Adds one record of the item at <paramref name="ordinal"/>.</summary>
         internal void Add(int ordinal, KernelSideRecord record)
         {

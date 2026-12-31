@@ -68,6 +68,59 @@ public sealed class GroupCommitLaneTests
     }
 
     [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task ColdBurstKeepsOneImmediateLeaderAndBoundsTheFollowersWait(bool fillBatch)
+    {
+        var clock = new ManualTimeProvider();
+        var entered = new DeterministicLatch();
+        var release = new DeterministicLatch();
+        await using var lane = new GroupCommitLane<int, int>(
+            async (inputs, outputs, token) =>
+            {
+                if (inputs.Span[0] == 0)
+                {
+                    entered.Release();
+                    await release.WaitAsync(TimeSpan.FromSeconds(10), token);
+                }
+
+                inputs.Span.CopyTo(outputs.Span);
+            },
+            clock: clock,
+            maxBatchSize: 3,
+            maxConcurrency: 2,
+            maxLinger: TimeSpan.FromMilliseconds(1));
+
+        Task<int> leader = lane.EnqueueAsync(0).AsTask();
+        try
+        {
+            await entered.WaitAsync(TimeSpan.FromSeconds(10));
+            Task<int> first = lane.EnqueueAsync(1).AsTask();
+            Task<int> second = lane.EnqueueAsync(2).AsTask();
+            await Assert.That(lane.BatchCount).IsEqualTo(1L);
+            if (fillBatch)
+            {
+                Task<int> last = lane.EnqueueAsync(3).AsTask();
+                await Assert.That(await last.WaitAsync(TimeSpan.FromSeconds(5))).IsEqualTo(3);
+            }
+            else
+            {
+                clock.Advance(TimeSpan.FromMilliseconds(1));
+            }
+
+            await Assert.That(await first.WaitAsync(TimeSpan.FromSeconds(5))).IsEqualTo(1);
+            await Assert.That(await second.WaitAsync(TimeSpan.FromSeconds(5))).IsEqualTo(2);
+            await Assert.That(lane.BatchCount).IsEqualTo(2L);
+        }
+        finally
+        {
+            release.Release();
+        }
+
+        await Assert.That(await leader).IsEqualTo(0);
+    }
+
+    [Test]
     public async Task AdaptiveLingerPacesWithReusableTimerAndFlushesOnFullBatch()
     {
         var clock = new ManualTimeProvider();

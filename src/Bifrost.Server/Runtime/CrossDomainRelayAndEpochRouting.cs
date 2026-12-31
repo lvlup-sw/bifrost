@@ -418,16 +418,12 @@ internal static class CrossDomainRelayAndEpochRouting
                 return Results.StatusCode(StatusCodes.Status401Unauthorized);
             }
 
-            (EscrowDebitStatus status, EscrowTransferCertificate? cert) =
-                await escrow.TryDebitSpareUnitForPeerAsync(
-                    dataSource,
-                    req.Pool,
-                    req.TransferId,
-                    options.CellId,
-                    req.RequestingCell,
-                    localReserveFloor: 0,
-                    ct);
-            if (status == EscrowDebitStatus.Debited)
+            var transfers = (services ?? http.RequestServices).GetService<CapacityEscrowTransferLane>();
+            (EscrowDebitStatus status, EscrowTransferCertificate? cert) = transfers is not null
+                ? await transfers.BorrowAsync(req.Pool, req.TransferId, req.RequestingCell, ct)
+                : await escrow.TryDebitSpareUnitForPeerAsync(
+                    dataSource, req.Pool, req.TransferId, options.CellId, req.RequestingCell, localReserveFloor: 0, ct);
+            if (status == EscrowDebitStatus.Debited && transfers is null)
             {
                 this.NotifyEscrow(http);
             }

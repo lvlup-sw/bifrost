@@ -119,6 +119,7 @@ public static partial class BifrostServerRegistration
         services.AddSingleton<IHostedService>(static provider => new OpenAttemptDrain(provider.GetService<DurableWorkerDrain>()));
         services.AddSingleton<IHostedService>(registration.RecoverySweeper);
         services.TryAddSingleton(registration.Escrow);
+        services.TryAddSingleton(registration.Transfers);
         services.TryAddSingleton(registration.HttpRelay);
         if (options.EnableBackgroundR14Relays)
         {
@@ -320,6 +321,14 @@ public static partial class BifrostServerRegistration
                 provider.GetService<ILoggerFactory>()?.CreateLogger("Bifrost.Server.CrossDomainRelay") ?? NullLogger.Instance));
             runtime.CrossDomainRelayWake = relay.Value.Pulse;
             return relay.Transfer();
+        }
+
+        public CapacityEscrowTransferLane Transfers(IServiceProvider provider)
+        {
+            var outbox = provider.GetService<CapacityEscrowOutboxHostedService>();
+            return new CapacityEscrowTransferLane(
+                ServerDatabase(provider), options.CellId, provider.GetRequiredService<CapacityEscrowCoordinator>(),
+                outbox is null ? null : outbox.NotifyEscrowActivity);
         }
 
         public CapacityEscrowOutboxHostedService EscrowOutbox(IServiceProvider provider) => new(

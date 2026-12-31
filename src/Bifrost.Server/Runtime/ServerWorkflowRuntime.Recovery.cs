@@ -41,6 +41,7 @@ public sealed partial class ServerWorkflowRuntime
     internal bool HasActiveRecovery => !this.activeRecoveredTasks.IsEmpty;
     internal TimeSpan CheckpointGrace => TimeSpan.FromMilliseconds(Math.Clamp(this.options.StepLeaseDuration.TotalMilliseconds, 250.0, 2000.0));
     internal TimeSpan PlaceRecheckTimeout { get; set; } = PlaceRecheckInterval;
+    internal Func<bool>? DropPeerWakeProbe { get; set; }
     internal long PeerPlaceWakeCount => Volatile.Read(ref this.peerPlaceWakeCount);
 
     private long peerPlaceWakeCount;
@@ -458,11 +459,14 @@ public sealed partial class ServerWorkflowRuntime
 
         if (waitForPeerWake && lane.Dispatcher.AvailableDirectSlots != 0)
         {
-            return await PostgresWakeNotifier.Shared(this.dataSource).Notifier.WaitForWakeAsync(
-                lane.PlaceWakeKey,
-                observedPlaceEpoch,
-                this.PlaceRecheckTimeout,
-                stopToken);
+            var notifier = PostgresWakeNotifier.Shared(this.dataSource).Notifier;
+            bool notified = await notifier.WaitForWakeAsync(lane.PlaceWakeKey, observedPlaceEpoch, this.PlaceRecheckTimeout, stopToken);
+            if (notified && this.DropPeerWakeProbe?.Invoke() == true)
+            {
+                return await notifier.WaitForWakeAsync(lane.PlaceWakeKey, notifier.ReadEpoch(lane.PlaceWakeKey), this.PlaceRecheckTimeout, stopToken);
+            }
+
+            return notified;
         }
 
         while (!stopToken.IsCancellationRequested &&
@@ -706,9 +710,7 @@ public sealed partial class ServerWorkflowRuntime
             return;
         }
 
-        DateTimeOffset target = dueAt <= now && retryWaits
-            ? WakeHorizonPolicy.RetryBackoffTarget(now, TimeSpan.FromMilliseconds(50))
-            : WakeHorizonPolicy.ExactTarget(dueAt, now);
+        DateTimeOffset target = WakeHorizonPolicy.AfterSweep(dueAt, now, retryWaits);
         this.ArmLocalWakeTimer(target, notifyPeers: false);
     }
 
@@ -1090,7 +1092,7 @@ public sealed partial class ServerWorkflowRuntime
             return;
         }
 
-        if (needsProgramInput && candidate.CheckpointNodeKey is { } nodeKey)
+        if (needsProgramInput)
         {
             staged = await this.ReconstructProgramStagedDispatchAsync(
                 candidate.Tenant,
@@ -1099,7 +1101,8 @@ public sealed partial class ServerWorkflowRuntime
                 candidate.WorkflowName,
                 candidate.WorkflowVersion,
                 candidate.Scope,
-                nodeKey,
+                candidate.Generation,
+                candidate.CheckpointNodeKey,
                 stateEnvelope.Payload,
                 staged,
                 cancellationToken);

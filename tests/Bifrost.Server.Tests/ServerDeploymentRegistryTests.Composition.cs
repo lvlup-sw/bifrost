@@ -932,7 +932,13 @@ public sealed partial class ServerDeploymentRegistryTests
         await Assert.That(await CountAsync(db.ConnectionString, QueueRows, PortableTenant)).IsGreaterThanOrEqualTo(1L);
         long placeEpochBefore = runtimeA.ReadPlaceWakeEpoch();
         long peerWakesBefore = runtimeA.PeerPlaceWakeCount;
+        var dropped = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        if (enableRecovery)
+        {
+            runtimeA.DropPeerWakeProbe = () => dropped.TrySetResult();
+        }
 
+        long releasedAt = System.Diagnostics.Stopwatch.GetTimestamp();
         releaseHold.TrySetResult();
 
         var held = await AttachAsync(runtimeB, "hold-flow", "peer-hold", seconds: 10);
@@ -940,7 +946,15 @@ public sealed partial class ServerDeploymentRegistryTests
 
         await Assert.That(held.Status).IsEqualTo(ServerWorkflowRunStatus.Succeeded);
         await Assert.That(finished.Status).IsEqualTo(ServerWorkflowRunStatus.Succeeded).Because(await DecisionFailuresAsync(db.ConnectionString));
-        await Assert.That(Volatile.Read(ref queuedStartedAt)).IsGreaterThan(0L);
+        long enteredAt = Volatile.Read(ref queuedStartedAt);
+        await Assert.That(enteredAt).IsGreaterThanOrEqualTo(releasedAt);
+        if (enableRecovery)
+        {
+            await dropped.Task.WaitAsync(limit.Token);
+        }
+
+        var latency = System.Diagnostics.Stopwatch.GetElapsedTime(releasedAt, enteredAt);
+        Console.WriteLine($"workflow={workflow} recovery={enableRecovery} dropped={dropped.Task.IsCompletedSuccessfully} release_to_start_ms={latency.TotalMilliseconds:F1} peer_wakes={runtimeA.PeerPlaceWakeCount - peerWakesBefore}");
         if (!enableRecovery)
         {
             await Assert.That(runtimeA.ReadPlaceWakeEpoch()).IsGreaterThan(placeEpochBefore);

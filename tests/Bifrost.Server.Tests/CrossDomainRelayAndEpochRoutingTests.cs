@@ -11,6 +11,7 @@ using System.Net.Http.Json;
 using System.Text.Json;
 using Bifrost.Contracts;
 using Bifrost.Contracts.Generated;
+using Bifrost.Durable.Workflow.Kernel;
 using Bifrost.Postgres;
 using Bifrost.Schema;
 using Bifrost.Server.Sdk;
@@ -703,6 +704,7 @@ public sealed class CrossDomainRelayAndEpochRoutingTests
             await Assert.That(freeOnA).IsEqualTo(1);
             await Assert.That(freeOnB).IsEqualTo(1);
             await Assert.That(pendingOutboxOnB).IsEqualTo(0);
+            await Assert.That(appB.Services.GetRequiredService<CapacityEscrowTransferLane>().SubmittedCount).IsGreaterThan(0L);
         }
         finally
         {

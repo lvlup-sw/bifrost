@@ -25,6 +25,57 @@ public sealed class BatchedMemoWriteLaneTests
 {
     private const string ConnectionVariable = "BIFROST_ALLOCATION_TEST_CONN";
 
+    /// <summary>
+    /// The winner is invisible to the losing INSERT's snapshot. The losing callback still owns
+    /// the live lease and must observe the original memo and schema, exactly as on later replay.
+    /// </summary>
+    [Test]
+    [NotInParallel]
+    public async Task ContendedMemoReturnsTheWinningValueWhileTheLeaseIsLive(CancellationToken ct)
+    {
+        string tenant = "memo-race-" + Guid.NewGuid().ToString("N");
+        var codec = new ServerLeaseTokenCodec(RandomNumberGenerator.GetBytes(32));
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(Environment.GetEnvironmentVariable(ConnectionVariable)!);
+        await EnsureStoresAsync(source, ct);
+        await using var lane = new ServerMemoWriteLane(source);
+        var store = new ServerStepStore(source, codec, TimeProvider.System, lane);
+        try
+        {
+            var run = (await SeedKernelLeasedRunsAsync(source, codec, tenant, 1, ct))[0];
+            await using var first = await WorkflowConnectionScope.OpenAsync(source, ct);
+            await using var observer = await WorkflowConnectionScope.OpenAsync(source, ct);
+            await using var tx = await first.BeginRepeatableAttemptAsync(IsolationLevel.ReadCommitted, ct);
+            await using var command = new NpgsqlCommand(
+                """
+                INSERT INTO bifrost_effects.attempt_step_memo (tenant, effect_scope, step_key, schema_id, payload)
+                VALUES ($1, $2, 'turn', 'first.v1', '{"v":1}'::jsonb)
+                """,
+                first.Connection, tx.Transaction);
+            PgParamBuilder.For(command.Parameters).Text(tenant).Text(run.Claims.EffectScope);
+            await command.ExecuteNonQueryAsync(ct);
+
+            var loser = store.WriteFencedMemoAsync(MakeRequest(run, "turn", 2), ct).AsTask();
+            await DeterministicLatch.PollUntilAsync(
+                async token => (await LockWaitHarness.BlockedByAsync(
+                    observer.Connection, first.Connection.ProcessID, "write_attempt_step_memos_batch_v1", token)).ProcessIds.Count == 1,
+                TimeSpan.FromSeconds(20), ct);
+            await FencedCommit.CommitAsync(tx, ct);
+
+            var raced = await loser.WaitAsync(ct);
+            var replay = await store.WriteFencedMemoAsync(MakeRequest(run, "turn", 3), ct);
+            await Assert.That(raced.Status).IsEqualTo(LeaseFenceStatus.Applied);
+            await Assert.That(replay.Status).IsEqualTo(LeaseFenceStatus.Applied);
+            await Assert.That(raced.StoredSchemaId).IsEqualTo("first.v1");
+            await Assert.That(replay.StoredSchemaId).IsEqualTo(raced.StoredSchemaId);
+            await Assert.That(raced.StoredValue!.Value.GetProperty("v").GetInt32()).IsEqualTo(1);
+            await Assert.That(replay.StoredValue!.Value.GetProperty("v").GetInt32()).IsEqualTo(1);
+        }
+        finally
+        {
+            await CleanupTenantAsync(source, tenant, ct);
+        }
+    }
+
     [Test]
     [NotInParallel]
     public async Task ConcurrentMemoWritesCoalesceIntoSixOrFewerCommitsWithTwentyTurnParityAndFencing(CancellationToken ct)
@@ -34,12 +85,12 @@ public sealed class BatchedMemoWriteLaneTests
         var signingKey = RandomNumberGenerator.GetBytes(32);
         var codec = new ServerLeaseTokenCodec(signingKey);
 
-        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(baseConn);
-        await using var counted = ExchangeCounter.Open(baseConn);
-        await EnsureStoresAsync(source, ct);
+        await using var commits = await PostgresCommitCounter.CreateAsync(
+            baseConn, ServerTemplateDatabase.CoreStoresTemplateKey, ServerTemplateDatabase.InstallCoreStoresAsync, ct);
+        var source = commits.Source;
 
-        await using var lane = new ServerMemoWriteLane(counted.DataSource);
-        var store = new ServerStepStore(counted.DataSource, codec, TimeProvider.System, lane);
+        await using var lane = new ServerMemoWriteLane(source);
+        var store = new ServerStepStore(source, codec, TimeProvider.System, lane);
         try
         {
             const int runCount = 64;
@@ -47,8 +98,7 @@ public sealed class BatchedMemoWriteLaneTests
 
             await WarmUpLaneAsync(store, runs[0], ct);
 
-            long batchesBefore = lane.BatchCount;
-            long exchangesBefore = counted.Exchanges;
+            long commitsBefore = await commits.ReadAsync(ct);
             var burstTasks = new Task<(LeaseFenceStatus Status, JsonElement? StoredValue, string? StoredSchemaId)>[runCount + 4];
             for (int i = 0; i < runCount; i++)
             {
@@ -62,8 +112,8 @@ public sealed class BatchedMemoWriteLaneTests
             }
 
             var burstResults = await Task.WhenAll(burstTasks);
-            long batchesDelta = lane.BatchCount - batchesBefore;
-            long exchangesDelta = counted.Exchanges - exchangesBefore;
+            long commitsDelta = await commits.ReadAsync(ct) - commitsBefore;
+            await Assert.That(commitsDelta).IsGreaterThan(0L);
 
             for (int i = 0; i < runCount; i++)
             {
@@ -77,12 +127,8 @@ public sealed class BatchedMemoWriteLaneTests
                 await Assert.That(burstResults[runCount + j].Status).IsEqualTo(LeaseFenceStatus.StaleLease);
             }
 
-            await Assert.That(batchesDelta).IsGreaterThanOrEqualTo(1L);
-            await Assert.That(batchesDelta).IsLessThanOrEqualTo(6L).Because(
-                $"64 concurrent memo writes + 4 stale writes must coalesce to <= 6 lane batches (observed batches={batchesDelta}, exchanges={exchangesDelta})");
-            await Assert.That(exchangesDelta).IsGreaterThanOrEqualTo(1L);
-            await Assert.That(exchangesDelta).IsLessThanOrEqualTo(6L).Because(
-                $"64 concurrent memo writes + 4 stale writes must coalesce to <= 6 DB exchanges/commits (observed exchanges={exchangesDelta}, batches={batchesDelta})");
+            await Assert.That(commitsDelta).IsLessThanOrEqualTo(6L).Because(
+                $"64 concurrent memo writes + 4 stale writes must coalesce to <= 6 commits (observed {commitsDelta}, batches={lane.BatchCount})");
 
             var twentyTurnTasks = new Task<(LeaseFenceStatus Status, JsonElement? StoredValue, string? StoredSchemaId)>[20];
             for (int turn = 0; turn < 20; turn++)

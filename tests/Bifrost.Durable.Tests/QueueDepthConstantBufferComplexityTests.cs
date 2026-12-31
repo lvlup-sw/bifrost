@@ -69,6 +69,126 @@ public sealed class QueueDepthConstantBufferComplexityTests
         }
     }
 
+    /// <summary>
+    /// PostgreSQL considers predicate dependencies even when a column is absent from both the key
+    /// and INCLUDE. A status change at the last step must leave every index entry usable.
+    /// </summary>
+    [Test]
+    [NotInParallel]
+    public async Task WorkflowRunIndexesLeaveStatusChangesEligibleForHeapOnlyUpdates(CancellationToken ct)
+    {
+        string baseConn = Environment.GetEnvironmentVariable(ConnectionVariable)!;
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(baseConn);
+        await EnsureStoresAsync(source, ct);
+
+        const string sql = """
+            SELECT coalesce(string_agg(index_class.relname, ', ' ORDER BY index_class.relname), '')
+            FROM pg_catalog.pg_index AS i
+            JOIN pg_catalog.pg_class AS index_class ON index_class.oid = i.indexrelid
+            JOIN pg_catalog.pg_depend AS d
+              ON d.classid = 'pg_class'::regclass AND d.objid = i.indexrelid
+             AND d.refclassid = 'pg_class'::regclass AND d.refobjid = i.indrelid
+            JOIN pg_catalog.pg_attribute AS a ON a.attrelid = d.refobjid AND a.attnum = d.refobjsubid
+            WHERE i.indrelid = 'bifrost_server.workflow_run'::regclass AND a.attname = 'status'
+            """;
+        await using var cmd = source.CreateCommand(sql);
+        string indexes = (string)(await cmd.ExecuteScalarAsync(ct))!;
+        await Assert.That(indexes).IsEqualTo(string.Empty)
+            .Because("a status predicate prevents HOT at every terminal transition even when the page has space");
+    }
+
+    /// <summary>A tenant owns the full history. The open lookup misses, then the closed lookup returns the newest ten.</summary>
+    [Test]
+    [NotInParallel]
+    public async Task EmptyOpenPageAndDenseClosedSearchNeverReadTheFullHistory(CancellationToken ct)
+    {
+        string suffix = Guid.NewGuid().ToString("N")[..12];
+        string service = "dense_" + suffix;
+        string tenant = "tenant-00-" + suffix;
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(Environment.GetEnvironmentVariable(ConnectionVariable)!);
+        await EnsureStoresAsync(source, ct);
+        try
+        {
+            await SeedCompletedRunsAsync(source, service, suffix, 4096, true, 0, 0, ct);
+            await SeedCompletedRunsAsync(source, service, suffix, 64, false, 0, 4096, ct);
+            var small = await MeasureInspectionAsync(source, service, tenant, 64, ct);
+            await SeedCompletedRunsAsync(source, service, suffix, 4032, false, 64, 4096, ct);
+            var large = await MeasureInspectionAsync(source, service, tenant, 4096, ct);
+            await Assert.That((double)large.Open / Math.Max(1L, small.Open)).IsLessThanOrEqualTo(1.20);
+            await Assert.That((double)large.Closed / Math.Max(1L, small.Closed)).IsLessThanOrEqualTo(1.20);
+            await CheckOpenRunLifecycleAsync(source, service, ct);
+        }
+        finally
+        {
+            await CleanupSearchRunsAsync(source, service, ct);
+        }
+    }
+
+    private static async Task<(long Open, long Closed)> MeasureInspectionAsync(
+        NpgsqlDataSource source, string service, string tenant, int depth, CancellationToken ct)
+    {
+        await AnalyzeTablesAsync(source, ct);
+        const string explain = "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ";
+        await using var openQuery = source.CreateCommand(explain + EmbeddedWorkflowKernelStore.ReadOpenInspectedKernelRunsByTenantSql);
+        await using var closedQuery = source.CreateCommand(explain + EmbeddedWorkflowKernelStore.ReadClosedInspectedKernelRunsByTenantSql);
+        var open = await ExplainInspectionAsync(openQuery, service, tenant, 0, ct);
+        var closed = await ExplainInspectionAsync(closedQuery, service, tenant, 10, ct);
+        if (Environment.GetEnvironmentVariable("BIFROST_EVIDENCE") is { Length: > 0 } output)
+        {
+            Directory.CreateDirectory(output);
+            await File.WriteAllTextAsync(Path.Combine(output, $"open-{depth}.json"), open, ct);
+            await File.WriteAllTextAsync(Path.Combine(output, $"closed-{depth}.json"), closed, ct);
+        }
+
+        await Assert.That(open).Contains("workflow_open_run");
+        return (ExtractTotalSharedBuffers(open), ExtractTotalSharedBuffers(closed));
+    }
+
+    private static async Task<string> ExplainInspectionAsync(
+        NpgsqlCommand cmd, string service, string tenant, int expected, CancellationToken ct)
+    {
+        PgParamBuilder.For(cmd.Parameters).Text(service).Text("search_wf").Int(1).Text(tenant).Int(10);
+        string json = (string)(await cmd.ExecuteScalarAsync(ct))!;
+        using var plan = JsonDocument.Parse(json);
+        await Assert.That(plan.RootElement[0].GetProperty("Plan").GetProperty("Actual Rows").GetDouble()).IsEqualTo((double)expected);
+        return json;
+    }
+
+    private static async Task CheckOpenRunLifecycleAsync(NpgsqlDataSource source, string service, CancellationToken ct)
+    {
+        await ChangeSearchRowAsync(source, service, "Waiting", ct);
+        await CheckOpenKeysAsync(source, service, 1L, ct);
+        await ChangeSearchRowAsync(source, service, "ReviewRequired", ct);
+        await CheckOpenKeysAsync(source, service, 1L, ct);
+        await ChangeSearchRowAsync(source, service, "Succeeded", ct);
+        await CheckOpenKeysAsync(source, service, 0L, ct);
+        await ChangeSearchRowAsync(source, service, "Running", ct);
+        await CheckOpenKeysAsync(source, service, 1L, ct);
+        await CleanupSearchRunsAsync(source, service, ct);
+        await CheckOpenKeysAsync(source, service, 0L, ct);
+    }
+
+    private static async Task ChangeSearchRowAsync(NpgsqlDataSource source, string service, string status, CancellationToken ct)
+    {
+        await using var cmd = source.CreateCommand(
+            """
+            UPDATE bifrost_server.workflow_run SET status = $2
+            WHERE service_schema = $1 AND workflow_name = 'search_wf' AND scope = 'run-1'
+            """);
+        PgParamBuilder.For(cmd.Parameters).Text(service).Text(status);
+        await Assert.That(await cmd.ExecuteNonQueryAsync(ct)).IsEqualTo(1);
+    }
+
+    private static async Task CheckOpenKeysAsync(NpgsqlDataSource source, string service, long expected, CancellationToken ct)
+    {
+        await using var cmd = source.CreateCommand(
+            "SELECT count(*) FROM bifrost_server.workflow_open_run WHERE service_schema = $1");
+        PgParamBuilder.For(cmd.Parameters).Text(service);
+        await Assert.That((long)(await cmd.ExecuteScalarAsync(ct))!).IsEqualTo(expected);
+    }
+
+    /// <summary>Keep other workflows fixed and grow the history being searched. The same ten
+    /// hits precede every nonmatch so a global newest-first scan must cross the entire tail.</summary>
     [Test]
     [NotInParallel]
     public async Task TenantRunSearchStaysConstantBufferAt64Vs4096RunsUsingCoveringIndex(CancellationToken ct)
@@ -83,20 +203,20 @@ public sealed class QueueDepthConstantBufferComplexityTests
 
         try
         {
-            await SeedCompletedRunsAsync(source, serviceSchema, suffix, totalRuns: 64, tenantCount: 4, offset: 0, ct);
+            await SeedCompletedRunsAsync(source, serviceSchema, suffix, totalRuns: 4096, background: true, offset: 0, hits: 10, ct);
+            await SeedCompletedRunsAsync(source, serviceSchema, suffix, totalRuns: 64, background: false, offset: 0, hits: 10, ct);
             await AnalyzeTablesAsync(source, ct);
-            var (buffers64, _) = await ExplainTenantRunSearchAsync(source, serviceSchema, targetTenant, ct);
+            var (buffers64, plan64) = await ExplainTenantRunSearchAsync(source, serviceSchema, targetTenant, ct);
 
-            await SeedCompletedRunsAsync(source, serviceSchema, suffix, totalRuns: 4096 - 64, tenantCount: 4, offset: 64, ct);
+            await SeedCompletedRunsAsync(source, serviceSchema, suffix, totalRuns: 4096 - 64, background: false, offset: 64, hits: 10, ct);
             await AnalyzeTablesAsync(source, ct);
             var (buffers4096, plan4096) = await ExplainTenantRunSearchAsync(source, serviceSchema, targetTenant, ct);
 
             double ratio = (double)buffers4096 / Math.Max(1L, buffers64);
-            long maxAllowed = Math.Max((long)Math.Ceiling(buffers64 * 1.20), buffers64 + 3);
             await Assert.That(plan4096).Contains("workflow_run_tenant_search_idx");
-            await Assert.That(ExtractRowsRemovedByFilter(plan4096)).IsEqualTo(0L);
-            await Assert.That(buffers4096).IsLessThanOrEqualTo(maxAllowed)
-                .Because($"Tenant run search buffers must stay O(1) across history size (N=64: {buffers64}, N=4096: {buffers4096}, ratio: {ratio:F2}x, allowed: <= {maxAllowed}).");
+            await Assert.That(plan64).Contains("workflow_run_tenant_search_idx");
+            await Assert.That(ratio).IsLessThanOrEqualTo(1.20)
+                .Because($"Tenant run search buffers must stay O(1) across history size (N=64: {buffers64}, N=4096: {buffers4096}, ratio: {ratio:F2}x).");
         }
         finally
         {
@@ -104,48 +224,46 @@ public sealed class QueueDepthConstantBufferComplexityTests
         }
     }
 
+    /// <summary>Compare two pools on the same index trees. Only the capped tenant's queue depth differs.</summary>
     [Test]
     [NotInParallel]
     public async Task QuietTenantClaimBehind5000CappedNoisyRunsStaysConstantBufferAndRotatesFairly(CancellationToken ct)
     {
-        string baseConn = Environment.GetEnvironmentVariable(ConnectionVariable)!;
+        await using var database = await WorkflowTransactionTests.OwnedDatabase.CreateMigratedAsync(ct);
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(database.ConnectionString);
         string suffix = Guid.NewGuid().ToString("N")[..12];
-        string pool = "tturn-" + suffix;
         string serviceSchema = "tt_" + suffix;
+        var small = await SeedCappedTenantPoolAsync(source, serviceSchema, "a-" + suffix, 64, ct);
+        var large = await SeedCappedTenantPoolAsync(source, serviceSchema, "b-" + suffix, 5000, ct);
+        await AnalyzeTablesAsync(source, ct);
+
+        var (buffers64, claimed64) = await MeasureClaimQueuedBuffersAsync(source, small.Pool, serviceSchema, poolCap: 16, tenantCap: 4, maxClaims: 4, ct);
+        await Assert.That(claimed64).IsEqualTo(small.Quiet);
+        var (buffers5000, claimed5000) = await MeasureClaimQueuedBuffersAsync(source, large.Pool, serviceSchema, poolCap: 16, tenantCap: 4, maxClaims: 4, ct);
+        await Assert.That(claimed5000).IsEqualTo(large.Quiet);
+
+        double ratio = (double)buffers5000 / Math.Max(1L, buffers64);
+        await Assert.That(ratio).IsLessThanOrEqualTo(1.20)
+            .Because($"Claiming quiet tenant behind 5000 capped noisy rows must stay O(active_tenants) (D=64: {buffers64}, D=5000: {buffers5000}, ratio: {ratio:F2}x).");
+
+        await VerifyMultiTenantTurnRotationAsync(source, serviceSchema, suffix, ct);
+    }
+
+    private static async Task<(string Pool, string Quiet)> SeedCappedTenantPoolAsync(
+        NpgsqlDataSource source,
+        string serviceSchema,
+        string suffix,
+        int depth,
+        CancellationToken ct)
+    {
+        string pool = "tturn-" + suffix;
         string noisy = "a-noisy-" + suffix;
         string quiet = "z-quiet-" + suffix;
-
-        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(baseConn);
-        await EnsureStoresAsync(source, ct);
-
-        try
-        {
-            await SeedPoolRowAsync(source, pool, poolPendingCap: 100_000, tenantPendingCap: 100_000, ct);
-            await SetActiveTenantCountAsync(source, pool, noisy, activeCount: 4, ct);
-
-            await SeedQueuedRunsWithRunsAsync(source, pool, noisy, serviceSchema, count: 64, offset: 0, ct);
-            await SeedQueuedRunsWithRunsAsync(source, pool, quiet, serviceSchema, count: 1, offset: 0, ct);
-            await AnalyzeTablesAsync(source, ct);
-
-            var (buffers64, claimed64) = await MeasureClaimQueuedBuffersAsync(source, pool, serviceSchema, poolCap: 16, tenantCap: 4, maxClaims: 4, ct);
-            await Assert.That(claimed64).IsEqualTo(quiet);
-
-            await SeedQueuedRunsWithRunsAsync(source, pool, noisy, serviceSchema, count: 5000 - 64, offset: 64, ct);
-            await AnalyzeTablesAsync(source, ct);
-
-            var (buffers5000, claimed5000) = await MeasureClaimQueuedBuffersAsync(source, pool, serviceSchema, poolCap: 16, tenantCap: 4, maxClaims: 4, ct);
-            await Assert.That(claimed5000).IsEqualTo(quiet);
-
-            double ratio = (double)buffers5000 / Math.Max(1L, buffers64);
-            await Assert.That(ratio).IsLessThanOrEqualTo(1.20)
-                .Because($"Claiming quiet tenant behind 5000 capped noisy rows must stay O(active_tenants) (D=64: {buffers64}, D=5000: {buffers5000}, ratio: {ratio:F2}x).");
-
-            await VerifyMultiTenantTurnRotationAsync(source, pool, serviceSchema, suffix, ct);
-        }
-        finally
-        {
-            await CleanupTurnPoolAsync(source, pool, serviceSchema, ct);
-        }
+        await SeedPoolRowAsync(source, pool, poolPendingCap: 100_000, tenantPendingCap: 100_000, ct);
+        await SetActiveTenantCountAsync(source, pool, noisy, activeCount: 4, ct);
+        await SeedQueuedRunsWithRunsAsync(source, pool, noisy, serviceSchema, count: depth, offset: 0, ct);
+        await SeedQueuedRunsWithRunsAsync(source, pool, quiet, serviceSchema, count: 1, offset: 0, ct);
+        return (pool, quiet);
     }
 
     private static async Task EnsureStoresAsync(NpgsqlDataSource source, CancellationToken ct)
@@ -209,6 +327,7 @@ public sealed class QueueDepthConstantBufferComplexityTests
             """
             ANALYZE bifrost_server.workflow_queue;
             ANALYZE bifrost_server.workflow_run;
+            ANALYZE bifrost_server.workflow_open_run;
             ANALYZE bifrost_server.workflow_pool_pending_count;
             ANALYZE bifrost_server.workflow_pool_tenant_pending_count;
             """);
@@ -334,8 +453,9 @@ public sealed class QueueDepthConstantBufferComplexityTests
         string serviceSchema,
         string suffix,
         int totalRuns,
-        int tenantCount,
+        bool background,
         int offset,
+        int hits,
         CancellationToken ct)
     {
         await using var cmd = source.CreateCommand(
@@ -345,23 +465,26 @@ public sealed class QueueDepthConstantBufferComplexityTests
                 deployment_id, graph_digest, generation, revision, status, current_node,
                 started_at, updated_at, service_schema, format
             )
-            SELECT 'tenant-' || lpad((g % $3)::text, 2, '0') || '-' || $2,
-                   'search_wf', 1, 'run-' || g::text, gen_random_uuid(),
+            SELECT CASE WHEN $3 THEN 'other-' || (g % 64)::text
+                        WHEN g <= $6 THEN 'tenant-00'
+                        ELSE 'tenant-' || lpad((g % 63 + 1)::text, 2, '0') END || '-' || $2,
+                   CASE WHEN $3 THEN 'other_wf_' || (g % 8)::text ELSE 'search_wf' END,
+                   1, 'run-' || g::text, gen_random_uuid(),
                    'dep-1', 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
                    1, 2, 'Succeeded', NULL,
                    timestamptz '2026-01-01 00:00:00Z' + (g * interval '1 second'),
                    timestamptz '2026-01-01 00:00:00Z' + (g * interval '1 second'),
                    $1, 0::smallint
             FROM generate_series($4, $5) AS g
-            ON CONFLICT DO NOTHING
             """);
         PgParamBuilder.For(cmd.Parameters)
             .Text(serviceSchema)
             .Text(suffix)
-            .Int(tenantCount)
+            .Bool(background)
             .Int(offset + 1)
-            .Int(offset + totalRuns);
-        await cmd.ExecuteNonQueryAsync(ct);
+            .Int(offset + totalRuns)
+            .Int(hits);
+        await Assert.That(await cmd.ExecuteNonQueryAsync(ct)).IsEqualTo(totalRuns);
     }
 
     private static async Task<(long Buffers, string PlanJson)> ExplainTenantRunSearchAsync(
@@ -374,9 +497,8 @@ public sealed class QueueDepthConstantBufferComplexityTests
             EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
             SELECT wr.run_id, wr.scope, wr.started_at
             FROM bifrost_server.workflow_run AS wr
-            WHERE wr.tenant COLLATE "C" >= $1
-              AND wr.tenant COLLATE "C" <= $1
-              AND wr.workflow_name COLLATE "C" = 'search_wf'
+            WHERE wr.tenant = $1
+              AND wr.workflow_name = 'search_wf'
               AND wr.workflow_version = 1
               AND wr.service_schema = $2
               AND wr.scope NOT LIKE E'%\x1ffork:%'
@@ -387,7 +509,20 @@ public sealed class QueueDepthConstantBufferComplexityTests
         await using var cmd = source.CreateCommand(sql);
         PgParamBuilder.For(cmd.Parameters).Text(tenant).Text(serviceSchema);
         string json = (string)(await cmd.ExecuteScalarAsync(ct))!;
+        using var plan = JsonDocument.Parse(json);
+        var root = plan.RootElement[0].GetProperty("Plan");
+        await Assert.That(root.GetProperty("Actual Rows").GetDouble()).IsEqualTo(10d);
+        await Assert.That(DiscardedRows(root)).IsEqualTo(0d)
+            .Because("the tenant index must skip unrelated runs before the page is read");
         return (ExtractTotalSharedBuffers(json), json);
+    }
+
+    private static double DiscardedRows(JsonElement node)
+    {
+        double removed = node.TryGetProperty("Rows Removed by Filter", out var value) ? value.GetDouble() : 0d;
+        return node.TryGetProperty("Plans", out var children)
+            ? removed + children.EnumerateArray().Sum(DiscardedRows)
+            : removed;
     }
 
     private static long ExtractTotalSharedBuffers(string explainJson)
@@ -397,28 +532,6 @@ public sealed class QueueDepthConstantBufferComplexityTests
         long hit = plan.TryGetProperty("Shared Hit Blocks", out var hitEl) ? hitEl.GetInt64() : 0;
         long read = plan.TryGetProperty("Shared Read Blocks", out var readEl) ? readEl.GetInt64() : 0;
         return hit + read;
-    }
-
-    private static long ExtractRowsRemovedByFilter(string explainJson)
-    {
-        using var doc = JsonDocument.Parse(explainJson);
-        return SumRowsRemovedByFilter(doc.RootElement[0].GetProperty("Plan"));
-    }
-
-    private static long SumRowsRemovedByFilter(JsonElement node)
-    {
-        long total = node.TryGetProperty("Rows Removed by Filter", out var removedEl) ? removedEl.GetInt64() : 0;
-        if (!node.TryGetProperty("Plans", out var children))
-        {
-            return total;
-        }
-
-        foreach (var child in children.EnumerateArray())
-        {
-            total += SumRowsRemovedByFilter(child);
-        }
-
-        return total;
     }
 
     private static async Task CleanupPoolAsync(NpgsqlDataSource source, string pool, string tenant, string serviceSchema, CancellationToken ct)
@@ -564,7 +677,6 @@ public sealed class QueueDepthConstantBufferComplexityTests
 
     private static async Task VerifyMultiTenantTurnRotationAsync(
         NpgsqlDataSource source,
-        string pool,
         string serviceSchema,
         string suffix,
         CancellationToken ct)
@@ -594,7 +706,6 @@ public sealed class QueueDepthConstantBufferComplexityTests
         finally
         {
             await CleanupTurnPoolAsync(source, rotPool, serviceSchema, ct);
-            _ = pool;
         }
     }
 

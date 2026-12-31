@@ -616,49 +616,25 @@ internal sealed partial class ServerWorkflowStore
             WITH open_runs AS (
                 SELECT wr.run_id, wr.tenant, wr.scope, wr.generation, wr.status, wr.current_node,
                        wr.started_at, wr.updated_at, true AS is_open
-                FROM (
-                    (
-                        SELECT wr.*
-                        FROM (
-                            SELECT pr.tenant, pr.workflow_name, pr.workflow_version, pr.scope, pr.started_at
-                            FROM bifrost_server.workflow_parked_run AS pr
-                            WHERE pr.tenant COLLATE "C" >= $4::text AND pr.tenant COLLATE "C" <= $4::text
-                              AND pr.workflow_name COLLATE "C" = $1 AND pr.workflow_version = $2
-                            ORDER BY pr.tenant COLLATE "C", pr.workflow_name COLLATE "C", pr.workflow_version, pr.started_at DESC
-                        ) AS pr
-                        JOIN bifrost_server.workflow_run AS wr
-                          ON wr.tenant = pr.tenant
-                         AND wr.workflow_name = pr.workflow_name
-                         AND wr.workflow_version = pr.workflow_version
-                         AND wr.scope >= pr.scope
-                         AND wr.scope <= pr.scope
-                        WHERE wr.status IN ('Waiting', 'Paused', 'ReviewRequired')
-                        ORDER BY pr.started_at DESC
-                        LIMIT $3
-                    )
-                    UNION ALL
-                    (
-                        SELECT wr.*
-                        FROM bifrost_server.workflow_run AS wr
-                        WHERE wr.tenant COLLATE "C" >= $4::text AND wr.tenant COLLATE "C" <= $4::text
-                          AND wr.workflow_name COLLATE "C" = $1 AND wr.workflow_version = $2
-                          AND wr.status = 'Running'
-                          AND (EXISTS (SELECT 1 FROM bifrost_server.workflow_slot AS ws WHERE ws.tenant = $4::text LIMIT 1)
-                               OR EXISTS (SELECT 1 FROM bifrost_server.workflow_queue AS wq WHERE wq.tenant = $4::text AND wq.workflow_name = $1 AND wq.workflow_version = $2 LIMIT 1)
-                               OR EXISTS (SELECT 1 FROM bifrost_allocation.open_work AS ow WHERE ow.tenant = $4::text LIMIT 1))
-                        ORDER BY wr.tenant COLLATE "C" DESC, wr.workflow_name COLLATE "C" DESC, wr.workflow_version DESC, wr.started_at DESC
-                        LIMIT $3
-                    )
+                FROM bifrost_server.workflow_open_run_keys AS live
+                CROSS JOIN LATERAL (
+                    SELECT r.* FROM bifrost_server.workflow_run AS r
+                    WHERE r.tenant = live.tenant AND r.workflow_name = live.workflow_name
+                      AND r.workflow_version = live.workflow_version AND r.scope = live.scope
+                    LIMIT 1
                 ) AS wr
-                ORDER BY wr.started_at DESC
+                WHERE live.tenant = $4::text
+                  AND live.workflow_name = $1 AND live.workflow_version = $2
+                  AND wr.status IN ('Running', 'Waiting', 'Paused', 'ReviewRequired')
+                ORDER BY live.started_at DESC
                 LIMIT $3
             ),
             closed_runs AS (
                 SELECT wr.run_id, wr.tenant, wr.scope, wr.generation, wr.status, wr.current_node,
                        wr.started_at, wr.updated_at, false AS is_open
                 FROM bifrost_server.workflow_run AS wr
-                WHERE wr.tenant COLLATE "C" >= $4::text AND wr.tenant COLLATE "C" <= $4::text
-                  AND wr.workflow_name COLLATE "C" = $1 AND wr.workflow_version = $2
+                WHERE wr.tenant = $4::text
+                  AND wr.workflow_name = $1 AND wr.workflow_version = $2
                   AND wr.status NOT IN ('Running', 'Waiting', 'Paused', 'ReviewRequired')
                 ORDER BY wr.tenant COLLATE "C" DESC, wr.workflow_name COLLATE "C" DESC, wr.workflow_version DESC, wr.started_at DESC
                 LIMIT GREATEST(0, $3 - (SELECT count(*)::integer FROM open_runs))
@@ -682,10 +658,16 @@ internal sealed partial class ServerWorkflowStore
             WITH open_runs AS (
                 SELECT wr.run_id, wr.tenant, wr.scope, wr.generation, wr.status, wr.current_node,
                        wr.started_at, wr.updated_at, true AS is_open
-                FROM bifrost_server.workflow_run AS wr
-                WHERE wr.workflow_name COLLATE "C" = $1 AND wr.workflow_version = $2
+                FROM bifrost_server.workflow_open_run_keys AS live
+                CROSS JOIN LATERAL (
+                    SELECT r.* FROM bifrost_server.workflow_run AS r
+                    WHERE r.tenant = live.tenant AND r.workflow_name = live.workflow_name
+                      AND r.workflow_version = live.workflow_version AND r.scope = live.scope
+                    LIMIT 1
+                ) AS wr
+                WHERE live.workflow_name = $1 AND live.workflow_version = $2
                   AND wr.status IN ('Running', 'Waiting', 'Paused', 'ReviewRequired')
-                ORDER BY wr.started_at DESC
+                ORDER BY live.started_at DESC
                 LIMIT $3
             ),
             closed_runs AS (

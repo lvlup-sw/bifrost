@@ -419,16 +419,20 @@ public sealed partial class WorkflowKernelWaitInputTests
     /// <param name="reserved">True when the host reserved a slot.</param>
     /// <param name="room">The active limit of the pool that the call names.</param>
     /// <param name="admitted">True when the function must grant the lease.</param>
+    /// <param name="signal">Use a late signal when true or an approval when false.</param>
     [Test]
-    [Arguments(true, 200, true)]
-    [Arguments(false, 200, false)]
-    [Arguments(true, 1, false)]
-    public async Task ReservedSlotGivesTheSuccessorItsLeaseInTheSameCommit(bool reserved, int room, bool admitted)
+    [Arguments(true, 200, true, false)]
+    [Arguments(false, 200, false, false)]
+    [Arguments(true, 1, false, false)]
+    [Arguments(true, 200, true, true)]
+    [Arguments(false, 200, false, true)]
+    [Arguments(true, 1, false, true)]
+    public async Task ReservedSlotGivesTheSuccessorItsLeaseInTheSameCommit(bool reserved, int room, bool admitted, bool signal)
     {
         await using var bench = await Bench.CreateAsync();
         await bench.StartAsync("busy");
         RunIds run = await bench.StartAsync("x");
-        VisitId visit = await bench.RegisterApprovalAsync(run);
+        VisitId visit = signal ? await bench.RegisterSignalWaitAsync(run, "go") : await bench.RegisterApprovalAsync(run);
         var slot = new StepLeaseClaim(WorkId.From(U(run.N + 7)), LeaseId.From(U(run.N + 8)));
         var options = new WaitInputBatchOptions
         {
@@ -440,10 +444,14 @@ public sealed partial class WorkflowKernelWaitInputTests
             WaitSuccessor.Dispatch("work", InvocationId.From(U(run.N + 6)), effectScope: "eff-2", reservedSlot: reserved ? slot : null),
             "{\"s\":3}");
 
-        var results = await bench.Kernel.ApplyWaitInputsAsync(
-            [WaitInput.Approval(run.Key, visit, DecisionId.From(U(800_001)), ApprovalOutcome.Approved, "amy", expectedGeneration: null, proposal: proposal)],
-            options,
-            CancellationToken.None);
+        var input = signal
+            ? WaitInput.Signal(run.Key, SignalDeliveryId.From("late"), "go", "{}", Sha, expectedGeneration: null).WithProposal(proposal)
+            : WaitInput.Approval(run.Key, visit, DecisionId.From(U(800_001)), ApprovalOutcome.Approved, "amy", expectedGeneration: null, proposal: proposal);
+        long before = bench.Exchanges.Exchanges;
+        var results = await bench.Kernel.ApplyWaitInputsAsync([input], options, CancellationToken.None);
+        await Assert.That(bench.Exchanges.Exchanges - before).IsEqualTo(1);
+        var replay = await bench.Kernel.ApplyWaitInputsAsync([input], options, CancellationToken.None);
+        await Assert.That(replay.Single().Code).IsEqualTo(WaitInputCode.Duplicate);
 
         WaitApplied applied = AppliedOf(results[0]);
         await Assert.That(applied.Lease is not null).IsEqualTo(admitted);

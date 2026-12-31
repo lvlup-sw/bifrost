@@ -596,7 +596,7 @@ public sealed class CanonicalJsonBufferRuleTests
     /// <summary>
     /// The reentrancy hazard of <c>CanonicalJsonDigest</c>: it keeps its own thread-static buffer and writer and does
     /// not detach them while it writes. Under the repository scope the digest is the owner of the property sort and
-    /// of nothing else, so the two caches and the writer fail and <c>Array.Sort</c> does not.
+    /// of nothing else. The caches, writer and both allocating name reads fail. The sort itself is allowed.
     /// </summary>
     [Test]
     public async Task TheThreadStaticWriterOfTheCanonicalDigestFailsUnderTheRepositoryScope()
@@ -677,8 +677,8 @@ public sealed class CanonicalJsonBufferRuleTests
             (LineOf(source, "bufferWriter;"), "bufferWriter"),
             (LineOf(source, "jsonWriter;"), "jsonWriter"),
             (LineOf(source, "new Utf8JsonWriter(buffer)"), "new Utf8JsonWriter(buffer)"),
-            (LineOf(source, "StringComparer.Ordinal.Compare(x.Name, y.Name)"), "x.Name"),
-            (LineOf(source, "StringComparer.Ordinal.Compare(x.Name, y.Name)"), "y.Name"),
+            (LineOf(source, "x.Name"), "x.Name"),
+            (LineOf(source, "y.Name"), "y.Name"),
         ]);
         await Assert.That(result.Ids.Distinct().ToList()).IsEquivalentTo([BfiCatalog.Bfi022]);
     }
@@ -790,8 +790,8 @@ public sealed class CanonicalJsonBufferRuleTests
             {
                 internal static class CanonicalJson
                 {
-                    public static void Order(JsonProperty[] rented, int count) =>
-                        Array.Sort(rented, 0, count, Comparer<JsonProperty>.Create(static (a, b) => a.NameEquals("a"u8) == b.NameEquals("a"u8) ? 0 : 1));
+                    public static void Order(JsonProperty[] rented, int count, IComparer<JsonProperty> canonicalOrder) =>
+                        Array.Sort(rented, 0, count, canonicalOrder);
                 }
             }
             """;

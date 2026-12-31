@@ -8,6 +8,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using Bifrost.Analyzers.Configuration;
+using Bifrost.Analyzers.Shared;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
@@ -50,6 +51,9 @@ internal static class DetachedLaunchAndDrainRule
         }
 
         SyncOverAsyncChecker.Register(start, symbols, BfiCatalog.DetachedLaunch, reporter);
+        start.RegisterOperationAction(
+            context => CheckWakePadding(context, (IBinaryOperation)context.Operation, symbols, reporter),
+            OperationKind.Binary);
 
         start.RegisterOperationAction(
             context => CheckInvocation(context, (IInvocationOperation)context.Operation, owners, symbols, scope.EntryPoint, reporter),
@@ -65,6 +69,71 @@ internal static class DetachedLaunchAndDrainRule
             SyntaxKind.CatchClause);
     }
 
+    /// <summary>
+    /// Timer ownership permits scheduling, but a durable deadline must pass through unchanged.
+    /// Distinguish moving a timestamp from computing a relative timeout from a clock.
+    /// </summary>
+    private static void CheckWakePadding(
+        OperationAnalysisContext context,
+        IBinaryOperation binary,
+        BfiSymbolCache symbols,
+        RuleReporter reporter)
+    {
+        if (binary.OperatorKind == BinaryOperatorKind.Add &&
+            IsHorizon(binary.LeftOperand, symbols) && PositiveOffset(binary.RightOperand, symbols))
+        {
+            ReportWakePadding(context, reporter);
+        }
+    }
+
+    private static bool IsHorizon(IOperation value, BfiSymbolCache symbols)
+    {
+        value = RoslynUnwrap.AllConversions(value) ?? value;
+        if (value.Type?.SpecialType != SpecialType.System_DateTime && !BfiSymbolCache.IsOriginal(value.Type, symbols.DateTimeOffset))
+        {
+            return false;
+        }
+
+        string name = value switch
+        {
+            ILocalReferenceOperation local => local.Local.Name,
+            IParameterReferenceOperation parameter => parameter.Parameter.Name,
+            IMemberReferenceOperation member => member.Member.Name,
+            IInvocationOperation invocation => invocation.TargetMethod.Name,
+            _ => string.Empty,
+        };
+        return name.IndexOf("wake", StringComparison.OrdinalIgnoreCase) >= 0 ||
+            name.IndexOf("deadline", StringComparison.OrdinalIgnoreCase) >= 0 ||
+            name.IndexOf("dueAt", StringComparison.OrdinalIgnoreCase) >= 0 ||
+            name.Equals("due", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool PositiveOffset(IOperation value, BfiSymbolCache symbols) =>
+        RoslynUnwrap.AllConversions(value) is IInvocationOperation factory &&
+        factory.TargetMethod.Name.StartsWith("From", StringComparison.Ordinal) &&
+        BfiSymbolCache.IsOriginal(factory.TargetMethod.ContainingType, symbols.TimeSpan) &&
+        factory.Arguments.Length > 0 && PositiveConstant(factory.Arguments[0].Value);
+
+    private static bool PositiveConstant(IOperation value) =>
+        (RoslynUnwrap.AllConversions(value) ?? value).ConstantValue is { HasValue: true, Value: > 0 or > 0L or > 0d or > 0f };
+
+    private static void ReportWakePadding(OperationAnalysisContext context, RuleReporter reporter)
+    {
+        var owner = context.ContainingSymbol.ContainingType;
+        if (owner is null || TypeNames.FullName(owner) == "Bifrost.Concurrency.WakeHorizonPolicy")
+        {
+            return;
+        }
+
+        reporter.Report(
+            context.ReportDiagnostic,
+            BfiCatalog.DetachedLaunch,
+            context.Operation.Syntax.GetLocation(),
+            "positive wake padding",
+            owner.Name,
+            "WakeHorizonPolicy.AfterSweep");
+    }
+
     private static void CheckInvocation(
         OperationAnalysisContext context,
         IInvocationOperation invocation,
@@ -73,6 +142,14 @@ internal static class DetachedLaunchAndDrainRule
         string entryPoint,
         RuleReporter reporter)
     {
+        if (invocation.Instance is { } timestamp && invocation.Arguments.Length == 1 &&
+            invocation.TargetMethod.Name.StartsWith("Add", StringComparison.Ordinal) &&
+            IsHorizon(timestamp, symbols) &&
+            (PositiveOffset(invocation.Arguments[0].Value, symbols) || PositiveConstant(invocation.Arguments[0].Value)))
+        {
+            ReportWakePadding(context, reporter);
+        }
+
         if (TypeNames.EnclosingIn(context.ContainingSymbol, owners) is not null)
         {
             return;

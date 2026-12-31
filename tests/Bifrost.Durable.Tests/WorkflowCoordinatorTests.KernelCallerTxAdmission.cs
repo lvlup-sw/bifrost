@@ -165,6 +165,7 @@ public sealed partial class WorkflowCoordinatorTests
     /// <summary>
     /// The admission check of a start does not test that the pool row exists. A start on a pool without a row is accepted
     /// and its queue row waits, with a pending limit and without one.
+    /// A bounded admission holds a ticket until the deferred trigger promotes it at commit.
     /// </summary>
     [Test]
     [Arguments(64)]
@@ -192,9 +193,9 @@ public sealed partial class WorkflowCoordinatorTests
             var staged = await client.StageStartAsync(handle, 5, "missing-pool", transaction);
             await Assert.That(staged).IsTypeOf<StagedWorkflowStart<int>.Accepted>();
             await using (var queued = new NpgsqlCommand(
-                "SELECT count(*) FROM bifrost_server.workflow_queue WHERE pool = $1 AND queue_kind = 0", connection, transaction))
+                "SELECT count(*) FROM bifrost_server.workflow_queue WHERE pool = $1 AND queue_kind = $2", connection, transaction))
             {
-                PgParamBuilder.For(queued.Parameters).Text(fixture.PhysicalPool);
+                PgParamBuilder.For(queued.Parameters).Text(fixture.PhysicalPool).Int(limit == int.MaxValue ? 0 : 7);
                 await Assert.That((long)(await queued.ExecuteScalarAsync())!).IsEqualTo(1L);
             }
 

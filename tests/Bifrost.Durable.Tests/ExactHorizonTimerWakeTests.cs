@@ -8,15 +8,12 @@ using System.Data;
 using System.Text;
 using System.Text.Json;
 using Bifrost.Concurrency;
-using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow;
 using Bifrost.Durable.Workflow.Kernel;
 using Bifrost.Execution.Continuation;
 using Bifrost.Execution.Portable;
 using Bifrost.Postgres;
-using Bifrost.Schema;
 using Bifrost.Services.Compilation;
-using Bifrost.Tests.Shared;
 using Npgsql;
 
 namespace Bifrost.Durable.Tests;
@@ -30,29 +27,6 @@ namespace Bifrost.Durable.Tests;
 public sealed class ExactHorizonTimerWakeTests
 {
     private const string ConnectionVariable = "BIFROST_ALLOCATION_TEST_CONN";
-
-    [Test]
-    public async Task WakeHorizonPolicyAddsZeroPaddingAndKeyedMutexShardsPools()
-    {
-        DateTimeOffset now = new(2026, 12, 30, 12, 0, 0, TimeSpan.Zero);
-        DateTimeOffset future = now + TimeSpan.FromMilliseconds(40);
-        DateTimeOffset past = now - TimeSpan.FromMilliseconds(25);
-
-        await Assert.That(WakeHorizonPolicy.ExactTarget(future, now)).IsEqualTo(future);
-        await Assert.That(WakeHorizonPolicy.ExactTarget(past, now)).IsEqualTo(now);
-        await Assert.That(WakeHorizonPolicy.RetryBackoffTarget(now, TimeSpan.FromSeconds(1))).IsEqualTo(now + TimeSpan.FromSeconds(1));
-
-        using var gates = new KeyedAsyncMutex<string>(StringComparer.Ordinal);
-        await Assert.That(gates.TryAcquire("pool-a", out var leaseA)).IsTrue();
-        using (leaseA)
-        {
-            await Assert.That(gates.TryAcquire("pool-a", out _)).IsFalse();
-            await Assert.That(gates.TryAcquire("pool-b", out var leaseB)).IsTrue();
-            leaseB.Dispose();
-        }
-
-        await Assert.That(gates.ActiveKeyCount).IsEqualTo(0);
-    }
 
     [Test]
     public async Task PortableSleepUntilInstantValidatesOverridesDurationAndRejectsNonInstant()
@@ -99,6 +73,29 @@ public sealed class ExactHorizonTimerWakeTests
         """;
 
     [Test]
+    public async Task WakeHorizonPolicyAddsZeroPaddingAndKeyedMutexShardsPools()
+    {
+        DateTimeOffset now = new(2026, 12, 30, 12, 0, 0, TimeSpan.Zero);
+        DateTimeOffset future = now + TimeSpan.FromMilliseconds(40);
+        DateTimeOffset past = now - TimeSpan.FromMilliseconds(25);
+
+        await Assert.That(WakeHorizonPolicy.ExactTarget(future, now)).IsEqualTo(future);
+        await Assert.That(WakeHorizonPolicy.ExactTarget(past, now)).IsEqualTo(now);
+        await Assert.That(WakeHorizonPolicy.RetryBackoffTarget(now, TimeSpan.FromSeconds(1))).IsEqualTo(now + TimeSpan.FromSeconds(1));
+
+        using var gates = new KeyedAsyncMutex<string>(StringComparer.Ordinal);
+        await Assert.That(gates.TryAcquire("pool-a", out var leaseA)).IsTrue();
+        using (leaseA)
+        {
+            await Assert.That(gates.TryAcquire("pool-a", out _)).IsFalse();
+            await Assert.That(gates.TryAcquire("pool-b", out var leaseB)).IsTrue();
+            leaseB.Dispose();
+        }
+
+        await Assert.That(gates.ActiveKeyCount).IsEqualTo(0);
+    }
+
+    [Test]
     [NotInParallel]
     public async Task ClaimDueWaitsV2ReturnsDueRowsAndExactRemainingHorizonInOneCommit(CancellationToken ct)
     {
@@ -106,27 +103,27 @@ public sealed class ExactHorizonTimerWakeTests
         string tenant = "t-wake-" + Guid.NewGuid().ToString("N")[..10];
         string pool = "p-" + tenant;
 
-        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(baseConn);
-        await using var counted = ExchangeCounter.Open(baseConn);
-        await EnsureStoresAsync(source, ct);
+        await using var commits = await PostgresCommitCounter.CreateAsync(
+            baseConn, "coordinator-all-stores-v1", WorkflowTransactionTests.OwnedDatabase.InstallCoreStoresAsync, ct);
+        var source = commits.Source;
 
-        var kernel = new TestWakeKernel(counted.DataSource, pool);
+        var kernel = new TestWakeKernel(source, pool);
         try
         {
             DateTimeOffset futureDue = DateTimeOffset.UtcNow + TimeSpan.FromMinutes(15);
             await SeedWaitingRunsAsync(source, tenant, pool, dueCount: 3, futureDue, ct);
 
-            long exchangesBefore = counted.Exchanges;
+            long commitsBefore = await commits.ReadAsync(ct);
             var page = await kernel.ClaimDueWaitsWithHorizonAsync(pool, 256, [], [], ct);
-            long exchangesDelta = counted.Exchanges - exchangesBefore;
+            long commitsDelta = await commits.ReadAsync(ct) - commitsBefore;
+            await Assert.That(commitsDelta).IsGreaterThan(0L);
 
             await Assert.That(page.Items.Count).IsEqualTo(3);
             await Assert.That(page.Horizon.DueAt).IsNotNull();
             TimeSpan skew = (page.Horizon.DueAt!.Value - futureDue).Duration();
             await Assert.That(skew).IsLessThan(TimeSpan.FromSeconds(2));
-            await Assert.That(exchangesDelta).IsGreaterThanOrEqualTo(1L);
-            await Assert.That(exchangesDelta).IsLessThanOrEqualTo(2L).Because(
-                $"claim_due_waits_v2 must claim due waits and return the remaining exact horizon in <= 2 exchanges/commits (observed {exchangesDelta})");
+            await Assert.That(commitsDelta).IsLessThanOrEqualTo(2L).Because(
+                $"claim_due_waits_v2 must claim due waits and return the remaining exact horizon in <= 2 commits (observed {commitsDelta})");
         }
         finally
         {
@@ -134,18 +131,38 @@ public sealed class ExactHorizonTimerWakeTests
         }
     }
 
-    private static async Task EnsureStoresAsync(NpgsqlDataSource source, CancellationToken ct)
+    /// <summary>Calibrate the same private observation used by the retry, signal, memo and timer gates.</summary>
+    [Test]
+    [NotInParallel]
+    public async Task CommitCounterIncludesOnlyCommittedWorkInTheSelectedWindow(CancellationToken ct)
     {
-        await using var connScope = await WorkflowConnectionScope.OpenAsync(source, ct);
-        await using (var tx = await connScope.BeginRepeatableAttemptAsync(IsolationLevel.ReadCommitted, ct))
+        string connection = Environment.GetEnvironmentVariable(ConnectionVariable)!;
+        await using var commits = await PostgresCommitCounter.CreateAsync(
+            connection, "coordinator-all-stores-v1", WorkflowTransactionTests.OwnedDatabase.InstallCoreStoresAsync, ct);
+        await using var unrelated = BifrostNpgsqlDataSourceDefaults.CreatePooled(connection);
+        await using var control = unrelated.CreateCommand("SELECT 1");
+        await using var single = commits.Source.CreateCommand("SELECT 1");
+        for (int i = 0; i < 27; i++)
         {
-            await new PostgresAllocator().InitializeAsync(tx.Transaction, ct);
-            await FencedCommit.CommitAsync(tx, ct);
+            await single.ExecuteScalarAsync(ct);
         }
 
-        await using var wfTx = await connScope.BeginRepeatableAttemptAsync(IsolationLevel.ReadCommitted, ct);
-        await SchemaMigrator.ApplyAsync("workflow", SchemaMigrator.CurrentTarget("workflow"), wfTx.Transaction, ct);
-        await FencedCommit.CommitAsync(wfTx, ct);
+        long before = await commits.ReadAsync(ct);
+        await control.ExecuteScalarAsync(ct);
+        await using (var scope = await WorkflowConnectionScope.OpenAsync(commits.Source, ct))
+        {
+            await using var rollback = await scope.BeginRepeatableAttemptAsync(IsolationLevel.ReadCommitted, ct);
+            await using var query = new NpgsqlCommand("SELECT pg_current_xact_id()::text", scope.Connection, rollback.Transaction);
+            await query.ExecuteScalarAsync(ct);
+            await rollback.Transaction.RollbackAsync(ct);
+        }
+
+        await Assert.That(await commits.ReadAsync(ct)).IsEqualTo(before);
+        await single.ExecuteScalarAsync(ct);
+        await Assert.That(await commits.ReadAsync(ct) - before).IsEqualTo(1L);
+        await single.ExecuteScalarAsync(ct);
+        await single.ExecuteScalarAsync(ct);
+        await Assert.That(await commits.ReadAsync(ct) - before).IsEqualTo(3L);
     }
 
     private static async Task SeedWaitingRunsAsync(

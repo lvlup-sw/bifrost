@@ -9,6 +9,7 @@
   <ItemGroup>
     <Compile Include="../Shared/AsyncResourceStack.Postgres.cs" Link="AsyncResourceStack.Postgres.cs" />
     <Compile Include="../Shared/PostgresTestTemplateDatabase.cs" Link="PostgresTestTemplateDatabase.cs" />
+    <Compile Include="../Shared/PostgresCommitCounter.cs" Link="PostgresCommitCounter.cs" />
     <Compile Include="../Shared/TestTiming.cs" Link="TestTiming.cs" />
     <Compile Include="../Shared/ExchangeCounter.cs" Link="ExchangeCounter.cs" />
     <Compile Include="../Shared/RollbackEvidence.cs" Link="RollbackEvidence.cs" />

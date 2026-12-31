@@ -5,11 +5,8 @@
 // =============================================================================
 
 using System.Data;
-using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow.Kernel;
 using Bifrost.Postgres;
-using Bifrost.Schema;
-using Bifrost.Tests.Shared;
 using Npgsql;
 
 namespace Bifrost.Durable.Tests;
@@ -33,11 +30,11 @@ public sealed class BatchedSignalIngressAndFoldTests
         string tenant = "t-sig-" + Guid.NewGuid().ToString("N")[..10];
         string pool = "p-" + tenant;
 
-        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(baseConn);
-        await using var counted = ExchangeCounter.Open(baseConn);
-        await EnsureStoresAsync(source, ct);
+        await using var commits = await PostgresCommitCounter.CreateAsync(
+            baseConn, "coordinator-all-stores-v1", WorkflowTransactionTests.OwnedDatabase.InstallCoreStoresAsync, ct);
+        var source = commits.Source;
 
-        await using var kernel = new TestSignalKernel(counted.DataSource, pool);
+        await using var kernel = new TestSignalKernel(source, pool);
         try
         {
             const int runCount = 64;
@@ -51,8 +48,7 @@ public sealed class BatchedSignalIngressAndFoldTests
             var warmResult = await kernel.EnqueueSignalIngressAsync(MakeSignal(runs[0], "sig-warm", "approve", "{\"ok\":true}"), options, ct);
             await Assert.That(warmResult.Code).IsEqualTo(WorkflowKernel.WaitInputCode.Buffered);
 
-            long exchangesBefore = counted.Exchanges;
-            long batchesBefore = kernel.SignalIngressBatchCount;
+            long commitsBefore = await commits.ReadAsync(ct);
             var tasks = new Task<WorkflowKernel.WaitInputResult>[runCount];
             for (int i = 0; i < runCount; i++)
             {
@@ -63,19 +59,17 @@ public sealed class BatchedSignalIngressAndFoldTests
             }
 
             WorkflowKernel.WaitInputResult[] results = await Task.WhenAll(tasks);
-            long exchangesDelta = counted.Exchanges - exchangesBefore;
-            long batchesDelta = kernel.SignalIngressBatchCount - batchesBefore;
-            double exchangesPerRun = (double)exchangesDelta / runCount;
+            long commitsDelta = await commits.ReadAsync(ct) - commitsBefore;
+            await Assert.That(commitsDelta).IsGreaterThan(0L);
+            double commitsPerRun = (double)commitsDelta / runCount;
 
             for (int i = 0; i < runCount; i++)
             {
                 await Assert.That(results[i].Code).IsEqualTo(WorkflowKernel.WaitInputCode.Buffered);
             }
 
-            await Assert.That(batchesDelta).IsGreaterThanOrEqualTo(1L);
-            await Assert.That(exchangesDelta).IsGreaterThanOrEqualTo(1L);
-            await Assert.That(exchangesPerRun).IsLessThan(0.25).Because(
-                $"64 concurrent early signals must commit at < 0.25 exchanges/run (observed exchanges={exchangesDelta}, ratio={exchangesPerRun:F3}, batches={batchesDelta})");
+            await Assert.That(commitsPerRun).IsLessThan(0.25).Because(
+                $"64 concurrent early signals must commit at < 0.25 commits/run (observed commits={commitsDelta}, ratio={commitsPerRun:F3}, batches={kernel.SignalIngressBatchCount})");
 
             var duplicate = await kernel.EnqueueSignalIngressAsync(
                 MakeSignal(runs[1], "sig-0000", "approve", "{\"n\":0}"),
@@ -103,6 +97,65 @@ public sealed class BatchedSignalIngressAndFoldTests
         {
             await CleanupTenantAsync(source, tenant, ct);
         }
+    }
+
+    /// <summary>A lock wait stays with one caller, even when the shared writer has already dispatched.</summary>
+    [Test]
+    public async Task ABlockedSignalLeavesTheSharedWriterFreeAndCancelsOnlyItsOwnRequest(CancellationToken ct)
+    {
+        string tenant = "t-lock-" + Guid.NewGuid().ToString("N")[..10];
+        string pool = "p-" + tenant;
+        await using var db = await PostgresCommitCounter.CreateAsync(
+            Environment.GetEnvironmentVariable(ConnectionVariable)!, "coordinator-all-stores-v1",
+            WorkflowTransactionTests.OwnedDatabase.InstallCoreStoresAsync, ct);
+        var source = db.Source;
+        await using var kernel = new TestSignalKernel(source, pool);
+        var runs = await SeedRunningRunsAsync(source, tenant, 2, ct);
+        var options = new WorkflowKernel.WaitInputBatchOptions { Pool = pool, WaitForLock = true };
+        var held = MakeSignal(runs[0], "held", "approve", "{}");
+        var free = MakeSignal(runs[1], "free", "approve", "{}");
+        await using (var holder = await WorkflowConnectionScope.OpenAsync(source, ct))
+        {
+            await using var tx = await holder.Connection.BeginTransactionAsync(ct);
+            await using var command = new NpgsqlCommand(
+                "SELECT 1 FROM bifrost_server.workflow_run WHERE tenant = $1 AND scope = 'sig-run-0000' FOR NO KEY UPDATE",
+                holder.Connection, tx);
+            PgParamBuilder.For(command.Parameters).Text(tenant);
+            await Assert.That(await command.ExecuteScalarAsync(ct)).IsEqualTo(1);
+
+            var busy = await kernel.EnqueueSignalIngressAsync(held, options with { WaitForLock = false }, ct);
+            await Assert.That(busy.Code).IsEqualTo(WorkflowKernel.WaitInputCode.Busy);
+            using var cancel = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            await Assert.ThrowsAsync<OperationCanceledException>(async () =>
+            {
+                var waiting = kernel.EnqueueSignalIngressAsync(held, options, cancel.Token).AsTask();
+                await WaitForBlockedSignalAsync(source, holder.Connection.ProcessID, ct);
+                var sent = await kernel.EnqueueSignalIngressAsync(free, options, ct).AsTask().WaitAsync(TimeSpan.FromSeconds(10), ct);
+                await Assert.That(sent.Code).IsEqualTo(WorkflowKernel.WaitInputCode.Buffered);
+                await Assert.That(waiting.IsCompleted).IsFalse();
+                await cancel.CancelAsync();
+                await waiting;
+            });
+            await Assert.That(cancel.IsCancellationRequested).IsTrue();
+        }
+
+        const string count = "SELECT count(*) FROM bifrost_server.workflow_signal WHERE tenant = $1";
+        await Assert.That(await CountRowsAsync(source, count, tenant, ct)).IsEqualTo(1L);
+        await Assert.That((await kernel.EnqueueSignalIngressAsync(free, options, ct)).Code).IsEqualTo(WorkflowKernel.WaitInputCode.Duplicate);
+        await Assert.That((await kernel.EnqueueSignalIngressAsync(held, options, ct)).Code).IsEqualTo(WorkflowKernel.WaitInputCode.Buffered);
+        await Assert.That(await CountRowsAsync(source, count, tenant, ct)).IsEqualTo(2L);
+    }
+
+    private static async Task WaitForBlockedSignalAsync(NpgsqlDataSource source, int holder, CancellationToken ct)
+    {
+        await using var blocked = source.CreateCommand("""
+            SELECT EXISTS (SELECT FROM pg_stat_activity
+                WHERE datname = current_database() AND $1 = ANY(pg_blocking_pids(pid))
+                  AND query LIKE '%apply_wait_inputs_v1%')
+            """);
+        PgParamBuilder.For(blocked.Parameters).Int(holder);
+        await Bifrost.Tests.Shared.DeterministicLatch.PollUntilAsync(
+            async token => await blocked.ExecuteScalarAsync(token) is true, TimeSpan.FromSeconds(10), ct);
     }
 
     private static WorkflowKernel.WaitInput MakeSignal(SeededSignalRun run, string dedupId, string signalName, string payloadJson) =>
@@ -136,20 +189,6 @@ public sealed class BatchedSignalIngressAndFoldTests
             failure: null,
             ct);
         await FencedCommit.CommitAsync(tx, ct);
-    }
-
-    private static async Task EnsureStoresAsync(NpgsqlDataSource source, CancellationToken ct)
-    {
-        await using var connScope = await WorkflowConnectionScope.OpenAsync(source, ct);
-        await using (var tx = await connScope.BeginRepeatableAttemptAsync(IsolationLevel.ReadCommitted, ct))
-        {
-            await new PostgresAllocator().InitializeAsync(tx.Transaction, ct);
-            await FencedCommit.CommitAsync(tx, ct);
-        }
-
-        await using var wfTx = await connScope.BeginRepeatableAttemptAsync(IsolationLevel.ReadCommitted, ct);
-        await SchemaMigrator.ApplyAsync("workflow", SchemaMigrator.CurrentTarget("workflow"), wfTx.Transaction, ct);
-        await FencedCommit.CommitAsync(wfTx, ct);
     }
 
     private static async Task<SeededSignalRun[]> SeedRunningRunsAsync(

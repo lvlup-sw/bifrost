@@ -66,6 +66,61 @@ public sealed partial class WorkflowCoordinatorTests
 {
     private const string KernelNoticeSchema = "probe.kernel-terminal-notice.v1";
 
+    /// <summary>Two open admissions share a tenant and bounded pool but have distinct delivery keys.
+    /// PostgreSQL rejects any wait on the first transaction before it can be released.</summary>
+    [Test]
+    public async Task SecondCallerTransactionCanCommitWhileFirstAdmissionStillHoldsItsScope(CancellationToken ct)
+    {
+        string schema = "kctx" + Guid.NewGuid().ToString("N")[..16];
+        var service = Compile();
+        var handle = RunHandle(service);
+        string tenant = Guid.NewGuid().ToString("N");
+        var policy = new PerDeliveryTransactionPolicy();
+        var principal = new RemoteJobPrincipal { TenantId = tenant, ActorId = "author" };
+        try
+        {
+            await using var fixture = await Fixture.StartAsync(
+                service: service,
+                providerSchema: schema,
+                physicalPool: Pool + schema,
+                supervisedLimits: NewSupervisorLimits(),
+                polling: new SupervisorPollingPolicy { Interval = TimeSpan.FromMilliseconds(15), MaxOwned = 8, ScanBatch = 16 },
+                effects: true,
+                effectPlan: new FixtureRerunEffectPlan(),
+                productionFastPath: true,
+                useWorkflowKernel: true,
+                configureProducer: s => s.AddSingleton<IDurableWorkflowStartPolicy>(policy),
+                inProcessWorker: static (value, _, _) => ValueTask.FromResult(value + 10));
+            var client = new DurableWorkflowClient(fixture.Coordinator, policy, principal, JsonSerializerOptions.Web);
+            await using var scope = fixture.OpenEffectScope();
+            var runs = RunClient(scope.ServiceProvider, tenant);
+            await using var first = await WorkflowConnectionScope.OpenAsync(fixture.Database, ct);
+            await using var other = await WorkflowConnectionScope.OpenAsync(fixture.Database, ct);
+            await using var tx1 = await first.Connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
+            var staged = (StagedWorkflowStart<int>.Accepted)await client.StageStartAsync(handle, 11, "open-a", tx1, ct);
+            await Assert.That(await runs.GetRunAsync(handle, staged.Id, ct)).IsNull();
+            await using var tx2 = await other.Connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
+            await using (var bound = new NpgsqlCommand("SET LOCAL lock_timeout = '500ms'", other.Connection, tx2))
+            {
+                await bound.ExecuteNonQueryAsync(ct);
+            }
+
+            var independent = (StagedWorkflowStart<int>.Accepted)await client.StageStartAsync(handle, 27, "open-b", tx2, ct);
+            await FencedCommit.CommitOnceAsync(tx2);
+            await Assert.That(await runs.GetRunAsync(handle, independent.Id, ct)).IsNotNull();
+            await Assert.That(await runs.GetRunAsync(handle, staged.Id, ct)).IsNull();
+            await tx1.RollbackAsync(ct);
+            await independent.AfterCommitAsync();
+            var committed = TestValue.Required(await runs.GetRunAsync(handle, independent.Id, ct));
+            await Assert.That(await committed.WaitForCompletionAsync(ct) is WorkflowCompletion<int>.Succeeded).IsTrue();
+            await Assert.That(await runs.GetRunAsync(handle, staged.Id, ct)).IsNull();
+        }
+        finally
+        {
+            await DropCarrierSchemasAsync(schema);
+        }
+    }
+
     [Test]
     public async Task KernelCallerTransactionStartCommitsAndRollsBackAtomicallyAndRecoversWithoutWake()
     {

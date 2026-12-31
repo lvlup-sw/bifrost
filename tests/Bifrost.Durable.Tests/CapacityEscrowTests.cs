@@ -313,6 +313,8 @@ public sealed class CapacityEscrowTests
             await Assert.That(floorProtectedStatus).IsEqualTo(EscrowDebitStatus.Unavailable);
             await Assert.That(floorProtectedCert).IsNull();
 
+            await AssertBorrowGroupAsync(dsLender, coordinator, ct);
+
             EscrowCreditStatus credit = await coordinator.CreditAsync(dsBorrower, firstCert, ct);
             await Assert.That(credit).IsEqualTo(EscrowCreditStatus.Credited);
         }
@@ -513,6 +515,45 @@ public sealed class CapacityEscrowTests
         }
 
         return set;
+    }
+
+    private static async Task AssertBorrowGroupAsync(NpgsqlDataSource source, CapacityEscrowCoordinator coordinator, CancellationToken ct)
+    {
+        const string pool = "borrow-group";
+        await using (var scope = await WorkflowConnectionScope.OpenAsync(source, ct))
+        await using (var tx = await scope.Connection.BeginTransactionAsync(ct))
+        {
+            await WorkflowKernel.EscrowSeedPoolAsync(tx, pool, 3, "vip", 1, ["a", "b", "floor"], ct);
+            await FencedCommit.CommitOnceAsync(tx, ct);
+        }
+
+        int wakes = 0;
+        await using var lane = new CapacityEscrowTransferLane(
+            source, "lender", coordinator, () => Interlocked.Increment(ref wakes), TimeSpan.FromMilliseconds(100));
+        var id = Guid.CreateVersion7();
+        var replies = await Task.WhenAll(
+            lane.BorrowAsync(pool, id, "peer", ct).AsTask(),
+            lane.BorrowAsync(pool, id, "peer", ct).AsTask(),
+            lane.BorrowAsync(pool, id, "other", ct).AsTask(),
+            lane.BorrowAsync(pool, Guid.CreateVersion7(), "peer", ct).AsTask(),
+            lane.BorrowAsync(pool, Guid.CreateVersion7(), "peer", ct).AsTask());
+        await Assert.That(lane.BatchCount).IsEqualTo(1L);
+        await Assert.That(wakes).IsEqualTo(1);
+        await Assert.That(replies[0].Status).IsEqualTo(EscrowDebitStatus.Debited);
+        await Assert.That(replies[1].Status).IsEqualTo(EscrowDebitStatus.IdempotentReplay);
+        await Assert.That(replies[1].Certificate?.UnitId).IsEqualTo(replies[0].Certificate?.UnitId);
+        await Assert.That(replies[2].Status).IsEqualTo(EscrowDebitStatus.Conflict);
+        await Assert.That(replies[2].Certificate).IsNull();
+        await Assert.That(replies[3].Status).IsEqualTo(EscrowDebitStatus.Debited);
+        await Assert.That(replies[4].Status).IsEqualTo(EscrowDebitStatus.Unavailable);
+        await using var read = await WorkflowConnectionScope.OpenAsync(source, ct);
+        await using var command = new NpgsqlCommand(
+            """
+            SELECT count(*) = 2 AND count(DISTINCT unit_id) = 2 AND count(DISTINCT xmin::text) = 1
+            FROM bifrost_allocation.capacity_transfer_outbox WHERE pool = $1
+            """, read.Connection);
+        PgParamBuilder.For(command.Parameters).Text(pool);
+        await Assert.That(await command.ExecuteScalarAsync(ct) is true).IsTrue();
     }
 
     private static async Task CreateDatabaseAsync(string baseConn, string dbName, CancellationToken ct)

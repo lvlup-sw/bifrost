@@ -92,6 +92,39 @@ public sealed class CanonicalJsonZeroAllocTests
     }
 
     [Test]
+    public async Task NestedAndReusedWritersKeepIdentityAndWireBytesSeparateFromCompactJson()
+    {
+        const string sample = "dest-<é+&>";
+        string expected = JsonSerializer.Serialize(sample);
+        for (int i = 0; i < 3; i++)
+        {
+            using var identity = PooledJsonWriterScope.RentDefaultEscaping();
+            using var compact = PooledJsonWriterScope.RentValidatedRelaxed();
+            using var bounded = PooledJsonWriterScope.RentBounded(Encoding.UTF8.GetByteCount(expected));
+            using var destination = new PooledByteBufferWriter();
+            using var wire = PooledJsonWriterScope.RentForTarget(destination, PooledJsonWriterScope.DefaultEscapingOptions);
+            using var measured = PooledJsonWriterScope.RentForMeasurement();
+            identity.Writer.WriteStringValue(sample);
+            compact.Writer.WriteStringValue(sample);
+            bounded.Writer.WriteStringValue(sample);
+            wire.Writer.WriteStringValue(sample);
+            wire.Writer.Flush();
+            measured.Writer.WriteStringValue(sample);
+            compact.Writer.Flush();
+            measured.Writer.Flush();
+            bounded.Writer.Flush();
+            identity.Writer.Flush();
+
+            await Assert.That(Encoding.UTF8.GetString(identity.WrittenSpan)).IsEqualTo(expected);
+            await Assert.That(Encoding.UTF8.GetString(bounded.WrittenSpan)).IsEqualTo(expected);
+            await Assert.That(Encoding.UTF8.GetString(destination.WrittenSpan)).IsEqualTo(expected);
+            await Assert.That(measured.Writer.BytesCommitted).IsEqualTo((long)bounded.WrittenCount);
+            await Assert.That(measured.WrittenCount).IsEqualTo(0);
+            await Assert.That(Encoding.UTF8.GetString(compact.WrittenSpan)).IsEqualTo($"\"{sample}\"");
+        }
+    }
+
+    [Test]
     public async Task BifrostJsonOptionsAndPooledWriterPreserveRelaxedBase64WithoutUnicodeEscaping()
     {
         string sample = "a+b/c=d<e>&f'g";

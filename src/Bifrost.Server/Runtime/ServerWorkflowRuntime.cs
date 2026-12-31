@@ -2416,7 +2416,7 @@ public sealed partial class ServerWorkflowRuntime
                     scope,
                     generation: 1,
                     revision: 1,
-                    DescribeWait(binding, continuation.NextNode!, planned is not null ? planned.SleepDelay : SleepDelayFromMs(continuation.SleepDurationMs)),
+                    DescribeWait(binding, continuation.NextNode!, planned is not null ? planned.SleepDelay : SleepDelayFromMs(continuation.SleepDurationMs), planned?.SleepUntil),
                     continuation.NextNode!,
                     stateJson,
                     loopsJson,
@@ -3148,6 +3148,7 @@ public sealed partial class ServerWorkflowRuntime
                 resolvedWfName,
                 resolvedWfVer,
                 resolvedScope,
+                generation,
                 currentNode,
                 state.Payload,
                 staged,
@@ -3931,30 +3932,29 @@ public sealed partial class ServerWorkflowRuntime
             Pool = el.TryGetProperty("o", out var oProp) && oProp.ValueKind == JsonValueKind.String ? oProp.GetString() : null,
         };
 
+    /// <summary>A checkpoint names exactly one input source. Never deliver an undefined value
+    /// to a worker if a saved input or its pinned program can no longer be read.</summary>
     private static JsonElement ResolveCompactRequest(JsonElement el, object? statePayload, out bool needsProgramInput)
     {
         needsProgramInput = false;
-        if (el.TryGetProperty("q", out var qProp) && qProp.ValueKind != JsonValueKind.Undefined)
+        bool marked = el.TryGetProperty("r", out var marker);
+        if (el.TryGetProperty("q", out var explicitInput))
         {
-            return qProp.Clone();
+            return marked ? throw new JsonException("Ambiguous checkpoint input.") : explicitInput.Clone();
         }
 
-        if (!el.TryGetProperty("r", out var rProp) || rProp.ValueKind != JsonValueKind.String)
-        {
-            return default;
-        }
-
-        string? source = rProp.GetString();
-        if (string.Equals(source, RequestSourceState, StringComparison.Ordinal))
+        string? source = marked && marker.ValueKind == JsonValueKind.String ? marker.GetString() : null;
+        if (source == RequestSourceState && statePayload is not null)
         {
             return UnwrapOrSerializeJsonElement(statePayload).Clone();
         }
 
-        if (string.Equals(source, RequestSourceProgram, StringComparison.Ordinal))
+        if (source != RequestSourceProgram || statePayload is null)
         {
-            needsProgramInput = true;
+            throw new JsonException("Missing checkpoint input or unrecognized source.");
         }
 
+        needsProgramInput = true;
         return default;
     }
 
@@ -3965,20 +3965,22 @@ public sealed partial class ServerWorkflowRuntime
         string workflowName,
         int workflowVersion,
         string scope,
-        string currentNode,
+        long generation,
+        string? currentNode,
         object? statePayload,
         StagedDispatchIntentV1 staged,
         CancellationToken cancellationToken)
     {
-        if (await this.ResolveProgramAsync(tenant, deploymentId, graphDigest, cancellationToken) is not { } program)
+        if (string.IsNullOrEmpty(currentNode) || statePayload is null ||
+            await this.ResolveProgramAsync(tenant, deploymentId, graphDigest, cancellationToken) is not { } program)
         {
-            return staged;
+            throw new InvalidOperationException("Pinned program or state is unavailable for checkpoint reconstruction.");
         }
 
         var runIdentity = new WorkflowRunIdentity(
             tenant,
             scope,
-            1L,
+            generation,
             new VersionedKey(workflowName, workflowVersion),
             graphDigest)
         {
@@ -3987,7 +3989,7 @@ public sealed partial class ServerWorkflowRuntime
         JsonElement stateEl = statePayload is not null ? UnwrapOrSerializeJsonElement(statePayload) : default;
         return program.TryPrepareDispatchInput(runIdentity, currentNode, stateEl, out var reconstructed, out _)
             ? staged with { Request = reconstructed }
-            : staged;
+            : throw new InvalidOperationException("The pinned program cannot reconstruct this dispatch.");
     }
 
     private static bool TryReconstructProgramStepInput(

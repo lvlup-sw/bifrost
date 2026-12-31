@@ -68,6 +68,9 @@ internal sealed class BfiSymbolCache
     /// <summary>Gets <c>ConfiguredValueTaskAwaitable&lt;T&gt;.ConfiguredValueTaskAwaiter</c>.</summary>
     public INamedTypeSymbol? ConfiguredValueTaskAwaiterOfT => this.Get("System.Runtime.CompilerServices.ConfiguredValueTaskAwaitable`1+ConfiguredValueTaskAwaiter");
 
+    /// <summary>Gets <see cref="System.DateTimeOffset"/>.</summary>
+    public INamedTypeSymbol? DateTimeOffset => this.Get("System.DateTimeOffset");
+
     /// <summary>Gets <see cref="System.TimeSpan"/>.</summary>
     public INamedTypeSymbol? TimeSpan => this.Get("System.TimeSpan");
 

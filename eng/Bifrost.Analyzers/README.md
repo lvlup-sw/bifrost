@@ -26,7 +26,7 @@ An enrolled project must not replace, remove or silence this reference. `Reposit
 | BFI005 | U-16 | Ambient time or entropy in deterministic code | `deterministic` types and `symbols` |
 | BFI006 | U-14 | Direct execution or a bypass of a bounded writer in a capacity-managed component | `symbols`, `owners` and `receipts` |
 | BFI007 | U-12 | A durable position without its evidence, discovery or recovery binding, a binding with an empty body, an empty catalog, or a successor matrix that names a position outside its catalog or leaves a position unreached | `[DurablePositionCatalog]`, `[DurablePosition]`, `[DurableSuccessorMatrix]`, `[DurableSuccessor]` and `catalogs` |
-| BFI008 | U-18 | A direct timer, a detached launch, a discard catch or sync-over-async blocking outside the lifecycle owner | `owners` |
+| BFI008 | U-18 | Padding a wake deadline outside `WakeHorizonPolicy`, a direct timer, a detached launch, a discard catch or sync-over-async blocking outside the lifecycle owner | `owners` |
 | BFI009 | U-19 | A discard, `default` or catch-all arm over a closed outcome | `[ClosedOutcome]` and `closedOutcomes` |
 | BFI010 | U-15 | A static provider with a missing capability implementation, a duplicate mapping or a missing test binding | `[ProviderCapability]` and `[WorkflowVerb]` |
 

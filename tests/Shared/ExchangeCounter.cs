@@ -106,6 +106,15 @@ internal sealed class ExchangeCounter : ILoggerProvider
         /// <summary>Gets the number of exchanges so far.</summary>
         public long Exchanges => this.counter.Exchanges;
 
+        /// <summary>Gets settlement and claim calls on this source.</summary>
+        public long LaneCalls => CountGates.LaneCalls(this.counter);
+
+        /// <summary>Gets settlement calls on this source.</summary>
+        public long FinishCalls => CountGates.Finishes(this.counter);
+
+        /// <summary>Gets new protocol calls on this source, including batch signal ingress.</summary>
+        public long NewCalls => CountGates.NewCalls(this.counter);
+
         /// <summary>
         /// Sets code that runs on the thread of the driver as soon as an exchange has completed, before the caller sees its
         /// result. A case uses it to make another session win a race at an exact point. Pass null to remove it.
@@ -236,6 +245,30 @@ internal sealed record Deferral(string Task, string Marker);
 internal static class CountGates
 {
     private static readonly CountHost[] Both = [CountHost.Embedded, CountHost.Server];
+
+    private static readonly System.Text.RegularExpressions.Regex NewProtocolCall = new(
+        @"bifrost_server\.(read_workflow_snapshots|register_wait|start_children|deliver_signals_batch|apply_wait_inputs|renew_leases|hand_off_cross_pool|migrate_run|abandon_run|claim_emission_relays|settle_emission_relays|publish_program|activate_program|claim_workflow_names|retire_program|publish_adapter|read_program_catalog)_v1\(",
+        System.Text.RegularExpressions.RegexOptions.Compiled);
+
+    private static readonly string[] FinishFunctions =
+    [
+        "hand_off_lease_v2(",
+        "hand_off_lease_compact_v1(",
+        "hand_off_v2(",
+        "advance_leases_v2(",
+        "finish_carriers_v2(",
+        "finish_parallel_arms_v1(",
+        "hand_off_cross_pool_v1(",
+    ];
+
+    /// <summary>Counts lane settlements, including the final arm that also claims its parent join.</summary>
+    public static long Finishes(ExchangeCounter counter) => FinishFunctions.Sum(counter.Count);
+
+    /// <summary>Counts lane settlements and claims through the same protocol on both hosts.</summary>
+    public static long LaneCalls(ExchangeCounter counter) => Finishes(counter) + counter.Count("claim_queued_leases_v2(");
+
+    /// <summary>Counts idle traffic through any new protocol entry, including signal batches.</summary>
+    public static long NewCalls(ExchangeCounter counter) => counter.CountMatching(NewProtocolCall);
 
     private static Dictionary<CountHost, Deferral> ServerFrom(string task, string marker) =>
         new() { [CountHost.Server] = new Deferral(task, marker) };
