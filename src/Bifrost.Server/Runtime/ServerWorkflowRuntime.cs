@@ -179,6 +179,7 @@ public sealed partial class ServerWorkflowRuntime
         }
 
         this.residentRingLocks = ringLocks;
+        stepExecutor.AttachRuntimeResources(new RuntimeResources(), out this.resources);
         this.defaultLane = new ServerPoolLane(this, options.DefaultPool, dispatcher, this.pendingLimits, this.allocationLimits);
         this.kernel = this.defaultLane.Kernel;
         var lanes = new List<ServerPoolLane> { this.defaultLane };
@@ -195,7 +196,6 @@ public sealed partial class ServerWorkflowRuntime
 
         this.lanes = [.. lanes];
         this.lanesByPool = lanes.ToFrozenDictionary(static lane => lane.Name, StringComparer.Ordinal);
-        stepExecutor.AttachRuntimeResources(new RuntimeResources(), out this.resources);
     }
 
     /// <summary>
