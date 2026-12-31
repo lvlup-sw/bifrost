@@ -119,6 +119,17 @@ internal abstract partial class WorkflowKernel
         internal static KernelSideRecord LedgerRolledBack(long stepOrdinal, Guid? runOfEntry = null) =>
             new(6) { Uuid1 = runOfEntry, Big = stepOrdinal };
 
+        /// <summary>The kind of <see cref="ConsumedBufferedSignal"/>.</summary>
+        internal const short ConsumedBufferedSignalKind = 7;
+
+        /// <summary>Marks a pre-buffered signal consumed atomically inside a folded step handoff or terminal commit.</summary>
+        internal static KernelSideRecord ConsumedBufferedSignal(string signalName, string deduplicationId)
+        {
+            ArgumentException.ThrowIfNullOrEmpty(signalName);
+            ArgumentException.ThrowIfNullOrEmpty(deduplicationId);
+            return new(ConsumedBufferedSignalKind) { Text1 = signalName, Text2 = deduplicationId };
+        }
+
         /// <summary>Returns the reason for which PostgreSQL cannot store the record, or null.</summary>
         internal string? FindFault()
         {

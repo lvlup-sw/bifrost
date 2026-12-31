@@ -3681,6 +3681,20 @@ internal sealed partial class EmbeddedWorkflowKernelService(
             transition = foldedTransition;
         }
 
+        if (!transition.HasDispatch
+            && transition.WaitKind == KernelWaitKind.Signal
+            && transition.NextNode is { } earlySignalWaitNode)
+        {
+            transition = await this.TryFoldBufferedSignalTransitionAsync(
+                state.PoolKernel,
+                state.CurrentGrant.Tenant,
+                kernelRun,
+                payload,
+                transition,
+                earlySignalWaitNode,
+                stoppingToken);
+        }
+
         if (transition.HasDispatch && transition.NextNode is not null)
         {
             return await this.DispatchKernelLeaseSuccessorAsync(
@@ -3911,6 +3925,64 @@ internal sealed partial class EmbeddedWorkflowKernelService(
         }
 
         return false;
+    }
+
+    private async ValueTask<DurableCoordinator.EmbeddedKernelTransition> TryFoldBufferedSignalTransitionAsync(
+        EmbeddedPoolKernel poolKernel,
+        string tenant,
+        WorkflowKernel.Run kernelRun,
+        EmbeddedKernelStepPayload payload,
+        DurableCoordinator.EmbeddedKernelTransition waitTransition,
+        string waitNode,
+        CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrEmpty(waitTransition.SignalName) || this.activations is null)
+        {
+            return waitTransition;
+        }
+
+        var key = WorkflowKernel.RunKey.From(tenant, kernelRun.WorkflowName, kernelRun.WorkflowVersion, kernelRun.Scope);
+        WorkflowKernel.BufferedSignal? buffered = await poolKernel.TryReadNextBufferedSignalAsync(
+            key,
+            kernelRun.Generation,
+            waitTransition.SignalName,
+            waitTransition.SignalPayloadSchema,
+            cancellationToken);
+        if (buffered is null
+            || !Registry.EmbeddedSignalAdmission.IsFitForFold(this.activations, payload.RunIdentity, waitNode, buffered))
+        {
+            return waitTransition;
+        }
+
+        string originJson = SerializePayloadOriginJson(payload);
+        JsonElement signalPayload = Bifrost.Buffers.DetachedJson.ParseElement(buffered.PayloadJson);
+        DurableCoordinator.EmbeddedKernelTransition? folded = DurableCoordinator.PlanEmbeddedKernelSignalConsumed(
+            this.activations,
+            this.routes,
+            payload.RunIdentity,
+            waitTransition.ExpectedRunRevision,
+            waitNode,
+            waitTransition.StateElement,
+            waitTransition.LoopIterations,
+            originJson,
+            signalPayload,
+            this.DatabaseNow,
+            buffered.Delivery.Value);
+        if (folded is null
+            || folded.Failure is not null
+            || (!folded.HasDispatch && !folded.IsSettled)
+            || EmbeddedWorkflowKernelStore.EntersComposition(folded))
+        {
+            return waitTransition;
+        }
+
+        if (waitTransition.SideRecords is { Count: > 0 } priorRecords)
+        {
+            folded.Carry(priorRecords);
+        }
+
+        folded.Carry([WorkflowKernel.KernelSideRecord.ConsumedBufferedSignal(waitTransition.SignalName, buffered.Delivery.Value)]);
+        return folded;
     }
 
     private async Task RegisterKernelLeaseWaitAsync(
@@ -5792,6 +5864,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
         private readonly AllocationLimits allocationLimits;
         private readonly EmbeddedPoolWorkerBridge workerPool;
         private readonly GroupCommitLane<RetryLeaseRotationRequest, AllocationLease?> retryRotationLane;
+        private readonly GroupCommitLane<SignalIngressBatchItem, WaitInputResult> signalIngressLane;
         private readonly Lock wakeTimerGate = new();
         private ITimer? wakeTimer;
         private long armedWakeUtcTicks = long.MaxValue;
@@ -5829,6 +5902,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
             this.SlotTracker = slotTracker;
             this.workerPool = new EmbeddedPoolWorkerBridge(this, host, slotTracker, LocalSlotToken);
             this.retryRotationLane = this.CreateRetryRotationLane();
+            this.signalIngressLane = this.CreateSignalIngressLane();
             this.QueueDeniedStarts = true;
             this.CarrierPoolCeiling = poolCeiling;
             this.Supervised = supervised;
@@ -5841,6 +5915,8 @@ internal sealed partial class EmbeddedWorkflowKernelService(
         }
 
         protected override GroupCommitLane<RetryLeaseRotationRequest, AllocationLease?> RetryRotationLane => this.retryRotationLane;
+
+        protected override GroupCommitLane<SignalIngressBatchItem, WaitInputResult> SignalIngressLane => this.signalIngressLane;
 
         internal string PoolName => this.pool;
 
@@ -6107,6 +6183,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
             }
 
             await this.retryRotationLane.DisposeAsync();
+            await this.signalIngressLane.DisposeAsync();
         }
 
         private void OnWakeTimerFired()

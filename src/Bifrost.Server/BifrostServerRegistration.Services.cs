@@ -76,10 +76,14 @@ public static partial class BifrostServerRegistration
         services.TryAddSingleton(static provider => new ServerProgramPlanner(
             provider.GetRequiredService<ProgramRegistry>(),
             provider.GetService<TimeProvider>()));
+        services.AddSingleton(static provider => new ServerMemoWriteLane(
+            ServerDatabase(provider),
+            provider.GetService<TimeProvider>()));
         services.AddSingleton(static provider => new ServerStepStore(
             ServerDatabase(provider),
             provider.GetRequiredService<ServerLeaseTokenCodec>(),
-            provider.GetService<TimeProvider>()));
+            provider.GetService<TimeProvider>(),
+            provider.GetRequiredService<ServerMemoWriteLane>()));
         services.AddSingleton(registration.StepExecutor);
         services.Replace(ServiceDescriptor.Singleton<IStepExecutor>(static provider => provider.GetRequiredService<HttpStepExecutor>()));
         services.AddSingleton(registration.ContinuationBindings);

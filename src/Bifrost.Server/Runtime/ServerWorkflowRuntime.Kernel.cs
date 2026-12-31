@@ -203,6 +203,7 @@ public sealed partial class ServerWorkflowRuntime
         private readonly ServerPoolLane lane;
         private readonly DispatcherKernelWorkerPool workerPool;
         private readonly GroupCommitLane<RetryLeaseRotationRequest, AllocationLease?> retryRotationLane;
+        private readonly GroupCommitLane<SignalIngressBatchItem, WaitInputResult> signalIngressLane;
 
         internal ServerKernel(ServerWorkflowRuntime runtime, ServerPoolLane lane)
         {
@@ -210,9 +211,12 @@ public sealed partial class ServerWorkflowRuntime
             this.lane = lane;
             this.workerPool = new DispatcherKernelWorkerPool(lane.Dispatcher);
             runtime.resources.AttachRetryRotationLane(this.CreateRetryRotationLane(), out this.retryRotationLane);
+            runtime.resources.AttachSignalIngressLane(this.CreateSignalIngressLane(), out this.signalIngressLane);
         }
 
         protected override GroupCommitLane<RetryLeaseRotationRequest, AllocationLease?> RetryRotationLane => this.retryRotationLane;
+
+        protected override GroupCommitLane<SignalIngressBatchItem, WaitInputResult> SignalIngressLane => this.signalIngressLane;
 
         protected override CancellationToken LifetimeToken => this.runtime.Detached.Token;
 

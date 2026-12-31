@@ -254,7 +254,7 @@ internal static partial class EmbeddedWorkflowKernelStore
             else
             {
                 var send = lostRaces >= WorkflowKernel.SignalLostRaceLimit ? input.StoreRequest() : input;
-                var result = (await host.Kernel.ApplyWaitInputsAsync([send], host.Options(host.Pool), cancellationToken))[0];
+                var result = await host.Kernel.EnqueueSignalIngressAsync(send, host.Options(host.Pool), cancellationToken);
                 outcome = new KernelInputOutcome(result.Code, result, null, null, null);
             }
 

@@ -3620,6 +3620,7 @@ public sealed partial class ServerWorkflowRuntime
         private readonly CancellationTokenSource timerStop = new();
         private readonly TaskCompletionSource stopped = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private readonly List<GroupCommitLane<WorkflowKernel.RetryLeaseRotationRequest, AllocationLease?>> retryLanes = [];
+        private readonly List<GroupCommitLane<WorkflowKernel.SignalIngressBatchItem, WorkflowKernel.WaitInputResult>> signalIngressLanes = [];
         private ITimer? timer;
         private long armedWakeUtcTicks = long.MaxValue;
         private int disposed;
@@ -3642,6 +3643,15 @@ public sealed partial class ServerWorkflowRuntime
         {
             using var guard = this.gate.EnterScope();
             this.retryLanes.Add(lane);
+            borrowed = lane;
+        }
+
+        internal void AttachSignalIngressLane(
+            GroupCommitLane<WorkflowKernel.SignalIngressBatchItem, WorkflowKernel.WaitInputResult> lane,
+            out GroupCommitLane<WorkflowKernel.SignalIngressBatchItem, WorkflowKernel.WaitInputResult> borrowed)
+        {
+            using var guard = this.gate.EnterScope();
+            this.signalIngressLanes.Add(lane);
             borrowed = lane;
         }
 
@@ -3688,7 +3698,7 @@ public sealed partial class ServerWorkflowRuntime
                 await using var timer = held;
                 await this.timerStop.CancelAsync();
                 using var lease = await this.Sweep.AcquireAsync();
-                await this.DisposeRetryLanesAsync();
+                await this.DisposeOwnedLanesAsync();
             }
             finally
             {
@@ -3709,7 +3719,7 @@ public sealed partial class ServerWorkflowRuntime
             try
             {
                 this.StopDetached();
-                this.StopRetryLanesAccepting();
+                this.StopOwnedLanesAccepting();
             }
             finally
             {
@@ -3718,32 +3728,47 @@ public sealed partial class ServerWorkflowRuntime
             }
         }
 
-        private async ValueTask DisposeRetryLanesAsync()
+        private async ValueTask DisposeOwnedLanesAsync()
         {
-            GroupCommitLane<WorkflowKernel.RetryLeaseRotationRequest, AllocationLease?>[] lanesToDispose;
+            GroupCommitLane<WorkflowKernel.RetryLeaseRotationRequest, AllocationLease?>[] retriesToDispose;
+            GroupCommitLane<WorkflowKernel.SignalIngressBatchItem, WorkflowKernel.WaitInputResult>[] signalsToDispose;
             using (this.gate.EnterScope())
             {
-                lanesToDispose = [.. this.retryLanes];
+                retriesToDispose = [.. this.retryLanes];
                 this.retryLanes.Clear();
+                signalsToDispose = [.. this.signalIngressLanes];
+                this.signalIngressLanes.Clear();
             }
 
-            for (int i = 0; i < lanesToDispose.Length; i++)
+            for (int i = 0; i < retriesToDispose.Length; i++)
             {
-                await lanesToDispose[i].DisposeAsync();
+                await retriesToDispose[i].DisposeAsync();
+            }
+
+            for (int i = 0; i < signalsToDispose.Length; i++)
+            {
+                await signalsToDispose[i].DisposeAsync();
             }
         }
 
-        private void StopRetryLanesAccepting()
+        private void StopOwnedLanesAccepting()
         {
-            GroupCommitLane<WorkflowKernel.RetryLeaseRotationRequest, AllocationLease?>[] lanesToStop;
+            GroupCommitLane<WorkflowKernel.RetryLeaseRotationRequest, AllocationLease?>[] retriesToStop;
+            GroupCommitLane<WorkflowKernel.SignalIngressBatchItem, WorkflowKernel.WaitInputResult>[] signalsToStop;
             using (this.gate.EnterScope())
             {
-                lanesToStop = [.. this.retryLanes];
+                retriesToStop = [.. this.retryLanes];
+                signalsToStop = [.. this.signalIngressLanes];
             }
 
-            for (int i = 0; i < lanesToStop.Length; i++)
+            for (int i = 0; i < retriesToStop.Length; i++)
             {
-                lanesToStop[i].StopAccepting();
+                retriesToStop[i].StopAccepting();
+            }
+
+            for (int i = 0; i < signalsToStop.Length; i++)
+            {
+                signalsToStop[i].StopAccepting();
             }
         }
 

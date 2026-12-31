@@ -27,6 +27,27 @@ namespace Bifrost.Durable.Workflow.Registry;
 /// </remarks>
 internal static class EmbeddedSignalAdmission
 {
+    /// <summary>Returns true when <paramref name="buffered"/> satisfies the signal wait schema and can be folded inline.</summary>
+    internal static bool IsFitForFold(
+        WorkflowActivationCatalog activations,
+        WorkflowRunIdentity run,
+        string node,
+        WorkflowKernel.BufferedSignal buffered)
+    {
+        if (Program(activations, run) is not { } program
+            || program.Activation.FindWorkflow(run.Workflow) is not { } table
+            || !table.Nodes.TryGetValue(node, out var wait)
+            || wait.Signal is not { } signal
+            || SchemaDigest(program.Activation, signal.PayloadSchema) is not { } digest)
+        {
+            return true;
+        }
+
+        byte[] payload = Encoding.UTF8.GetBytes(buffered.PayloadJson);
+        var verdict = SignalPayloadAdmission.Decide(program.Functions, signal.PayloadSchema, digest, payload, adapter: null, buffered: true);
+        return !verdict.Match(static (_, _) => false, static _ => false, static _ => true);
+    }
+
     /// <summary>
     /// Checks the next buffered signal of a run of a format 4 program before the host consumes it. A payload that does
     /// not fit the schema of the signal wait is discarded in one exchange, with its row kept as the receipt, and the run
@@ -49,18 +70,7 @@ internal static class EmbeddedSignalAdmission
     {
         ArgumentNullException.ThrowIfNull(host);
         ArgumentNullException.ThrowIfNull(run);
-        if (buffered is null || Program(host.Activations, run) is not { } program
-            || program.Activation.FindWorkflow(run.Workflow) is not { } table
-            || !table.Nodes.TryGetValue(node, out var wait)
-            || wait.Signal is not { } signal
-            || SchemaDigest(program.Activation, signal.PayloadSchema) is not { } digest)
-        {
-            return buffered;
-        }
-
-        byte[] payload = Encoding.UTF8.GetBytes(buffered.PayloadJson);
-        var verdict = SignalPayloadAdmission.Decide(program.Functions, signal.PayloadSchema, digest, payload, adapter: null, buffered: true);
-        if (!verdict.Match(static (_, _) => false, static _ => false, static _ => true))
+        if (buffered is null || IsFitForFold(host.Activations, run, node, buffered))
         {
             return buffered;
         }
