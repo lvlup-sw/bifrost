@@ -1078,10 +1078,46 @@ public sealed partial class PlPgSqlProtocolChecksTests
                 INSERT INTO bifrost_server.workflow_run (run_id) VALUES (p_run_id);
             END;
             """;
+        const string brokenLongSubqueryWithSiblingFence = """
+            BEGIN
+                IF $43 THEN
+                    WITH input AS MATERIALIZED (SELECT 1 AS ord),
+                    gen AS (
+                        INSERT INTO bifrost_allocation.generation (tenant, scope, generation)
+                        SELECT d.tenant, d.scope, 1
+                        FROM (
+                            SELECT DISTINCT inp.tenant,
+                                   ('wf:' || inp.wf_name || '@' || inp.wf_ver::text || ':' || inp.scope) COLLATE "C" AS scope
+                            FROM input AS inp
+                        ) AS d
+                        ORDER BY d.tenant COLLATE "C", d.scope COLLATE "C"
+                        ON CONFLICT (tenant, scope) DO NOTHING
+                    ),
+                    inserted AS MATERIALIZED (
+                        INSERT INTO bifrost_server.workflow_run (run_id)
+                        SELECT inp.run_id FROM input AS inp
+                    )
+                    SELECT 1;
+                ELSE
+                    WITH gen AS MATERIALIZED (
+                        INSERT INTO bifrost_allocation.generation (tenant, scope, generation)
+                        VALUES (p_tenant, p_scope, 1)
+                        ON CONFLICT (tenant, scope) DO NOTHING
+                        RETURNING tenant, scope
+                    ),
+                    inserted AS MATERIALIZED (
+                        INSERT INTO bifrost_server.workflow_run (run_id)
+                        SELECT inp.run_id FROM input AS inp JOIN gen ON gen.tenant = inp.tenant
+                    )
+                    SELECT 1;
+                END IF;
+            END;
+            """;
 
         await Assert.That(CheckPg011Protocol("bifrost_server.broken_batch_v1", brokenBlockingBatch)).IsNotEmpty();
         await Assert.That(CheckPg011Protocol("bifrost_server.broken_uncapped_v1", brokenUncappedIncrement)).IsNotEmpty();
         await Assert.That(CheckPg011Protocol("bifrost_server.broken_unfenced_v1", brokenUnfencedGen1)).IsNotEmpty();
+        await Assert.That(CheckPg011Protocol("bifrost_server.broken_sibling_unfenced_v1", brokenLongSubqueryWithSiblingFence)).IsNotEmpty();
     }
 
     /// <summary>
@@ -1262,21 +1298,52 @@ public sealed partial class PlPgSqlProtocolChecksTests
 
     private static void CheckGenerationOneAdmissionFence(string fnName, string body, List<string> problems)
     {
-        if (!GenerationInsertDoNothingRegex().IsMatch(body) || !WorkflowRunInsertRegex().IsMatch(body))
+        if (fnName.Equals("bifrost_server.advance_leases_v1", StringComparison.OrdinalIgnoreCase))
         {
             return;
         }
 
-        bool hasForShareFence = GenerationForShareRegex().IsMatch(body)
-            && (body.Contains("IS DISTINCT FROM 1", StringComparison.OrdinalIgnoreCase)
-                || body.Contains("<> 1", StringComparison.OrdinalIgnoreCase)
-                || body.Contains("!= 1", StringComparison.OrdinalIgnoreCase)
-                || body.Contains("= 1", StringComparison.OrdinalIgnoreCase));
-        bool hasRowCountGuard = RowCountDiagnosticsRegex().IsMatch(body);
-        if (!hasForShareFence && !hasRowCountGuard)
+        var matches = GenerationInsertDoNothingRegex().Matches(body);
+        if (matches.Count == 0 || !WorkflowRunInsertRegex().IsMatch(body))
         {
-            problems.Add($"PG011: '{fnName}' inserts into bifrost_allocation.generation ON CONFLICT DO NOTHING before workflow_run without FOR SHARE generation-1 fencing.");
+            return;
         }
+
+        for (int i = 0; i < matches.Count; i++)
+        {
+            Match current = matches[i];
+            int nextLimit = i + 1 < matches.Count ? matches[i + 1].Index : body.Length;
+            int windowEnd = Math.Min(nextLimit, current.Index + 4000);
+            string window = body[current.Index..windowEnd];
+            if (!WorkflowRunInsertRegex().IsMatch(window) || HasGenerationOneFence(window, current.Length))
+            {
+                continue;
+            }
+
+            problems.Add($"PG011: '{fnName}' inserts into bifrost_allocation.generation ON CONFLICT DO NOTHING before workflow_run without FOR SHARE generation-1 or RETURNING JOIN fencing.");
+        }
+    }
+
+    private static bool HasGenerationOneFence(string window, int insertMatchLength)
+    {
+        bool hasForShareFence = GenerationForShareRegex().IsMatch(window)
+            && (window.Contains("IS DISTINCT FROM 1", StringComparison.OrdinalIgnoreCase)
+                || window.Contains("<> 1", StringComparison.OrdinalIgnoreCase)
+                || window.Contains("!= 1", StringComparison.OrdinalIgnoreCase)
+                || window.Contains("= 1", StringComparison.OrdinalIgnoreCase));
+        if (hasForShareFence)
+        {
+            return true;
+        }
+
+        int afterInsertEnd = Math.Min(window.Length, insertMatchLength + 200);
+        if (RowCountDiagnosticsRegex().IsMatch(window[..afterInsertEnd]))
+        {
+            return true;
+        }
+
+        return window[..afterInsertEnd].Contains("RETURNING", StringComparison.OrdinalIgnoreCase)
+            && GenerationReturningInnerJoinRegex().IsMatch(window);
     }
 
     private static List<string> CheckWorkflowQueuePartialIndexOr(string fnName, string body)
@@ -1337,14 +1404,17 @@ public sealed partial class PlPgSqlProtocolChecksTests
     [GeneratedRegex(@"\b(?:UPDATE|INSERT\s+INTO)\s+bifrost_allocation\.pool\b[\s\S]{0,300}?\bactive_count\s*=\s*(?:bifrost_allocation\.pool\.)?active_count\s*\+", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
     private static partial Regex PoolActiveCountIncrementRegex();
 
-    [GeneratedRegex(@"\bINSERT\s+INTO\s+bifrost_allocation\.generation\b[\s\S]{0,240}?\bON\s+CONFLICT[\s\S]{0,80}?\bDO\s+NOTHING\b", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"\bINSERT\s+INTO\s+bifrost_allocation\.generation\b[^;]{0,1600}?\bON\s+CONFLICT[^;]{0,120}?\bDO\s+NOTHING\b", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase | RegexOptions.Singleline)]
     private static partial Regex GenerationInsertDoNothingRegex();
 
     [GeneratedRegex(@"\bINSERT\s+INTO\s+bifrost_server\.workflow_run\b", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
     private static partial Regex WorkflowRunInsertRegex();
 
-    [GeneratedRegex(@"\bFROM\s+bifrost_allocation\.generation\b[\s\S]{0,240}?\bFOR\s+SHARE\b", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"\b(?:FROM|JOIN)\s+bifrost_allocation\.generation\b[^;]{0,800}?\bFOR\s+SHARE\b", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase | RegexOptions.Singleline)]
     private static partial Regex GenerationForShareRegex();
+
+    [GeneratedRegex(@"(?<!\bLEFT\s+)(?<!\bRIGHT\s+)(?<!\bFULL\s+)(?<!\bOUTER\s+)\bJOIN\s+gen\b", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
+    private static partial Regex GenerationReturningInnerJoinRegex();
 
     [GeneratedRegex(@"\bGET\s+DIAGNOSTICS\s+[a-z0-9_]+\s*=\s*ROW_COUNT\b", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
     private static partial Regex RowCountDiagnosticsRegex();

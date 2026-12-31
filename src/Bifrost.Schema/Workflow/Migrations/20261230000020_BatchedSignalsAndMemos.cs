@@ -40,7 +40,7 @@ internal sealed class BatchedSignalsAndMemos : Microsoft.EntityFrameworkCore.Mig
         LANGUAGE plpgsql
         SET enable_seqscan = off
         SET jit = off
-        SET plan_cache_mode = force_custom_plan
+        SET plan_cache_mode = force_generic_plan
         AS $kernel$
         #variable_conflict use_column
         BEGIN
@@ -77,7 +77,8 @@ internal sealed class BatchedSignalsAndMemos : Microsoft.EntityFrameworkCore.Mig
                   ON wr.tenant = s.tenant
                  AND wr.workflow_name = s.workflow_name
                  AND wr.workflow_version = s.workflow_version
-                 AND wr.scope = s.scope
+                 AND wr.scope >= s.scope
+                 AND wr.scope <= s.scope
                 JOIN distinct_leases AS d
                   ON s.tenant = d.tenant
                  AND s.work_id = d.work_id
@@ -227,7 +228,7 @@ internal sealed class BatchedSignalsAndMemos : Microsoft.EntityFrameworkCore.Mig
         LANGUAGE plpgsql
         SET enable_seqscan = off
         SET jit = off
-        SET plan_cache_mode = force_custom_plan
+        SET plan_cache_mode = force_generic_plan
         AS $kernel$
         #variable_conflict use_column
         DECLARE
@@ -387,7 +388,8 @@ internal sealed class BatchedSignalsAndMemos : Microsoft.EntityFrameworkCore.Mig
                     o_code := CASE WHEN EXISTS (
                         SELECT 1 FROM bifrost_server.workflow_run AS hr
                         WHERE hr.tenant = it.tenant AND hr.workflow_name = it.wf_name
-                          AND hr.workflow_version = it.wf_ver AND hr.scope = it.scope
+                          AND hr.workflow_version = it.wf_ver AND hr.scope >= it.scope AND hr.scope <= it.scope
+                        ORDER BY hr.tenant COLLATE "C", hr.workflow_name COLLATE "C", hr.workflow_version, hr.scope COLLATE "C"
                         LIMIT 1) THEN 7 ELSE 10 END;
 
                     IF o_code = 7 THEN
@@ -430,7 +432,9 @@ internal sealed class BatchedSignalsAndMemos : Microsoft.EntityFrameworkCore.Mig
                 INTO v_run_id, v_rgen, v_rrev, v_status, v_node, v_escope, v_staged, v_origin, v_dep, v_digest, v_format
                 FROM bifrost_server.workflow_run AS wr
                 WHERE wr.tenant = it.tenant AND wr.workflow_name = it.wf_name AND wr.workflow_version = it.wf_ver
-                  AND wr.scope = it.scope;
+                  AND wr.scope >= it.scope AND wr.scope <= it.scope
+                ORDER BY wr.tenant COLLATE "C", wr.workflow_name COLLATE "C", wr.workflow_version, wr.scope COLLATE "C"
+                LIMIT 1;
 
                 o_generation := v_rgen;
                 o_revision := v_rrev;

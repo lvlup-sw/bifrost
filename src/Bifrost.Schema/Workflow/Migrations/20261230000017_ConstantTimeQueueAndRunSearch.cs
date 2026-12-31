@@ -571,7 +571,7 @@ internal sealed class ConstantTimeQueueAndRunSearch : Microsoft.EntityFrameworkC
                                      next_node, state_json, loops_json, op_key, effect_scope, staged_json,
                                      can_direct, step1_inv_id, step1_work_id, step1_lease_id, origin_json, fmt)
                         ),
-                        gen AS (
+                        gen AS MATERIALIZED (
                             INSERT INTO bifrost_allocation.generation (tenant, scope, generation)
                             SELECT d.tenant, d.scope, 1
                             FROM (
@@ -581,6 +581,22 @@ internal sealed class ConstantTimeQueueAndRunSearch : Microsoft.EntityFrameworkC
                             ) AS d
                             ORDER BY d.tenant COLLATE "C", d.scope COLLATE "C"
                             ON CONFLICT (tenant, scope) DO NOTHING
+                            RETURNING tenant, scope
+                        ),
+                        gen_existing AS MATERIALIZED (
+                            SELECT g.tenant, g.scope
+                            FROM (
+                                SELECT DISTINCT inp.tenant,
+                                       ('wf:' || inp.wf_name || '@' || inp.wf_ver::text || ':' || inp.scope) COLLATE "C" AS scope
+                                FROM input AS inp
+                            ) AS d
+                            LEFT JOIN gen ON gen.tenant = d.tenant AND gen.scope = d.scope
+                            JOIN bifrost_allocation.generation AS g
+                              ON g.tenant = d.tenant AND g.scope = d.scope
+                            WHERE gen.tenant IS NULL
+                              AND g.generation = 1
+                            ORDER BY g.tenant COLLATE "C", g.scope COLLATE "C"
+                            FOR SHARE OF g
                         ),
                         inserted AS MATERIALIZED (
                             INSERT INTO bifrost_server.workflow_run (
@@ -603,7 +619,14 @@ internal sealed class ConstantTimeQueueAndRunSearch : Microsoft.EntityFrameworkC
                                    inp.origin_envelope,
                                    inp.format
                             FROM input AS inp
+                            LEFT JOIN gen
+                              ON gen.tenant = inp.tenant
+                             AND gen.scope = ('wf:' || inp.wf_name || '@' || inp.wf_ver::text || ':' || inp.scope) COLLATE "C"
+                            LEFT JOIN gen_existing AS ge
+                              ON ge.tenant = inp.tenant
+                             AND ge.scope = ('wf:' || inp.wf_name || '@' || inp.wf_ver::text || ':' || inp.scope) COLLATE "C"
                             CROSS JOIN timing AS t
+                            WHERE gen.tenant IS NOT NULL OR ge.tenant IS NOT NULL
                             ORDER BY inp.tenant COLLATE "C", inp.wf_name COLLATE "C", inp.wf_ver, inp.scope COLLATE "C", inp.ord
                             ON CONFLICT (tenant, workflow_name, workflow_version, scope) DO NOTHING
                             RETURNING run_id, tenant, workflow_name, workflow_version, scope, started_at, active_work_id, lease_id
@@ -914,6 +937,23 @@ internal sealed class ConstantTimeQueueAndRunSearch : Microsoft.EntityFrameworkC
                         ON CONFLICT (tenant, scope) DO NOTHING
                         RETURNING tenant, scope
                     ),
+                    gen_existing AS MATERIALIZED (
+                        SELECT g.tenant, g.scope
+                        FROM (
+                            SELECT DISTINCT inp.tenant,
+                                   ('wf:' || inp.wf_name || '@' || inp.wf_ver::text || ':' || inp.scope) COLLATE "C" AS scope
+                            FROM input AS inp
+                            LEFT JOIN rejected_full AS rf ON rf.ord = inp.ord
+                            WHERE $43 AND rf.ord IS NULL
+                        ) AS d
+                        LEFT JOIN gen ON gen.tenant = d.tenant AND gen.scope = d.scope
+                        JOIN bifrost_allocation.generation AS g
+                          ON g.tenant = d.tenant AND g.scope = d.scope
+                        WHERE gen.tenant IS NULL
+                          AND g.generation = 1
+                        ORDER BY g.tenant COLLATE "C", g.scope COLLATE "C"
+                        FOR SHARE OF g
+                    ),
                     inserted AS MATERIALIZED (
                         INSERT INTO bifrost_server.workflow_run (
                             tenant, workflow_name, workflow_version, scope, run_id,
@@ -940,9 +980,13 @@ internal sealed class ConstantTimeQueueAndRunSearch : Microsoft.EntityFrameworkC
                         LEFT JOIN gen
                           ON gen.tenant = inp.tenant
                          AND gen.scope = CASE WHEN $43 THEN ('wf:' || inp.wf_name || '@' || inp.wf_ver::text || ':' || inp.scope) COLLATE "C" ELSE inp.scope END
+                        LEFT JOIN gen_existing AS ge
+                          ON $43
+                         AND ge.tenant = inp.tenant
+                         AND ge.scope = ('wf:' || inp.wf_name || '@' || inp.wf_ver::text || ':' || inp.scope) COLLATE "C"
                         CROSS JOIN timing AS t
                         WHERE rf.ord IS NULL
-                          AND ($43 OR gen.tenant IS NOT NULL)
+                          AND (gen.tenant IS NOT NULL OR ($43 AND ge.tenant IS NOT NULL))
                         ORDER BY inp.tenant COLLATE "C", inp.wf_name COLLATE "C", inp.wf_ver, inp.scope COLLATE "C", inp.ord
                         ON CONFLICT (tenant, workflow_name, workflow_version, scope) DO NOTHING
                         RETURNING run_id, tenant, workflow_name, workflow_version, scope, started_at, active_work_id, lease_id

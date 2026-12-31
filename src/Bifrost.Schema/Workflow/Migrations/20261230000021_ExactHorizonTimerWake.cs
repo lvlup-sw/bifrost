@@ -52,7 +52,7 @@ internal sealed class ExactHorizonTimerWake : Microsoft.EntityFrameworkCore.Migr
         LANGUAGE plpgsql
         SET enable_seqscan = off
         SET jit = off
-        SET plan_cache_mode = force_custom_plan
+        SET plan_cache_mode = force_generic_plan
         AS $kernel$
         #variable_conflict use_column
         BEGIN
@@ -177,7 +177,8 @@ internal sealed class ExactHorizonTimerWake : Microsoft.EntityFrameworkCore.Migr
                           WHERE wrh.tenant = wq.tenant
                             AND wrh.workflow_name = wq.workflow_name
                             AND wrh.workflow_version = wq.workflow_version
-                            AND wrh.scope = wq.scope
+                            AND wrh.scope >= wq.scope
+                            AND wrh.scope <= wq.scope
                             AND wrh.service_schema = p_service_schema))
                     ORDER BY wq.not_before ASC, wq.queued_seq ASC
                     LIMIT 1
@@ -189,7 +190,8 @@ internal sealed class ExactHorizonTimerWake : Microsoft.EntityFrameworkCore.Migr
                       ON wr.tenant = s.tenant
                      AND wr.workflow_name = s.workflow_name
                      AND wr.workflow_version = s.workflow_version
-                     AND wr.scope = s.scope
+                     AND wr.scope >= s.scope
+                     AND wr.scope <= s.scope
                      AND wr.active_work_id = s.work_id
                     WHERE s.pool = p_pool
                       AND wr.status = 'Running'

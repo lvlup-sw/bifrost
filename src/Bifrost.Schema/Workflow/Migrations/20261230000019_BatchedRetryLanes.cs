@@ -35,7 +35,7 @@ internal sealed class BatchedRetryLanes : Microsoft.EntityFrameworkCore.Migratio
         LANGUAGE plpgsql
         SET enable_seqscan = off
         SET jit = off
-        SET plan_cache_mode = force_custom_plan
+        SET plan_cache_mode = force_generic_plan
         AS $kernel$
         #variable_conflict use_column
         BEGIN
@@ -56,7 +56,8 @@ internal sealed class BatchedRetryLanes : Microsoft.EntityFrameworkCore.Migratio
                   ON wr.tenant = r.tenant
                  AND wr.workflow_name = r.wf_name
                  AND wr.workflow_version = r.wf_ver
-                 AND wr.scope = r.scope
+                 AND wr.scope >= r.scope
+                 AND wr.scope <= r.scope
                  AND wr.active_work_id = r.work_id
                  AND wr.lease_id = r.cur_lease
                  AND wr.status = 'Running'

@@ -702,12 +702,353 @@ internal sealed class FusedWakeAndParallelJoin : Microsoft.EntityFrameworkCore.M
         $kernel$;
         """;
 
+    private const string StartChildrenV1 = """
+        CREATE OR REPLACE FUNCTION bifrost_server.start_children_v1(
+            p_service_schema text,
+            p_tenant text,
+            p_wf_name text,
+            p_wf_ver integer,
+            p_scope text,
+            p_expected_gen bigint,
+            p_expected_rev integer,
+            p_work_id uuid,
+            p_lease_id uuid,
+            p_wait_kind smallint,
+            p_wait_id uuid,
+            p_node text,
+            p_state text,
+            p_loops text,
+            p_staged text,
+            p_pool text,
+            p_join_node text,
+            p_eligible_ids uuid[],
+            p_child_call_id uuid[],
+            p_child_index integer[],
+            p_child_item_key text[],
+            p_child_wf_name text[],
+            p_child_wf_ver integer[],
+            p_child_scope text[],
+            p_child_run_id uuid[],
+            p_child_deployment_id text[],
+            p_child_digest text[],
+            p_child_format smallint[],
+            p_child_node text[],
+            p_child_effect_scope text[],
+            p_child_state text[],
+            p_child_staged text[],
+            p_child_origin text[],
+            p_child_invocation_id uuid[],
+            p_child_pool text[],
+            p_child_state_schema text[],
+            p_check_generation boolean DEFAULT true,
+            p_wait boolean DEFAULT true,
+            p_side_ord integer[] DEFAULT NULL,
+            p_side_kind smallint[] DEFAULT NULL,
+            p_side_uuid1 uuid[] DEFAULT NULL,
+            p_side_uuid2 uuid[] DEFAULT NULL,
+            p_side_uuid3 uuid[] DEFAULT NULL,
+            p_side_int integer[] DEFAULT NULL,
+            p_side_big bigint[] DEFAULT NULL,
+            p_side_text1 text[] DEFAULT NULL,
+            p_side_text2 text[] DEFAULT NULL,
+            p_side_text3 text[] DEFAULT NULL,
+            p_side_text4 text[] DEFAULT NULL,
+            p_side_text5 text[] DEFAULT NULL,
+            p_recovery_installation text DEFAULT NULL,
+            p_recovery_epoch bigint DEFAULT NULL,
+            p_child_loops text[] DEFAULT NULL,
+            p_consume_call_id uuid DEFAULT NULL,
+            p_members text DEFAULT NULL,
+            p_child_carrier jsonb[] DEFAULT NULL,
+            p_lapsed_invocation uuid DEFAULT NULL)
+        RETURNS TABLE (o_code smallint, o_revision integer, o_now timestamptz, o_started integer)
+        LANGUAGE plpgsql
+        SET enable_seqscan = off
+        SET jit = off
+        SET plan_cache_mode = force_generic_plan
+        AS $kernel$
+        #variable_conflict use_column
+        DECLARE
+            v_code smallint;
+            v_run_id uuid;
+            v_rev integer;
+            v_now timestamptz;
+            v_count integer := COALESCE(cardinality(p_child_run_id), 0);
+            v_started integer;
+            v_set boolean;
+            v_prev_wait uuid;
+            v_win_seq bigint;
+            v_win_outcome text;
+            v_carrier_pools text[];
+            v_c record;
+            v_cscope text;
+            v_refusal smallint;
+        BEGIN
+            IF p_recovery_installation IS NOT NULL THEN
+                PERFORM bifrost_server.require_recovery_epoch_v1(p_recovery_installation, p_recovery_epoch);
+            END IF;
+
+            IF p_wait_kind NOT IN (7, 8) OR p_wait_id IS NULL OR COALESCE(p_pool, '') = ''
+               OR (v_count = 0 AND p_consume_call_id IS NULL)
+               OR (p_consume_call_id IS NOT NULL AND (p_wait_kind <> 7 OR p_work_id IS NOT NULL OR p_lease_id IS NOT NULL OR p_lapsed_invocation IS NOT NULL))
+               OR (p_members IS NOT NULL AND NOT pg_input_is_valid(p_members, 'jsonb'))
+               OR (p_wait_kind = 8 AND COALESCE(p_join_node, '') = '')
+               OR EXISTS (
+                   SELECT 1
+                   FROM unnest(p_child_run_id, p_child_wf_name, p_child_wf_ver, p_child_scope, p_child_state, p_child_staged,
+                               p_child_origin, p_child_invocation_id, p_child_pool, p_child_call_id, p_child_index, p_child_loops)
+                        AS c(run_id, wf_name, wf_ver, scope, state, staged, origin, invocation_id, pool, call_id, idx, loops)
+                   WHERE c.run_id IS NULL OR c.wf_name IS NULL OR c.wf_ver IS NULL OR c.scope IS NULL OR c.invocation_id IS NULL
+                      OR COALESCE(c.pool, '') = ''
+                      OR c.state IS NULL OR NOT pg_input_is_valid(c.state, 'jsonb')
+                      OR (COALESCE(c.loops, '') <> '' AND NOT pg_input_is_valid(c.loops, 'jsonb'))
+                      OR (COALESCE(c.staged, '') <> '' AND NOT pg_input_is_valid(c.staged, 'jsonb'))
+                      OR (COALESCE(c.origin, '') <> '' AND NOT pg_input_is_valid(c.origin, 'jsonb'))
+                      OR (p_wait_kind = 7 AND c.call_id IS NULL)
+                      OR (p_wait_kind = 8 AND c.idx IS NULL))
+               OR (p_child_carrier IS NOT NULL AND (
+                       cardinality(p_child_carrier) <> v_count
+                       OR EXISTS (
+                           SELECT 1
+                           FROM unnest(p_child_node, p_child_carrier) AS c(node, carrier)
+                           WHERE c.carrier IS NOT NULL AND (COALESCE(c.node, '') = '' OR jsonb_typeof(c.carrier) <> 'object')))) THEN
+                RETURN QUERY SELECT 15::smallint, NULL::integer, NULL::timestamptz, 0;
+                RETURN;
+            END IF;
+
+            IF p_child_carrier IS NOT NULL THEN
+                SELECT array_agg(c.pool)
+                INTO v_carrier_pools
+                FROM unnest(p_child_pool, p_child_carrier) AS c(pool, carrier)
+                WHERE c.carrier IS NOT NULL;
+            END IF;
+
+            IF EXISTS (
+                SELECT 1
+                FROM unnest(p_child_wf_name, p_child_wf_ver, p_child_scope) AS c(wf_name, wf_ver, scope)
+                CROSS JOIN LATERAL (
+                    SELECT 1
+                    FROM bifrost_server.workflow_run AS wr
+                    WHERE wr.tenant = p_tenant AND wr.workflow_name = c.wf_name AND wr.workflow_version = c.wf_ver
+                      AND wr.scope >= c.scope AND wr.scope <= c.scope
+                    ORDER BY wr.tenant COLLATE "C", wr.workflow_name COLLATE "C", wr.workflow_version, wr.scope COLLATE "C"
+                    LIMIT 1
+                ) AS existing_run) THEN
+                RETURN QUERY SELECT 8::smallint, NULL::integer, NULL::timestamptz, 0;
+                RETURN;
+            END IF;
+
+            SELECT k.o_code, k.o_run_id, k.o_revision, k.o_now
+            INTO v_code, v_run_id, v_rev, v_now
+            FROM bifrost_server.kernel_leave_step_v1(
+                p_service_schema, p_tenant, p_wf_name, p_wf_ver, p_scope, p_expected_gen, p_expected_rev, p_work_id, p_lease_id,
+                'Waiting', p_node, replace(p_wait_id::text, '-', ''), p_state, p_loops, p_staged, p_check_generation, p_wait,
+                p_carrier_pools => v_carrier_pools,
+                p_lapsed_invocation => p_lapsed_invocation) AS k;
+
+            IF v_code <> 1 THEN
+                RETURN QUERY SELECT v_code, v_rev, v_now, 0;
+                RETURN;
+            END IF;
+
+            IF p_wait_kind = 8 THEN
+                INSERT INTO bifrost_server.workflow_join_barrier
+                    (barrier_id, service_schema, parent_run_id, tenant, workflow_name, workflow_version, scope, generation,
+                     parent_revision, fork_node, join_node, seed_state, loop_iterations, total_arms, remaining_arms, arm_states,
+                     opened_at, pool)
+                VALUES (p_wait_id, p_service_schema, v_run_id, p_tenant, p_wf_name, p_wf_ver, p_scope, p_expected_gen,
+                        v_rev, p_node, p_join_node, p_state::jsonb, p_loops::jsonb, v_count, v_count, '[]'::jsonb, v_now, p_pool);
+            ELSE
+                v_set := v_count > 1 OR p_eligible_ids IS NOT NULL OR p_consume_call_id IS NOT NULL;
+                IF p_consume_call_id IS NOT NULL THEN
+                    PERFORM 1
+                    FROM bifrost_server.workflow_child_link AS l
+                    WHERE l.parent_run_id = v_run_id
+                      AND l.parent_generation = p_expected_gen
+                      AND l.parent_revision = p_expected_rev
+                      AND l.consumed_by_wait_id IS NULL
+                    ORDER BY l.call_id
+                    FOR UPDATE;
+
+                    UPDATE bifrost_server.workflow_child_wait AS w
+                    SET winner_call_id = p_consume_call_id,
+                        successor_cursor_id = p_wait_id,
+                        resolved_at = v_now
+                    WHERE w.parent_run_id = v_run_id
+                      AND w.parent_revision = p_expected_rev
+                      AND w.parent_generation = p_expected_gen
+                      AND w.resolved_at IS NULL
+                      AND p_consume_call_id = ANY(w.eligible_ids)
+                    RETURNING w.wait_id INTO v_prev_wait;
+
+                    PERFORM bifrost_server.stamp_settlements_v1(v_run_id, p_expected_rev);
+
+                    IF v_prev_wait IS NOT NULL THEN
+                        UPDATE bifrost_server.workflow_child_link AS l
+                        SET consumed_by_wait_id = v_prev_wait,
+                            select_rev = p_expected_rev,
+                            select_key = nextval('bifrost_server.workflow_history_key')
+                        WHERE l.call_id = p_consume_call_id
+                          AND l.parent_run_id = v_run_id
+                          AND l.wait_id = v_prev_wait
+                          AND l.terminal_outcome IS NOT NULL
+                          AND l.consumed_by_wait_id IS NULL
+                        RETURNING l.terminal_sequence, l.terminal_outcome INTO v_win_seq, v_win_outcome;
+                    END IF;
+
+                    IF v_win_outcome IS NULL THEN
+                        RAISE EXCEPTION 'The child that this transition consumes is not a settled member of the open set.' USING ERRCODE = 'BFK04';
+                    END IF;
+
+                    UPDATE bifrost_server.workflow_child_wait AS w
+                    SET winner_sequence = v_win_seq,
+                        winner_outcome = v_win_outcome
+                    WHERE w.wait_id = v_prev_wait;
+
+                    UPDATE bifrost_server.workflow_child_link AS l
+                    SET wait_id = p_wait_id,
+                        parent_revision = v_rev
+                    WHERE l.parent_run_id = v_run_id
+                      AND l.wait_id = v_prev_wait
+                      AND l.consumed_by_wait_id IS NULL;
+                END IF;
+
+                IF v_set THEN
+                    INSERT INTO bifrost_server.workflow_child_wait
+                        (wait_id, service_schema, parent_run_id, parent_tenant, parent_workflow_name, parent_workflow_version,
+                         parent_scope, parent_generation, parent_node, parent_revision, members_json, eligible_ids, opened_at, pool)
+                    VALUES (p_wait_id, p_service_schema, v_run_id, p_tenant, p_wf_name, p_wf_ver, p_scope, p_expected_gen, p_node,
+                            v_rev, COALESCE(p_members::jsonb, '[]'::jsonb), COALESCE(p_eligible_ids, ARRAY[]::uuid[]), v_now, p_pool);
+                END IF;
+
+                INSERT INTO bifrost_server.workflow_child_link
+                    (call_id, service_schema, parent_run_id, parent_tenant, parent_workflow_name, parent_workflow_version, parent_scope,
+                     parent_generation, parent_revision, parent_node, wait_id, item_key, child_workflow_name, child_workflow_version,
+                     child_scope, child_generation, child_state_schema, created_at, parent_pool)
+                SELECT c.call_id, p_service_schema, v_run_id, p_tenant, p_wf_name, p_wf_ver, p_scope, p_expected_gen, v_rev, p_node,
+                       CASE WHEN v_set THEN p_wait_id END, c.item_key, c.wf_name, c.wf_ver, c.scope, 1, COALESCE(c.state_schema, ''),
+                       v_now, p_pool
+                FROM unnest(p_child_call_id, p_child_item_key, p_child_wf_name, p_child_wf_ver, p_child_scope, p_child_state_schema)
+                     AS c(call_id, item_key, wf_name, wf_ver, scope, state_schema)
+                ORDER BY c.call_id;
+            END IF;
+
+            INSERT INTO bifrost_allocation.generation (tenant, scope, generation)
+            SELECT p_tenant, d.gscope, 1
+            FROM (
+                SELECT DISTINCT (CASE WHEN p_service_schema = '' THEN 'wf:' || c.wf_name || '@' || c.wf_ver::text || ':' || c.scope ELSE c.scope END) COLLATE "C" AS gscope
+                FROM unnest(p_child_wf_name, p_child_wf_ver, p_child_scope) AS c(wf_name, wf_ver, scope)
+            ) AS d
+            ORDER BY d.gscope
+            ON CONFLICT (tenant, scope) DO NOTHING;
+
+            WITH input AS MATERIALIZED (
+                SELECT c.pos, c.wf_name COLLATE "C" AS wf_name, c.wf_ver, c.scope COLLATE "C" AS scope, c.run_id, c.deployment_id, c.digest,
+                       COALESCE(c.format, 0::smallint) AS format, NULLIF(c.node, '') AS node, c.effect_scope, c.state,
+                       NULLIF(c.staged, '')::jsonb AS staged, NULLIF(c.origin, '')::jsonb AS origin, c.invocation_id, c.pool,
+                       COALESCE(NULLIF(c.loops, '')::jsonb, '{}'::jsonb) AS loops, c.carrier
+                FROM unnest(p_child_wf_name, p_child_wf_ver, p_child_scope, p_child_run_id, p_child_deployment_id, p_child_digest,
+                            p_child_format, p_child_node, p_child_effect_scope, p_child_state, p_child_staged, p_child_origin,
+                            p_child_invocation_id, p_child_pool, p_child_loops, p_child_carrier)
+                     WITH ORDINALITY AS c(wf_name, wf_ver, scope, run_id, deployment_id, digest, format, node, effect_scope, state,
+                                          staged, origin, invocation_id, pool, loops, carrier, pos)
+                WHERE c.run_id IS NOT NULL
+            ),
+            gen_fenced AS MATERIALIZED (
+                SELECT g.tenant, g.scope
+                FROM bifrost_allocation.generation AS g
+                JOIN (
+                    SELECT DISTINCT (CASE WHEN p_service_schema = '' THEN 'wf:' || inp.wf_name || '@' || inp.wf_ver::text || ':' || inp.scope ELSE inp.scope END) COLLATE "C" AS gscope
+                    FROM input AS inp
+                ) AS d
+                  ON g.tenant = p_tenant AND g.scope = d.gscope
+                WHERE g.generation = 1
+                ORDER BY g.tenant COLLATE "C", g.scope COLLATE "C"
+                FOR SHARE OF g
+            ),
+            inserted AS MATERIALIZED (
+                INSERT INTO bifrost_server.workflow_run (
+                    tenant, workflow_name, workflow_version, scope, run_id, deployment_id, graph_digest, generation, revision, status,
+                    current_node, current_effect_scope, staged_dispatch, started_at, updated_at, service_schema, run_origin, format)
+                SELECT p_tenant, inp.wf_name, inp.wf_ver, inp.scope, inp.run_id, COALESCE(inp.deployment_id, ''), COALESCE(inp.digest, ''),
+                       1, 1, 'Running', inp.node, CASE WHEN inp.node IS NOT NULL THEN inp.effect_scope END, inp.staged,
+                       v_now, v_now, p_service_schema, inp.origin, inp.format
+                FROM input AS inp
+                JOIN gen_fenced AS gf
+                  ON gf.tenant = p_tenant
+                 AND gf.scope = (CASE WHEN p_service_schema = '' THEN 'wf:' || inp.wf_name || '@' || inp.wf_ver::text || ':' || inp.scope ELSE inp.scope END) COLLATE "C"
+                ORDER BY inp.wf_name, inp.wf_ver, inp.scope, inp.pos
+                ON CONFLICT (tenant, workflow_name, workflow_version, scope) DO NOTHING
+                RETURNING run_id
+            ),
+            checkpoints AS (
+                INSERT INTO bifrost_server.workflow_checkpoint
+                    (run_id, revision, generation, node_key, effect_scope, state_envelope, loop_iterations, staged_dispatch, recorded_at)
+                SELECT ins.run_id, 1, 1, inp.node, CASE WHEN inp.node IS NOT NULL THEN inp.effect_scope END, inp.state::jsonb,
+                       inp.loops, inp.staged, v_now
+                FROM inserted AS ins
+                JOIN input AS inp ON inp.run_id = ins.run_id
+            ),
+            queued AS (
+                INSERT INTO bifrost_server.workflow_queue
+                    (pool, tenant, workflow_name, workflow_version, scope, invocation_id, queued_at, not_before, queue_kind)
+                SELECT inp.pool, p_tenant, inp.wf_name, inp.wf_ver, inp.scope, inp.invocation_id, v_now, NULL, 0
+                FROM inserted AS ins
+                JOIN input AS inp ON inp.run_id = ins.run_id
+                WHERE inp.carrier IS NULL
+                ORDER BY inp.wf_name, inp.wf_ver, inp.scope
+                ON CONFLICT (tenant, workflow_name, workflow_version, scope) DO NOTHING
+            )
+            SELECT count(*)::integer INTO v_started FROM inserted;
+
+            IF v_started <> v_count THEN
+                RAISE EXCEPTION 'A child run of this transition exists already.' USING ERRCODE = 'BFK03';
+            END IF;
+
+            IF v_carrier_pools IS NOT NULL THEN
+                FOR v_c IN
+                    SELECT c.wf_name, c.wf_ver, c.scope, c.pool, c.invocation_id, c.carrier
+                    FROM unnest(p_child_wf_name, p_child_wf_ver, p_child_scope, p_child_pool, p_child_invocation_id, p_child_carrier)
+                         WITH ORDINALITY AS c(wf_name, wf_ver, scope, pool, invocation_id, carrier, pos)
+                    WHERE c.carrier IS NOT NULL
+                    ORDER BY c.pos
+                LOOP
+                    v_cscope := CASE WHEN p_service_schema = '' THEN 'wf:' || v_c.wf_name || '@' || v_c.wf_ver::text || ':' || v_c.scope ELSE v_c.scope END;
+                    v_refusal := bifrost_server.kernel_carrier_refusal_v1(p_tenant, v_cscope, v_c.pool, v_c.carrier);
+                    IF v_refusal IS NOT NULL THEN
+                        RAISE EXCEPTION 'The pool of a child refused its carrier with code %.', v_refusal USING ERRCODE = 'BFK05';
+                    END IF;
+
+                    IF NOT bifrost_server.kernel_carrier_write_v1(p_tenant, v_cscope, 1, v_c.pool, v_c.invocation_id, v_c.carrier, v_now) THEN
+                        RAISE EXCEPTION 'The intent of a child exists already.' USING ERRCODE = 'BFK03';
+                    END IF;
+                END LOOP;
+            END IF;
+
+            IF p_consume_call_id IS NOT NULL THEN
+                PERFORM bifrost_server.sync_wait_queue_v1(v_run_id, p_tenant, p_wf_name, p_wf_ver, p_scope, p_expected_gen, v_rev, v_now);
+            END IF;
+
+            IF p_side_ord IS NOT NULL THEN
+                PERFORM bifrost_server.kernel_side_records_v1(
+                    v_now, ARRAY[0], ARRAY[v_run_id], ARRAY[0], ARRAY[p_tenant], ARRAY[p_wf_name], ARRAY[p_wf_ver], ARRAY[p_scope],
+                    ARRAY[p_expected_gen], ARRAY[p_expected_rev],
+                    p_side_ord, p_side_kind, p_side_uuid1, p_side_uuid2, p_side_uuid3, p_side_int, p_side_big,
+                    p_side_text1, p_side_text2, p_side_text3, p_side_text4, p_side_text5);
+            END IF;
+
+            RETURN QUERY SELECT 1::smallint, v_rev, v_now, v_started;
+        END;
+        $kernel$;
+        """;
+
     /// <inheritdoc/>
     protected override void Up(MigrationBuilder migrationBuilder)
     {
         migrationBuilder.Sql(DeliverSignalAndClaimV1);
         migrationBuilder.Sql(RecordApprovalAndClaimV1);
         migrationBuilder.Sql(FinishParallelArmAndFoldJoinV1);
+        migrationBuilder.Sql(StartChildrenV1);
     }
 
     /// <inheritdoc/>

@@ -234,6 +234,64 @@ public sealed class PortableServiceDefinitionTests
     }
 
     /// <summary>
+    /// Every valid <c>ServiceDefinitionV4</c> fixture in <c>cases.json</c> round-trips through
+    /// <see cref="PortableServiceWriter.Write"/> and <see cref="ServiceCompiler.CompileJson"/> with zero diagnostics,
+    /// identical compiled expression bindings, and identical canonical digest (Class E).
+    /// </summary>
+    /// <param name="name">The fixture name.</param>
+    /// <returns>A task that completes after the assertions.</returns>
+    [Test]
+    [MethodDataSource(nameof(ValidServiceFixtureNames))]
+    public async Task EveryValidFixtureRoundTripsThroughPortableServiceWriterWithIdenticalBindingsAndDigest(string name)
+    {
+        var document = CanonicalGraphJsonConformance.FixtureDocument(name);
+        var original = Compile(document);
+        var originalExpressions = CollectGraphExpressions(original.Graph);
+        var shapes = original.Graph.Schemas.ToDictionary(static s => s.Id, static s => s.Shape, StringComparer.Ordinal);
+        string rewritten = PortableServiceWriter.Write(original.Graph, originalExpressions, shapes);
+
+        var roundTripped = ServiceCompiler.CompileJson(rewritten);
+        await Assert.That(roundTripped.Diagnostics.Select(static d => $"{d.Code} {d.Path} {d.Message}")).IsEmpty()
+            .Because($"PortableServiceWriter -> ServiceCompiler.CompileJson failed for fixture '{name}'.");
+
+        var roundTrippedExpressions = CollectGraphExpressions(roundTripped.Service!.Graph);
+        await Assert.That(roundTrippedExpressions.Count).IsEqualTo(originalExpressions.Count);
+        foreach (var (bindingId, expression) in originalExpressions)
+        {
+            await Assert.That(roundTrippedExpressions.TryGetValue(bindingId, out var actual)).IsTrue()
+                .Because($"Fixture '{name}' lost binding '{bindingId}' during PortableServiceWriter round-trip.");
+            await Assert.That(actual).IsEqualTo(expression);
+        }
+
+        string rewrittenAgain = PortableServiceWriter.Write(roundTripped.Service.Graph, roundTrippedExpressions, shapes);
+        var secondPass = ServiceCompiler.CompileJson(rewrittenAgain);
+        await Assert.That(secondPass.Diagnostics).IsEmpty();
+        await Assert.That(secondPass.Service!.Digest).IsEqualTo(roundTripped.Service.Digest);
+
+        bool hasOverriddenSleepUntilDuration = original.Graph.Workflows.Any(static wf =>
+            wf.Nodes.Any(static n => n.Kind == NodeKind.Sleep && n.Function?.OutputSchema == PlatformSchemas.Instant));
+        if (hasOverriddenSleepUntilDuration)
+        {
+            return;
+        }
+
+        var normalizedInput = (JsonObject)document.DeepClone();
+        var requiredSchemas = PortableServiceWriter.RequiredSchemas(original.Graph);
+        var schemasById = normalizedInput["schemas"]!.AsArray()
+            .ToDictionary(static node => (string)node!["id"]!, static node => node!.DeepClone(), StringComparer.Ordinal);
+        var orderedSchemas = new JsonArray();
+        foreach (string id in requiredSchemas)
+        {
+            orderedSchemas.Add(schemasById[id]);
+        }
+
+        normalizedInput["schemas"] = orderedSchemas;
+        var expected = Compile(normalizedInput);
+        await Assert.That(roundTripped.Service.Digest).IsEqualTo(expected.Digest)
+            .Because($"Canonical digest drifted on PortableServiceWriter round-trip for fixture '{name}'.");
+    }
+
+    /// <summary>
     /// A changed guard changes the program digest and the coordinator manifest, and it leaves the worker and
     /// dispatcher manifests equal: those roles bind to the job, pool and schema contracts only. A changed job handler
     /// changes the worker manifest, so the comparison can fail.

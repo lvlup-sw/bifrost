@@ -276,8 +276,9 @@ public sealed partial class ServerDeploymentRegistryTests
 
     /// <summary>
     /// Verifies that an elapsed <c>admissionDeadline</c> throws <see cref="TimeoutException"/> and rolls back
-    /// with zero persisted runs or emission receipts across every start path: dispatch (lane), immediate <c>End</c>
-    /// (lane), immediate <c>End.Emit</c> (direct side-record tx), and initial <c>Sleep</c> (direct wait tx).
+    /// with zero persisted runs, emission receipts, timers, or signal cursors across every start shape:
+    /// dispatch (lane), immediate <c>End</c> (lane), immediate <c>End.Emit</c> (direct side-record tx),
+    /// initial <c>Sleep</c> wait (direct wait tx), and initial <c>Signal</c> wait (direct wait tx).
     /// </summary>
     [Test]
     public async Task StartWithDeadlineAsyncRejectsElapsedDeadlineAcrossAllStartShapes()
@@ -298,12 +299,19 @@ public sealed partial class ServerDeploymentRegistryTests
              {"kind":"Sleep","key":"nap","duration":{"kind":"literal","value":{"type":"duration","value":"PT60S"}},"routes":[{"kind":"Next","label":"next","target":"finish"}]},
              {"kind":"End","key":"finish"}]}
             """;
+        string immediateSignalFlow = $$$$"""
+            {"key":{"name":"signal-immediate","version":1},"stateSchema":"{{{{PayloadSchemaId}}}}","entry":"wait","steps":[
+             {"kind":"Signal","key":"wait","timeout":"PT3600S","signal":{"signalName":"go","payloadSchema":"{{{{PayloadSchemaId}}}}"},"routes":[
+              {"kind":"Signaled","label":"signaled","target":"finish","expression":{"kind":"field","input":"payload","path":[]}},
+              {"kind":"TimedOut","label":"timed-out","target":"finish","expression":{{{{Field()}}}} }]},
+             {"kind":"End","key":"finish"}]}
+            """;
         await PublishAndActivateAsync(
             server.BaseUri,
-            PayloadProgram(string.Join(',', PayloadChainFlow(), immediateEndFlow, immediateEmitFlow, immediateSleepFlow)));
+            PayloadProgram(string.Join(',', PayloadChainFlow(), immediateEndFlow, immediateEmitFlow, immediateSleepFlow, immediateSignalFlow)));
 
         DateTimeOffset elapsed = DateTimeOffset.UtcNow.AddSeconds(-5);
-        string[] workflows = ["payload-chain", "end-immediate", "emit-immediate", "sleep-immediate"];
+        string[] workflows = ["payload-chain", "end-immediate", "emit-immediate", "sleep-immediate", "signal-immediate"];
         foreach (string workflow in workflows)
         {
             string scope = $"expired-{workflow}";
@@ -322,8 +330,18 @@ public sealed partial class ServerDeploymentRegistryTests
             db.ConnectionString,
             "SELECT count(*) FROM bifrost_server.workflow_emission_receipt WHERE tenant = $1 AND scope LIKE 'expired-%'",
             PortableTenant);
+        long persistedTimers = await CountAsync(
+            db.ConnectionString,
+            "SELECT count(*) FROM bifrost_server.workflow_timer WHERE tenant = $1 AND scope LIKE 'expired-%'",
+            PortableTenant);
+        long persistedCursors = await CountAsync(
+            db.ConnectionString,
+            "SELECT count(*) FROM bifrost_server.workflow_signal_cursor WHERE tenant = $1 AND scope LIKE 'expired-%'",
+            PortableTenant);
         await Assert.That(persistedRuns).IsEqualTo(0L);
         await Assert.That(persistedReceipts).IsEqualTo(0L);
+        await Assert.That(persistedTimers).IsEqualTo(0L);
+        await Assert.That(persistedCursors).IsEqualTo(0L);
     }
 
     /// <summary>
