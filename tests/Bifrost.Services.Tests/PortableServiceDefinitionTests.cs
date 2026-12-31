@@ -109,6 +109,16 @@ public sealed class PortableServiceDefinitionTests
             string expectedId = PortableServiceReader.ExpressionId(fixture.Pointer);
             await Assert.That(HasCompiledExpressionId(functions, fixture.Pointer, expectedId)).IsTrue()
                 .Because($"PortableServiceReader/PortableFunctions dropped expression '{expectedId}' for fixture '{fixture.Name}'.");
+
+            var expressions = CollectGraphExpressions(service.Graph);
+            var shapes = service.Graph.Schemas.ToDictionary(static s => s.Id, static s => s.Shape, StringComparer.Ordinal);
+            string rewritten = PortableServiceWriter.Write(service.Graph, expressions, shapes);
+            var roundTripped = ServiceCompiler.CompileJson(rewritten);
+            await Assert.That(roundTripped.Diagnostics).IsEmpty()
+                .Because($"PortableServiceWriter -> PortableServiceReader round-trip failed for fixture '{fixture.Name}'.");
+            var roundTrippedFunctions = new PortableFunctions(roundTripped.Service!);
+            await Assert.That(HasCompiledExpressionId(roundTrippedFunctions, fixture.Pointer, expectedId)).IsTrue()
+                .Because($"PortableServiceWriter round-trip dropped expression '{expectedId}' for fixture '{fixture.Name}'.");
         }
     }
 

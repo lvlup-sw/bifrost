@@ -573,20 +573,7 @@ internal static partial class EmbeddedWorkflowKernelStore
         catch (Exception error) when (error is not OperationCanceledException)
         {
             var compositionFailure = FailureOfInput(error, input, transition.NextNode, expectedRevision);
-            var priorSides = transition.SideRecords;
-            transition = DurableCoordinator.ReviewEmbeddedKernelDecision(
-                expectedRevision,
-                transition.RunIdentity,
-                runOriginJson,
-                transition.StateElement,
-                transition.LoopIterations,
-                compositionFailure,
-                planNow);
-            if (priorSides is { Count: > 0 })
-            {
-                transition.Carry(priorSides);
-            }
-
+            transition = transition.ToReviewDecision(expectedRevision, runOriginJson, compositionFailure, planNow);
             return true;
         }
     }

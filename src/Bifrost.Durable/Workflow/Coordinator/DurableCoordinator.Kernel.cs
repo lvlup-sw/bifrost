@@ -2611,6 +2611,33 @@ public sealed partial class DurableCoordinator
             this.sideRecordsBuilt = false;
         }
 
+        /// <summary>
+        /// Converts this attempted transition into a <see cref="ReviewEmbeddedKernelDecision"/> fallback,
+        /// preserving only <see cref="CarriedRecords"/> and never copying this transition's attempted terminal
+        /// settlement or failure side records (U-11, U-19).
+        /// </summary>
+        internal EmbeddedKernelTransition ToReviewDecision(
+            int expectedRevision,
+            string? runOriginJson,
+            WorkflowKernel.DecisionFailure failure,
+            DateTimeOffset now)
+        {
+            var review = ReviewEmbeddedKernelDecision(
+                expectedRevision,
+                this.runIdentity,
+                runOriginJson,
+                this.state,
+                this.loopIterations,
+                failure,
+                now);
+            if (this.carriedRecords is { Count: > 0 } carried)
+            {
+                review.Carry(carried);
+            }
+
+            return review;
+        }
+
         internal override string? NextNode => this.nextIntent?.Node ?? this.sleepNode;
 
         internal override bool HasDispatch => this.nextIntent is not null;

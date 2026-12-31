@@ -2272,23 +2272,15 @@ internal static partial class EmbeddedWorkflowKernelStore
             return (transition, projectedMsg);
         }
 
-        var review = DurableCoordinator.ReviewEmbeddedKernelDecision(
+        var review = transition.ToReviewDecision(
             expectedRevision,
-            transition.RunIdentity,
             runOriginJson,
-            transition.StateElement,
-            transition.LoopIterations,
             WorkflowKernel.DecisionFailure.Of(
                 projectionFailure.Exception,
                 WorkflowKernel.DecisionInputKind.Job,
                 transition.TerminalEndNode ?? string.Empty,
                 invocationId.ToString("D")),
             nowUtc);
-        if (transition.CarriedRecords is { Count: > 0 } carried)
-        {
-            review.Carry(carried);
-        }
-
         return (review, null);
     }
 

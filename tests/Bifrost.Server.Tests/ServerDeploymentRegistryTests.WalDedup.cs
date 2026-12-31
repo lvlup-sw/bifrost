@@ -275,6 +275,58 @@ public sealed partial class ServerDeploymentRegistryTests
     }
 
     /// <summary>
+    /// Verifies that an elapsed <c>admissionDeadline</c> throws <see cref="TimeoutException"/> and rolls back
+    /// with zero persisted runs or emission receipts across every start path: dispatch (lane), immediate <c>End</c>
+    /// (lane), immediate <c>End.Emit</c> (direct side-record tx), and initial <c>Sleep</c> (direct wait tx).
+    /// </summary>
+    [Test]
+    public async Task StartWithDeadlineAsyncRejectsElapsedDeadlineAcrossAllStartShapes()
+    {
+        await using var db = await PrivateDatabase.CreateAsync(RequireDatabase());
+        await using var server = await StartClientHostAsync(db.ConnectionString);
+        var runtime = server.App.Services.GetRequiredService<ServerWorkflowRuntime>();
+        string immediateEndFlow = $$$$"""
+            {"key":{"name":"end-immediate","version":1},"stateSchema":"{{{{PayloadSchemaId}}}}","entry":"finish","steps":[
+             {"kind":"End","key":"finish"}]}
+            """;
+        string immediateEmitFlow = $$$$"""
+            {"key":{"name":"emit-immediate","version":1},"stateSchema":"{{{{PayloadSchemaId}}}}","entry":"finish","steps":[
+             {"kind":"End","key":"finish","emit":{"messageSchema":"{{{{PayloadSchemaId}}}}","messageVersion":1,"projection":{{{{Field()}}}}} }]}
+            """;
+        string immediateSleepFlow = $$$$"""
+            {"key":{"name":"sleep-immediate","version":1},"stateSchema":"{{{{PayloadSchemaId}}}}","entry":"nap","steps":[
+             {"kind":"Sleep","key":"nap","duration":{"kind":"literal","value":{"type":"duration","value":"PT60S"}},"routes":[{"kind":"Next","label":"next","target":"finish"}]},
+             {"kind":"End","key":"finish"}]}
+            """;
+        await PublishAndActivateAsync(
+            server.BaseUri,
+            PayloadProgram(string.Join(',', PayloadChainFlow(), immediateEndFlow, immediateEmitFlow, immediateSleepFlow)));
+
+        DateTimeOffset elapsed = DateTimeOffset.UtcNow.AddSeconds(-5);
+        string[] workflows = ["payload-chain", "end-immediate", "emit-immediate", "sleep-immediate"];
+        foreach (string workflow in workflows)
+        {
+            string scope = $"expired-{workflow}";
+            await Assert.That(() => runtime.StartWithDeadlineAsync(
+                PortableTenant,
+                PayloadStart(workflow, scope, "expired-payload"),
+                elapsed,
+                CancellationToken.None).AsTask()).Throws<TimeoutException>();
+        }
+
+        long persistedRuns = await CountAsync(
+            db.ConnectionString,
+            "SELECT count(*) FROM bifrost_server.workflow_run WHERE tenant = $1 AND scope LIKE 'expired-%'",
+            PortableTenant);
+        long persistedReceipts = await CountAsync(
+            db.ConnectionString,
+            "SELECT count(*) FROM bifrost_server.workflow_emission_receipt WHERE tenant = $1 AND scope LIKE 'expired-%'",
+            PortableTenant);
+        await Assert.That(persistedRuns).IsEqualTo(0L);
+        await Assert.That(persistedReceipts).IsEqualTo(0L);
+    }
+
+    /// <summary>
     /// Verifies compact staged-dispatch serialization and recovery round-trips preserve JSON <c>null</c>
     /// (never <c>JsonValueKind.Undefined</c>) for <c>"r":"s"</c> state-reference dispatches and preserve
     /// <c>NeedsProgramInputReconstruction</c> across grant-payload serialization (M14, m1_server).

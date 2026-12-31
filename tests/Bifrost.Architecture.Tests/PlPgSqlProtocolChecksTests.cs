@@ -973,14 +973,30 @@ public sealed partial class PlPgSqlProtocolChecksTests
                 SELECT ord FROM checked;
             END;
             """;
+        const string brokenLimitLockBarrier = """
+            BEGIN
+                RETURN QUERY
+                WITH locked AS MATERIALIZED (
+                    SELECT r.ord FROM req AS r FOR SHARE
+                ),
+                timing AS MATERIALIZED (
+                    SELECT clock_timestamp() AS observed_at
+                    FROM (SELECT 1 FROM locked LIMIT 1) AS lock_barrier
+                )
+                SELECT l.ord, t.observed_at FROM locked AS l CROSS JOIN timing AS t;
+            END;
+            """;
 
         await Assert.That(CheckPerRowLockedClockRead("broken_per_row_clock", brokenPerRowClock)).IsNotEmpty();
+        await Assert.That(CheckPerRowLockedClockRead("broken_limit_lock_barrier", brokenLimitLockBarrier)).IsNotEmpty();
     }
 
     /// <summary>
-    /// PG007 (U-13 extension): PL/pgSQL functions updating <c>workflow_signal_cursor</c> or
+    /// PG007 (U-13 &amp; U-17 extension): PL/pgSQL functions updating <c>workflow_signal_cursor</c> or
     /// <c>workflow_approval</c> by UUID must bind full parent-run identity
-    /// (<c>tenant</c>, <c>workflow_name</c>, <c>workflow_version</c>, <c>scope</c>, <c>generation</c>, <c>revision</c>).
+    /// (<c>tenant</c>, <c>workflow_name</c>, <c>workflow_version</c>, <c>scope</c>, <c>generation</c>, <c>revision</c>),
+    /// and settled approval lookups must not filter <c>workflow_approval</c> on current <c>workflow_run.revision</c>
+    /// in the <c>SELECT ... FOR UPDATE</c> predicate so idempotent replays after run advance still resolve.
     /// </summary>
     [Test]
     public async Task Pg007_PlPgSqlChildArtifactUpdatesBindParentRunIdentity_WithBrokenControl()
@@ -993,7 +1009,7 @@ public sealed partial class PlPgSqlProtocolChecksTests
         }
 
         await Assert.That(violations).IsEmpty()
-            .Because("PG007: PL/pgSQL child artifact updates must bind full parent-run identity (U-13):\n" + string.Join("\n", violations));
+            .Because("PG007: PL/pgSQL child artifact updates must bind full parent-run identity and preserve replay lookups (U-13, U-17):\n" + string.Join("\n", violations));
 
         const string brokenUnboundApproval = """
             BEGIN
@@ -1003,8 +1019,24 @@ public sealed partial class PlPgSqlProtocolChecksTests
                   AND status = 'Pending';
             END;
             """;
+        const string brokenRevisionFilteredApprovalLookup = """
+            BEGIN
+                SELECT wa.status
+                INTO v_app_status
+                FROM bifrost_server.workflow_approval AS wa
+                WHERE wa.approval_id = p_approval_id
+                  AND wa.tenant = p_tenant
+                  AND wa.workflow_name = p_wf_name
+                  AND wa.workflow_version = p_wf_ver
+                  AND wa.scope = p_scope
+                  AND wa.generation = v_gen
+                  AND wa.revision = v_rev
+                FOR UPDATE;
+            END;
+            """;
 
         await Assert.That(CheckPlPgSqlChildArtifactIdentity("broken_unbound_approval", brokenUnboundApproval)).IsNotEmpty();
+        await Assert.That(CheckPlPgSqlChildArtifactIdentity("broken_revision_filtered_approval_lookup", brokenRevisionFilteredApprovalLookup)).IsNotEmpty();
     }
 
     /// <summary>
@@ -1081,12 +1113,52 @@ public sealed partial class PlPgSqlProtocolChecksTests
         await Assert.That(CheckWorkflowQueuePartialIndexOr("bifrost_server.broken_queue_or_v1", brokenQueueOr)).IsNotEmpty();
     }
 
+    /// <summary>
+    /// PG013 (U-12): verifies that capacity-denied <c>Running</c> successor inserts into
+    /// <c>bifrost_server.workflow_queue</c> use <c>queue_kind = 3</c> (matching <c>claim_queued_leases_v2</c>'s
+    /// <c>Running</c>/<c>active_work_id IS NULL</c> predicate) and never <c>queue_kind = 1</c> (<c>Waiting</c> only).
+    /// </summary>
+    [Test]
+    public async Task Pg013_WorkflowQueueKindMatchesWorkflowRunRecoveryPredicate_WithBrokenControl()
+    {
+        var bodies = DiscoverLatestWorkflowSchemaFunctions();
+        var violations = new List<string>();
+        foreach (var (name, body) in bodies.OrderBy(static kv => kv.Key, StringComparer.Ordinal))
+        {
+            violations.AddRange(CheckWorkflowQueueKindParity(name, body));
+        }
+
+        await Assert.That(violations).IsEmpty()
+            .Because("PG013: workflow_queue queue_kind must match workflow_run state accepted by claim_queued_leases_v2 (U-12):\n" + string.Join("\n", violations));
+
+        const string brokenRunningKind1 = """
+            BEGIN
+                ELSIF p_next_status = 'Running' AND COALESCE(p_next_node, '') <> '' THEN
+                    INSERT INTO bifrost_server.workflow_queue (
+                        pool, tenant, workflow_name, workflow_version, scope,
+                        invocation_id, queued_at, not_before, queue_kind)
+                    VALUES (
+                        p_pool, p_tenant, p_wf_name, p_wf_ver, p_scope,
+                        p_next_invocation, v_now, NULL::timestamptz, 1::smallint)
+                    ON CONFLICT (tenant, workflow_name, workflow_version, scope) DO NOTHING;
+                END IF;
+            END;
+            """;
+
+        await Assert.That(CheckWorkflowQueueKindParity("bifrost_server.broken_running_kind1_v1", brokenRunningKind1)).IsNotEmpty();
+    }
+
     private static List<string> CheckPerRowLockedClockRead(string fnName, string body)
     {
         var problems = new List<string>();
         if (PerRowLockedClockRegex().IsMatch(body))
         {
             problems.Add($"PG001: '{fnName}' calls clock_timestamp() directly in a CTE scanning locked rows instead of sampling storage time once.");
+        }
+
+        if (LazyLimitLockBarrierRegex().IsMatch(body))
+        {
+            problems.Add($"PG001: '{fnName}' uses LIMIT inside a locked timing barrier before clock_timestamp(); consume all locked rows via count(*) so every row is locked first.");
         }
 
         return problems;
@@ -1105,6 +1177,22 @@ public sealed partial class PlPgSqlProtocolChecksTests
             }
 
             problems.Add($"PG007: '{fnName}' updates {table} by UUID without binding tenant, workflow_name, workflow_version, scope, generation, and revision.");
+        }
+
+        if (ApprovalLookupRevisionFilterRegex().IsMatch(body))
+        {
+            problems.Add($"PG007: '{fnName}' filters workflow_approval SELECT FOR UPDATE on current run revision, breaking settled approval replay after the run advances (U-17).");
+        }
+
+        return problems;
+    }
+
+    private static List<string> CheckWorkflowQueueKindParity(string fnName, string body)
+    {
+        var problems = new List<string>();
+        if (RunningSuccessorQueueKind1Regex().IsMatch(body))
+        {
+            problems.Add($"PG013: '{fnName}' inserts queue_kind = 1 for a Running successor; use queue_kind = 3 so claim_queued_leases_v2 does not discard the recovery entry (U-12).");
         }
 
         return problems;
@@ -1228,8 +1316,17 @@ public sealed partial class PlPgSqlProtocolChecksTests
     [GeneratedRegex(@"\bSELECT\b(?:(?!\bFROM\s*\().){0,400}?\bclock_timestamp\s*\(\s*\)(?:(?!\bFROM\s*\().){0,200}?\bFROM\s+locked\b", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase | RegexOptions.Singleline)]
     private static partial Regex PerRowLockedClockRegex();
 
+    [GeneratedRegex(@"\bclock_timestamp\s*\(\s*\)[^;]{0,160}?\bFROM\s*\(\s*SELECT\b[^;]{0,120}?\bFROM\s+locked\b[^;]{0,80}?\bLIMIT\b", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase | RegexOptions.Singleline)]
+    private static partial Regex LazyLimitLockBarrierRegex();
+
     [GeneratedRegex(@"\bUPDATE\s+bifrost_server\.(workflow_signal_cursor|workflow_approval)\b[\s\S]{0,600}?\bWHERE\b[^;]+?\b(?:cursor_id|approval_id)\s*=\s*[^;]+;", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
     private static partial Regex ChildArtifactUpdateByIdRegex();
+
+    [GeneratedRegex(@"\bFROM\s+bifrost_server\.workflow_approval\b[^;]{0,500}?\brevision\s*=\s*v_r?rev\b[^;]{0,200}?\bFOR\s+UPDATE\b", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase | RegexOptions.Singleline)]
+    private static partial Regex ApprovalLookupRevisionFilterRegex();
+
+    [GeneratedRegex(@"\bp_next_status\s*=\s*'Running'[^;]{0,400}?\bINSERT\s+INTO\s+bifrost_server\.workflow_queue\b[^;]{0,400}?\b1(?:::smallint)?\s*\)", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase | RegexOptions.Singleline)]
+    private static partial Regex RunningSuccessorQueueKind1Regex();
 
     [GeneratedRegex(@"\bFROM\s+bifrost_server\.workflow_run\b[\s\S]{0,400}?\bFOR\s+(?:NO\s+KEY\s+)?UPDATE\b", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
     private static partial Regex WorkflowRunLockRegex();
