@@ -867,7 +867,7 @@ public static class Program
             [.. RoleArtifacts.Requirements(coordinator).SchemaIds.Select(s =>
                 new ActivationComponent(s, Utf8Sha256.HexLower(s)))];
 
-        public JsonElement Invoke(BindingReference binding, ImmutableArray<JsonElement> arguments, WorkflowActivationContext context) =>
+        public JsonElement Invoke(BindingReference binding, ReadOnlySpan<JsonElement> arguments, WorkflowActivationContext context) =>
             binding.Id switch
             {
                 "fusion.req" => arguments[0],

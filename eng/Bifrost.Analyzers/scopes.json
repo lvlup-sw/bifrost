@@ -1738,15 +1738,29 @@
         {
           "symbols": [
             "Bifrost.Execution.Continuation.IContinuationBindings.Invoke",
-            "Bifrost.Execution.Continuation.IActivatedContinuationBindings.Invoke"
+            "Bifrost.Execution.Continuation.IContinuationBindings.InvokeStateStep",
+            "Bifrost.Execution.Continuation.IContinuationBindings.InvokeGuard",
+            "Bifrost.Execution.Continuation.IContinuationBindings.InvokeInstant",
+            "Bifrost.Execution.Continuation.IContinuationBindings.InvokeOperationKey",
+            "Bifrost.Execution.Continuation.IContinuationBindings.InvokeJoin",
+            "Bifrost.Execution.Continuation.IContinuationBindings.MaterializeState",
+            "Bifrost.Execution.Continuation.IActivatedContinuationBindings.Invoke",
+            "Bifrost.Execution.Continuation.IActivatedContinuationBindings.InvokeStateStep",
+            "Bifrost.Execution.Continuation.IActivatedContinuationBindings.InvokeGuard",
+            "Bifrost.Execution.Continuation.IActivatedContinuationBindings.InvokeInstant",
+            "Bifrost.Execution.Continuation.IActivatedContinuationBindings.InvokeOperationKey",
+            "Bifrost.Execution.Continuation.IActivatedContinuationBindings.InvokeJoin",
+            "Bifrost.Execution.Continuation.IActivatedContinuationBindings.MaterializeState"
           ],
           "owners": [
+            "Bifrost.Execution.Continuation.IContinuationBindings",
+            "Bifrost.Execution.Continuation.IActivatedContinuationBindings",
             "Bifrost.Execution.Continuation.WorkflowCodeGateway",
             "Bifrost.Execution.Continuation.WorkflowActivation+CapturedBindings",
             "Bifrost.Execution.Portable.PortableFunctions",
             "Bifrost.Durable.Workflow.DurableActivationExecutionCache+ThreadScopedBindings"
           ],
-          "entryPoint": "WorkflowCodeGateway.Invoke or WorkflowCodeGateway.InvokeCloned"
+          "entryPoint": "WorkflowCodeGateway.Invoke, InvokeCloned, InvokeStateStep, InvokeGuard, InvokeInstant, InvokeOperationKey, TryInvokeJoin, or MaterializeState"
         },
         {
           "symbols": [

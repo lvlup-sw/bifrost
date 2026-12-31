@@ -1203,7 +1203,7 @@ public sealed partial class WorkflowCoordinatorTests
                 using var count = observer.CreateCommand(OpenKernelTransactionSql);
                 PgParamBuilder.For(count.Parameters).Text(application);
                 seen.TryAdd((long)count.ExecuteScalar()! == 0 ? binding.Id : binding.Id + " (open)", 0);
-                return plain.Invoke(binding, args, context);
+                return plain.Invoke(binding, args.AsSpan(), context);
             }
 
             var catalog = StopCatalog(graph, Observed);

@@ -140,7 +140,7 @@ public sealed partial class WorkflowCoordinatorTests
 
         public List<string> Calls { get; } = [];
 
-        public JsonElement Invoke(BindingReference binding, ImmutableArray<JsonElement> args)
+        public JsonElement Invoke(BindingReference binding, ReadOnlySpan<JsonElement> args)
         {
             this.Calls.Add(binding.Id);
             return this.generated.Invoke(binding, args);

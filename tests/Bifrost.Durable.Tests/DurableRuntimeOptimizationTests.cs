@@ -360,7 +360,7 @@ public sealed class DurableRuntimeOptimizationTests
 
     private sealed class CaptureMergeArgumentBindings : IContinuationBindings
     {
-        public JsonElement Invoke(BindingReference binding, ImmutableArray<JsonElement> arguments) => arguments[1];
+        public JsonElement Invoke(BindingReference binding, ReadOnlySpan<JsonElement> arguments) => arguments[1];
     }
 
     private sealed class FaultyArtifactReader(Dictionary<string, Func<Stream>> factories) : IRecoveryArtifactReader

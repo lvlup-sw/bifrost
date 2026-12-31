@@ -125,13 +125,13 @@ public sealed partial class ServiceDeclarationTests
     public async Task PartialAdapterImplementsOnlyTheUncallableBindings()
     {
         const string Completion = """
-            using System.Collections.Immutable;
+            using System;
             using System.Text.Json;
             using Bifrost.Services;
 
             public sealed partial class ShippingContinuationBindings
             {
-                private partial JsonElement InvokeShipHeavy(BindingReference binding, ImmutableArray<JsonElement> arguments) =>
+                private partial JsonElement InvokeShipHeavy(BindingReference binding, ReadOnlySpan<JsonElement> arguments) =>
                     JsonSerializer.SerializeToElement(arguments[0].GetProperty("weight").GetInt32() > 5);
             }
             """;
@@ -278,10 +278,10 @@ public sealed partial class ServiceDeclarationTests
 
         var parcelHeavy = JsonSerializer.SerializeToElement(new { id = "p1", weight = 8, note = (string?)null });
         var parcelLight = JsonSerializer.SerializeToElement(new { id = "p2", weight = 2, note = "fragile" });
-        ImmutableArray<JsonElement> heavyArgs = [parcelHeavy];
-        ImmutableArray<JsonElement> lightArgs = [parcelLight];
-        ImmutableArray<JsonElement> scalarTrueArgs = [JsonSerializer.SerializeToElement(8)];
-        ImmutableArray<JsonElement> scalarFalseArgs = [JsonSerializer.SerializeToElement(2)];
+        JsonElement[] heavyArgs = [parcelHeavy];
+        JsonElement[] lightArgs = [parcelLight];
+        JsonElement[] scalarTrueArgs = [JsonSerializer.SerializeToElement(8)];
+        JsonElement[] scalarFalseArgs = [JsonSerializer.SerializeToElement(2)];
 
         await Assert.That(bindings.Invoke(heavyRef, heavyArgs).GetBoolean()).IsTrue();
         await Assert.That(bindings.Invoke(heavyRef, lightArgs).GetBoolean()).IsFalse();

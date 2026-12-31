@@ -160,7 +160,7 @@ public sealed class LocalTypedSignalTests
     {
         internal int Invocations { get; private set; }
 
-        public JsonElement Invoke(BindingReference binding, ImmutableArray<JsonElement> arguments)
+        public JsonElement Invoke(BindingReference binding, ReadOnlySpan<JsonElement> arguments)
         {
             this.Invocations++;
             return JsonSerializer.SerializeToElement(binding.Id switch
