@@ -3422,6 +3422,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
         return (true, outcome);
     }
 
+    [Bifrost.Conventions.HotExecutionPath]
     private async Task<(bool RotatedForImmediateRetry, EmbeddedKernelStepPayload NextPayload)> TryAdvanceFailedAttemptRetryAsync(
         GrantExecutionState state,
         EmbeddedKernelStepPayload payload,
@@ -5790,6 +5791,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
         private readonly WorkflowPendingLimits pendingLimits;
         private readonly AllocationLimits allocationLimits;
         private readonly EmbeddedPoolWorkerBridge workerPool;
+        private readonly GroupCommitLane<RetryLeaseRotationRequest, AllocationLease?> retryRotationLane;
         private readonly Lock wakeTimerGate = new();
         private ITimer? wakeTimer;
         private long armedWakeUtcTicks = long.MaxValue;
@@ -5826,6 +5828,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
             this.allocationLimits = allocationLimits;
             this.SlotTracker = slotTracker;
             this.workerPool = new EmbeddedPoolWorkerBridge(this, host, slotTracker, LocalSlotToken);
+            this.retryRotationLane = this.CreateRetryRotationLane();
             this.QueueDeniedStarts = true;
             this.CarrierPoolCeiling = poolCeiling;
             this.Supervised = supervised;
@@ -5836,6 +5839,8 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                 this.observedQueuedCarrierWakeEpoch = PostgresWakeNotifier.Shared(dataSource).Notifier.ReadEpoch(QueuedCarrierWakeKey(pool));
             }
         }
+
+        protected override GroupCommitLane<RetryLeaseRotationRequest, AllocationLease?> RetryRotationLane => this.retryRotationLane;
 
         internal string PoolName => this.pool;
 
@@ -6100,6 +6105,8 @@ internal sealed partial class EmbeddedWorkflowKernelService(
             {
                 await timer.DisposeAsync();
             }
+
+            await this.retryRotationLane.DisposeAsync();
         }
 
         private void OnWakeTimerFired()

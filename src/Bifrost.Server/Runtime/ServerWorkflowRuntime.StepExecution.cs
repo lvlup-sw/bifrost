@@ -427,6 +427,7 @@ public sealed partial class ServerWorkflowRuntime
         private static StepExecutionOutcome UnconfirmedEffect() =>
             new() { Outcome = new AllocationOutcome(AllocationOutcomeKind.ReviewRequired, Reason: "UnconfirmedExternalEffectPermit") };
 
+        [Bifrost.Conventions.HotExecutionPath]
         private async ValueTask<bool> TryRotateLeaseAsync(bool workflowStep, bool defaultDelay)
         {
             AllocationLease? rotated = this.currentGrant.KernelLease

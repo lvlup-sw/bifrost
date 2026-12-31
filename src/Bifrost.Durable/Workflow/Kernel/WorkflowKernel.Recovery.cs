@@ -4,6 +4,7 @@
 // </copyright>
 // =============================================================================
 
+using Bifrost.Buffers;
 using Bifrost.Concurrency;
 using Bifrost.Durable.Allocation;
 using Bifrost.Execution.Continuation;
@@ -84,41 +85,6 @@ internal abstract partial class WorkflowKernel
     protected virtual void OnTimedWaitScheduled(string pool, DateTimeOffset wakeAtUtc)
     {
     }
-
-    private const string RotateKernelLeaseForRetrySql = """
-        WITH locked AS MATERIALIZED (
-            SELECT run_id, lease_expires_at
-            FROM bifrost_server.workflow_run
-            WHERE tenant = $1 AND workflow_name = $2 AND workflow_version = $3 AND scope = $4
-              AND active_work_id = $5 AND lease_id = $6 AND status = 'Running'
-            FOR NO KEY UPDATE
-        ),
-        timing AS MATERIALIZED (
-            SELECT locked.*, clock_timestamp() AS now FROM locked
-        ),
-        rotated AS MATERIALIZED (
-            UPDATE bifrost_server.workflow_run AS wr
-            SET lease_id = $7,
-                lease_expires_at = t.now + $8,
-                attempt = wr.attempt + 1
-            FROM timing AS t
-            WHERE wr.run_id = t.run_id AND t.lease_expires_at > t.now
-            RETURNING wr.lease_expires_at, wr.attempt, t.now, wr.run_id, wr.revision
-        ),
-        journal AS (
-            INSERT INTO bifrost_server.workflow_attempt_event (tenant, work_id, attempt, recorded_at, run_id, revision)
-            SELECT $1, $5, 1,
-                   COALESCE((SELECT s.taken_at FROM bifrost_server.workflow_slot AS s WHERE s.tenant = $1 AND s.work_id = $5 LIMIT 1), r.now), r.run_id, r.revision
-            FROM rotated AS r
-            WHERE r.attempt = 1
-            UNION ALL
-            SELECT $1, $5, r.attempt + 1, r.now, r.run_id, r.revision
-            FROM rotated AS r
-            ON CONFLICT (tenant, work_id, attempt) DO NOTHING
-        )
-        SELECT r.lease_expires_at
-        FROM rotated AS r
-        """;
 
     private const string EndKernelAttemptSql = """
         WITH locked AS MATERIALIZED (
@@ -523,12 +489,165 @@ internal abstract partial class WorkflowKernel
         return await call.ScalarFunctionAsync(cmd, CancellationToken.None) is int released && released > 0;
     }
 
+    private const string RotateStepLeasesBatchCallSql =
+        "SELECT o_ord, o_rotated, o_lease_expires_at FROM bifrost_server.rotate_step_leases_batch_v1($1, $2, $3, $4, $5, $6, $7, $8, $9)";
+
+    /// <summary>Gets the optional group-commit lane owned by the host for coalesced retry lease rotations.</summary>
+    protected virtual GroupCommitLane<RetryLeaseRotationRequest, AllocationLease?>? RetryRotationLane => null;
+
+    /// <summary>Gets the number of coalesced retry-rotation SQL batches executed by this kernel.</summary>
+    internal long RetryRotationBatchCount => this.RetryRotationLane?.BatchCount ?? 0;
+
+    /// <summary>Gets the total number of retry rotations submitted to this kernel's group-commit lane.</summary>
+    internal long RetryRotationSubmittedCount => this.RetryRotationLane?.SubmittedCount ?? 0;
+
+    /// <summary>Creates a host-owned <see cref="GroupCommitLane{TIn, TOut}"/> bound to this kernel's batched retry rotation SQL.</summary>
+    internal GroupCommitLane<RetryLeaseRotationRequest, AllocationLease?> CreateRetryRotationLane() =>
+        new(
+            this.ExecuteRetryRotationBatchAsync,
+            maxBatchSize: 64,
+            maxConcurrency: 2,
+            minLinger: TimeSpan.Zero,
+            maxLinger: TimeSpan.FromMicroseconds(500));
+
     internal ValueTask<AllocationLease?> TryRotateKernelLeaseForRetryAsync(
         AllocatedWorkGrant grant,
         AllocationLease lease,
         Run run,
-        CancellationToken cancellationToken) =>
-        this.RotateKernelLeaseAsync(RotateKernelLeaseForRetrySql, grant, lease, run, cancellationToken);
+        CancellationToken cancellationToken)
+    {
+        var request = new RetryLeaseRotationRequest(
+            grant.Tenant,
+            run.WorkflowName,
+            run.WorkflowVersion,
+            run.Scope,
+            grant.WorkId,
+            lease.LeaseId,
+            Guid.CreateVersion7(),
+            this.StepLeaseDuration,
+            lease.Payload);
+        return this.RetryRotationLane is { } lane
+            ? lane.EnqueueAsync(request, cancellationToken)
+            : this.ExecuteSingleRetryRotationAsync(request, cancellationToken);
+    }
+
+    private async ValueTask<AllocationLease?> ExecuteSingleRetryRotationAsync(
+        RetryLeaseRotationRequest request,
+        CancellationToken cancellationToken)
+    {
+        using var inputLease = PooledArrayLease<RetryLeaseRotationRequest>.Rent(1);
+        using var outputLease = PooledArrayLease<AllocationLease?>.Rent(1);
+        inputLease.Span[0] = request;
+        outputLease.Span[0] = null;
+        await this.ExecuteRetryRotationBatchAsync(inputLease.Memory[..1], outputLease.Memory[..1], cancellationToken);
+        return outputLease.Span[0];
+    }
+
+    private async ValueTask ExecuteRetryRotationBatchAsync(
+        ReadOnlyMemory<RetryLeaseRotationRequest> inputs,
+        Memory<AllocationLease?> outputs,
+        CancellationToken cancellationToken)
+    {
+        int count = inputs.Length;
+        using var ords = PooledUnnestColumn<int>.Rent(count);
+        using var tenants = PooledUnnestColumn<string>.Rent(count);
+        using var wfNames = PooledUnnestColumn<string>.Rent(count);
+        using var wfVers = PooledUnnestColumn<int>.Rent(count);
+        using var scopes = PooledUnnestColumn<string>.Rent(count);
+        using var workIds = PooledUnnestColumn<Guid>.Rent(count);
+        using var curLeases = PooledUnnestColumn<Guid>.Rent(count);
+        using var nextLeases = PooledUnnestColumn<Guid>.Rent(count);
+        using var durations = PooledUnnestColumn<TimeSpan>.Rent(count);
+
+        PopulateRetryRotationArrays(
+            inputs.Span,
+            ords.Span,
+            tenants.Span,
+            wfNames.Span,
+            wfVers.Span,
+            scopes.Span,
+            workIds.Span,
+            curLeases.Span,
+            nextLeases.Span,
+            durations.Span);
+
+        await using var connScope = await WorkflowConnectionScope.OpenAsync(this.DataSource, cancellationToken);
+        await using var cmd = new NpgsqlCommand(RotateStepLeasesBatchCallSql, connScope.Connection);
+        PgParamBuilder.For(cmd.Parameters)
+            .Array(NpgsqlDbType.Integer, ords)
+            .Array(NpgsqlDbType.Text, tenants)
+            .Array(NpgsqlDbType.Text, wfNames)
+            .Array(NpgsqlDbType.Integer, wfVers)
+            .Array(NpgsqlDbType.Text, scopes)
+            .Array(NpgsqlDbType.Uuid, workIds)
+            .Array(NpgsqlDbType.Uuid, curLeases)
+            .Array(NpgsqlDbType.Uuid, nextLeases)
+            .Array(NpgsqlDbType.Interval, durations);
+
+        await using var call = await this.EnterFenceAsync(cancellationToken);
+        await using var fenced = await call.ReadFunctionAsync(cmd, cancellationToken);
+        await ReadRetryRotationResultsAsync(fenced.Reader, inputs, outputs, cancellationToken);
+    }
+
+    private static void PopulateRetryRotationArrays(
+        ReadOnlySpan<RetryLeaseRotationRequest> items,
+        Span<int> ords,
+        Span<string> tenants,
+        Span<string> wfNames,
+        Span<int> wfVers,
+        Span<string> scopes,
+        Span<Guid> workIds,
+        Span<Guid> curLeases,
+        Span<Guid> nextLeases,
+        Span<TimeSpan> durations)
+    {
+        for (int i = 0; i < items.Length; i++)
+        {
+            var item = items[i];
+            ords[i] = i;
+            tenants[i] = item.Tenant;
+            wfNames[i] = item.WorkflowName;
+            wfVers[i] = item.WorkflowVersion;
+            scopes[i] = item.Scope;
+            workIds[i] = item.WorkId;
+            curLeases[i] = item.CurrentLeaseId;
+            nextLeases[i] = item.NextLeaseId;
+            durations[i] = item.LeaseDuration;
+        }
+    }
+
+    private static async ValueTask ReadRetryRotationResultsAsync(
+        NpgsqlDataReader reader,
+        ReadOnlyMemory<RetryLeaseRotationRequest> inputs,
+        Memory<AllocationLease?> outputs,
+        CancellationToken cancellationToken)
+    {
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            var row = PgRowReader.Over(reader);
+            int ord = row.Int32(0);
+            if (!row.Boolean(1) || row.IsNull(2))
+            {
+                outputs.Span[ord] = null;
+                continue;
+            }
+
+            var item = inputs.Span[ord];
+            DateTimeOffset expiresAt = row.DateTimeOffset(2);
+            outputs.Span[ord] = new AllocationLease(item.WorkId, item.NextLeaseId, expiresAt, item.Payload);
+        }
+    }
+
+    internal readonly record struct RetryLeaseRotationRequest(
+        string Tenant,
+        string WorkflowName,
+        int WorkflowVersion,
+        string Scope,
+        Guid WorkId,
+        Guid CurrentLeaseId,
+        Guid NextLeaseId,
+        TimeSpan LeaseDuration,
+        string Payload);
 
     /// <summary>
     /// Ends an attempt whose result is lost: the step keeps its place under a new lease id, and it is no next attempt. The
@@ -542,6 +661,7 @@ internal abstract partial class WorkflowKernel
         CancellationToken cancellationToken) =>
         this.RotateKernelLeaseAsync(EndKernelAttemptSql, grant, lease, run, cancellationToken);
 
+    [Bifrost.Conventions.SingleRowStoreCommand]
     private async ValueTask<AllocationLease?> RotateKernelLeaseAsync(
         string statement,
         AllocatedWorkGrant grant,

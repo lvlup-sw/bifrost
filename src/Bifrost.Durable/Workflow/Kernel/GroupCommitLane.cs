@@ -142,9 +142,8 @@ internal sealed class GroupCommitLane<TIn, TOut> : IAsyncDisposable
         return new ValueTask<TOut>(slot, token);
     }
 
-    /// <summary>Stops accepting new items, drains in-flight batches, and disposes the pacing timer.</summary>
-    /// <returns>A task that completes when all active batch executions have finished.</returns>
-    public async ValueTask DisposeAsync()
+    /// <summary>Stops accepting new items, fails unstarted entries, and disposes the pacing timer without blocking.</summary>
+    internal void StopAccepting()
     {
         List<CompletionSlot>? aborted = null;
         lock (this.gate)
@@ -161,6 +160,13 @@ internal sealed class GroupCommitLane<TIn, TOut> : IAsyncDisposable
 
         this.lingerTimer.Dispose();
         CompleteDisposedSlots(aborted);
+    }
+
+    /// <summary>Stops accepting new items, drains in-flight batches, and disposes the pacing timer.</summary>
+    /// <returns>A task that completes when all active batch executions have finished.</returns>
+    public async ValueTask DisposeAsync()
+    {
+        this.StopAccepting();
         await this.flushes.DisposeAsync();
     }
 

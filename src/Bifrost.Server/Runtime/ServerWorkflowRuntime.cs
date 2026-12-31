@@ -3619,6 +3619,7 @@ public sealed partial class ServerWorkflowRuntime
         private readonly Lock gate = new();
         private readonly CancellationTokenSource timerStop = new();
         private readonly TaskCompletionSource stopped = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly List<GroupCommitLane<WorkflowKernel.RetryLeaseRotationRequest, AllocationLease?>> retryLanes = [];
         private ITimer? timer;
         private long armedWakeUtcTicks = long.MaxValue;
         private int disposed;
@@ -3634,6 +3635,15 @@ public sealed partial class ServerWorkflowRuntime
         internal KeyedAsyncMutex<(string Tenant, string Workflow, int Version, string Scope)> Signals { get; } = new();
 
         internal EmbeddedWorkflowKernelService.KernelGeneration Detached { get; } = new();
+
+        internal void AttachRetryRotationLane(
+            GroupCommitLane<WorkflowKernel.RetryLeaseRotationRequest, AllocationLease?> lane,
+            out GroupCommitLane<WorkflowKernel.RetryLeaseRotationRequest, AllocationLease?> borrowed)
+        {
+            using var guard = this.gate.EnterScope();
+            this.retryLanes.Add(lane);
+            borrowed = lane;
+        }
 
         internal void ArmTimer(ServerWorkflowRuntime runtime, DateTimeOffset wakeAtUtc)
         {
@@ -3678,6 +3688,7 @@ public sealed partial class ServerWorkflowRuntime
                 await using var timer = held;
                 await this.timerStop.CancelAsync();
                 using var lease = await this.Sweep.AcquireAsync();
+                await this.DisposeRetryLanesAsync();
             }
             finally
             {
@@ -3698,11 +3709,41 @@ public sealed partial class ServerWorkflowRuntime
             try
             {
                 this.StopDetached();
+                this.StopRetryLanesAccepting();
             }
             finally
             {
                 this.Signals.Dispose();
                 this.StopTimer();
+            }
+        }
+
+        private async ValueTask DisposeRetryLanesAsync()
+        {
+            GroupCommitLane<WorkflowKernel.RetryLeaseRotationRequest, AllocationLease?>[] lanesToDispose;
+            using (this.gate.EnterScope())
+            {
+                lanesToDispose = [.. this.retryLanes];
+                this.retryLanes.Clear();
+            }
+
+            for (int i = 0; i < lanesToDispose.Length; i++)
+            {
+                await lanesToDispose[i].DisposeAsync();
+            }
+        }
+
+        private void StopRetryLanesAccepting()
+        {
+            GroupCommitLane<WorkflowKernel.RetryLeaseRotationRequest, AllocationLease?>[] lanesToStop;
+            using (this.gate.EnterScope())
+            {
+                lanesToStop = [.. this.retryLanes];
+            }
+
+            for (int i = 0; i < lanesToStop.Length; i++)
+            {
+                lanesToStop[i].StopAccepting();
             }
         }
 
