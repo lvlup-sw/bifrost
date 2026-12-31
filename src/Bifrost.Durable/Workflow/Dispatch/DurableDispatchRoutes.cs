@@ -849,7 +849,111 @@ public sealed class DurableDispatchRoutes
                 supervisorOnly));
         }
 
+        this.DowngradeMixedGraphPools(graphs, owners);
         return owners.ToFrozenDictionary(StringComparer.Ordinal);
+    }
+
+    private void DowngradeMixedGraphPools(
+        IReadOnlySet<string> graphs,
+        Dictionary<string, PoolExecutionOwner> owners)
+    {
+        var graphPools = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+        foreach (var route in this.routes.Values)
+        {
+            if (!graphs.Contains(route.GraphDigest))
+            {
+                continue;
+            }
+
+            if (!graphPools.TryGetValue(route.GraphDigest, out var list))
+            {
+                list = [];
+                graphPools[route.GraphDigest] = list;
+            }
+
+            list.Add(route.Pool);
+        }
+
+        bool changed = true;
+        while (changed)
+        {
+            changed = this.RunMixedGraphDowngradePass(graphPools.Values, owners);
+        }
+    }
+
+    private bool RunMixedGraphDowngradePass(
+        IEnumerable<List<string>> graphPoolLists,
+        Dictionary<string, PoolExecutionOwner> owners)
+    {
+        bool changed = false;
+        foreach (var list in graphPoolLists)
+        {
+            if (this.DowngradeGraphIfMixed(list, owners))
+            {
+                changed = true;
+            }
+        }
+
+        return changed;
+    }
+
+    private bool DowngradeGraphIfMixed(
+        List<string> pools,
+        Dictionary<string, PoolExecutionOwner> owners)
+    {
+        if (!this.GraphHasFallbackDocumentPool(pools, owners))
+        {
+            return false;
+        }
+
+        bool changed = false;
+        foreach (string pool in pools)
+        {
+            if (!owners.TryGetValue(pool, out var owner))
+            {
+                continue;
+            }
+
+            bool isKernel = owner.Match(
+                static () => true,
+                static () => true,
+                static () => false,
+                static () => false);
+            if (!isKernel)
+            {
+                continue;
+            }
+
+            owners[pool] = PoolExecutionOwner.LegacyDocument.Instance;
+            changed = true;
+        }
+
+        return changed;
+    }
+
+    private bool GraphHasFallbackDocumentPool(
+        List<string> pools,
+        Dictionary<string, PoolExecutionOwner> owners)
+    {
+        foreach (string pool in pools)
+        {
+            if (!owners.TryGetValue(pool, out var owner))
+            {
+                continue;
+            }
+
+            int kind = owner.Match(
+                static () => 0,
+                static () => 0,
+                static () => 1,
+                static () => 2);
+            if (kind == 2 || (kind == 1 && this.SupervisedKernelPoolLimits(pool) is null))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private PoolExecutionOwner ClassifyPoolOwner(

@@ -571,6 +571,8 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
 
     protected abstract AllocationLimits AllocationLimits { get; }
 
+    protected override AllocationLimits? DefaultAllocationLimits => this.AllocationLimits;
+
     protected abstract ValueTask<(NpgsqlConnection Connection, bool Rented)> OpenWorkflowBatchConnectionAsync();
 
     protected abstract ValueTask ReturnWorkflowBatchConnectionAsync(NpgsqlConnection connection, bool rented, bool faulted);

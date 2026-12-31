@@ -69,5 +69,6 @@ internal sealed class ServerMemoWriteLane : IAsyncDisposable
     internal readonly record struct MemoWriteBatchOutcome(
         LeaseFenceStatus Status,
         JsonElement? StoredValue,
-        string? StoredSchemaId);
+        string? StoredSchemaId,
+        Exception? Fault = null);
 }

@@ -584,7 +584,7 @@ internal abstract partial class WorkflowKernel
             .Array(NpgsqlDbType.Uuid, nextLeases)
             .Array(NpgsqlDbType.Interval, durations);
 
-        await using var call = await this.EnterFenceAsync(cancellationToken);
+        await using var call = await this.EnterFenceAsync(cancellationToken, tenants.Segment, scopes.Segment);
         await using var fenced = await call.ReadFunctionAsync(cmd, cancellationToken);
         await ReadRetryRotationResultsAsync(fenced.Reader, inputs, outputs, cancellationToken);
     }

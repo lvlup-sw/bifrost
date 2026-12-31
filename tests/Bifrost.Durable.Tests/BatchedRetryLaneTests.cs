@@ -8,6 +8,7 @@ using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow;
 using Bifrost.Durable.Workflow.Kernel;
 using Bifrost.Postgres;
+using Bifrost.Tests.Shared;
 using Npgsql;
 
 namespace Bifrost.Durable.Tests;
@@ -99,20 +100,22 @@ public sealed class BatchedRetryLaneTests
         string pool = "p-" + tenant;
 
         await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(baseConn);
+        await using var counted = ExchangeCounter.Open(baseConn);
         await EnsureStoresAsync(source, ct);
 
-        await using var kernel = new TestRetryKernel(source, pool);
+        await using var kernel = new TestRetryKernel(counted.DataSource, pool);
         try
         {
             const int runCount = 64;
-            const int retryRuns = 7;
+            const int retryRuns = 19;
             var seeded = await SeedRunningKernelRunsAsync(source, tenant, runCount, ct);
 
             await WarmUpRetryLaneAsync(kernel, seeded[0], ct);
             var seededMeasure = await SeedRunningKernelRunsAsync(source, tenant + "-m", runCount, ct);
 
-            long baselineCommits = await MeasureBaselineStepCommitsAsync(source, runCount, ct);
-            long beforeWithRetry = await ReadDatabaseCommitsAsync(source, ct);
+            long baselineExchanges = await MeasureBaselineStepCommitsAsync(counted, baselineBatches: 24, ct);
+            long beforeExchanges = counted.Exchanges;
+            long beforeBatches = kernel.RetryRotationBatchCount;
             var retryTasks = new Task<AllocationLease?>[retryRuns];
             for (int i = 0; i < retryRuns; i++)
             {
@@ -126,10 +129,13 @@ public sealed class BatchedRetryLaneTests
                 await Assert.That(rotated[i]).IsNotNull();
             }
 
-            long retryOnlyCommits = Math.Max(1L, await ReadDatabaseCommitsAsync(source, ct) - beforeWithRetry);
-            double totalRatio = (double)(baselineCommits + retryOnlyCommits) / baselineCommits;
+            long retryOnlyExchanges = counted.Exchanges - beforeExchanges;
+            long retryBatches = kernel.RetryRotationBatchCount - beforeBatches;
+            await Assert.That(retryBatches).IsGreaterThanOrEqualTo(1L);
+            await Assert.That(retryOnlyExchanges).IsGreaterThanOrEqualTo(1L);
+            double totalRatio = (double)(baselineExchanges + retryOnlyExchanges) / baselineExchanges;
             await Assert.That(totalRatio).IsLessThanOrEqualTo(1.25).Because(
-                $"Baseline commits={baselineCommits}, 10% batched retry commits={retryOnlyCommits}, ratio={totalRatio:F3}");
+                $"Baseline exchanges={baselineExchanges}, 10% batched retry exchanges={retryOnlyExchanges}, batches={retryBatches}, ratio={totalRatio:F3}");
         }
         finally
         {
@@ -144,30 +150,19 @@ public sealed class BatchedRetryLaneTests
         await Assert.That(rotated).IsNotNull();
     }
 
-    private static async Task<long> MeasureBaselineStepCommitsAsync(NpgsqlDataSource source, int runCount, CancellationToken ct)
+    private static async Task<long> MeasureBaselineStepCommitsAsync(ExchangeCounter.CountedSource counted, int baselineBatches, CancellationToken ct)
     {
-        long before = await ReadDatabaseCommitsAsync(source, ct);
-        for (int i = 0; i < 8; i++)
+        long before = counted.Exchanges;
+        for (int i = 0; i < baselineBatches; i++)
         {
-            await using var scope = await WorkflowConnectionScope.OpenAsync(source, ct);
+            await using var scope = await WorkflowConnectionScope.OpenAsync(counted.DataSource, ct);
             await using var tx = await scope.BeginRepeatableAttemptAsync(cancellationToken: ct);
             await using var cmd = new NpgsqlCommand("SELECT pg_current_xact_id()", scope.Connection, tx.Transaction);
             _ = await cmd.ExecuteScalarAsync(ct);
             await FencedCommit.CommitAsync(tx, ct);
         }
 
-        _ = runCount;
-        long delta = await ReadDatabaseCommitsAsync(source, ct) - before;
-        return Math.Max(delta, 8L);
-    }
-
-    private static async Task<long> ReadDatabaseCommitsAsync(NpgsqlDataSource source, CancellationToken ct)
-    {
-        await using var scope = await WorkflowConnectionScope.OpenAsync(source, ct);
-        await using var cmd = new NpgsqlCommand(
-            "SELECT xact_commit::bigint FROM pg_stat_database WHERE datname = current_database()",
-            scope.Connection);
-        return Convert.ToInt64(await cmd.ExecuteScalarAsync(ct));
+        return counted.Exchanges - before;
     }
 
     private static async Task EnsureStoresAsync(NpgsqlDataSource source, CancellationToken ct)

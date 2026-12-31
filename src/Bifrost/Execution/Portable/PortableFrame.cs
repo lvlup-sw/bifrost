@@ -293,6 +293,29 @@ internal sealed class PortableFrame
             : throw Fault(PortableFaultKind.Type, "The function must give a duration.");
     }
 
+    internal DateTimeOffset Instant(PortableProgram program)
+    {
+        this.Run(program);
+        var value = this.stack[0];
+        if (value.Kind == PortableValueKind.Text && this.TryBytes(in value, out var bytes) && PortableText.TryReadInstant(bytes, out long read))
+        {
+            value = PortableValue.Instant(read);
+        }
+
+        if (value.Kind != PortableValueKind.Instant)
+        {
+            throw Fault(PortableFaultKind.Type, "The function must give an instant.");
+        }
+
+        long maxMilliseconds = DateTimeOffset.MaxValue.UtcTicks / TimeSpan.TicksPerMillisecond;
+        if (value.Milliseconds < 0 || value.Milliseconds > maxMilliseconds)
+        {
+            throw Fault(PortableFaultKind.Overflow, "The instant is outside the supported range.");
+        }
+
+        return new DateTimeOffset(value.Milliseconds * TimeSpan.TicksPerMillisecond, TimeSpan.Zero);
+    }
+
     private static PortableEvaluationException Fault(PortableFaultKind kind, string message) => new(kind, message);
 
     private static JsonElement Constant(ReadOnlySpan<byte> json)

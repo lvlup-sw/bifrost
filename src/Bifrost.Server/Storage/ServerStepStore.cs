@@ -7,6 +7,7 @@
 using System.Collections.Concurrent;
 using System.Data;
 using System.Globalization;
+using System.Runtime.ExceptionServices;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text.Json;
@@ -319,11 +320,62 @@ public sealed partial class ServerStepStore
             request.SchemaId,
             rawValueJson);
 
-        ServerMemoWriteLane.MemoWriteBatchOutcome outcome = this.memoLane is { } lane
+        bool batchSafe = IsPostgresJsonbCompatible(rawValueJson, request.StepKey, request.SchemaId);
+        ServerMemoWriteLane.MemoWriteBatchOutcome outcome = batchSafe && this.memoLane is { } lane
             ? await lane.EnqueueAsync(item, cancellationToken)
             : await this.ExecuteSingleMemoWriteAsync(item, cancellationToken);
+        if (outcome.Fault is not null)
+        {
+            ExceptionDispatchInfo.Throw(outcome.Fault);
+        }
+
         return (outcome.Status, outcome.StoredValue, outcome.StoredSchemaId);
     }
+
+    private static bool IsPostgresJsonbCompatible(string rawValueJson, string stepKey, string? schemaId)
+    {
+        if (stepKey.IndexOf('\0') >= 0 || (schemaId is not null && schemaId.IndexOf('\0') >= 0))
+        {
+            return false;
+        }
+
+        if (rawValueJson.IndexOf('\0') >= 0)
+        {
+            return false;
+        }
+
+        return !ContainsEscapedNullCodePoint(rawValueJson);
+    }
+
+    private static bool ContainsEscapedNullCodePoint(string json)
+    {
+        int index = 0;
+        while ((index = json.IndexOf("\\u0000", index, StringComparison.OrdinalIgnoreCase)) >= 0)
+        {
+            if ((CountPrecedingBackslashes(json, index) & 1) == 0)
+            {
+                return true;
+            }
+
+            index += 6;
+        }
+
+        return false;
+    }
+
+    private static int CountPrecedingBackslashes(string json, int index)
+    {
+        int backslashes = 0;
+        for (int i = index - 1; i >= 0 && json[i] == '\\'; i--)
+        {
+            backslashes++;
+        }
+
+        return backslashes;
+    }
+
+    private static bool IsPostgresDataError(PostgresException exception) =>
+        exception.SqlState is { Length: >= 2 } state && state.StartsWith("22", StringComparison.Ordinal);
 
     private async ValueTask<ServerMemoWriteLane.MemoWriteBatchOutcome> ExecuteSingleMemoWriteAsync(
         ServerMemoWriteLane.MemoWriteBatchItem item,
@@ -333,11 +385,56 @@ public sealed partial class ServerStepStore
         using var outputLease = PooledArrayLease<ServerMemoWriteLane.MemoWriteBatchOutcome>.Rent(1);
         inputLease.Span[0] = item;
         outputLease.Span[0] = new ServerMemoWriteLane.MemoWriteBatchOutcome(LeaseFenceStatus.StaleLease, null, null);
-        await ExecuteMemoWriteBatchAsync(this.dataSource, inputLease.Memory[..1], outputLease.Memory[..1], cancellationToken);
+        await ExecuteMemoWriteBatchCoreAsync(this.dataSource, inputLease.Memory[..1], outputLease.Memory[..1], cancellationToken);
         return outputLease.Span[0];
     }
 
     internal static async ValueTask ExecuteMemoWriteBatchAsync(
+        NpgsqlDataSource dataSource,
+        ReadOnlyMemory<ServerMemoWriteLane.MemoWriteBatchItem> inputs,
+        Memory<ServerMemoWriteLane.MemoWriteBatchOutcome> outputs,
+        CancellationToken cancellationToken)
+    {
+        PostgresException? batchFault = null;
+        try
+        {
+            await ExecuteMemoWriteBatchCoreAsync(dataSource, inputs, outputs, cancellationToken);
+            return;
+        }
+        catch (PostgresException ex) when (inputs.Length > 1 && IsPostgresDataError(ex))
+        {
+            batchFault = ex;
+        }
+
+        _ = batchFault;
+        for (int i = 0; i < inputs.Length; i++)
+        {
+            var isolatedOutcome = await ExecuteMemoWriteIsolatedAsync(dataSource, inputs.Span[i], cancellationToken);
+            outputs.Span[i] = isolatedOutcome;
+        }
+    }
+
+    private static async ValueTask<ServerMemoWriteLane.MemoWriteBatchOutcome> ExecuteMemoWriteIsolatedAsync(
+        NpgsqlDataSource dataSource,
+        ServerMemoWriteLane.MemoWriteBatchItem item,
+        CancellationToken cancellationToken)
+    {
+        using var singleIn = PooledArrayLease<ServerMemoWriteLane.MemoWriteBatchItem>.Rent(1);
+        using var singleOut = PooledArrayLease<ServerMemoWriteLane.MemoWriteBatchOutcome>.Rent(1);
+        singleIn.Span[0] = item;
+        singleOut.Span[0] = new ServerMemoWriteLane.MemoWriteBatchOutcome(LeaseFenceStatus.StaleLease, null, null);
+        try
+        {
+            await ExecuteMemoWriteBatchCoreAsync(dataSource, singleIn.Memory[..1], singleOut.Memory[..1], cancellationToken);
+            return singleOut.Span[0];
+        }
+        catch (PostgresException ex) when (IsPostgresDataError(ex))
+        {
+            return new ServerMemoWriteLane.MemoWriteBatchOutcome(LeaseFenceStatus.StaleLease, null, null, Fault: ex);
+        }
+    }
+
+    private static async ValueTask ExecuteMemoWriteBatchCoreAsync(
         NpgsqlDataSource dataSource,
         ReadOnlyMemory<ServerMemoWriteLane.MemoWriteBatchItem> inputs,
         Memory<ServerMemoWriteLane.MemoWriteBatchOutcome> outputs,

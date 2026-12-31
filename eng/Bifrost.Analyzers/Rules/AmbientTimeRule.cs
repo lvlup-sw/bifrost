@@ -144,7 +144,10 @@ internal static class AmbientTimeRule
         }
 
         var root = FindRootOperation(invocation);
-        return LocalHasPositiveTimeSpanPadding(root, localRef.Local);
+        int latestSpanStart = -1;
+        bool latestHasPadding = false;
+        FindLatestReachingLocalWrite(root, localRef.Local, invocation.Syntax.SpanStart, ref latestSpanStart, ref latestHasPadding);
+        return latestHasPadding;
     }
 
     private static IOperation FindRootOperation(IOperation operation)
@@ -158,32 +161,36 @@ internal static class AmbientTimeRule
         return current;
     }
 
-    private static bool LocalHasPositiveTimeSpanPadding(IOperation operation, ILocalSymbol targetLocal)
+    private static void FindLatestReachingLocalWrite(
+        IOperation operation,
+        ILocalSymbol targetLocal,
+        int callSpanStart,
+        ref int latestSpanStart,
+        ref bool latestHasPadding)
     {
+        int spanStart = operation.Syntax.SpanStart;
         if (operation is IVariableDeclaratorOperation declarator
-            && SymbolEqualityComparer.Default.Equals(declarator.Symbol, targetLocal)
-            && ContainsPositiveTimeSpanPadding(declarator.Initializer?.Value))
+            && spanStart < callSpanStart
+            && spanStart >= latestSpanStart
+            && SymbolEqualityComparer.Default.Equals(declarator.Symbol, targetLocal))
         {
-            return true;
+            latestSpanStart = spanStart;
+            latestHasPadding = ContainsPositiveTimeSpanPadding(declarator.Initializer?.Value);
         }
-
-        if (operation is ISimpleAssignmentOperation assignment
+        else if (operation is ISimpleAssignmentOperation assignment
+            && spanStart < callSpanStart
+            && spanStart >= latestSpanStart
             && assignment.Target is ILocalReferenceOperation targetRef
-            && SymbolEqualityComparer.Default.Equals(targetRef.Local, targetLocal)
-            && ContainsPositiveTimeSpanPadding(assignment.Value))
+            && SymbolEqualityComparer.Default.Equals(targetRef.Local, targetLocal))
         {
-            return true;
+            latestSpanStart = spanStart;
+            latestHasPadding = ContainsPositiveTimeSpanPadding(assignment.Value);
         }
 
         foreach (var child in operation.ChildOperations)
         {
-            if (LocalHasPositiveTimeSpanPadding(child, targetLocal))
-            {
-                return true;
-            }
+            FindLatestReachingLocalWrite(child, targetLocal, callSpanStart, ref latestSpanStart, ref latestHasPadding);
         }
-
-        return false;
     }
 
     private static bool IsWakeTimerCall(string methodName) =>
@@ -216,7 +223,7 @@ internal static class AmbientTimeRule
             return true;
         }
 
-        if (operation is IInvocationOperation { TargetMethod: { Name: "Add" or "AddMilliseconds" or "AddSeconds" or "AddTicks" } method } call
+        if (operation is IInvocationOperation { TargetMethod: { Name: "Add" or "AddMilliseconds" or "AddSeconds" or "AddMinutes" or "AddHours" or "AddDays" or "AddTicks" } method } call
             && method.ContainingType.Name == "DateTimeOffset"
             && call.Arguments.Length == 1
             && (IsPositiveTimeSpanFactory(call.Arguments[0].Value) || IsPositiveNumericLiteral(call.Arguments[0].Value)))
@@ -240,7 +247,7 @@ internal static class AmbientTimeRule
         var unwrapped = Shared.RoslynUnwrap.BuiltInConversions(operation);
         if (unwrapped is not IInvocationOperation call
             || call.TargetMethod.ContainingType.Name != "TimeSpan"
-            || call.TargetMethod.Name is not ("FromMilliseconds" or "FromSeconds" or "FromTicks" or "FromMicroseconds")
+            || call.TargetMethod.Name is not ("FromMilliseconds" or "FromSeconds" or "FromMinutes" or "FromHours" or "FromDays" or "FromTicks" or "FromMicroseconds")
             || call.Arguments.Length != 1)
         {
             return false;

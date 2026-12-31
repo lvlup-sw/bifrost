@@ -291,7 +291,7 @@ internal sealed class ServerProgram
         var planned = DurableCoordinator.PlanResolvedKernelCursorStatic(
             execution, routes: null, expectedRunRevision: 0, run, cursor.Node, cursor.State, cursor.Iterations, now, terminalEndNode: cursor.End)
             ?? throw new InvalidOperationException("The entry of the workflow has no plan.");
-        return this.AttachTerminalEmission(run, expectedRevision: 0, planned)!;
+        return this.AttachTerminalEmission(run, expectedRevision: 0, planned, now, throwOnProjectionFailure: true)!;
     }
 
     /// <summary>
@@ -302,27 +302,36 @@ internal sealed class ServerProgram
     /// <param name="nodeKey">The dispatch node key.</param>
     /// <param name="state">The committed state payload.</param>
     /// <param name="input">Receives the reconstructed step input element.</param>
+    /// <param name="error">Receives the failure reason when reconstruction fails.</param>
     /// <returns>True when the dispatch node was found and its input was reconstructed.</returns>
-    internal bool TryPrepareDispatchInput(WorkflowRunIdentity run, string nodeKey, JsonElement state, out JsonElement input)
+    internal bool TryPrepareDispatchInput(
+        WorkflowRunIdentity run,
+        string nodeKey,
+        JsonElement state,
+        out JsonElement input,
+        out string? error)
     {
         var pinned = run with { ActivationId = this.Activation.Manifest.Identity };
         if (DurableCoordinator.CreateKernelExecutionStatic(this.Catalog, pinned, null, DateTimeOffset.UnixEpoch) is not { } execution)
         {
             input = default;
+            error = "KernelExecutionUnavailable";
             return false;
         }
 
         using var budget = DurableCoordinator.BeginTransitionBudget(execution.Bindings);
-        var prepared = execution.Planner.TryPrepare(pinned, nodeKey, Guid.CreateVersion7(), state).Match(
-            static intent => intent,
-            static _ => (DispatchIntent?)null);
+        var (prepared, failureMessage) = execution.Planner.TryPrepare(pinned, nodeKey, Guid.CreateVersion7(), state).Match(
+            static intent => ((DispatchIntent?)intent, (string?)null),
+            static failure => ((DispatchIntent?)null, failure.Exception.Message));
         if (prepared is null)
         {
             input = default;
+            error = string.IsNullOrWhiteSpace(failureMessage) ? "StepInputPreparationFailed" : failureMessage;
             return false;
         }
 
         input = DetachedJson.ParseElement(prepared.InputBytes.AsSpan());
+        error = null;
         return true;
     }
 
@@ -411,7 +420,7 @@ internal sealed class ServerProgram
         }
 
         using var budget = DurableCoordinator.BeginTransitionBudget(execution.Bindings);
-        return execution.Walker.TrySleepDuration(node, definition, state).Match(
+        return execution.Walker.TrySleepDuration(node, definition, state, now).Match(
             static duration => WorkflowCodeOutcome<TimeSpan?>.Succeeded(duration),
             static failure => WorkflowCodeOutcome<TimeSpan?>.Failed(failure));
     }
@@ -484,7 +493,7 @@ internal sealed class ServerProgram
             transition.Carry([record]);
         }
 
-        return this.AttachTerminalEmission(run, expectedRevision, transition);
+        return this.AttachTerminalEmission(run, expectedRevision, transition, now, throwOnProjectionFailure: false);
     }
 
     /// <summary>
@@ -582,7 +591,9 @@ internal sealed class ServerProgram
             run,
             expectedRevision,
             DurableCoordinator.PlanEmbeddedKernelSignalConsumed(
-                this.Catalog, routes: null, run, expectedRevision, node, state, loops, runOriginJson: null, payload, now, deliveryId));
+                this.Catalog, routes: null, run, expectedRevision, node, state, loops, runOriginJson: null, payload, now, deliveryId),
+            now,
+            throwOnProjectionFailure: false);
 
     /// <summary>Plans the transition of an approval decision or of an approval timeout (DR-4, DR-5).</summary>
     /// <param name="run">The run.</param>
@@ -599,7 +610,9 @@ internal sealed class ServerProgram
             run,
             expectedRevision,
             DurableCoordinator.PlanEmbeddedKernelApprovalDecision(
-                this.Catalog, routes: null, run, expectedRevision, node, state, loops, runOriginJson: null, outcome, now));
+                this.Catalog, routes: null, run, expectedRevision, node, state, loops, runOriginJson: null, outcome, now),
+            now,
+            throwOnProjectionFailure: false);
 
     /// <summary>Plans the transition of a due sleep or of a signal timeout (DR-4, DR-5).</summary>
     /// <param name="due">The claimed wake, with the deployment id that the run stores.</param>
@@ -621,13 +634,15 @@ internal sealed class ServerProgram
         {
             ActivationId = this.Activation.Manifest.Identity,
         };
-        return this.AttachTerminalEmission(identity, due.Revision, transition);
+        return this.AttachTerminalEmission(identity, due.Revision, transition, now, throwOnProjectionFailure: true);
     }
 
     private DurableCoordinator.EmbeddedKernelTransition? AttachTerminalEmission(
         WorkflowRunIdentity run,
         int expectedRevision,
-        DurableCoordinator.EmbeddedKernelTransition? transition)
+        DurableCoordinator.EmbeddedKernelTransition? transition,
+        DateTimeOffset now,
+        bool throwOnProjectionFailure)
     {
         if (transition is null
             || transition.Failure is not null
@@ -659,13 +674,19 @@ internal sealed class ServerProgram
             OutcomeRevision: null,
             ChildCallId: null);
         JsonElement receiptArg = PortableInputs.Receipt(completion);
-        JsonElement projected = WorkflowCodeGateway.Invoke(this.functions, emit.Projection, [transition.StateElement, receiptArg], "terminal-projection").Match(
-            static value => value,
-            static failure =>
+        var (projected, projectionError) = WorkflowCodeGateway.Invoke(this.functions, emit.Projection, [transition.StateElement, receiptArg], "terminal-projection").Match(
+            static value => (value, (WorkflowCodeFailure?)null),
+            static failure => (default(JsonElement), (WorkflowCodeFailure?)failure));
+        if (projectionError is { } failed)
+        {
+            if (throwOnProjectionFailure)
             {
-                failure.Throw();
-                throw failure.Exception;
-            });
+                failed.Throw();
+            }
+
+            return BuildProjectionReviewTransition(run, expectedRevision, committedRevision, endNode, transition, failed, now);
+        }
+
         string payloadJson = projected.GetRawText();
         string payloadDigest = Utf8Sha256.HexLower(payloadJson);
         string codecDigest = this.SchemaDigest(emit.Projection.OutputSchema) ?? string.Empty;
@@ -687,6 +708,35 @@ internal sealed class ServerProgram
             payloadDigest,
             receiptJson)]);
         return transition;
+    }
+
+    private static DurableCoordinator.EmbeddedKernelTransition BuildProjectionReviewTransition(
+        WorkflowRunIdentity run,
+        int expectedRevision,
+        int committedRevision,
+        string endNode,
+        DurableCoordinator.EmbeddedKernelTransition transition,
+        WorkflowCodeFailure failed,
+        DateTimeOffset now)
+    {
+        var review = DurableCoordinator.ReviewEmbeddedKernelDecision(
+            expectedRevision,
+            run,
+            runOriginJson: null,
+            transition.StateElement,
+            transition.LoopIterations,
+            WorkflowKernel.DecisionFailure.Of(
+                failed.Exception,
+                WorkflowKernel.DecisionInputKind.Position,
+                endNode,
+                "terminal-projection:" + committedRevision.ToString(CultureInfo.InvariantCulture)),
+            now);
+        if (transition.SideRecords is { Count: > 0 } carried)
+        {
+            review.Carry(carried);
+        }
+
+        return review;
     }
 
     /// <summary>

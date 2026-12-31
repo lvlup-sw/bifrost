@@ -48,6 +48,8 @@ internal sealed class FusedWakeAndParallelJoin : Microsoft.EntityFrameworkCore.M
             p_next_lease uuid,
             p_grant_lease boolean,
             p_lease_duration interval,
+            p_pool_cap integer DEFAULT 2147483647,
+            p_tenant_cap integer DEFAULT 2147483647,
             p_recovery_installation text DEFAULT NULL,
             p_recovery_epoch bigint DEFAULT NULL)
         RETURNS TABLE (
@@ -69,14 +71,37 @@ internal sealed class FusedWakeAndParallelJoin : Microsoft.EntityFrameworkCore.M
             v_status text;
             v_now timestamptz;
             v_existing_sha text;
+            v_existing_name text;
             v_cursor_status text;
             v_cursor_name text;
             v_cursor_timeout timestamptz;
             v_lease_exp timestamptz;
             v_admitted boolean := false;
+            v_pool_active integer := 0;
+            v_tenant_active integer := 0;
         BEGIN
             IF p_recovery_installation IS NOT NULL THEN
                 PERFORM bifrost_server.require_recovery_epoch_v1(p_recovery_installation, p_recovery_epoch);
+            END IF;
+
+            IF p_grant_lease AND p_next_status = 'Running' AND p_next_work IS NOT NULL AND p_next_lease IS NOT NULL THEN
+                INSERT INTO bifrost_allocation.pool (pool, active_count)
+                VALUES (p_pool, 0)
+                ON CONFLICT (pool) DO NOTHING;
+
+                SELECT p.active_count
+                INTO v_pool_active
+                FROM bifrost_allocation.pool AS p
+                WHERE p.pool = p_pool
+                FOR UPDATE;
+
+                SELECT COALESCE(pta.active_count, 0)
+                INTO v_tenant_active
+                FROM bifrost_allocation.pool_tenant_active AS pta
+                WHERE pta.pool = p_pool AND pta.tenant = p_tenant
+                FOR UPDATE;
+
+                v_tenant_active := COALESCE(v_tenant_active, 0);
             END IF;
 
             SELECT wr.run_id, wr.generation, wr.revision, wr.status
@@ -98,8 +123,8 @@ internal sealed class FusedWakeAndParallelJoin : Microsoft.EntityFrameworkCore.M
                 RETURN;
             END IF;
 
-            SELECT ws.payload_sha256
-            INTO v_existing_sha
+            SELECT ws.payload_sha256, ws.signal_name
+            INTO v_existing_sha, v_existing_name
             FROM bifrost_server.workflow_signal AS ws
             WHERE ws.tenant = p_tenant
               AND ws.workflow_name = p_wf_name
@@ -108,7 +133,8 @@ internal sealed class FusedWakeAndParallelJoin : Microsoft.EntityFrameworkCore.M
               AND ws.deduplication_id = p_dedup_id;
 
             IF FOUND THEN
-                IF COALESCE(v_existing_sha, '') = COALESCE(p_payload_sha, '') THEN
+                IF COALESCE(v_existing_sha, '') = COALESCE(p_payload_sha, '')
+                   AND COALESCE(v_existing_name, '') = COALESCE(p_signal_name, '') THEN
                     RETURN QUERY SELECT 2::smallint, v_rev, v_now, NULL::timestamptz, false;
                 ELSE
                     RETURN QUERY SELECT 8::smallint, v_rev, v_now, NULL::timestamptz, false;
@@ -125,6 +151,12 @@ internal sealed class FusedWakeAndParallelJoin : Microsoft.EntityFrameworkCore.M
             INTO v_cursor_status, v_cursor_name, v_cursor_timeout
             FROM bifrost_server.workflow_signal_cursor AS sc
             WHERE sc.cursor_id = p_cursor_id
+              AND sc.tenant = p_tenant
+              AND sc.workflow_name = p_wf_name
+              AND sc.workflow_version = p_wf_ver
+              AND sc.scope = p_scope
+              AND sc.generation = v_gen
+              AND sc.revision = v_rev
             FOR UPDATE;
 
             IF NOT FOUND OR v_cursor_status <> 'Pending' OR v_cursor_name <> p_signal_name
@@ -159,8 +191,20 @@ internal sealed class FusedWakeAndParallelJoin : Microsoft.EntityFrameworkCore.M
               AND scope = p_scope;
 
             IF p_grant_lease AND p_next_status = 'Running' AND p_next_work IS NOT NULL AND p_next_lease IS NOT NULL THEN
-                v_lease_exp := v_now + p_lease_duration;
-                v_admitted := true;
+                v_pool_active := v_pool_active + (SELECT count(*)::int FROM (
+                    SELECT 1 FROM bifrost_allocation.open_work AS ow
+                    WHERE ow.pool = p_pool
+                      AND (ow.supervisor_retry_at IS NULL OR ow.supervisor_retry_at <= v_now)
+                    LIMIT p_pool_cap) AS active_pool);
+                v_tenant_active := v_tenant_active + (SELECT count(*)::int FROM (
+                    SELECT 1 FROM bifrost_allocation.open_work AS ow
+                    WHERE ow.pool = p_pool AND ow.tenant = p_tenant
+                      AND (ow.supervisor_retry_at IS NULL OR ow.supervisor_retry_at <= v_now)
+                    LIMIT p_tenant_cap) AS active_tenant);
+                IF v_pool_active < p_pool_cap AND v_tenant_active < p_tenant_cap THEN
+                    v_lease_exp := v_now + p_lease_duration;
+                    v_admitted := true;
+                END IF;
             END IF;
 
             UPDATE bifrost_server.workflow_run
@@ -191,15 +235,22 @@ internal sealed class FusedWakeAndParallelJoin : Microsoft.EntityFrameworkCore.M
                     p_tenant, p_next_work, COALESCE(p_next_invocation, p_next_work), p_pool,
                     p_wf_name, p_wf_ver, p_scope, v_now);
 
-                INSERT INTO bifrost_allocation.pool (pool, active_count)
-                VALUES (p_pool, 1)
-                ON CONFLICT (pool) DO UPDATE
-                SET active_count = bifrost_allocation.pool.active_count + 1;
+                UPDATE bifrost_allocation.pool
+                SET active_count = active_count + 1
+                WHERE pool = p_pool;
 
                 INSERT INTO bifrost_allocation.pool_tenant_active (pool, tenant, active_count)
                 VALUES (p_pool, p_tenant, 1)
                 ON CONFLICT (pool, tenant) DO UPDATE
                 SET active_count = bifrost_allocation.pool_tenant_active.active_count + 1;
+            ELSIF p_next_status = 'Running' AND COALESCE(p_next_node, '') <> '' THEN
+                INSERT INTO bifrost_server.workflow_queue (
+                    pool, tenant, workflow_name, workflow_version, scope,
+                    invocation_id, queued_at, not_before, queue_kind)
+                VALUES (
+                    p_pool, p_tenant, p_wf_name, p_wf_ver, p_scope,
+                    COALESCE(p_next_invocation, p_next_work, gen_random_uuid()), v_now, NULL::timestamptz, 1::smallint)
+                ON CONFLICT (tenant, workflow_name, workflow_version, scope) DO NOTHING;
             END IF;
 
             RETURN QUERY SELECT 1::smallint, v_rev + 1, v_now, v_lease_exp, v_admitted;
@@ -232,6 +283,8 @@ internal sealed class FusedWakeAndParallelJoin : Microsoft.EntityFrameworkCore.M
             p_next_lease uuid,
             p_grant_lease boolean,
             p_lease_duration interval,
+            p_pool_cap integer DEFAULT 2147483647,
+            p_tenant_cap integer DEFAULT 2147483647,
             p_recovery_installation text DEFAULT NULL,
             p_recovery_epoch bigint DEFAULT NULL)
         RETURNS TABLE (
@@ -257,9 +310,31 @@ internal sealed class FusedWakeAndParallelJoin : Microsoft.EntityFrameworkCore.M
             v_app_timeout timestamptz;
             v_lease_exp timestamptz;
             v_admitted boolean := false;
+            v_pool_active integer := 0;
+            v_tenant_active integer := 0;
         BEGIN
             IF p_recovery_installation IS NOT NULL THEN
                 PERFORM bifrost_server.require_recovery_epoch_v1(p_recovery_installation, p_recovery_epoch);
+            END IF;
+
+            IF p_grant_lease AND p_next_status = 'Running' AND p_next_work IS NOT NULL AND p_next_lease IS NOT NULL THEN
+                INSERT INTO bifrost_allocation.pool (pool, active_count)
+                VALUES (p_pool, 0)
+                ON CONFLICT (pool) DO NOTHING;
+
+                SELECT p.active_count
+                INTO v_pool_active
+                FROM bifrost_allocation.pool AS p
+                WHERE p.pool = p_pool
+                FOR UPDATE;
+
+                SELECT COALESCE(pta.active_count, 0)
+                INTO v_tenant_active
+                FROM bifrost_allocation.pool_tenant_active AS pta
+                WHERE pta.pool = p_pool AND pta.tenant = p_tenant
+                FOR UPDATE;
+
+                v_tenant_active := COALESCE(v_tenant_active, 0);
             END IF;
 
             SELECT wr.run_id, wr.generation, wr.revision, wr.status
@@ -285,6 +360,12 @@ internal sealed class FusedWakeAndParallelJoin : Microsoft.EntityFrameworkCore.M
             INTO v_app_status, v_app_decision, v_app_timeout
             FROM bifrost_server.workflow_approval AS wa
             WHERE wa.approval_id = p_approval_id
+              AND wa.tenant = p_tenant
+              AND wa.workflow_name = p_wf_name
+              AND wa.workflow_version = p_wf_ver
+              AND wa.scope = p_scope
+              AND wa.generation = v_gen
+              AND wa.revision = v_rev
             FOR UPDATE;
 
             IF NOT FOUND THEN
@@ -323,8 +404,20 @@ internal sealed class FusedWakeAndParallelJoin : Microsoft.EntityFrameworkCore.M
               AND scope = p_scope;
 
             IF p_grant_lease AND p_next_status = 'Running' AND p_next_work IS NOT NULL AND p_next_lease IS NOT NULL THEN
-                v_lease_exp := v_now + p_lease_duration;
-                v_admitted := true;
+                v_pool_active := v_pool_active + (SELECT count(*)::int FROM (
+                    SELECT 1 FROM bifrost_allocation.open_work AS ow
+                    WHERE ow.pool = p_pool
+                      AND (ow.supervisor_retry_at IS NULL OR ow.supervisor_retry_at <= v_now)
+                    LIMIT p_pool_cap) AS active_pool);
+                v_tenant_active := v_tenant_active + (SELECT count(*)::int FROM (
+                    SELECT 1 FROM bifrost_allocation.open_work AS ow
+                    WHERE ow.pool = p_pool AND ow.tenant = p_tenant
+                      AND (ow.supervisor_retry_at IS NULL OR ow.supervisor_retry_at <= v_now)
+                    LIMIT p_tenant_cap) AS active_tenant);
+                IF v_pool_active < p_pool_cap AND v_tenant_active < p_tenant_cap THEN
+                    v_lease_exp := v_now + p_lease_duration;
+                    v_admitted := true;
+                END IF;
             END IF;
 
             UPDATE bifrost_server.workflow_run
@@ -355,15 +448,22 @@ internal sealed class FusedWakeAndParallelJoin : Microsoft.EntityFrameworkCore.M
                     p_tenant, p_next_work, COALESCE(p_next_invocation, p_next_work), p_pool,
                     p_wf_name, p_wf_ver, p_scope, v_now);
 
-                INSERT INTO bifrost_allocation.pool (pool, active_count)
-                VALUES (p_pool, 1)
-                ON CONFLICT (pool) DO UPDATE
-                SET active_count = bifrost_allocation.pool.active_count + 1;
+                UPDATE bifrost_allocation.pool
+                SET active_count = active_count + 1
+                WHERE pool = p_pool;
 
                 INSERT INTO bifrost_allocation.pool_tenant_active (pool, tenant, active_count)
                 VALUES (p_pool, p_tenant, 1)
                 ON CONFLICT (pool, tenant) DO UPDATE
                 SET active_count = bifrost_allocation.pool_tenant_active.active_count + 1;
+            ELSIF p_next_status = 'Running' AND COALESCE(p_next_node, '') <> '' THEN
+                INSERT INTO bifrost_server.workflow_queue (
+                    pool, tenant, workflow_name, workflow_version, scope,
+                    invocation_id, queued_at, not_before, queue_kind)
+                VALUES (
+                    p_pool, p_tenant, p_wf_name, p_wf_ver, p_scope,
+                    COALESCE(p_next_invocation, p_next_work, gen_random_uuid()), v_now, NULL::timestamptz, 1::smallint)
+                ON CONFLICT (tenant, workflow_name, workflow_version, scope) DO NOTHING;
             END IF;
 
             RETURN QUERY SELECT 1::smallint, v_rev + 1, v_now, v_lease_exp, v_admitted;

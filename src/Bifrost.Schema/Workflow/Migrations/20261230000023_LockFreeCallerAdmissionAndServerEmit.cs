@@ -61,6 +61,7 @@ internal sealed class LockFreeCallerAdmissionAndServerEmit : Microsoft.EntityFra
         DECLARE
             v_now timestamptz := clock_timestamp();
             v_gen_scope text;
+            v_existing_gen bigint;
             v_inserted_run uuid;
         BEGIN
             v_gen_scope := CASE
@@ -71,6 +72,17 @@ internal sealed class LockFreeCallerAdmissionAndServerEmit : Microsoft.EntityFra
             INSERT INTO bifrost_allocation.generation (tenant, scope, generation)
             VALUES (p_tenant, v_gen_scope, 1)
             ON CONFLICT (tenant, scope) DO NOTHING;
+
+            SELECT g.generation
+            INTO v_existing_gen
+            FROM bifrost_allocation.generation AS g
+            WHERE g.tenant = p_tenant AND g.scope = v_gen_scope
+            FOR SHARE;
+
+            IF v_existing_gen IS DISTINCT FROM 1 THEN
+                RETURN QUERY SELECT false, NULL::uuid, v_now;
+                RETURN;
+            END IF;
 
             INSERT INTO bifrost_server.workflow_run (
                 tenant, workflow_name, workflow_version, scope, run_id,

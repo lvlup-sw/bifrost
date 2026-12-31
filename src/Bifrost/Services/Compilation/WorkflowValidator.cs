@@ -610,7 +610,8 @@ internal static partial class GraphValidator
 
                 break;
             case NodeKind.Sleep when node.Function is not null:
-                if (!IsValidBinding1(node.Function, PlatformSchemas.Duration, state))
+                if (!IsValidBinding1(node.Function, PlatformSchemas.Duration, state)
+                    && !IsValidBinding2(node.Function, PlatformSchemas.Instant, state, PlatformSchemas.Instant))
                 {
                     BindingSlow(node.Function, $"{wfPrefix}/nodes/{DisplayId(node.Key)}/function", PlatformSchemas.Duration, errors, state);
                 }

@@ -10,6 +10,7 @@ using System.Text.Json;
 using Bifrost.Durable.Allocation;
 using Bifrost.Postgres;
 using Bifrost.Schema;
+using Bifrost.Tests.Shared;
 using Npgsql;
 
 namespace Bifrost.Server.Tests;
@@ -34,10 +35,11 @@ public sealed class BatchedMemoWriteLaneTests
         var codec = new ServerLeaseTokenCodec(signingKey);
 
         await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(baseConn);
+        await using var counted = ExchangeCounter.Open(baseConn);
         await EnsureStoresAsync(source, ct);
 
-        await using var lane = new ServerMemoWriteLane(source);
-        var store = new ServerStepStore(source, codec, TimeProvider.System, lane);
+        await using var lane = new ServerMemoWriteLane(counted.DataSource);
+        var store = new ServerStepStore(counted.DataSource, codec, TimeProvider.System, lane);
         try
         {
             const int runCount = 64;
@@ -45,7 +47,8 @@ public sealed class BatchedMemoWriteLaneTests
 
             await WarmUpLaneAsync(store, runs[0], ct);
 
-            long commitsBefore = await ReadDatabaseCommitsAsync(source, ct);
+            long batchesBefore = lane.BatchCount;
+            long exchangesBefore = counted.Exchanges;
             var burstTasks = new Task<(LeaseFenceStatus Status, JsonElement? StoredValue, string? StoredSchemaId)>[runCount + 4];
             for (int i = 0; i < runCount; i++)
             {
@@ -59,7 +62,8 @@ public sealed class BatchedMemoWriteLaneTests
             }
 
             var burstResults = await Task.WhenAll(burstTasks);
-            long commitsDelta = await ReadDatabaseCommitsAsync(source, ct) - commitsBefore;
+            long batchesDelta = lane.BatchCount - batchesBefore;
+            long exchangesDelta = counted.Exchanges - exchangesBefore;
 
             for (int i = 0; i < runCount; i++)
             {
@@ -73,8 +77,12 @@ public sealed class BatchedMemoWriteLaneTests
                 await Assert.That(burstResults[runCount + j].Status).IsEqualTo(LeaseFenceStatus.StaleLease);
             }
 
-            await Assert.That(commitsDelta).IsLessThanOrEqualTo(6L).Because(
-                $"64 concurrent memo writes + 4 stale writes must coalesce to <= 6 commits (observed {commitsDelta}, batches={lane.BatchCount})");
+            await Assert.That(batchesDelta).IsGreaterThanOrEqualTo(1L);
+            await Assert.That(batchesDelta).IsLessThanOrEqualTo(6L).Because(
+                $"64 concurrent memo writes + 4 stale writes must coalesce to <= 6 lane batches (observed batches={batchesDelta}, exchanges={exchangesDelta})");
+            await Assert.That(exchangesDelta).IsGreaterThanOrEqualTo(1L);
+            await Assert.That(exchangesDelta).IsLessThanOrEqualTo(6L).Because(
+                $"64 concurrent memo writes + 4 stale writes must coalesce to <= 6 DB exchanges/commits (observed exchanges={exchangesDelta}, batches={batchesDelta})");
 
             var twentyTurnTasks = new Task<(LeaseFenceStatus Status, JsonElement? StoredValue, string? StoredSchemaId)>[20];
             for (int turn = 0; turn < 20; turn++)
@@ -219,15 +227,6 @@ public sealed class BatchedMemoWriteLaneTests
             tx);
         PgParamBuilder.For(insertSlot.Parameters).Text(tenant).Uuid(workId).Uuid(invocationId).Text(wfScope);
         await insertSlot.ExecuteNonQueryAsync(ct);
-    }
-
-    private static async Task<long> ReadDatabaseCommitsAsync(NpgsqlDataSource source, CancellationToken ct)
-    {
-        await using var scope = await WorkflowConnectionScope.OpenAsync(source, ct);
-        await using var cmd = new NpgsqlCommand(
-            "SELECT xact_commit::bigint FROM pg_stat_database WHERE datname = current_database()",
-            scope.Connection);
-        return Convert.ToInt64(await cmd.ExecuteScalarAsync(ct));
     }
 
     private static async Task CleanupTenantAsync(NpgsqlDataSource source, string tenant, CancellationToken ct)

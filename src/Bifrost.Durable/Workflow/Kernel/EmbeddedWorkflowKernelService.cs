@@ -620,6 +620,12 @@ internal sealed partial class EmbeddedWorkflowKernelService(
             if (!configured)
             {
                 LogIncompatiblePoolConfig(logger, pool);
+                if (this.exclusiveKernelPools.ContainsKey(pool))
+                {
+                    throw new InvalidOperationException(
+                        $"Pool '{pool}' is owned exclusively by the embedded workflow kernel, but its persisted PostgreSQL pool configuration is incompatible.");
+                }
+
                 continue;
             }
 
@@ -1736,6 +1742,27 @@ internal sealed partial class EmbeddedWorkflowKernelService(
     }
 
     private async ValueTask<bool> SweepPoolUnderGateAsync(
+        EmbeddedPoolKernel poolKernel,
+        bool reclaimExpired,
+        CancellationToken cancellationToken)
+    {
+        if (!await this.RunInitialPoolSweepPassAsync(poolKernel, reclaimExpired, cancellationToken))
+        {
+            return false;
+        }
+
+        string pool = poolKernel.PoolName;
+        while (!cancellationToken.IsCancellationRequested &&
+            this.pendingResweepPools.ContainsKey(pool) &&
+            this.sweepGates.TryAcquire(pool, out var followupLease))
+        {
+            await this.RunPoolSweepPassAsync(pool, poolKernel, followupLease, cancellationToken);
+        }
+
+        return !cancellationToken.IsCancellationRequested;
+    }
+
+    private async ValueTask<bool> RunInitialPoolSweepPassAsync(
         EmbeddedPoolKernel poolKernel,
         bool reclaimExpired,
         CancellationToken cancellationToken)

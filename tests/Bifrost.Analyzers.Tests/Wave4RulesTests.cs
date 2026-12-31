@@ -75,4 +75,64 @@ public sealed class Wave4RulesTests
         await Assert.That(result.CompilerErrors).IsEmpty();
         await Assert.That(result.Ids).IsEquivalentTo([BfiCatalog.Bfi005, BfiCatalog.Bfi005]);
     }
+
+    [Test]
+    public async Task RejectsLargerTimeUnitPaddingAndRespectsReachingDefinitionOrder()
+    {
+        var scope = AnalyzerHarness.Scope(BfiCatalog.Bfi005, """
+            "deterministic": ["Fixture.DeterministicDummy"],
+            "symbols": ["System.DateTime.UtcNow"],
+            "entryPoint": "TimeProvider"
+            """);
+        const string source = """
+            using System;
+            namespace Fixture;
+
+            public static class DeterministicDummy
+            {
+            }
+
+            public sealed class PoolWakeHarness
+            {
+                public void ArmLocalWakeTimer(DateTimeOffset target, bool notifyPeers)
+                {
+                }
+
+                public void BadMinutesPadding(DateTimeOffset dueAt)
+                {
+                    this.ArmLocalWakeTimer(dueAt.AddMinutes(1), notifyPeers: false);
+                }
+
+                public void BadHoursTimeSpanPadding(DateTimeOffset dueAt)
+                {
+                    this.ArmLocalWakeTimer(dueAt + TimeSpan.FromHours(1), notifyPeers: false);
+                }
+
+                public void BadDaysPadding(DateTimeOffset dueAt)
+                {
+                    this.ArmLocalWakeTimer(dueAt.AddDays(1), notifyPeers: false);
+                }
+
+                public void GoodLaterReassignment(DateTimeOffset deadline)
+                {
+                    DateTimeOffset target = deadline;
+                    this.ArmLocalWakeTimer(target, notifyPeers: false);
+                    target = deadline.AddSeconds(1);
+                    _ = target;
+                }
+
+                public void BadReachingReassignment(DateTimeOffset deadline)
+                {
+                    DateTimeOffset target = deadline;
+                    target = deadline.AddMinutes(2);
+                    this.ArmLocalWakeTimer(target, notifyPeers: false);
+                }
+            }
+            """;
+
+        var result = await AnalyzerHarness.RunAsync(source, scope);
+
+        await Assert.That(result.CompilerErrors).IsEmpty();
+        await Assert.That(result.Ids).IsEquivalentTo([BfiCatalog.Bfi005, BfiCatalog.Bfi005, BfiCatalog.Bfi005, BfiCatalog.Bfi005]);
+    }
 }

@@ -215,6 +215,24 @@ internal static class WorkflowCodeGateway
         }
     }
 
+    internal static WorkflowCodeOutcome<DateTimeOffset> EvaluatePortableInstant(
+        PortableFunctions functions,
+        BindingReference expression,
+        JsonElement state,
+        DateTimeOffset now)
+    {
+        ArgumentNullException.ThrowIfNull(functions);
+        ArgumentNullException.ThrowIfNull(expression);
+        try
+        {
+            return WorkflowCodeOutcome<DateTimeOffset>.Succeeded(functions.Instant(expression, state, now));
+        }
+        catch (Exception error) when (error is not OperationCanceledException)
+        {
+            return WorkflowCodeOutcome<DateTimeOffset>.Failed(new WorkflowCodeFailure(error, "sleep-until", expression.Id));
+        }
+    }
+
     /// <summary>Runs a workflow-code evaluation delegate through the canonical gateway, propagating cancellation.</summary>
     /// <typeparam name="TState">The explicit state passed to the delegate.</typeparam>
     /// <typeparam name="TResult">The result type.</typeparam>

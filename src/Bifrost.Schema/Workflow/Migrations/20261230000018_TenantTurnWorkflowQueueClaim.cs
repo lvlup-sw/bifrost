@@ -200,9 +200,9 @@ internal sealed class TenantTurnWorkflowQueueClaim : Microsoft.EntityFrameworkCo
                     ) AS u
                     GROUP BY tenant
                 ),
-                eligible_tenants AS MATERIALIZED (
+                tenants_with_room AS MATERIALIZED (
                     SELECT dt.tenant,
-                           row_number() OVER (ORDER BY dt.turn_bucket ASC, dt.tenant COLLATE "C" ASC) AS turn_ord,
+                           dt.turn_bucket,
                            ($5::integer - (
                                coalesce((SELECT pta.active_count FROM bifrost_allocation.pool_tenant_active AS pta
                                          WHERE pta.pool = $1::text AND pta.tenant = dt.tenant), 0)
@@ -223,7 +223,55 @@ internal sealed class TenantTurnWorkflowQueueClaim : Microsoft.EntityFrameworkCo
                               AND (ow.supervisor_retry_at IS NULL OR ow.supervisor_retry_at <= t.now)
                             LIMIT $5::integer) AS active)
                     ) < $5::integer
-                    ORDER BY dt.turn_bucket ASC, dt.tenant COLLATE "C" ASC
+                ),
+                eligible_tenants AS MATERIALIZED (
+                    SELECT tr.tenant,
+                           row_number() OVER (ORDER BY tr.turn_bucket ASC, tr.tenant COLLATE "C" ASC) AS turn_ord,
+                           tr.tenant_room
+                    FROM tenants_with_room AS tr
+                    CROSS JOIN timing AS t
+                    WHERE EXISTS (
+                              SELECT 1
+                              FROM bifrost_server.workflow_queue AS qr
+                              WHERE qr.pool = $1::text
+                                AND qr.tenant = tr.tenant
+                                AND qr.not_before IS NULL
+                                AND qr.queue_kind IN (0, 1, 3)
+                                AND ($10 IS NULL OR EXISTS (
+                                    SELECT 1
+                                    FROM bifrost_server.workflow_run AS wr_r
+                                    WHERE wr_r.tenant = qr.tenant
+                                      AND wr_r.workflow_name = qr.workflow_name
+                                      AND wr_r.workflow_version = qr.workflow_version
+                                      AND wr_r.scope >= qr.scope
+                                      AND wr_r.scope <= qr.scope
+                                      AND wr_r.service_schema = $10
+                                    ORDER BY wr_r.tenant COLLATE "C", wr_r.workflow_name COLLATE "C", wr_r.workflow_version, wr_r.scope COLLATE "C"
+                                    LIMIT 1))
+                              ORDER BY qr.queued_seq ASC
+                              LIMIT 1)
+                       OR EXISTS (
+                              SELECT 1
+                              FROM bifrost_server.workflow_queue AS qd
+                              WHERE qd.pool = $1::text
+                                AND qd.tenant = tr.tenant
+                                AND qd.not_before IS NOT NULL
+                                AND qd.not_before <= t.now
+                                AND qd.queue_kind IN (0, 1, 3)
+                                AND ($10 IS NULL OR EXISTS (
+                                    SELECT 1
+                                    FROM bifrost_server.workflow_run AS wr_d
+                                    WHERE wr_d.tenant = qd.tenant
+                                      AND wr_d.workflow_name = qd.workflow_name
+                                      AND wr_d.workflow_version = qd.workflow_version
+                                      AND wr_d.scope >= qd.scope
+                                      AND wr_d.scope <= qd.scope
+                                      AND wr_d.service_schema = $10
+                                    ORDER BY wr_d.tenant COLLATE "C", wr_d.workflow_name COLLATE "C", wr_d.workflow_version, wr_d.scope COLLATE "C"
+                                    LIMIT 1))
+                              ORDER BY qd.not_before ASC, qd.queued_seq ASC
+                              LIMIT 1)
+                    ORDER BY tr.turn_bucket ASC, tr.tenant COLLATE "C" ASC
                     LIMIT v_room
                 ),
                 picked AS (

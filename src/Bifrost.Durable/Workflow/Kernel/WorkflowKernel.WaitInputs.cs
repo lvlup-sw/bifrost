@@ -607,14 +607,34 @@ internal abstract partial class WorkflowKernel
     {
         if (signal.Kind != WaitInputKindSignal
             || signal.Proposal is not null
+            || signal.ExpectedDeployment is not null
+            || signal.ExpectedGraphDigest is not null
             || options.CallerTransaction is not null
             || this.SignalIngressLane is not { } lane)
         {
             return this.ApplySingleWaitInputAsync(signal, options, cancellationToken);
         }
 
-        var item = new SignalIngressBatchItem(signal, CheckGeneration: true, options.WaitForLock);
-        return lane.EnqueueAsync(item, cancellationToken);
+        if (signal.FindFault() is { } fault)
+        {
+            return ValueTask.FromResult(InvalidInput(fault));
+        }
+
+        var item = new SignalIngressBatchItem(signal, options.Pool ?? this.DefaultPool, CheckGeneration: true, WaitForLock: false);
+        return this.EnqueueSignalIngressWithBusyFallbackAsync(lane, item, signal, options, cancellationToken);
+    }
+
+    private async ValueTask<WaitInputResult> EnqueueSignalIngressWithBusyFallbackAsync(
+        GroupCommitLane<SignalIngressBatchItem, WaitInputResult> lane,
+        SignalIngressBatchItem item,
+        WaitInput signal,
+        WaitInputBatchOptions options,
+        CancellationToken cancellationToken)
+    {
+        var result = await lane.EnqueueAsync(item, cancellationToken);
+        return result.Code == WaitInputCode.Busy && options.WaitForLock
+            ? await this.ApplySingleWaitInputAsync(signal, options, cancellationToken)
+            : result;
     }
 
     private async ValueTask<WaitInputResult> ApplySingleWaitInputAsync(
@@ -719,6 +739,39 @@ internal abstract partial class WorkflowKernel
         bool waitForLock,
         CancellationToken cancellationToken)
     {
+        PostgresException fault;
+        try
+        {
+            await this.ExecuteDeliverSignalsSubBatchCoreAsync(inputs, outputs, checkGeneration, waitForLock, cancellationToken);
+            return;
+        }
+        catch (PostgresException exception) when (IsItemFault(exception))
+        {
+            fault = exception;
+        }
+
+        if (inputs.Length == 1)
+        {
+            outputs.Span[0] = InvalidInput($"The database refused the item with SQLSTATE {fault.SqlState}.");
+            return;
+        }
+
+        for (int i = 0; i < inputs.Length; i++)
+        {
+            var item = inputs.Span[i];
+            var singleOptions = new WaitInputBatchOptions { Pool = item.Pool, WaitForLock = item.WaitForLock };
+            var singleResult = await this.ApplySingleWaitInputAsync(item.Signal, singleOptions, cancellationToken);
+            outputs.Span[i] = singleResult;
+        }
+    }
+
+    private async ValueTask ExecuteDeliverSignalsSubBatchCoreAsync(
+        ReadOnlyMemory<SignalIngressBatchItem> inputs,
+        Memory<WaitInputResult> outputs,
+        bool checkGeneration,
+        bool waitForLock,
+        CancellationToken cancellationToken)
+    {
         int count = inputs.Length;
         using var ords = PooledUnnestColumn<int>.Rent(count);
         using var tenants = PooledUnnestColumn<string>.Rent(count);
@@ -775,9 +828,9 @@ internal abstract partial class WorkflowKernel
             .Text(null)
             .BigInt(null);
 
-        await using var call = await this.EnterFenceAsync(cancellationToken);
+        await using var call = await this.EnterFenceAsync(cancellationToken, tenants.Segment, scopes.Segment);
         await using var fenced = await call.ReadFunctionAsync(cmd, cancellationToken);
-        await ReadSignalIngressBatchResultsAsync(fenced.Reader, inputs, outputs, cancellationToken);
+        await this.ReadSignalIngressBatchResultsAsync(fenced.Reader, inputs, outputs, cancellationToken);
     }
 
     private static void PopulateSignalIngressArrays(
@@ -817,7 +870,7 @@ internal abstract partial class WorkflowKernel
         }
     }
 
-    private static async ValueTask ReadSignalIngressBatchResultsAsync(
+    private async ValueTask ReadSignalIngressBatchResultsAsync(
         NpgsqlDataReader reader,
         ReadOnlyMemory<SignalIngressBatchItem> inputs,
         Memory<WaitInputResult> outputs,
@@ -832,7 +885,10 @@ internal abstract partial class WorkflowKernel
                 continue;
             }
 
-            outputs.Span[ord] = ReadDeliveredSignalRow(row, inputs.Span[ord].Signal);
+            var item = inputs.Span[ord];
+            var result = ReadDeliveredSignalRow(row, item.Signal);
+            outputs.Span[ord] = result;
+            this.HintWake(item.Pool, result.WakeAt);
         }
     }
 
@@ -905,6 +961,7 @@ internal abstract partial class WorkflowKernel
 
     internal readonly record struct SignalIngressBatchItem(
         WaitInput Signal,
+        string Pool,
         bool CheckGeneration,
         bool WaitForLock);
 

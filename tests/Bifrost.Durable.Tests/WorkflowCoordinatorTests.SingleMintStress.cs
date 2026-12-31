@@ -51,27 +51,7 @@ public sealed partial class WorkflowCoordinatorTests
 
             var kernel = host.Services.GetRequiredService<EmbeddedWorkflowKernelService>();
             var handle = new WorkflowHandle<int>("durable-proof", "flow", 1, Schema);
-            using var sweepStop = CancellationTokenSource.CreateLinkedTokenSource(token);
-            var sweeper = RunReclaimSweepStormAsync(kernel, host.PhysicalPool, sweepStop.Token);
-
-            var runs = new WorkflowRunIdentity[runCount];
-            var startTasks = new Task[runCount];
-            for (int i = 0; i < runCount; i++)
-            {
-                int runIndex = i;
-                startTasks[i] = StartSingleRunAsync(host.Services, handle, runIndex, runs, token);
-            }
-
-            await Task.WhenAll(startTasks);
-            for (int i = 0; i < runCount; i++)
-            {
-                var settled = await WaitForSettledRunAsync(host, runs[i], useWorkflowKernel: true, token);
-                await Assert.That(settled.TerminalOutcome).IsEqualTo(EdgeKind.Success);
-                await Assert.That(settled.State.GetInt32()).IsEqualTo(RunIndexInitial(i) + 30);
-            }
-
-            await sweepStop.CancelAsync();
-            await sweeper;
+            await RunSingleMintWorkloadUnderSweepStormAsync(host, kernel, handle, runCount, token);
 
             await Assert.That(Volatile.Read(ref duplicateEntries[0])).IsEqualTo(0);
             await Assert.That(stepEntries.Count).IsEqualTo(runCount * 3);
@@ -80,6 +60,48 @@ public sealed partial class WorkflowCoordinatorTests
         finally
         {
             await DropCarrierSchemasAsync(schema);
+        }
+    }
+
+    private static async Task RunSingleMintWorkloadUnderSweepStormAsync(
+        Fixture host,
+        EmbeddedWorkflowKernelService kernel,
+        WorkflowHandle<int> handle,
+        int runCount,
+        CancellationToken token)
+    {
+        using var sweepStop = CancellationTokenSource.CreateLinkedTokenSource(token);
+        var sweeper = RunReclaimSweepStormAsync(kernel, host.PhysicalPool, sweepStop.Token);
+        try
+        {
+            await StartAndSettleSingleMintRunsAsync(host, handle, runCount, token);
+        }
+        finally
+        {
+            await sweepStop.CancelAsync();
+            await sweeper;
+        }
+    }
+
+    private static async Task StartAndSettleSingleMintRunsAsync(
+        Fixture host,
+        WorkflowHandle<int> handle,
+        int runCount,
+        CancellationToken token)
+    {
+        var runs = new WorkflowRunIdentity[runCount];
+        var startTasks = new Task[runCount];
+        for (int i = 0; i < runCount; i++)
+        {
+            startTasks[i] = StartSingleRunAsync(host.Services, handle, i, runs, token);
+        }
+
+        await Task.WhenAll(startTasks);
+        for (int i = 0; i < runCount; i++)
+        {
+            var settled = await WaitForSettledRunAsync(host, runs[i], useWorkflowKernel: true, token);
+            await Assert.That(settled.TerminalOutcome).IsEqualTo(EdgeKind.Success);
+            await Assert.That(settled.State.GetInt32()).IsEqualTo(RunIndexInitial(i) + 30);
         }
     }
 

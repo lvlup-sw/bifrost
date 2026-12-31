@@ -868,6 +868,7 @@ public sealed partial class ServerWorkflowRuntime
             {
                 WorkflowStart = parsed.WorkflowStart,
                 Rollback = parsed.Rollback,
+                NeedsProgramInputReconstruction = parsed.NeedsProgramInputReconstruction,
             };
             updatedPayload = JsonSerializer.Serialize(compactRecovered, WireOptions);
         }

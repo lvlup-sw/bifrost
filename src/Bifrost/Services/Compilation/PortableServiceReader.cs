@@ -1562,10 +1562,12 @@ internal static class PortableServiceReader
                 ? Items(routes, pointer + "/routes", (state, result, payload),
                     static (route, at, context) => Edge(route, at, context.state, context.result, context.payload))
                 : [];
+            bool hasSleepUntil = kind == NodeKind.Sleep && step.TryGetProperty("until", out _);
             var function = kind switch
             {
                 NodeKind.Step => Position(step, "expression", pointer, state, state),
                 NodeKind.Join => Position(step, "merge", pointer, state, state, PlatformSchemas.JoinArms),
+                NodeKind.Sleep when hasSleepUntil => Position(step, "until", pointer, PlatformSchemas.Instant, state, PlatformSchemas.Instant),
                 NodeKind.Sleep => Position(step, "duration", pointer, PlatformSchemas.Duration, state),
                 _ => null,
             };
@@ -1592,7 +1594,7 @@ internal static class PortableServiceReader
                 step.TryGetProperty("maxIterations", out var iterations) ? iterations.GetInt32() : null,
                 Text(step, "approvalGrant"),
                 Retry(step, "retry"),
-                Span(step, "timeout"),
+                hasSleepUntil ? null : Span(step, "timeout"),
                 step.TryGetProperty("compensation", out var compensation) ? this.Compensation(compensation, pointer + "/compensation", state) : null,
                 Text(step, "context"),
                 Text(step, "diagnostic"))

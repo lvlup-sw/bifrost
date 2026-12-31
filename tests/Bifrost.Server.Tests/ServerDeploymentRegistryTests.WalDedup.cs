@@ -199,6 +199,7 @@ public sealed partial class ServerDeploymentRegistryTests
     /// Embedded checkpoint WAL floor (<c>(M + 1) * P</c>) with zero <c>"q"</c> payload duplication.
     /// </summary>
     [Test]
+    [NotInParallel]
     public async Task Server32KiBRandomPayloadWalMatchesEmbeddedFloorWithinTenPercent()
     {
         await using var db = await PrivateDatabase.CreateAsync(RequireDatabase());
@@ -244,6 +245,33 @@ public sealed partial class ServerDeploymentRegistryTests
         double ratio = (double)serverWalBytes / embeddedWalBytes;
         await Assert.That(ratio).IsLessThanOrEqualTo(1.10).Because(
             $"Server WAL ({serverWalBytes} B, {serverWalBytes / measuredRuns} B/run) exceeded 1.10x Embedded floor ({embeddedWalBytes} B, {embeddedWalBytes / measuredRuns} B/run); ratio={ratio:F3}");
+    }
+
+    /// <summary>
+    /// Verifies that a format 4 portable workflow whose entry resolves immediately to <c>End.Emit</c>
+    /// persists its <c>workflow_emission_receipt</c> atomically with the terminal run row (M13).
+    /// </summary>
+    [Test]
+    public async Task ImmediateEndEmitStartPersistsEmissionReceiptAtomicallyWithSucceededRun()
+    {
+        await using var db = await PrivateDatabase.CreateAsync(RequireDatabase());
+        await using var server = await StartClientHostAsync(db.ConnectionString);
+        var runtime = server.App.Services.GetRequiredService<ServerWorkflowRuntime>();
+        string immediateEmitFlow = $$$$"""
+            {"key":{"name":"emit-immediate","version":1},"stateSchema":"{{{{PayloadSchemaId}}}}","entry":"finish","steps":[
+             {"kind":"End","key":"finish","emit":{"messageSchema":"{{{{PayloadSchemaId}}}}","messageVersion":1,"projection":{{{{Field()}}}}} }]}
+            """;
+        await PublishAndActivateAsync(server.BaseUri, PayloadProgram(immediateEmitFlow));
+
+        await runtime.StartWorkflowAsync(PortableTenant, PayloadStart("emit-immediate", "emit-immediate-1", "emitted-payload"));
+        var finished = await WaitForRunAsync(runtime, "emit-immediate", "emit-immediate-1", static r => r.Status == ServerWorkflowRunStatus.Succeeded);
+
+        await Assert.That(finished.Status).IsEqualTo(ServerWorkflowRunStatus.Succeeded);
+        long receiptCount = await CountAsync(
+            db.ConnectionString,
+            "SELECT count(*) FROM bifrost_server.workflow_emission_receipt WHERE tenant = $1 AND scope = 'emit-immediate-1' AND end_node = 'finish'",
+            PortableTenant);
+        await Assert.That(receiptCount).IsEqualTo(1L);
     }
 
     private static string CreateIncompressiblePayload(int targetBytes, int seed)

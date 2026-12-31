@@ -4,6 +4,7 @@
 // </copyright>
 // =============================================================================
 
+using Bifrost.Durable.Allocation;
 using Bifrost.Postgres;
 using Npgsql;
 
@@ -58,7 +59,9 @@ internal abstract partial class WorkflowKernel
         Guid? NextInvocationId,
         Guid? NextWorkId,
         Guid? NextLeaseId,
-        bool GrantLease);
+        bool GrantLease,
+        int PoolCap = 0,
+        int PerTenantCap = 0);
 
     /// <summary>Parameters for <see cref="RecordApprovalAndClaimAsync"/>.</summary>
     internal sealed record FusedApprovalClaimRequest(
@@ -80,7 +83,9 @@ internal abstract partial class WorkflowKernel
         Guid? NextInvocationId,
         Guid? NextWorkId,
         Guid? NextLeaseId,
-        bool GrantLease);
+        bool GrantLease,
+        int PoolCap = 0,
+        int PerTenantCap = 0);
 
     /// <summary>Parameters for <see cref="FinishParallelArmAndFoldJoinAsync"/>.</summary>
     internal sealed record FinishParallelArmRequest(
@@ -98,11 +103,15 @@ internal abstract partial class WorkflowKernel
         Guid ParentWorkId,
         Guid ParentLeaseId);
 
+    /// <summary>Gets the default allocation limits for this kernel when a pool has no explicit registered override.</summary>
+    protected virtual AllocationLimits? DefaultAllocationLimits => null;
+
     /// <summary>Delivers a late signal and grants the post-wait step lease in one SQL commit.</summary>
     internal async Task<FusedWaitClaimResult> DeliverSignalAndClaimAsync(
         FusedSignalClaimRequest request,
         CancellationToken cancellationToken)
     {
+        var (poolCap, tenantCap) = this.ResolveFusedAllocationCaps(request.Pool, request.PoolCap, request.PerTenantCap);
         await using var connScope = await WorkflowConnectionScope.OpenAsync(this.DataSource, cancellationToken);
         await using var cmd = new NpgsqlCommand(DeliverSignalAndClaimCallSql, connScope.Connection);
         PgParamBuilder.For(cmd.Parameters)
@@ -131,7 +140,9 @@ internal abstract partial class WorkflowKernel
             .Uuid(request.NextWorkId)
             .Uuid(request.NextLeaseId)
             .Bool(request.GrantLease)
-            .Interval(this.StepLeaseDuration);
+            .Interval(this.StepLeaseDuration)
+            .Int(poolCap)
+            .Int(tenantCap);
 
         await using var call = await this.EnterFenceAsync(cancellationToken, request.Run.Tenant, request.Run.Scope);
         await using var fenced = await call.ReadFunctionAsync(cmd, cancellationToken);
@@ -156,6 +167,7 @@ internal abstract partial class WorkflowKernel
         FusedApprovalClaimRequest request,
         CancellationToken cancellationToken)
     {
+        var (poolCap, tenantCap) = this.ResolveFusedAllocationCaps(request.Pool, request.PoolCap, request.PerTenantCap);
         await using var connScope = await WorkflowConnectionScope.OpenAsync(this.DataSource, cancellationToken);
         await using var cmd = new NpgsqlCommand(RecordApprovalAndClaimCallSql, connScope.Connection);
         PgParamBuilder.For(cmd.Parameters)
@@ -181,7 +193,9 @@ internal abstract partial class WorkflowKernel
             .Uuid(request.NextWorkId)
             .Uuid(request.NextLeaseId)
             .Bool(request.GrantLease)
-            .Interval(this.StepLeaseDuration);
+            .Interval(this.StepLeaseDuration)
+            .Int(poolCap)
+            .Int(tenantCap);
 
         await using var call = await this.EnterFenceAsync(cancellationToken, request.Run.Tenant, request.Run.Scope);
         await using var fenced = await call.ReadFunctionAsync(cmd, cancellationToken);
@@ -325,5 +339,25 @@ internal abstract partial class WorkflowKernel
 
         var row = PgRowReader.Over(reader);
         return new CallerTxRunResult(row.Boolean(0), row.GuidOrNull(1), row.DateTimeOffset(2));
+    }
+
+    private (int PoolCap, int TenantCap) ResolveFusedAllocationCaps(string pool, int requestedPoolCap, int requestedTenantCap)
+    {
+        if (requestedPoolCap > 0 && requestedTenantCap > 0)
+        {
+            return (requestedPoolCap, requestedTenantCap);
+        }
+
+        if (this.TryGetRegisteredPoolLimits(pool, out _, out var registered))
+        {
+            return (registered.Pool, registered.PerTenant);
+        }
+
+        if (this.DefaultAllocationLimits is { } defaults)
+        {
+            return (defaults.Pool, defaults.PerTenant);
+        }
+
+        return (int.MaxValue, int.MaxValue);
     }
 }

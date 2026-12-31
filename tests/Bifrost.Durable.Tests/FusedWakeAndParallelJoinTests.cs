@@ -9,6 +9,7 @@ using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow.Kernel;
 using Bifrost.Postgres;
 using Bifrost.Schema;
+using Bifrost.Tests.Shared;
 using Npgsql;
 
 namespace Bifrost.Durable.Tests;
@@ -33,13 +34,14 @@ public sealed class FusedWakeAndParallelJoinTests
         string pool = "p-" + tenant;
 
         await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(baseConn);
+        await using var counted = ExchangeCounter.Open(baseConn);
         await EnsureStoresAsync(source, ct);
 
-        var kernel = new TestFusedKernel(source, pool);
+        var kernel = new TestFusedKernel(counted.DataSource, pool);
         try
         {
             var sigRun = await SeedWaitingSignalRunAsync(source, tenant, pool, "sig-late-1", ct);
-            long commitsBefore = await ReadDatabaseCommitsAsync(source, ct);
+            long exchangesBefore = counted.Exchanges;
 
             Guid nextInv = Guid.CreateVersion7();
             Guid nextWork = Guid.CreateVersion7();
@@ -69,13 +71,14 @@ public sealed class FusedWakeAndParallelJoinTests
                     GrantLease: true),
                 ct);
 
-            long commitsAfterSignal = await ReadDatabaseCommitsAsync(source, ct) - commitsBefore;
+            long exchangesAfterSignal = counted.Exchanges - exchangesBefore;
             await Assert.That(sigResult.Code).IsEqualTo(WorkflowKernel.WaitInputCode.Applied);
             await Assert.That(sigResult.Admitted).IsTrue();
             await Assert.That(sigResult.Revision).IsEqualTo(2);
             await Assert.That(sigResult.LeaseExpiresAt).IsNotNull();
-            await Assert.That(commitsAfterSignal).IsLessThanOrEqualTo(2L).Because(
-                $"deliver_signal_and_claim_v1 must fuse delivery + post-wait claim into <= 2 commits (observed {commitsAfterSignal})");
+            await Assert.That(exchangesAfterSignal).IsGreaterThanOrEqualTo(1L);
+            await Assert.That(exchangesAfterSignal).IsLessThanOrEqualTo(2L).Because(
+                $"deliver_signal_and_claim_v1 must fuse delivery + post-wait claim into <= 2 exchanges/commits (observed {exchangesAfterSignal})");
 
             var dupResult = await kernel.DeliverSignalAndClaimAsync(
                 new WorkflowKernel.FusedSignalClaimRequest(
@@ -89,7 +92,7 @@ public sealed class FusedWakeAndParallelJoinTests
             Guid appInv = Guid.CreateVersion7();
             Guid appWork = Guid.CreateVersion7();
             Guid appLease = Guid.CreateVersion7();
-            long appCommitsBefore = await ReadDatabaseCommitsAsync(source, ct);
+            long appExchangesBefore = counted.Exchanges;
 
             var appResult = await kernel.RecordApprovalAndClaimAsync(
                 new WorkflowKernel.FusedApprovalClaimRequest(
@@ -114,10 +117,11 @@ public sealed class FusedWakeAndParallelJoinTests
                     GrantLease: true),
                 ct);
 
-            long appCommitsDelta = await ReadDatabaseCommitsAsync(source, ct) - appCommitsBefore;
+            long appExchangesDelta = counted.Exchanges - appExchangesBefore;
             await Assert.That(appResult.Code).IsEqualTo(WorkflowKernel.WaitInputCode.Applied);
             await Assert.That(appResult.Admitted).IsTrue();
-            await Assert.That(appCommitsDelta).IsLessThanOrEqualTo(2L);
+            await Assert.That(appExchangesDelta).IsGreaterThanOrEqualTo(1L);
+            await Assert.That(appExchangesDelta).IsLessThanOrEqualTo(2L);
         }
         finally
         {
@@ -409,15 +413,6 @@ public sealed class FusedWakeAndParallelJoinTests
             tx);
         PgParamBuilder.For(cp.Parameters).Uuid(runId);
         await cp.ExecuteNonQueryAsync(ct);
-    }
-
-    private static async Task<long> ReadDatabaseCommitsAsync(NpgsqlDataSource source, CancellationToken ct)
-    {
-        await using var scope = await WorkflowConnectionScope.OpenAsync(source, ct);
-        await using var cmd = new NpgsqlCommand(
-            "SELECT xact_commit::bigint FROM pg_stat_database WHERE datname = current_database()",
-            scope.Connection);
-        return Convert.ToInt64(await cmd.ExecuteScalarAsync(ct));
     }
 
     private static async Task<long> CountScalarAsync(NpgsqlDataSource source, string sql, string tenant, CancellationToken ct)

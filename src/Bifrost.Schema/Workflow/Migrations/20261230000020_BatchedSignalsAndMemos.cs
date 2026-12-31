@@ -94,10 +94,15 @@ internal sealed class BatchedSignalsAndMemos : Microsoft.EntityFrameworkCore.Mig
                 UNION ALL
                 SELECT kl.tenant, kl.invocation_id, kl.generation, kl.work_id, kl.lease_id, kl.lease_expires_at FROM kernel_lease AS kl
             ),
+            timing AS MATERIALIZED (
+                SELECT clock_timestamp() AS observed_at
+                FROM (SELECT 1 FROM locked LIMIT 1) AS lock_barrier
+            ),
             checked AS MATERIALIZED (
                 SELECT l.tenant, l.invocation_id, l.generation, l.work_id, l.lease_id, l.lease_expires_at,
-                       clock_timestamp() AS observed_at
+                       t.observed_at
                 FROM locked AS l
+                CROSS JOIN timing AS t
             ),
             active_leases AS MATERIALIZED (
                 SELECT DISTINCT c.tenant, c.invocation_id, c.generation, c.work_id, c.lease_id

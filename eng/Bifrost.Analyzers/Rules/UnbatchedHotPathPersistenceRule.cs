@@ -75,7 +75,7 @@ internal static class UnbatchedHotPathPersistenceRule
     {
         if (context.ContainingSymbol is not IMethodSymbol caller
             || IsOwner(caller.ContainingType, owners)
-            || !IsHotExecutionPath(caller))
+            || !IsHotExecutionPath(caller, invocation))
         {
             return;
         }
@@ -113,11 +113,20 @@ internal static class UnbatchedHotPathPersistenceRule
         return false;
     }
 
-    private static bool IsHotExecutionPath(IMethodSymbol caller)
+    private static bool IsHotExecutionPath(IMethodSymbol caller, IOperation invocation)
     {
         if (TypeNames.Attribute(caller, HotExecutionPathAttribute) is not null)
         {
             return true;
+        }
+
+        for (var ancestor = invocation.Parent; ancestor is not null; ancestor = ancestor.Parent)
+        {
+            if (ancestor is ILocalFunctionOperation localFunction
+                && TypeNames.Attribute(localFunction.Symbol, HotExecutionPathAttribute) is not null)
+            {
+                return true;
+            }
         }
 
         for (var current = caller.ContainingType; current is not null; current = current.ContainingType)

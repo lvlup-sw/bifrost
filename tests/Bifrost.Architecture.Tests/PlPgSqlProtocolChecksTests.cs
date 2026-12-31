@@ -564,9 +564,16 @@ public sealed partial class PlPgSqlProtocolChecksTests
                     + (SELECT count(*)::int FROM (SELECT 1 FROM bifrost_allocation.workflow_pending AS wp WHERE wp.pool = $1 LIMIT $2) AS lim);
             END;
             """;
+        const string brokenUnboundedSubquery = """
+            BEGIN
+                RETURN COALESCE((SELECT pc.pending_count FROM bifrost_server.workflow_pool_pending_count AS pc WHERE pc.pool = $1), 0)
+                    + (SELECT count(*)::int FROM (SELECT 1 FROM bifrost_allocation.workflow_pending AS wp WHERE wp.pool = $1) AS lim);
+            END;
+            """;
 
         await Assert.That(CheckNoUnboundedHotTableAggregates("bifrost_server.broken_queue_count_v1", brokenQueueCount)).IsNotEmpty();
         await Assert.That(CheckNoUnboundedHotTableAggregates("bifrost_server.broken_run_sum_v1", brokenRunSum)).IsNotEmpty();
+        await Assert.That(CheckNoUnboundedHotTableAggregates("bifrost_server.broken_unbounded_subquery_v1", brokenUnboundedSubquery)).IsNotEmpty();
         await Assert.That(CheckNoUnboundedHotTableAggregates("bifrost_server.valid_counter_v1", validCounterAndBoundedProbe)).IsEmpty();
     }
 
@@ -600,7 +607,63 @@ public sealed partial class PlPgSqlProtocolChecksTests
             problems.Add($"PG009: {functionName} executes un-LIMITed {agg}(...) directly FROM {table}");
         }
 
+        CheckUnboundedDerivedTableAggregates(functionName, body, problems);
         return problems;
+    }
+
+    private static void CheckUnboundedDerivedTableAggregates(string functionName, string body, List<string> problems)
+    {
+        foreach (Match match in AggregateFromDerivedTableRegex().Matches(body))
+        {
+            int openIndex = match.Index + match.Length - 1;
+            string? subquery = ExtractBalancedParenthesized(body, openIndex);
+            if (subquery is null)
+            {
+                continue;
+            }
+
+            var tableMatch = HotRuntimeTableFromRegex().Match(subquery);
+            if (!tableMatch.Success || SqlLimitRegex().IsMatch(subquery))
+            {
+                continue;
+            }
+
+            string agg = match.Groups[1].Value;
+            string table = tableMatch.Groups[1].Value;
+            problems.Add($"PG009: {functionName} executes un-LIMITed {agg}(...) over derived table FROM {table}");
+        }
+    }
+
+    private static string? ExtractBalancedParenthesized(string text, int openIndex)
+    {
+        if (openIndex < 0 || openIndex >= text.Length || text[openIndex] != '(')
+        {
+            return null;
+        }
+
+        int depth = 0;
+        for (int i = openIndex; i < text.Length; i++)
+        {
+            char c = text[i];
+            if (c == '(')
+            {
+                depth++;
+                continue;
+            }
+
+            if (c != ')')
+            {
+                continue;
+            }
+
+            depth--;
+            if (depth == 0)
+            {
+                return text.Substring(openIndex + 1, i - openIndex - 1);
+            }
+        }
+
+        return null;
     }
 
     private static List<string> ReadLockWaitCaseLines()
@@ -765,9 +828,18 @@ public sealed partial class PlPgSqlProtocolChecksTests
                 RETURN QUERY SELECT true, p_run_id, clock_timestamp();
             END;
             """;
+        const string brokenInsertDoNothing = """
+            BEGIN
+                INSERT INTO bifrost_allocation.pool (pool)
+                VALUES (p_pool)
+                ON CONFLICT DO NOTHING;
+                RETURN QUERY SELECT true, p_run_id, clock_timestamp();
+            END;
+            """;
 
         await Assert.That(CheckCallerTxPoolLocks("broken_for_update", brokenForUpdate)).IsNotEmpty();
         await Assert.That(CheckCallerTxPoolLocks("broken_counter_update", brokenCounterUpdate)).IsNotEmpty();
+        await Assert.That(CheckCallerTxPoolLocks("broken_insert_do_nothing", brokenInsertDoNothing)).IsNotEmpty();
     }
 
     private static List<string> CheckCallerTxPoolLocks(string fnName, string body)
@@ -784,7 +856,7 @@ public sealed partial class PlPgSqlProtocolChecksTests
     [GeneratedRegex(@"\bFOR\s+(?:NO\s+KEY\s+)?UPDATE\b", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
     private static partial Regex ForUpdateRegex();
 
-    [GeneratedRegex(@"(?:(?:FROM|UPDATE|INTO)\s+(?:bifrost_allocation\.pool(?:_tenant_active)?|bifrost_server\.workflow_pool(?:_tenant)?_pending_count)\b[\s\S]{0,240}?(?:FOR\s+(?:NO\s+KEY\s+)?UPDATE|ON\s+CONFLICT[\s\S]{0,80}?DO\s+UPDATE|SET\s+))", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"(?:\bINSERT\s+INTO\s+(?:bifrost_allocation\.pool(?:_tenant_active)?|bifrost_server\.workflow_pool(?:_tenant)?_pending_count)\b|(?:FROM|UPDATE)\s+(?:bifrost_allocation\.pool(?:_tenant_active)?|bifrost_server\.workflow_pool(?:_tenant)?_pending_count)\b[\s\S]{0,240}?(?:FOR\s+(?:NO\s+KEY\s+)?UPDATE|SET\s+))", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
     private static partial Regex CallerTxSharedPoolLockRegex();
 
     [GeneratedRegex(@"\b(?:clock_timestamp|statement_timestamp|now)\s*\(\s*\)", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
@@ -798,6 +870,15 @@ public sealed partial class PlPgSqlProtocolChecksTests
 
     [GeneratedRegex(@"\b(count|sum|min|max)\s*\([^)]*\)\s*(?:FILTER\s*\([^)]*\)\s*)?(?:::[a-z0-9_]+\s*)?FROM\s+(bifrost_server\.workflow_run|bifrost_server\.workflow_queue|bifrost_server\.workflow_checkpoint|bifrost_allocation\.workflow_pending|bifrost_allocation\.open_work|bifrost_allocation\.intent|bifrost_effects\.attempt_step_memo)\b", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase | RegexOptions.Singleline)]
     private static partial Regex UnboundedHotTableAggregateRegex();
+
+    [GeneratedRegex(@"\b(count|sum|min|max)\s*\([^)]*\)\s*(?:FILTER\s*\([^)]*\)\s*)?(?:::[a-z0-9_]+\s*)?FROM\s*\(", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase | RegexOptions.Singleline)]
+    private static partial Regex AggregateFromDerivedTableRegex();
+
+    [GeneratedRegex(@"\bFROM\s+(bifrost_server\.workflow_run|bifrost_server\.workflow_queue|bifrost_server\.workflow_checkpoint|bifrost_allocation\.workflow_pending|bifrost_allocation\.open_work|bifrost_allocation\.intent|bifrost_effects\.attempt_step_memo)\b", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
+    private static partial Regex HotRuntimeTableFromRegex();
+
+    [GeneratedRegex(@"\bLIMIT\b", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
+    private static partial Regex SqlLimitRegex();
 
     [GeneratedRegex(@"CREATE\s+(?:OR\s+REPLACE\s+)?FUNCTION\s+(bifrost_[a-z0-9_]+\.[a-z0-9_]+)\s*\([^)]*\).*?\$\$;", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase | RegexOptions.Singleline)]
     private static partial Regex CreateFunctionHeaderRegex();

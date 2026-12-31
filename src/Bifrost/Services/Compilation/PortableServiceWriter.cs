@@ -451,7 +451,8 @@ internal static class PortableServiceWriter
                     }
                     else
                     {
-                        this.Expression("duration", node.Function);
+                        string fieldName = node.Function?.OutputSchema == PlatformSchemas.Instant ? "until" : "duration";
+                        this.Expression(fieldName, node.Function);
                     }
 
                     break;

@@ -5,11 +5,18 @@
 // =============================================================================
 
 using System.Data;
+using System.Text;
+using System.Text.Json;
 using Bifrost.Concurrency;
 using Bifrost.Durable.Allocation;
+using Bifrost.Durable.Workflow;
 using Bifrost.Durable.Workflow.Kernel;
+using Bifrost.Execution.Continuation;
+using Bifrost.Execution.Portable;
 using Bifrost.Postgres;
 using Bifrost.Schema;
+using Bifrost.Services.Compilation;
+using Bifrost.Tests.Shared;
 using Npgsql;
 
 namespace Bifrost.Durable.Tests;
@@ -48,6 +55,50 @@ public sealed class ExactHorizonTimerWakeTests
     }
 
     [Test]
+    public async Task PortableSleepUntilInstantValidatesOverridesDurationAndRejectsNonInstant()
+    {
+        const string stateShape = """{"closed":true,"properties":{"count":{"maximum":9007199254740991,"minimum":0,"type":"integer"}},"required":["count"],"type":"object"}""";
+        string shapeDigest = CanonicalJsonDigest.ComputeRawUtf8Hex(Encoding.UTF8.GetBytes(stateShape));
+        string validJson = BuildSleepUntilServiceJson(
+            shapeDigest,
+            stateShape,
+            """{"kind":"literal","value":{"type":"instant","value":"2026-12-31T12:05:00.000Z"}}""");
+
+        var valid = ServiceCompiler.CompileJson(validJson);
+        await Assert.That(valid.IsSuccess).IsTrue().Because(string.Join("; ", valid.Diagnostics.Select(static d => $"{d.Code} {d.Message}")));
+
+        var service = valid.Service!;
+        var workflow = service.Graph.Workflows[0];
+        var planner = new WorkflowPlanner(new WorkflowTransitionTable(workflow), new PortableFunctions(service));
+        var sleepNode = workflow.Nodes.Single(static n => n.Key == "nap");
+        using var stateDoc = JsonDocument.Parse("""{"count":1}""");
+
+        DateTimeOffset beforeTarget = new(2026, 12, 31, 12, 0, 0, TimeSpan.Zero);
+        DateTimeOffset afterTarget = new(2026, 12, 31, 12, 10, 0, TimeSpan.Zero);
+        await Assert.That(planner.SleepDuration("nap", sleepNode, stateDoc.RootElement, beforeTarget)).IsEqualTo(TimeSpan.FromMinutes(5));
+        await Assert.That(planner.SleepDuration("nap", sleepNode, stateDoc.RootElement, afterTarget)).IsEqualTo(TimeSpan.Zero);
+
+        string invalidJson = BuildSleepUntilServiceJson(
+            shapeDigest,
+            stateShape,
+            """{"kind":"literal","value":{"type":"boolean","value":true}}""");
+        var invalid = ServiceCompiler.CompileJson(invalidJson);
+        await Assert.That(invalid.IsSuccess).IsFalse();
+    }
+
+    private static string BuildSleepUntilServiceJson(string shapeDigest, string stateShape, string untilExpr) =>
+        $$$$"""
+        {"formatVersion":4,"serviceKey":"sleeptest",
+         "schemas":[{"id":"sleep.state.v1","digest":"{{{{shapeDigest}}}}","shape":{{{{stateShape}}}}}],
+         "pools":[],"jobs":[],
+         "workflows":[{"key":{"name":"sleep-until","version":1},"stateSchema":"sleep.state.v1","entry":"nap","steps":[
+          {"kind":"Sleep","key":"nap","duration":{"kind":"literal","value":{"type":"duration","value":"PT3600S"}},"until":{{{{untilExpr}}}},
+           "routes":[{"kind":"Next","label":"next","target":"finish"}]},
+          {"kind":"End","key":"finish"}]}],
+         "schedules":[],"requiredCapabilities":[],"roleContracts":[],"imports":[]}
+        """;
+
+    [Test]
     [NotInParallel]
     public async Task ClaimDueWaitsV2ReturnsDueRowsAndExactRemainingHorizonInOneCommit(CancellationToken ct)
     {
@@ -56,24 +107,26 @@ public sealed class ExactHorizonTimerWakeTests
         string pool = "p-" + tenant;
 
         await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(baseConn);
+        await using var counted = ExchangeCounter.Open(baseConn);
         await EnsureStoresAsync(source, ct);
 
-        var kernel = new TestWakeKernel(source, pool);
+        var kernel = new TestWakeKernel(counted.DataSource, pool);
         try
         {
             DateTimeOffset futureDue = DateTimeOffset.UtcNow + TimeSpan.FromMinutes(15);
             await SeedWaitingRunsAsync(source, tenant, pool, dueCount: 3, futureDue, ct);
 
-            long commitsBefore = await ReadDatabaseCommitsAsync(source, ct);
+            long exchangesBefore = counted.Exchanges;
             var page = await kernel.ClaimDueWaitsWithHorizonAsync(pool, 256, [], [], ct);
-            long commitsDelta = await ReadDatabaseCommitsAsync(source, ct) - commitsBefore;
+            long exchangesDelta = counted.Exchanges - exchangesBefore;
 
             await Assert.That(page.Items.Count).IsEqualTo(3);
             await Assert.That(page.Horizon.DueAt).IsNotNull();
             TimeSpan skew = (page.Horizon.DueAt!.Value - futureDue).Duration();
             await Assert.That(skew).IsLessThan(TimeSpan.FromSeconds(2));
-            await Assert.That(commitsDelta).IsLessThanOrEqualTo(2L).Because(
-                $"claim_due_waits_v2 must claim due waits and return the remaining exact horizon in <= 2 commits (observed {commitsDelta})");
+            await Assert.That(exchangesDelta).IsGreaterThanOrEqualTo(1L);
+            await Assert.That(exchangesDelta).IsLessThanOrEqualTo(2L).Because(
+                $"claim_due_waits_v2 must claim due waits and return the remaining exact horizon in <= 2 exchanges/commits (observed {exchangesDelta})");
         }
         finally
         {
@@ -161,15 +214,6 @@ public sealed class ExactHorizonTimerWakeTests
         }
 
         await FencedCommit.CommitAsync(tx, ct);
-    }
-
-    private static async Task<long> ReadDatabaseCommitsAsync(NpgsqlDataSource source, CancellationToken ct)
-    {
-        await using var scope = await WorkflowConnectionScope.OpenAsync(source, ct);
-        await using var cmd = new NpgsqlCommand(
-            "SELECT xact_commit::bigint FROM pg_stat_database WHERE datname = current_database()",
-            scope.Connection);
-        return Convert.ToInt64(await cmd.ExecuteScalarAsync(ct));
     }
 
     private static async Task CleanupTenantAsync(NpgsqlDataSource source, string tenant, CancellationToken ct)

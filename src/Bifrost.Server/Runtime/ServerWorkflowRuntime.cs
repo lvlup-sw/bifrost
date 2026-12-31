@@ -2228,7 +2228,8 @@ public sealed partial class ServerWorkflowRuntime
         ServerTransition? planned = null)
     {
         bool startsInWait = IsWaitContinuation(continuation);
-        if (initialSignal is null && !startsInWait)
+        bool hasSideRecords = planned?.SideRecords is { Count: > 0 };
+        if (initialSignal is null && !startsInWait && !hasSideRecords)
         {
             var startTransition = planned is null
                 ? ServerTransition.FromContinuation(this, continuation, validatedNext, admissionDeadline)
@@ -3890,7 +3891,7 @@ public sealed partial class ServerWorkflowRuntime
         string? source = rProp.GetString();
         if (string.Equals(source, RequestSourceState, StringComparison.Ordinal))
         {
-            return statePayload is not null ? UnwrapOrSerializeJsonElement(statePayload).Clone() : default;
+            return UnwrapOrSerializeJsonElement(statePayload).Clone();
         }
 
         if (string.Equals(source, RequestSourceProgram, StringComparison.Ordinal))
@@ -3928,21 +3929,25 @@ public sealed partial class ServerWorkflowRuntime
             ActivationId = deploymentId,
         };
         JsonElement stateEl = statePayload is not null ? UnwrapOrSerializeJsonElement(statePayload) : default;
-        return program.TryPrepareDispatchInput(runIdentity, currentNode, stateEl, out var reconstructed)
+        return program.TryPrepareDispatchInput(runIdentity, currentNode, stateEl, out var reconstructed, out _)
             ? staged with { Request = reconstructed }
             : staged;
     }
 
-    private static DispatchedGrantPayload ReconstructProgramStepInput(
+    private static bool TryReconstructProgramStepInput(
         string tenant,
         ServerProgram program,
-        DispatchedGrantPayload payload)
+        DispatchedGrantPayload payload,
+        out DispatchedGrantPayload updated,
+        out string? error)
     {
         if (payload.ContinuationContext is not { } context
             || string.IsNullOrEmpty(context.CurrentNode)
             || context.CurrentState is null)
         {
-            return payload with { NeedsProgramInputReconstruction = false };
+            updated = payload;
+            error = "MissingContinuationState";
+            return false;
         }
 
         var runIdentity = new WorkflowRunIdentity(
@@ -3955,9 +3960,15 @@ public sealed partial class ServerWorkflowRuntime
             ActivationId = context.DeploymentId,
         };
         JsonElement stateEl = UnwrapOrSerializeJsonElement(context.CurrentState.Payload);
-        return program.TryPrepareDispatchInput(runIdentity, context.CurrentNode, stateEl, out var reconstructed)
-            ? payload with { Input = reconstructed, NeedsProgramInputReconstruction = false }
-            : payload with { NeedsProgramInputReconstruction = false };
+        if (!program.TryPrepareDispatchInput(runIdentity, context.CurrentNode, stateEl, out var reconstructed, out error))
+        {
+            updated = payload;
+            return false;
+        }
+
+        updated = payload with { Input = reconstructed, NeedsProgramInputReconstruction = false };
+        error = null;
+        return true;
     }
 
     /// <summary>The binding of a workflow to the deployment or program that a new run pins.</summary>
@@ -3986,8 +3997,9 @@ public sealed partial class ServerWorkflowRuntime
         [JsonIgnore]
         internal bool HasParsedEffectId { get; init; }
 
-        [JsonIgnore]
-        internal bool NeedsProgramInputReconstruction { get; init; }
+        [JsonPropertyName("reconstructProgramInput")]
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public bool NeedsProgramInputReconstruction { get; init; }
 
         [JsonPropertyName("deploymentId")]
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]

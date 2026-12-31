@@ -1515,7 +1515,7 @@ public sealed partial class DurableCoordinator
         JsonElement state,
         DateTimeOffset now)
     {
-        TimeSpan duration = execution.Walker.SleepDuration(sleepNode.Key, sleepNode, state);
+        TimeSpan duration = execution.Walker.SleepDuration(sleepNode.Key, sleepNode, state, now);
         DateTimeOffset wakeAt = duration < DateTimeOffset.MaxValue - now ? now + duration : DateTimeOffset.MaxValue;
         return (duration, wakeAt);
     }

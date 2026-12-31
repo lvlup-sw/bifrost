@@ -720,6 +720,12 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                 return;
             }
 
+            if (this.byTenant.ContainsKey(cursor))
+            {
+                this.RotateRingPastPresentCursor(cursor);
+                return;
+            }
+
             int limit = this.tenantRing.Count;
             for (int i = 0; i < limit; i++)
             {
@@ -730,6 +736,20 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                 }
 
                 this.tenantRing.Enqueue(this.tenantRing.Dequeue());
+            }
+        }
+
+        private void RotateRingPastPresentCursor(string cursor)
+        {
+            int limit = this.tenantRing.Count;
+            for (int i = 0; i < limit; i++)
+            {
+                string head = this.tenantRing.Dequeue();
+                this.tenantRing.Enqueue(head);
+                if (string.Equals(head, cursor, StringComparison.Ordinal))
+                {
+                    return;
+                }
             }
         }
     }

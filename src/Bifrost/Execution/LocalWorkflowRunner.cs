@@ -1063,7 +1063,7 @@ public sealed partial class LocalWorkflowRunner : IWorkflowIdentitySource
         TransitionMeter? meter,
         CancellationToken cancellationToken)
     {
-        var duration = EvaluateSleepDurationMetered(planner, definition, cursor.State, meter);
+        var duration = EvaluateSleepDurationMetered(planner, definition, cursor.State, this.clock.GetUtcNow(), meter);
         await this.ExecuteSleepNodeAsync(duration, cancellationToken);
         meter?.Begin("sleep timer");
         planner.Follow(ref cursor, EdgeKind.Next);
@@ -1074,10 +1074,11 @@ public sealed partial class LocalWorkflowRunner : IWorkflowIdentitySource
         WorkflowPlanner planner,
         NodeDefinition definition,
         JsonElement state,
+        DateTimeOffset now,
         TransitionMeter? meter)
     {
         using var budgetScope = Enter(meter);
-        return planner.SleepDuration(definition.Key, definition, state);
+        return planner.SleepDuration(definition.Key, definition, state, now);
     }
 
     private async ValueTask<(PlanCursor Cursor, long ChildVisit, LocalWorkflowJsonResult? Terminal)> ExecuteSignalBoundaryAsync(

@@ -9,6 +9,7 @@ using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow.Kernel;
 using Bifrost.Postgres;
 using Bifrost.Schema;
+using Bifrost.Tests.Shared;
 using Npgsql;
 
 namespace Bifrost.Durable.Tests;
@@ -33,9 +34,10 @@ public sealed class BatchedSignalIngressAndFoldTests
         string pool = "p-" + tenant;
 
         await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(baseConn);
+        await using var counted = ExchangeCounter.Open(baseConn);
         await EnsureStoresAsync(source, ct);
 
-        await using var kernel = new TestSignalKernel(source, pool);
+        await using var kernel = new TestSignalKernel(counted.DataSource, pool);
         try
         {
             const int runCount = 64;
@@ -49,7 +51,8 @@ public sealed class BatchedSignalIngressAndFoldTests
             var warmResult = await kernel.EnqueueSignalIngressAsync(MakeSignal(runs[0], "sig-warm", "approve", "{\"ok\":true}"), options, ct);
             await Assert.That(warmResult.Code).IsEqualTo(WorkflowKernel.WaitInputCode.Buffered);
 
-            long commitsBefore = await ReadDatabaseCommitsAsync(source, ct);
+            long exchangesBefore = counted.Exchanges;
+            long batchesBefore = kernel.SignalIngressBatchCount;
             var tasks = new Task<WorkflowKernel.WaitInputResult>[runCount];
             for (int i = 0; i < runCount; i++)
             {
@@ -60,16 +63,19 @@ public sealed class BatchedSignalIngressAndFoldTests
             }
 
             WorkflowKernel.WaitInputResult[] results = await Task.WhenAll(tasks);
-            long commitsDelta = await ReadDatabaseCommitsAsync(source, ct) - commitsBefore;
-            double commitsPerRun = (double)commitsDelta / runCount;
+            long exchangesDelta = counted.Exchanges - exchangesBefore;
+            long batchesDelta = kernel.SignalIngressBatchCount - batchesBefore;
+            double exchangesPerRun = (double)exchangesDelta / runCount;
 
             for (int i = 0; i < runCount; i++)
             {
                 await Assert.That(results[i].Code).IsEqualTo(WorkflowKernel.WaitInputCode.Buffered);
             }
 
-            await Assert.That(commitsPerRun).IsLessThan(0.25).Because(
-                $"64 concurrent early signals must commit at < 0.25 commits/run (observed commits={commitsDelta}, ratio={commitsPerRun:F3}, batches={kernel.SignalIngressBatchCount})");
+            await Assert.That(batchesDelta).IsGreaterThanOrEqualTo(1L);
+            await Assert.That(exchangesDelta).IsGreaterThanOrEqualTo(1L);
+            await Assert.That(exchangesPerRun).IsLessThan(0.25).Because(
+                $"64 concurrent early signals must commit at < 0.25 exchanges/run (observed exchanges={exchangesDelta}, ratio={exchangesPerRun:F3}, batches={batchesDelta})");
 
             var duplicate = await kernel.EnqueueSignalIngressAsync(
                 MakeSignal(runs[1], "sig-0000", "approve", "{\"n\":0}"),
@@ -200,15 +206,6 @@ public sealed class BatchedSignalIngressAndFoldTests
             tx);
         PgParamBuilder.For(cmd.Parameters).Uuid(runId).Text(tenant).Text(wfScope);
         await cmd.ExecuteNonQueryAsync(ct);
-    }
-
-    private static async Task<long> ReadDatabaseCommitsAsync(NpgsqlDataSource source, CancellationToken ct)
-    {
-        await using var scope = await WorkflowConnectionScope.OpenAsync(source, ct);
-        await using var cmd = new NpgsqlCommand(
-            "SELECT xact_commit::bigint FROM pg_stat_database WHERE datname = current_database()",
-            scope.Connection);
-        return Convert.ToInt64(await cmd.ExecuteScalarAsync(ct));
     }
 
     private static async Task<long> CountRowsAsync(NpgsqlDataSource source, string sql, string tenant, CancellationToken ct)
