@@ -302,6 +302,28 @@ internal abstract partial class WorkflowKernel
         "o_staged_json, o_origin_json, o_next_due_at, o_earliest_lease_expires_at " +
         "FROM bifrost_server.claim_due_waits_v2($1, $2, $3, $4, $5, $6, $7)";
 
+    /// <summary>Fuses late signal delivery with immediate post-wait step-lease claim in one SQL transaction.</summary>
+    internal const string DeliverSignalAndClaimCallSql =
+        "SELECT o_code, o_revision, o_now, o_lease_expires_at, o_admitted " +
+        "FROM bifrost_server.deliver_signal_and_claim_v1(" +
+        "$1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, " +
+        "$16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26)";
+
+    /// <summary>Fuses approval decision recording with immediate post-wait step-lease claim in one SQL transaction.</summary>
+    internal const string RecordApprovalAndClaimCallSql =
+        "SELECT o_code, o_revision, o_now, o_lease_expires_at, o_admitted " +
+        "FROM bifrost_server.record_approval_and_claim_v1(" +
+        "$1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, " +
+        "$16, $17, $18, $19, $20, $21, $22, $23)";
+
+    /// <summary>Completes a parallel arm and atomically transfers its slot to the parent join when the final arm settles on the same pool.</summary>
+    internal const string FinishParallelArmAndFoldJoinCallSql =
+        "SELECT o_arm_applied, o_join_folded, o_parent_run_id, o_parent_tenant, o_parent_wf_name, o_parent_wf_ver, " +
+        "o_parent_scope, o_parent_generation, o_parent_revision, o_parent_node, o_parent_state, o_parent_loops, " +
+        "o_parent_lease_expires_at, o_arm_outcomes_json " +
+        "FROM bifrost_server.finish_parallel_arm_and_fold_join_v1(" +
+        "$1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)";
+
     /// <summary>
     /// Reads the snapshots of up to 128 runs, the programs the host does not hold, and the settled children, arms and
     /// ledger entries of those runs, in one exchange and one statement. The arguments are the four key arrays (tenant,
