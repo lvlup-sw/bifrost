@@ -33,8 +33,8 @@ public sealed partial class BifrostServerTests
     private static readonly AsyncLocal<object?> QualificationMetricScope = new();
 
     /// <summary>
-    /// Runs a full five-store v4.1.0 to v4.2.0 fenced cutover (allocator 44->55, effects 7->10, workflow 3->11,
-    /// scheduler 11->14, control 2->3), verifies schema fence refusal while a host session is open, snapshots
+    /// Runs a five-store cutover from v4.1.0 to the candidate targets of the allocator, effects, workflow,
+    /// scheduler and control stores, verifies schema fence refusal while a host session is open, snapshots
     /// an independent backup database at the cutover boundary, verifies Event 5410 adoption counts, validates all
     /// seven portable-alerts.json rules (BFA001-BFA007) including active observation of both metric instruments,
     /// and proves backup restore recovery reconciles post-backup committed side effects without dropping or
@@ -106,8 +106,15 @@ public sealed partial class BifrostServerTests
         await Assert.That((await PlanStoreAsync(direct, "control")).State).IsEqualTo("current");
         await Assert.That(migrationMetrics.Count).IsEqualTo(5);
 
+        foreach (var (name, metric) in migrationMetrics)
+        {
+            Console.WriteLine($"migration={name} elapsed_ms={metric.ElapsedMs} wal_bytes={metric.WalBytes}");
+        }
+
+        var clone = Stopwatch.StartNew();
         await using var restoredDb = await PrivateDatabase.CloneFromAsync(RequireWaitProtocolDatabase(), db);
         string restoredDirect = Unpooled(restoredDb.ConnectionString);
+        Console.WriteLine($"fenced_workload_clone_ms={clone.ElapsedMilliseconds}");
 
         var metricToken = new object();
         QualificationMetricScope.Value = metricToken;
@@ -148,14 +155,19 @@ public sealed partial class BifrostServerTests
         var externalAttempts = new ConcurrentDictionary<string, int>(StringComparer.Ordinal);
         var committedSideEffects = new ConcurrentDictionary<string, int>(StringComparer.Ordinal);
         var reconciledOnReplay = new ConcurrentBag<string>();
-        await using var workerApp = await StartReleasedWorkerWithLedgerAsync(externalAttempts, committedSideEffects, reconciledOnReplay);
+        await using var journal = await PrivateDatabase.CreateEmptyAsync(ReceiverDatabase(RequireWaitProtocolDatabase()));
+        await CreateReceiverAsync(journal.ConnectionString, CancellationToken.None);
+        await using var workerApp = await StartReleasedWorkerWithLedgerAsync(
+            externalAttempts, committedSideEffects, reconciledOnReplay, journal.ConnectionString);
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(90));
 
         var adoptionLogs = new AdoptionLogCollector();
+        var adoption = Stopwatch.StartNew();
         await using (var host = await StartReleasedHostAsync(db.ConnectionString, workerApp.BaseUri, logCollector: adoptionLogs))
         {
             var runtime = host.App.Services.GetRequiredService<ServerWorkflowRuntime>();
 
+            Console.WriteLine($"startup_and_adoption_ms={adoption.ElapsedMilliseconds} event={adoptionLogs.Events.Single()}");
             await Assert.That(adoptionLogs.Events.Count).IsEqualTo(1);
             await Assert.That(adoptionLogs.Events[0].EventId.Id).IsEqualTo(5410);
             await Assert.That(adoptionLogs.Events[0].Visits).IsEqualTo(6);
@@ -169,6 +181,7 @@ public sealed partial class BifrostServerTests
             await WaitForStageAsync(runtime, ReleasedGraphFlow, "hold-buffered", "go", deadline.Token);
 
             var alerts = await EvaluatePortableAlertSqlRulesAsync(direct);
+            Console.WriteLine($"alerts={JsonSerializer.Serialize(alerts)}");
             await Assert.That(alerts["BFA001"]).IsLessThanOrEqualTo(60.0);
             await Assert.That(alerts["BFA002"]).IsLessThanOrEqualTo(30.0);
             await Assert.That(alerts["BFA003"]).IsEqualTo(0.0);
@@ -198,6 +211,13 @@ public sealed partial class BifrostServerTests
             "SELECT count(*) FROM bifrost_server.workflow_run WHERE status = 'Running' AND scope IN ('running-direct', 'running-unadmitted')");
         await Assert.That(preRestoreRunning).IsEqualTo(2L);
 
+        var issued = externalAttempts.Keys.ToHashSet(StringComparer.Ordinal);
+        var receipts = await ScalarOfAsync<string[]>(journal.ConnectionString, "SELECT array_agg(id ORDER BY id) FROM accepted");
+        await Assert.That(CanResume(issued, receipts[..1])).IsFalse();
+        await Assert.That(CanResume(issued, [.. receipts, receipts[0]])).IsFalse();
+        await Assert.That(CanResume(issued, receipts)).IsTrue();
+        string[] original = await ReadPostBackupOutcomesAsync(direct);
+        Console.WriteLine($"fenced_before_restore={JsonSerializer.Serialize(original)} receiver={JsonSerializer.Serialize(receipts)}");
         var restoreAdoptionLogs = new AdoptionLogCollector();
         await using (var restoredHost = await StartReleasedHostAsync(restoredDb.ConnectionString, workerApp.BaseUri, logCollector: restoreAdoptionLogs))
         {
@@ -234,6 +254,11 @@ public sealed partial class BifrostServerTests
         }
 
         await Assert.That(restoredSucceeded.SetEquals(["running-direct", "running-unadmitted"])).IsTrue();
+        var replay = await ReadPostBackupOutcomesAsync(restoredDirect);
+        await Assert.That(replay.SequenceEqual(original)).IsTrue();
+        await Assert.That(await ScalarOfAsync<long>(journal.ConnectionString, "SELECT count(*) FROM accepted")).IsEqualTo(2L);
+        await Assert.That(await ScalarOfAsync<long>(journal.ConnectionString, "SELECT count(*) FROM deliveries")).IsEqualTo(4L);
+        Console.WriteLine($"reconciled_after_restore={JsonSerializer.Serialize(replay)} attempts=4 writes=2");
         await Assert.That(reconciledOnReplay.Count).IsEqualTo(2);
         await Assert.That(externalAttempts.Count).IsEqualTo(2);
         await Assert.That(externalAttempts.Values.All(static c => c == 2)).IsTrue();
@@ -658,10 +683,20 @@ public sealed partial class BifrostServerTests
         throw new InvalidOperationException("Expected at least two distinct valid portable ServiceDefinitionV4 fixtures.");
     }
 
+    private static bool CanResume(HashSet<string> issued, string[] receipts) =>
+        issued.Count == receipts.Length && issued.SetEquals(receipts);
+
+    private static Task<string[]> ReadPostBackupOutcomesAsync(string connection) =>
+        ScalarOfAsync<string[]>(connection, """
+            SELECT array_agg(concat_ws('|',run_id,scope,status,generation,revision) ORDER BY run_id)
+            FROM bifrost_server.workflow_run
+            """);
+
     private static Task<RunningApp> StartReleasedWorkerWithLedgerAsync(
         ConcurrentDictionary<string, int> attempts,
         ConcurrentDictionary<string, int> committedEffects,
-        ConcurrentBag<string> reconciledOnReplay) =>
+        ConcurrentBag<string> reconciledOnReplay,
+        string receiverConnection) =>
         StartLoopbackHttp2AppAsync(endpoints =>
         {
             endpoints.MapPost("/bifrost/v1/bindings:evaluate", async (HttpContext http) =>
@@ -671,15 +706,7 @@ public sealed partial class BifrostServerTests
                     new BindingEvaluateBatchResponseV1
                     {
                         ProtocolVersion = "1.0",
-                        Results = [.. batch.Items.Select(static item => item.EvaluateKind switch
-                        {
-                            BindingEvaluateKindV1.UpcastAndPrepare => WaitStep(
-                                item, item.CurrentNode, new { stage = "released" }, item.CurrentNode == "snooze" ? 7_200_000 : null),
-                            BindingEvaluateKindV1.SignalTimedOut => WaitStep(item, null, new { stage = "expired" }),
-                            BindingEvaluateKindV1.SignalDelivered => WaitStep(item, null, new { stage = SignalNameOf(item) == "go" ? "go" : "paid" }),
-                            BindingEvaluateKindV1.StepContinuation => WaitStep(item, null, new { stage = "charged" }),
-                            _ => WaitRefusal(item),
-                        })],
+                        Results = [.. batch.Items.Select(EvaluateReleasedBinding)],
                     },
                     WireOptions);
             });
@@ -687,8 +714,13 @@ public sealed partial class BifrostServerTests
             {
                 var request = (await JsonSerializer.DeserializeAsync<StepExecuteRequestV1>(http.Request.Body, WireOptions, http.RequestAborted))!;
                 string effectKey = $"{request.Tenant}|{request.EffectScope}|{request.OperationKey}";
+                bool accepted = await RecordIndependentEffectAsync(receiverConnection, effectKey, http.RequestAborted);
                 attempts.AddOrUpdate(effectKey, 1, static (_, existing) => existing + 1);
-                if (!committedEffects.TryAdd(effectKey, 1))
+                if (accepted)
+                {
+                    committedEffects.AddOrUpdate(effectKey, 1, static (_, prior) => prior + 1);
+                }
+                else
                 {
                     reconciledOnReplay.Add(effectKey);
                 }

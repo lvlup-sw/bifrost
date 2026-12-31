@@ -36,6 +36,27 @@
       "expect": { "status": 200, "frames": [{ "kind": "completed", "outcome": "succeeded", "result": { "order": 7 }, "resultSchemaId": "echo.result" }] }
     },
     {
+      "name": "the replacement receives the command identity and original payload",
+      "method": "POST",
+      "path": "/bifrost/v1/steps:execute",
+      "with": { "attempt": 2, "input": { "identity": true, "order": 7 } },
+      "compareResultBytes": true,
+      "expect": { "status": 200, "frames": [{ "kind": "completed", "outcome": "succeeded", "result": {
+        "invocationId": "8b0f2c4e-1d2a-4c55-9a77-6f1e2d3c4b5a",
+        "workId": "2f6c1a9e-7b3d-4e21-8c5f-0a9b8c7d6e5f",
+        "effectScope": "scope-cases", "generation": 1, "attempt": 2, "operationKey": "op-cases",
+        "input": { "identity": true, "order": 7 }
+      }, "resultSchemaId": "echo.result" }] }
+    },
+    {
+      "name": "a numeric memo schema id is refused before dispatch",
+      "method": "POST",
+      "path": "/bifrost/v1/steps:execute",
+      "with": { "jobName": "memo", "memoSnapshot": [{ "stepKey": "sub", "schemaId": 7,
+        "digest": "sha256:5bef571cf903a75d99d6d1cfa35bc113501f6d40463c3fe05019c45b5c7428c3", "value": "replayed" }] },
+      "expect": { "status": 400 }
+    },
+    {
       "name": "an unknown job is 404",
       "method": "POST",
       "path": "/bifrost/v1/steps:execute",

@@ -1,8 +1,10 @@
 <Project>
   <PropertyGroup>
+    <BifrostProductContractsVersion>0.33.0</BifrostProductContractsVersion>
     <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
   </PropertyGroup>
   <ItemGroup>
+    <PackageVersion Include="LevelUp.Bifrost.Contracts" Version="[$(BifrostProductContractsVersion)]" Condition="'$(BifrostUsePublishedContracts)' == 'true'" />
     <PackageVersion Include="Aspire.Hosting" Version="17.0.1" />
     <PackageVersion Include="Aspire.Hosting.AppHost" Version="17.0.1" />
     <PackageVersion Include="Aspire.Hosting.Dotnet" Version="17.0.1" />

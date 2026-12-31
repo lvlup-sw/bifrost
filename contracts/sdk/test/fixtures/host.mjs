@@ -6,11 +6,11 @@
 //
 // The worker writes {"event":"listening","url":...} first. It stops when its standard input closes.
 import { createHash, randomUUID } from "node:crypto";
-import { readFile } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
 import * as sdk from "../../dist/index.js";
+import { caseJobs } from "./case-jobs.mjs";
 
-const cases = JSON.parse(await readFile(new URL("./worker-protocol/cases.json", import.meta.url), "utf8"));
+export { caseJobs };
 
 /** The contract of a job whose schema digests are the SHA-256 of `<seed>/request` and `<seed>/result`. */
 export const contractOf = (jobName, seed = jobName) => ({
@@ -22,18 +22,6 @@ export const contractOf = (jobName, seed = jobName) => ({
   resultSchemaDigest: createHash("sha256").update(`${seed}/result`).digest("hex"),
 });
 
-/** The four jobs of the handler-protocol cases. */
-export const caseJobs = () => {
-  const run = {
-    echo: (input) => input,
-    fail: () => {
-      throw new Error("The case job fails.");
-    },
-    yield: (_, context) => context.yieldUntil(new Date("2100-01-01T00:00:00Z"), "later"),
-    memo: async (_, context) => ({ value: await context.memo("sub", () => "computed") }),
-  };
-  return cases.contracts.map((contract) => ({ contract, run: run[contract.jobName] }));
-};
 
 /** Writes one event line. */
 const emit = (event) => process.stdout.write(JSON.stringify(event) + "\n");

@@ -17,3 +17,5 @@ bash scripts/check-prose.sh
 python3 scripts/check-licenses.py npm
 python3 -I scripts/ci/test_local_pipeline.py
 python3 -I scripts/ci/test_queue_base.py
+python3 -I scripts/ci/test_coverage_roster.py
+python3 -I scripts/ci/test_check_candidate.py

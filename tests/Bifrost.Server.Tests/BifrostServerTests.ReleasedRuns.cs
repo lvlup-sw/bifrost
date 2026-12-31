@@ -73,9 +73,19 @@ public sealed partial class BifrostServerTests
             await Assert.That(code).IsEqualTo(0).Because(output);
         }
 
+        await using var restored = Environment.GetEnvironmentVariable("BIFROST_QUALIFICATION_LOGICAL_RESTORE") == "1"
+            ? await PrivateDatabase.CreateEmptyAsync(RequireWaitProtocolDatabase())
+            : null;
+        if (restored is not null)
+        {
+            var target = Unpooled(restored.ConnectionString);
+            await RestoreFencedRunsAsync(direct, target);
+            direct = target;
+        }
+
         await using var workerApp = await StartReleasedWorkerAsync();
         var adoptionLogs = new AdoptionLogCollector();
-        await using var host = await StartReleasedHostAsync(db.ConnectionString, workerApp.BaseUri, logCollector: adoptionLogs);
+        await using var host = await StartReleasedHostAsync((restored ?? db).ConnectionString, workerApp.BaseUri, logCollector: adoptionLogs);
         var runtime = host.App.Services.GetRequiredService<ServerWorkflowRuntime>();
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(90));
 
@@ -98,6 +108,7 @@ public sealed partial class BifrostServerTests
         await Assert.That(snooze).IsEqualTo(entered["snooze-1"] + TimeSpan.FromHours(2));
         var reason = await ReadReviewReasonAsync(direct, "gone-1");
         await Assert.That(reason).Contains("is not available");
+        Console.WriteLine($"adoption={adoptionEvent} approval_entered={entered["approve-1"]:O} approval_deadline={approval:O} signal={fresh:O} nap={nap:O} snooze={snooze:O} review={reason}");
 
         await WaitForStageAsync(runtime, ReleasedGraphFlow, "running-direct", "charged", deadline.Token);
         await WaitForStageAsync(runtime, ReleasedGraphFlow, "running-unadmitted", "charged", deadline.Token);
@@ -122,6 +133,10 @@ public sealed partial class BifrostServerTests
         await Assert.That(alerts["BFA003"]).IsEqualTo(0.0);
         await Assert.That(alerts["BFA004"]).IsEqualTo(1.0);
         await Assert.That(alerts["BFA005"]).IsLessThanOrEqualTo(60.0);
+        if (restored is not null)
+        {
+            await ResumeRestoredSignalAsync(direct, runtime, deadline.Token);
+        }
     }
 
     /// <summary>
@@ -254,6 +269,11 @@ public sealed partial class BifrostServerTests
             await select.ExecuteScalarAsync();
         }
 
+        var (exclusiveCode, exclusiveMessage) = await RunSchemaToolAsync(
+            direct, "apply", "workflow", SchemaMigrator.CurrentTarget("workflow"), "--exclusive");
+        await Assert.That(exclusiveCode).IsEqualTo(1);
+        await Assert.That(exclusiveMessage).Contains("Exclusive cutover refused");
+
         await using (var releasedHostScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(direct))
         {
             var releasedHost = releasedHostScope.Connection;
@@ -267,8 +287,9 @@ public sealed partial class BifrostServerTests
             await Assert.That(refusedOutput).Contains("1 other session(s) of a Bifrost host are connected");
         }
 
-        await using (var namedHostScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(direct + ";Application Name=bifrost-replica-2"))
+        foreach (var name in new[] { "bifrost-replica-2", "delivery-Bifrost-4.1.0" })
         {
+            await using var namedHostScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(direct + ";Application Name=" + name);
             var (refusedCode, refusedOutput) = await RunSchemaToolAsync(direct, "apply", "workflow", SchemaMigrator.CurrentTarget("workflow"));
             await Assert.That(refusedCode).IsEqualTo(1);
             await Assert.That(refusedOutput).Contains("1 other session(s) of a Bifrost host are connected");
@@ -652,7 +673,7 @@ public sealed partial class BifrostServerTests
         string configuration = AppContext.BaseDirectory.Contains($"{Path.DirectorySeparatorChar}Release{Path.DirectorySeparatorChar}", StringComparison.Ordinal)
             ? "Release"
             : "Debug";
-        string tool = Path.GetFullPath(Path.Combine(
+        string tool = Environment.GetEnvironmentVariable("BIFROST_QUALIFICATION_SCHEMA_TOOL_DLL") ?? Path.GetFullPath(Path.Combine(
             AppContext.BaseDirectory, "..", "..", "..", "..", "..", "src", "Bifrost.Schema.Tool", "bin", configuration, "net10.0", "Bifrost.Schema.Tool.dll"));
         if (!File.Exists(tool))
         {
@@ -738,6 +759,18 @@ public sealed partial class BifrostServerTests
         return compilation.Service;
     }
 
+    private static BindingEvaluateResultV1 EvaluateReleasedBinding(BindingEvaluateItemV1 item) =>
+        item.EvaluateKind switch
+        {
+            BindingEvaluateKindV1.UpcastAndPrepare => WaitStep(
+                item, item.CurrentNode, new { stage = "released" }, item.CurrentNode == "snooze" ? 7_200_000 : null),
+            BindingEvaluateKindV1.SignalTimedOut => WaitStep(item, null, new { stage = "expired" }),
+            BindingEvaluateKindV1.SignalDelivered => WaitStep(item, null, new { stage = SignalNameOf(item) == "go" ? "go" : "paid" }),
+            BindingEvaluateKindV1.SleepWake => WaitStep(item, null, new { stage = "awake" }),
+            BindingEvaluateKindV1.StepContinuation => WaitStep(item, null, new { stage = "charged" }),
+            _ => WaitRefusal(item),
+        };
+
     /// <summary>
     /// Starts the worker of the released runs. It keeps a run at its node for <c>upcast_and_prepare</c>, with a sleep
     /// duration for the node <c>snooze</c>, runs the job of a step and ends the run after a step, a signal or a timeout.
@@ -752,15 +785,7 @@ public sealed partial class BifrostServerTests
                     new BindingEvaluateBatchResponseV1
                     {
                         ProtocolVersion = "1.0",
-                        Results = [.. batch.Items.Select(static item => item.EvaluateKind switch
-                        {
-                            BindingEvaluateKindV1.UpcastAndPrepare => WaitStep(
-                                item, item.CurrentNode, new { stage = "released" }, item.CurrentNode == "snooze" ? 7_200_000 : null),
-                            BindingEvaluateKindV1.SignalTimedOut => WaitStep(item, null, new { stage = "expired" }),
-                            BindingEvaluateKindV1.SignalDelivered => WaitStep(item, null, new { stage = SignalNameOf(item) == "go" ? "go" : "paid" }),
-                            BindingEvaluateKindV1.StepContinuation => WaitStep(item, null, new { stage = "charged" }),
-                            _ => WaitRefusal(item),
-                        })],
+                        Results = [.. batch.Items.Select(EvaluateReleasedBinding)],
                     },
                     WireOptions);
             });

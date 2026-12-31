@@ -20,7 +20,7 @@ public sealed record SchemaPlan(string Store, string State, string Target, IRead
 }
 
 /// <summary>Inspects and migrates an explicitly selected PostgreSQL store in the supplied transaction.</summary>
-public static class SchemaMigrator
+public static partial class SchemaMigrator
 {
     private static readonly string ShapeQuery = LegacySchemaRename.NormalizeShapeQuery(ReadShapeQuery(), toLegacy: false);
     private static readonly string LegacyShapeQuery = LegacySchemaRename.NormalizeShapeQuery(ReadShapeQuery(), toLegacy: true);
@@ -30,6 +30,10 @@ public static class SchemaMigrator
     /// <summary>Returns a read-only plan for a versioned store under its legacy lock.</summary>
     public static Task<SchemaPlan> PlanAsync(string store, NpgsqlTransaction transaction, CancellationToken cancellationToken = default) =>
         ExecuteAsync(StoreDefinition.Get(store), transaction, null, cancellationToken);
+
+    /// <summary>Inspects the workflow catalog in the same stable snapshot as the run census.</summary>
+    internal static Task<SchemaPlan> InspectWorkflowSnapshotAsync(NpgsqlTransaction transaction, CancellationToken cancellationToken) =>
+        ExecuteAsync(StoreDefinition.Get("workflow"), transaction, null, cancellationToken, snapshot: true);
 
     /// <summary>Applies the exact target migration or fails without committing the caller's transaction.</summary>
     public static Task<SchemaPlan> ApplyAsync(string store, string target, NpgsqlTransaction transaction, CancellationToken cancellationToken = default)
@@ -46,10 +50,12 @@ public static class SchemaMigrator
     /// An older host that still runs can write with the old functions while the schema changes under it, and a new
     /// host can then meet rows that no released version wrote. Stop every Bifrost host first. The check counts the other
     /// client sessions of the database that belong to a Bifrost host, after the store lock, in the transaction of the
-    /// migration. A session belongs to a host when its <c>application_name</c> starts with <c>bifrost</c>, or when its
+    /// migration. A session belongs to a host when its <c>application_name</c> contains <c>bifrost</c>, or when its
     /// last statement names a <c>bifrost_</c> schema, function or wake channel (a released host has no other mark: its
     /// pooled sessions last ran Bifrost SQL, and its listener last ran <c>LISTEN bifrost_pool_wake</c>). An operator
-    /// session or a monitoring session that has not touched the store does not block the upgrade. A store that is
+    /// session or a monitoring session that has not touched the store does not block the upgrade. If the operator cannot
+    /// inspect another connection, close it before applying. This check cannot detect an unmarked client with an unrelated
+    /// last statement or prevent reconnects. The operator must fence admissions and execution separately. A store that is
     /// empty, current, or that only records its history, is not checked.
     /// </remarks>
     /// <param name="store">The store to upgrade.</param>
@@ -67,12 +73,19 @@ public static class SchemaMigrator
     /// <summary>Gets the migration identity shipped for this store.</summary>
     public static string CurrentTarget(string store) => StoreDefinition.Get(store).History[^1].Id;
 
+    /// <summary>For a fenced cutover, require the operator to be the only database client before any change.</summary>
+    internal static Task<SchemaPlan> UpgradeExclusiveAsync(string store, string target, NpgsqlTransaction transaction, CancellationToken cancellationToken)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(target);
+        return ExecuteAsync(StoreDefinition.Get(store), transaction, target, cancellationToken, exclusive: true);
+    }
+
     // READ COMMITTED takes a fresh snapshot once any competing operator has committed.
     // The previous Quartz enrollment transaction had its own lock on this schema.
     // A v4.0.0 operator holds the legacy lock, so a renaming migration takes both.
     // The legacy lock comes before the Quartz lock, in the v4.0.0 order, so overlapping applies cannot deadlock.
     private static async Task<SchemaPlan> ExecuteAsync(StoreDefinition store, NpgsqlTransaction tx, string? target, CancellationToken cancellationToken,
-        bool alone = false)
+        bool alone = false, bool snapshot = false, bool exclusive = false)
     {
         ArgumentNullException.ThrowIfNull(tx);
         var connection = tx.Connection ?? throw new InvalidOperationException("An open transaction is required.");
@@ -84,9 +97,9 @@ public static class SchemaMigrator
             throw new InvalidOperationException($"The installed {store.Name} artifact has no migration named {requested}.");
         }
 
-        if (tx.IsolationLevel != System.Data.IsolationLevel.ReadCommitted)
+        if (tx.IsolationLevel != (snapshot ? System.Data.IsolationLevel.RepeatableRead : System.Data.IsolationLevel.ReadCommitted))
         {
-            throw new InvalidOperationException("Schema inspection requires a read-committed transaction.");
+            throw new InvalidOperationException("The transaction isolation level is not valid for this schema operation.");
         }
 
         var mutex = target is null ? "pg_advisory_xact_lock_shared" : "pg_advisory_xact_lock";
@@ -147,9 +160,9 @@ public static class SchemaMigrator
 
         var catalog = GetOrCompileCatalog(store, connection);
 
-        if (alone && (renaming || (known > 0 && pending.Length > 0)))
+        if (exclusive || (alone && (renaming || (known > 0 && pending.Length > 0))))
         {
-            await RequireNoOtherSessionAsync(tx, store, cancellationToken);
+            await RequireNoOtherSessionAsync(tx, store, exclusive, cancellationToken);
         }
 
         if (store.Name == "effects" && await SchemaExistsAsync(tx, LegacySchemaRename.For("allocator").Schema, cancellationToken))
@@ -331,17 +344,21 @@ public static class SchemaMigrator
 
     /// <summary>
     /// Refuses the upgrade of a populated store while a session of a Bifrost host is connected to the same database. A
-    /// host session has an <c>application_name</c> that starts with <c>bifrost</c>, or a last statement that names a
-    /// <c>bifrost_</c> object. The statistics view is read once, in the transaction of the migration.
+    /// host session has an <c>application_name</c> that contains <c>bifrost</c>, or a last statement that names a
+    /// <c>bifrost_</c> object. Treat hidden session metadata as an incomplete fence. Read the statistics view once
+    /// in the migration transaction.
     /// </summary>
-    private static async Task RequireNoOtherSessionAsync(NpgsqlTransaction tx, StoreDefinition store, CancellationToken cancellationToken)
+    private static async Task RequireNoOtherSessionAsync(NpgsqlTransaction tx, StoreDefinition store, bool exclusive, CancellationToken cancellationToken)
     {
         await using var count = new NpgsqlCommand(
             """
-            SELECT count(*), current_database()
+            SELECT count(*) FILTER (WHERE a.application_name ILIKE '%bifrost%' OR a.query ILIKE '%bifrost\_%'),
+                current_database(),
+                count(*) FILTER (WHERE a.backend_type IS NULL OR a.state IS NULL OR a.state = 'disabled'),
+                count(*)
             FROM pg_catalog.pg_stat_activity AS a
-            WHERE a.datname = current_database() AND a.pid <> pg_catalog.pg_backend_pid() AND a.backend_type = 'client backend'
-                AND (a.application_name ILIKE 'bifrost%' OR a.query ILIKE '%bifrost\_%')
+            WHERE a.datname = current_database() AND a.pid <> pg_catalog.pg_backend_pid()
+                AND (a.backend_type = 'client backend' OR a.backend_type IS NULL)
             """,
             tx.Connection,
             tx);
@@ -349,6 +366,18 @@ public static class SchemaMigrator
         await reader.ReadAsync(cancellationToken);
         long others = reader.GetInt64(0);
         string database = reader.GetString(1);
+        if (exclusive && reader.GetInt64(3) > 0)
+        {
+            throw new InvalidOperationException(
+                $"Exclusive cutover refused for database {database}. Close all other sessions and prevent reconnections before you upgrade the {store.Name} store.");
+        }
+
+        if (reader.GetInt64(2) > 0)
+        {
+            throw new InvalidOperationException(
+                $"Cannot inspect other sessions in database {database}. Close uninspectable connections before you upgrade the {store.Name} store.");
+        }
+
         if (others > 0)
         {
             throw new InvalidOperationException(

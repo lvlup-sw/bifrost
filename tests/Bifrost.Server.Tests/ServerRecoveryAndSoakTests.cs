@@ -348,7 +348,17 @@ public sealed class ServerRecoveryAndSoakTests
     [Test]
     [Arguments(false)]
     [Arguments(true)]
-    public async Task MidStepStreamAbortReclaimsLeaseHydratesInlineMemoSnapshotAndCompletesWithoutDuplicateSubstepOrForkedCursor(bool carrierLeases)
+    public async Task MidStepStreamAbortReclaimsLeaseHydratesInlineMemoSnapshotAndCompletesWithoutDuplicateSubstepOrForkedCursor(bool carrierLeases) =>
+        await RecoverMemoAsync(carrierLeases, disconnect: false);
+
+    /// <summary>Cut the actual server-to-worker HTTP/2 connection after acceptance and the first memo commit.</summary>
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task MidStepTransportLossRecoversOnOriginalScope(bool carrierLeases) =>
+        await RecoverMemoAsync(carrierLeases, disconnect: true);
+
+    private static async Task RecoverMemoAsync(bool carrierLeases, bool disconnect)
     {
         Skip.When(GetBaseConnectionString() is null, "Set BIFROST_ALLOCATION_TEST_CONN to a disposable PostgreSQL server.");
         string baseConn = GetBaseConnectionString()!;
@@ -357,6 +367,8 @@ public sealed class ServerRecoveryAndSoakTests
         var harness = new ServerLeaseFaultHarness();
         var barrier = harness.StopAt(ServerLeaseCheckpoint.AfterMemoWrite, attempt: 1);
 
+        var canceled = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var step2Scopes = new ConcurrentQueue<(string Scope, int Attempt)>();
         int step1Runs = 0;
         int step2MemoExecutions = 0;
         int step2ReplayedMemosOnRetry = 0;
@@ -423,11 +435,21 @@ public sealed class ServerRecoveryAndSoakTests
                             cancellationToken: ct);
 
                         var creds = CaptureCredentials(ctx);
-                        await harness.ReachAsync(
-                            ServerLeaseCheckpoint.AfterMemoWrite,
-                            creds,
-                            onInterruptAbort: () => httpAccessor.HttpContext?.Abort(),
-                            cancellationToken: ct);
+                        step2Scopes.Enqueue((ctx.ContinuationContext!.Scope, ctx.Attempt));
+                        var request = httpAccessor.HttpContext!.RequestAborted;
+                        try
+                        {
+                            await harness.ReachAsync(
+                                ServerLeaseCheckpoint.AfterMemoWrite,
+                                creds,
+                                onInterruptAbort: () => httpAccessor.HttpContext?.Abort(),
+                                cancellationToken: ct);
+                        }
+                        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                        {
+                            canceled.TrySetResult(request.IsCancellationRequested);
+                            throw;
+                        }
 
                         if (ctx.Attempt > 1)
                         {
@@ -460,7 +482,8 @@ public sealed class ServerRecoveryAndSoakTests
                     });
             });
 
-        await using var serverApp = await StartServerHostAsync(db.ConnectionString, workerApp.BaseUri);
+        await using var link = disconnect ? new LoopbackWorkerLink(workerApp.BaseUri) : null;
+        await using var serverApp = await StartServerHostAsync(db.ConnectionString, link?.Address ?? workerApp.BaseUri);
         serverUri = serverApp.BaseUri;
         workerApp.App.Services.GetRequiredService<BifrostHandlerSdkOptions>().ServerBaseUri = serverUri;
 
@@ -470,7 +493,7 @@ public sealed class ServerRecoveryAndSoakTests
         runtime.RegisterWorkflowRoute("dep-recovery-memo", new string('1', 64), "three-step-recovery", 1);
 
         using var client = CreateHttp2Client(serverApp.BaseUri, "tenant-r5");
-        var startResp = await client.PostAsync(
+        using var startResp = await client.PostAsync(
             "/bifrost/v1/workflows:start",
             JsonContent(new ServerWorkflowStartRequest
             {
@@ -484,13 +507,36 @@ public sealed class ServerRecoveryAndSoakTests
 
         var parked = await barrier.Reached.WaitAsync(TimeSpan.FromSeconds(10));
         await Assert.That(parked.Attempt).IsEqualTo(1);
-        barrier.Interrupt();
+        Console.WriteLine($"accepted=201 checkpoint=AfterMemoWrite carrier={carrierLeases} physical={disconnect} utc={DateTimeOffset.UtcNow:O}");
+        int previousConnections = link?.Connections ?? 0;
+        var recovery = Stopwatch.StartNew();
+        if (link is not null)
+        {
+            int cut = link.Disconnect();
+            await Assert.That(cut).IsGreaterThan(0);
+            await Assert.That(await canceled.Task.WaitAsync(TimeSpan.FromSeconds(10))).IsTrue();
+            Console.WriteLine($"closed={cut} request_aborted=true worker_canceled=true reconnect={DateTimeOffset.UtcNow:O}");
+            link.Restore();
+        }
+        else
+        {
+            barrier.Interrupt();
+        }
 
-        var attachResp = await client.GetAsync("/bifrost/v1/workflows/three-step-recovery/1:attach?scope=run-midstep-kill-1");
+        using var attachResp = await client.GetAsync("/bifrost/v1/workflows/three-step-recovery/1:attach?scope=run-midstep-kill-1");
         await Assert.That(attachResp.StatusCode).IsEqualTo(HttpStatusCode.OK);
         var settled = (await JsonSerializer.DeserializeAsync<ServerWorkflowSnapshot>(
             await attachResp.Content.ReadAsStreamAsync(),
             WireOptions))!;
+
+        await Assert.That(recovery.Elapsed).IsLessThan(TimeSpan.FromSeconds(30));
+        await Assert.That(settled.Scope).IsEqualTo("run-midstep-kill-1");
+        await Assert.That(step2Scopes.Select(static point => point.Attempt).SequenceEqual([1, 2])).IsTrue();
+        await Assert.That(step2Scopes.All(static point => point.Scope == "run-midstep-kill-1")).IsTrue();
+        if (link is not null)
+        {
+            await Assert.That(link.Connections).IsGreaterThan(previousConnections);
+        }
 
         await Assert.That(settled.Status).IsEqualTo(ServerWorkflowRunStatus.Succeeded);
         await Assert.That(settled.Revision).IsEqualTo(4);
@@ -501,6 +547,7 @@ public sealed class ServerRecoveryAndSoakTests
         await Assert.That(step3Runs).IsEqualTo(1);
 
         string[] visited = await ReadVisitedNodesAsync(db.ConnectionString, "tenant-r5", "three-step-recovery", 1, "run-midstep-kill-1");
+        Console.WriteLine($"recovery_ms={recovery.Elapsed.TotalMilliseconds:F1} connections={link?.Connections} scope={settled.Scope} run={settled.RunId} revision={settled.Revision} value=40 memo={step2MemoExecutions} replays={step2ReplayedMemosOnRetry} history={string.Join(',', visited)}");
         await Assert.That(visited.SequenceEqual(["step-1", "step-2", "step-3"])).IsTrue();
     }
 
@@ -774,6 +821,7 @@ public sealed class ServerRecoveryAndSoakTests
         await Assert.That(reader.GetInt64(2)).IsEqualTo(0L);
     }
 
+    /// <summary>Measure a separate recovery window on the same connections after turning off the fault injection.</summary>
     [Test]
     public async Task ContinuousWorkflowSoakSustainsZeroForkedCursorsZeroLostStepsAndFlatHeapAndBTreePageCounts()
     {
@@ -782,6 +830,15 @@ public sealed class ServerRecoveryAndSoakTests
 
         await using var db = await PrivateDatabase.CreateAsync(baseConn);
         TimeSpan totalDuration = ResolveSoakDuration();
+        int jitter = int.Parse(Environment.GetEnvironmentVariable("BIFROST_SOAK_JITTER_MS") ?? "0", CultureInfo.InvariantCulture);
+        string? evidence = Environment.GetEnvironmentVariable("BIFROST_SOAK_EVIDENCE");
+        await using var receiptDb = await PrivateDatabase.CreateAsync(
+            Environment.GetEnvironmentVariable("BIFROST_RECOVERY_CONTROL_TEST_CONN") ?? baseConn);
+        await using var journal = BifrostNpgsqlDataSourceDefaults.CreatePooled(receiptDb.ConnectionString);
+        await using var create = journal.CreateCommand("CREATE TABLE receiver(scope text NOT NULL, effect text NOT NULL, observed timestamptz DEFAULT clock_timestamp()); CREATE INDEX ON receiver(scope)");
+        await create.ExecuteNonQueryAsync();
+        var windowRuns = new ConcurrentDictionary<string, SoakAck>(StringComparer.Ordinal);
+        var latencies = new List<double>();
         const int minWindows = 6;
         const int concurrency = 12;
         const int runsPerWorkerPerWindow = 3;
@@ -827,8 +884,11 @@ public sealed class ServerRecoveryAndSoakTests
                         });
                         return ValueTask.FromResult(new StepValue(next));
                     })
-                    .AddJobHandler<StepValue, StepValue>("soak-step-2", 1, (ctx, input, _) =>
+                    .AddJobHandler<StepValue, StepValue>("soak-step-2", 1, async (ctx, input, token) =>
                     {
+                        await using var receipt = journal.CreateCommand("INSERT INTO receiver(scope, effect) VALUES ($1, $2)");
+                        PgParamBuilder.For(receipt.Parameters).Text(ctx.ContinuationContext!.Scope).Text(ctx.EffectScope);
+                        await receipt.ExecuteNonQueryAsync(token);
                         int next = input.Value + 1;
                         ctx.SetSpeculativeContinuation(new SpeculativeContinuationV1
                         {
@@ -838,7 +898,7 @@ public sealed class ServerRecoveryAndSoakTests
                             LoopIterations = new Dictionary<string, int>(StringComparer.Ordinal),
                             NextDispatch = MakeDispatch("soak-step-3", new StepValue(next), "op-soak-3"),
                         });
-                        return ValueTask.FromResult(new StepValue(next));
+                        return new StepValue(next);
                     })
                     .AddJobHandler<StepValue, StepValue>("soak-step-3", 1, (ctx, input, _) =>
                     {
@@ -854,7 +914,8 @@ public sealed class ServerRecoveryAndSoakTests
                     });
             });
 
-        await using var serverApp = await StartServerHostAsync(db.ConnectionString, workerApp.BaseUri);
+        await using var link = new LoopbackWorkerLink(workerApp.BaseUri, jitter);
+        await using var serverApp = await StartServerHostAsync(db.ConnectionString, link.Address);
         workerApp.App.Services.GetRequiredService<BifrostHandlerSdkOptions>().ServerBaseUri = serverApp.BaseUri;
 
         var runtime = serverApp.App.Services.GetRequiredService<ServerWorkflowRuntime>();
@@ -864,20 +925,88 @@ public sealed class ServerRecoveryAndSoakTests
         long runCounter = 0;
         var heapPagesByWindow = new List<long>();
         var btreePagesByWindow = new List<long>();
+        var began = DateTimeOffset.UtcNow;
         var overallSw = Stopwatch.StartNew();
+        await WriteSoakEvidenceAsync(evidence, new { Event = "start", Utc = began, JitterMs = jitter, Seed = 752, Concurrency = concurrency, RunsPerWorker = runsPerWorkerPerWindow, TargetSeconds = totalDuration.TotalSeconds });
 
-        for (int window = 0; window < minWindows || overallSw.Elapsed < totalDuration; window++)
+        int window = 0;
+        for (; window < minWindows || overallSw.Elapsed < totalDuration; window++)
         {
-            long[] counts = await RunWindowAsync(window);
+            await CompleteWindowAsync(window);
+        }
+
+        link.StopDelaying();
+        long loaded = runCounter;
+        double loadedSeconds = overallSw.Elapsed.TotalSeconds;
+        await WriteSoakEvidenceAsync(evidence, new
+        {
+            Event = "load-ended",
+            Utc = DateTimeOffset.UtcNow,
+            Loaded = loaded,
+            ElapsedSeconds = loadedSeconds,
+            link.DelayedBuffers,
+            link.Connections,
+        });
+        var recovery = Stopwatch.StartNew();
+        await CompleteWindowAsync(window);
+        await WriteSoakEvidenceAsync(evidence, new
+        {
+            Event = "recovered",
+            Utc = DateTimeOffset.UtcNow,
+            ElapsedMs = recovery.Elapsed.TotalMilliseconds,
+            Completed = runCounter - loaded,
+            Window = window,
+            link.DelayedBuffers,
+        });
+
+        async Task CompleteWindowAsync(int index)
+        {
+            long[] counts = await RunWindowAsync(index);
             totalCompletedRuns += counts.Sum();
 
-            await VerifyNoForkedOrIncompleteRunsAsync(db.ConnectionString, "tenant-soak", totalCompletedRuns, window);
+            var rows = windowRuns.Values.OrderBy(static ack => ack.Scope, StringComparer.Ordinal).ToArray();
+            await WriteSoakEvidenceAsync(evidence, new { Event = "acknowledged", Window = index, Rows = rows, Utc = DateTimeOffset.UtcNow });
+            await Assert.That(rows.Length).IsEqualTo(concurrency * runsPerWorkerPerWindow);
+            var (receipts, histories) = await ReconcileSoakWindowAsync(db.ConnectionString, journal, rows);
+            await WriteSoakEvidenceAsync(evidence, new { Event = "reconciled", Window = index, Receipts = receipts, Histories = histories, Held = 0, Utc = DateTimeOffset.UtcNow });
+            latencies.AddRange(rows.Select(static row => row.ElapsedMs));
+            windowRuns.Clear();
             var (heapPages, btreePages) = await PrunePriorWindowAndMeasurePagesAsync(db.ConnectionString, "tenant-soak");
             heapPagesByWindow.Add(heapPages);
             btreePagesByWindow.Add(btreePages);
         }
 
         await Assert.That(totalCompletedRuns).IsGreaterThanOrEqualTo(concurrency * minWindows * runsPerWorkerPerWindow);
+        await Assert.That(totalCompletedRuns).IsEqualTo(runCounter);
+        await using var final = journal.CreateCommand("SELECT count(*), count(DISTINCT scope), count(DISTINCT effect) FROM receiver");
+        await using var totals = await final.ExecuteReaderAsync();
+        await Assert.That(await totals.ReadAsync()).IsTrue();
+        await Assert.That(totals.GetInt64(0)).IsEqualTo(runCounter);
+        await Assert.That(totals.GetInt64(1)).IsEqualTo(runCounter);
+        await Assert.That(totals.GetInt64(2)).IsEqualTo(runCounter);
+        if (jitter > 0)
+        {
+            await Assert.That(link.DelayedBuffers).IsGreaterThan(0L);
+        }
+
+        latencies.Sort();
+        double seconds = overallSw.Elapsed.TotalSeconds;
+        await WriteSoakEvidenceAsync(evidence, new
+        {
+            Event = "drained",
+            Utc = DateTimeOffset.UtcNow,
+            ElapsedSeconds = seconds,
+            Submitted = runCounter,
+            Acknowledged = latencies.Count,
+            Completed = totalCompletedRuns,
+            Actions = totals.GetInt64(0),
+            Throughput = runCounter / seconds,
+            LoadThroughput = loaded / loadedSeconds,
+            P95Ms = latencies[(int)Math.Ceiling(0.95 * latencies.Count) - 1],
+            P99Ms = latencies[(int)Math.Ceiling(0.99 * latencies.Count) - 1],
+            MaxMs = latencies[^1],
+            link.DelayedBuffers,
+        });
 
         await serverApp.DisposeAsync();
         await workerApp.DisposeAsync();
@@ -893,6 +1022,15 @@ public sealed class ServerRecoveryAndSoakTests
         long allowedHeapMax = Math.Max(warmupHeapCeiling + 24, (long)Math.Ceiling(warmupHeapCeiling * 1.25));
         long allowedBtreeMax = Math.Max(warmupBtreeCeiling + 24, (long)Math.Ceiling(warmupBtreeCeiling * 1.25));
 
+        await WriteSoakEvidenceAsync(evidence, new
+        {
+            Event = "pages",
+            Utc = DateTimeOffset.UtcNow,
+            Heap = heapPagesByWindow,
+            Btree = btreePagesByWindow,
+            HeapLimit = allowedHeapMax,
+            BtreeLimit = allowedBtreeMax,
+        });
         await Assert.That(finalHeap).IsLessThanOrEqualTo(allowedHeapMax).Because($"heap pages by window: {string.Join(',', heapPagesByWindow)}");
         await Assert.That(finalBtree).IsLessThanOrEqualTo(allowedBtreeMax).Because($"index pages by window: {string.Join(',', btreePagesByWindow)}");
 
@@ -914,7 +1052,9 @@ public sealed class ServerRecoveryAndSoakTests
             {
                 long seq = Interlocked.Increment(ref runCounter);
                 string scope = string.Create(CultureInfo.InvariantCulture, $"soak-w{currentWindow}-r{seq}");
-                await runtime.StartWorkflowAsync(
+                var sent = DateTimeOffset.UtcNow;
+                long submitted = Stopwatch.GetTimestamp();
+                var ack = await runtime.StartWorkflowAsync(
                     "tenant-soak",
                     new ServerWorkflowStartRequest
                     {
@@ -926,12 +1066,17 @@ public sealed class ServerRecoveryAndSoakTests
                     });
 
                 var settled = await runtime.AttachWorkflowAsync("tenant-soak", "soak-three-step", 1, scope);
-                if (settled is null ||
+                if (ack.Scope != scope || ack.RunId == Guid.Empty || settled is null || settled.RunId != ack.RunId || settled.Scope != scope ||
                     settled.Status != ServerWorkflowRunStatus.Succeeded ||
                     settled.Revision != 4 ||
                     ToJsonElement(settled.State.Payload).GetProperty("count").GetInt32() != 3)
                 {
                     throw new InvalidOperationException($"Soak workflow '{scope}' settled with unexpected cursor state.");
+                }
+
+                if (!windowRuns.TryAdd(scope, new SoakAck(scope, ack.RunId, sent, Stopwatch.GetElapsedTime(submitted).TotalMilliseconds)))
+                {
+                    throw new InvalidOperationException($"Duplicate acknowledgement for {scope}");
                 }
 
                 localCompleted++;
@@ -1388,39 +1533,70 @@ public sealed class ServerRecoveryAndSoakTests
         throw new InvalidOperationException($"Unsupported BIFROST_SOAK_DURATION value '{raw}'.");
     }
 
-    private static async Task VerifyNoForkedOrIncompleteRunsAsync(
-        string connectionString,
-        string tenant,
-        long expectedCumulativeRuns,
-        int windowIndex)
+    private sealed record SoakAck(string Scope, Guid Run, DateTimeOffset Submitted, double ElapsedMs);
+
+    private sealed record SoakHistory(string Scope, Guid Run, string Status, int Revision, string[] Steps);
+
+    private static async Task WriteSoakEvidenceAsync(string? path, object value)
     {
-        await using var connScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(connectionString);
-        var conn = connScope.Connection;
-        await using var checkCmd = new NpgsqlCommand(
+        if (path is not null)
+        {
+            await File.AppendAllTextAsync(path, JsonSerializer.Serialize(value) + Environment.NewLine);
+        }
+    }
+
+    private static async Task<(string[] Receipts, SoakHistory[] Histories)> ReconcileSoakWindowAsync(
+        string connectionString, NpgsqlDataSource journal, SoakAck[] expected)
+    {
+        await using var connection = await WorkflowConnectionScope.OpenFromConnectionStringAsync(connectionString);
+        await using var histories = new NpgsqlCommand(
             """
-            SELECT
-                count(*) FILTER (
-                    WHERE wr.status <> 'Succeeded'
-                       OR wr.revision <> 4
-                       OR COALESCE((
-                              SELECT jsonb_agg(cp.node_key ORDER BY cp.revision ASC)
-                              FROM bifrost_server.workflow_checkpoint AS cp
-                              WHERE cp.run_id = wr.run_id AND cp.node_key IS NOT NULL),
-                          '[]'::jsonb) <> '["step-1", "step-2", "step-3"]'::jsonb),
-                count(*)
+            SELECT wr.scope, wr.run_id, wr.status, wr.revision,
+                   ARRAY(SELECT cp.node_key FROM bifrost_server.workflow_checkpoint cp
+                         WHERE cp.run_id = wr.run_id AND cp.node_key IS NOT NULL ORDER BY cp.revision)
             FROM bifrost_server.workflow_run AS wr
-            WHERE wr.tenant = $1
-            """,
-            conn);
-        PgParamBuilder.For(checkCmd.Parameters).Text(tenant);
-        await using var reader = await checkCmd.ExecuteReaderAsync();
-        await Assert.That(await reader.ReadAsync()).IsTrue();
-        long anomalous = reader.GetInt64(0);
-        long presentInWindow = reader.GetInt64(1);
-        await Assert.That(anomalous).IsEqualTo(0L);
-        await Assert.That(presentInWindow).IsGreaterThan(0L);
-        _ = expectedCumulativeRuns;
-        _ = windowIndex;
+            WHERE wr.tenant = 'tenant-soak'
+            ORDER BY wr.scope COLLATE "C"
+            """, connection.Connection);
+        var observed = new List<SoakHistory>(expected.Length);
+        await using (var reader = await histories.ExecuteReaderAsync())
+        {
+            foreach (var ack in expected)
+            {
+                await Assert.That(await reader.ReadAsync()).IsTrue();
+                await Assert.That(reader.GetString(0)).IsEqualTo(ack.Scope);
+                await Assert.That(reader.GetGuid(1)).IsEqualTo(ack.Run);
+                await Assert.That(reader.GetString(2)).IsEqualTo("Succeeded");
+                await Assert.That(reader.GetInt32(3)).IsEqualTo(4);
+                string[] steps = reader.GetFieldValue<string[]>(4);
+                await Assert.That(steps.SequenceEqual(["step-1", "step-2", "step-3"])).IsTrue();
+                observed.Add(new SoakHistory(reader.GetString(0), reader.GetGuid(1), reader.GetString(2), reader.GetInt32(3), steps));
+            }
+
+            await Assert.That(await reader.ReadAsync()).IsFalse();
+        }
+
+        await using var drain = new NpgsqlCommand("""
+            SELECT (SELECT count(*) FROM bifrost_server.workflow_slot WHERE tenant = 'tenant-soak')
+                 + (SELECT count(*) FROM bifrost_server.workflow_queue WHERE tenant = 'tenant-soak')
+                 + (SELECT count(*) FROM bifrost_allocation.intent WHERE tenant = 'tenant-soak' AND outcome_kind IS NULL)
+                 + (SELECT count(*) FROM bifrost_server.workflow_run WHERE tenant = 'tenant-soak' AND lease_id IS NOT NULL)
+            """, connection.Connection);
+        await Assert.That(await drain.ExecuteScalarAsync()).IsEqualTo(0L);
+        string[] scopes = [.. expected.Select(static ack => ack.Scope)];
+        await using var receipts = journal.CreateCommand("SELECT scope, effect FROM receiver WHERE scope = ANY($1) ORDER BY scope COLLATE \"C\"");
+        PgParamBuilder.For(receipts.Parameters).TextArray(scopes);
+        await using var rows = await receipts.ExecuteReaderAsync();
+        var effects = new List<string>();
+        foreach (var scope in scopes)
+        {
+            await Assert.That(await rows.ReadAsync()).IsTrue();
+            await Assert.That(rows.GetString(0)).IsEqualTo(scope);
+            effects.Add(rows.GetString(1));
+        }
+
+        await Assert.That(await rows.ReadAsync()).IsFalse();
+        return ([.. effects], [.. observed]);
     }
 
     [Test]
@@ -3044,9 +3220,9 @@ public sealed class ServerRecoveryAndSoakTests
         serverApp.App.Services.GetRequiredService<NpgsqlDataSource>().Clear();
         WorkflowConnectionScope.ClearPool(db.ConnectionString);
 
-        await Task.Delay(50);
-
-        var (seqBefore, updBefore, hotBefore, newPageBefore) = await ReadWorkflowRunTableStatsAsync(statsConn);
+        var (seqBefore, updBefore, hotBefore, newPageBefore) = await ServerPerformanceDatabase.AwaitMeasuredRunStatsAsync(statsConn, warmupRuns * 3L);
+        string? hotEvidence = Environment.GetEnvironmentVariable("BIFROST_QUALIFICATION_HOT");
+        long walBefore = hotEvidence is not null ? await ReadWalPositionAsync(statsConn) : 0;
 
         Task sweeperLoop = Task.Run(() => workload.SweepAsync(TimeProvider.System, periodicSweepCts.Token));
         try
@@ -3073,11 +3249,37 @@ public sealed class ServerRecoveryAndSoakTests
             await sweeperLoop;
         }
 
-        var (seqAfter, updAfter, hotAfter, newPageAfter) = await ReadWorkflowRunTableStatsAsync(statsConn);
+        var (seqAfter, updAfter, hotAfter, newPageAfter) = await ServerPerformanceDatabase.ReadWorkflowRunTableStatsAsync(statsConn);
         long seqDelta = seqAfter - seqBefore;
         long updDelta = updAfter - updBefore;
         long hotDelta = hotAfter - hotBefore;
         long newPageDelta = newPageAfter - newPageBefore;
+
+        if (hotEvidence is not null)
+        {
+            long walBytes = await ReadWalPositionAsync(statsConn) - walBefore;
+            serverApp.App.Services.GetRequiredService<NpgsqlDataSource>().Clear();
+            WorkflowConnectionScope.ClearPool(db.ConnectionString);
+            var settled = await ServerPerformanceDatabase.AwaitMeasuredRunStatsAsync(statsConn, updBefore + (measuredRuns * 3L));
+            long updated = settled.TupUpd - updBefore;
+            long hot = settled.TupHotUpd - hotBefore;
+            var sample = new
+            {
+                Revision = Environment.GetEnvironmentVariable("BIFROST_REVISION"),
+                Measured = measuredRuns,
+                Sweeps = workload.OverlappingSweeps,
+                WalBytes = walBytes,
+                Intermediate = new { SequenceScans = seqDelta, Updates = updDelta, Hot = hotDelta, NewPage = newPageDelta },
+                Flushed = new { SequenceScans = settled.SeqScan - seqBefore, Updates = updated, Hot = hot, NewPage = settled.TupNewPageUpd - newPageBefore },
+                FloorMet = updated >= measuredRuns * 3L && hot * 100L >= updated * 99L,
+            };
+            string detail = JsonSerializer.Serialize(sample);
+            await File.WriteAllTextAsync(hotEvidence, detail);
+            Console.WriteLine(detail);
+            await Assert.That(sample.Flushed.SequenceScans).IsEqualTo(0L);
+            await Assert.That(sample.Flushed.Updates - sample.Flushed.Hot).IsEqualTo(sample.Flushed.NewPage);
+            await Assert.That(sample.FloorMet).IsTrue().Because("the release floor is 99 percent HOT before the unary probe");
+        }
 
         await Assert.That(workload.OverlappingSweeps).IsGreaterThanOrEqualTo(1);
         await Assert.That(seqDelta).IsEqualTo(0L);
@@ -3119,15 +3321,13 @@ public sealed class ServerRecoveryAndSoakTests
             ServerWorkflowRuntime.LaneRoundMinimumStarts = previousRoundMin;
         }
 
-        var (seqAfterUnary, _, _, _) = await ReadWorkflowRunTableStatsAsync(statsConn);
+        var (seqAfterUnary, _, _, _) = await ServerPerformanceDatabase.ReadWorkflowRunTableStatsAsync(statsConn);
 
         serverDisposed = true;
         await serverApp.DisposeAsync();
         WorkflowConnectionScope.ClearPool(db.ConnectionString);
 
-        await Task.Delay(50);
-
-        var (seqFlushed, updFlushed, hotFlushed, newPageFlushed) = await ReadWorkflowRunTableStatsAsync(statsConn);
+        var (seqFlushed, updFlushed, hotFlushed, newPageFlushed) = await ServerPerformanceDatabase.AwaitMeasuredRunStatsAsync(statsConn, updBefore + (measuredRuns * 3L));
         long totalUpdDelta = updFlushed - updBefore;
         long totalHotDelta = hotFlushed - hotBefore;
         long totalNewPageDelta = newPageFlushed - newPageBefore;
@@ -3352,31 +3552,10 @@ public sealed class ServerRecoveryAndSoakTests
         }
     }
 
-    private static async Task<(long SeqScan, long TupUpd, long TupHotUpd, long TupNewPageUpd)> ReadWorkflowRunTableStatsAsync(NpgsqlConnection conn)
+    private static async Task<long> ReadWalPositionAsync(NpgsqlConnection connection)
     {
-        await using (var flush = new NpgsqlCommand("SELECT pg_stat_force_next_flush(), pg_stat_clear_snapshot()", conn))
-        {
-            await flush.ExecuteNonQueryAsync();
-        }
-
-        await using var cmd = new NpgsqlCommand(
-            """
-            SELECT COALESCE(seq_scan, 0)::bigint,
-                   COALESCE(n_tup_upd, 0)::bigint,
-                   COALESCE(n_tup_hot_upd, 0)::bigint,
-                   COALESCE(n_tup_newpage_upd, 0)::bigint
-            FROM pg_stat_user_tables
-            WHERE schemaname = 'bifrost_server'
-              AND relname = 'workflow_run'
-            """,
-            conn);
-        await using var reader = await cmd.ExecuteReaderAsync();
-        if (!await reader.ReadAsync())
-        {
-            return (0L, 0L, 0L, 0L);
-        }
-
-        return (reader.GetInt64(0), reader.GetInt64(1), reader.GetInt64(2), reader.GetInt64(3));
+        await using var query = new NpgsqlCommand("SELECT pg_wal_lsn_diff(pg_current_wal_insert_lsn(), '0/0')::bigint", connection);
+        return Convert.ToInt64(await query.ExecuteScalarAsync(), CultureInfo.InvariantCulture);
     }
 
     private static async Task SeedKernelRunRowAsync(

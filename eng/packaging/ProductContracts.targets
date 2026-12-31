@@ -1,0 +1,10 @@
+<Project>
+  <!-- The wire train can be ahead of the last shipped contracts. Build the product archive, its tools
+       and the corresponding tests against the published assemblies. Keep the wire projects independent. -->
+  <ItemGroup Condition="'$(MSBuildProjectName)' != 'Bifrost.Contracts' and '$(MSBuildProjectName)' != 'Bifrost.Contracts.Tests' and '$(MSBuildProjectName)' != 'Bifrost.Platform.Contracts.Tests'">
+    <_ProductWire Include="@(ProjectReference->WithMetadataValue('Filename', 'Bifrost.Contracts'))" />
+    <_ProductWire Include="@(ProjectReference->WithMetadataValue('Filename', 'Bifrost.Platform.Contracts'))" />
+    <ProjectReference Remove="@(_ProductWire)" />
+    <PackageReference Include="LevelUp.Bifrost.Contracts" ExcludeAssets="contentFiles" Condition="'@(_ProductWire)' != ''" />
+  </ItemGroup>
+</Project>

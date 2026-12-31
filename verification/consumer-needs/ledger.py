@@ -30,16 +30,18 @@ def evidence(directory, manifest, revision):
     report = json.loads((directory / "passed.json").read_text())
     if report["revision"] != revision or (directory / "revision.txt").read_text().strip() != revision:
         raise ValueError(f"Stale verification run {directory}")
+    if not report["cases"]:
+        raise ValueError(f"Empty verification run {directory}")
     checked = {}
     for project in sorted({case["project"] for case in report["cases"]}):
         selected = [case for case in report["cases"] if case["project"] == project]
+        if any(case["id"] not in manifest or manifest[case["id"]]["project"] != project for case in selected):
+            raise ValueError(f"Unknown consumer or incorrect project in {directory}")
         folder = directory / project
         trx = folder / "matrix.trx"
         for row in selected:
             key = row["id"]
             expected = manifest[key].copy()
-            if row["project"] != expected["project"]:
-                raise ValueError(f"Incorrect project for {key}")
             if expected["paired"] == "1":
                 expected["sha256"] = p1.check_samples(folder, expected, revision)
             if row != expected or key in checked:
@@ -51,11 +53,14 @@ def evidence(directory, manifest, revision):
 
 def location(row, revision):
     prefix = "tests/" + row["project"]
-    found = subprocess.check_output(
+    result = subprocess.run(
         ["git", "grep", "-nE", r"public (async )?(Task|ValueTask|void) " + row["test"] + r"\(", revision,
-         "--", prefix], cwd=p1.ROOT, text=True).splitlines()
+         "--", prefix], cwd=p1.ROOT, text=True, stdout=subprocess.PIPE)
+    if result.returncode not in (0, 1):
+        result.check_returncode()
+    found = result.stdout.splitlines()
     if len(found) != 1:
-        raise ValueError(found)
+        raise ValueError(f"Expected one source for {row['test']} at {revision}, found {found}")
     _, path, line, _ = found[0].split(":", 3)
     return f"{path}#L{line}"
 
@@ -121,7 +126,7 @@ def build(output, revision, directories, partial=False, portable=False):
         sample = by_id[key]
         name, trx_digest, raw_digest = runs.get(key, ("", "", ""))
         verified = key in runs
-        test = location(row, revision)
+        test = location(row, revision) if verified else ""
         path = name + "/" + row["project"] + "/" if verified else ""
         ledger.append(dict(id=key, source=row["source"], commit=revision, test=row["test"], file=test,
                            variants=row["variants"], outcome="Passed" if verified else "Unverified",

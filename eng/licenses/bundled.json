@@ -7,7 +7,7 @@
       "text": "cronos.txt",
       "project": "src/Bifrost.Generators",
       "packages": ["Cronos"],
-      "shippedIn": ["LevelUp.Bifrost"]
+      "shippedIn": ["LevelUp.Bifrost", "LevelUp.Bifrost.Schema.Tool"]
     },
     {
       "name": ".NET libraries loaded by the Bifrost workflow generator",
@@ -24,6 +24,14 @@
         "System.Threading.Tasks.Extensions"
       ],
       "shippedIn": ["LevelUp.Bifrost"]
+    },
+    {
+      "name": "BitFaster.Caching",
+      "license": "MIT",
+      "text": "bitfaster-caching.txt",
+      "project": "src/Bifrost.Schema.Tool",
+      "packages": ["BitFaster.Caching"],
+      "shippedIn": ["LevelUp.Bifrost.Schema.Tool"]
     },
     {
       "name": "Npgsql",
@@ -54,7 +62,7 @@
       "shippedIn": ["LevelUp.Bifrost.Schema.Tool"]
     },
     {
-      "name": "Microsoft.Extensions libraries",
+      "name": ".NET libraries loaded by the Bifrost schema tool",
       "license": "MIT",
       "text": "dotnet-runtime.txt",
       "project": "src/Bifrost.Schema.Tool",
@@ -64,10 +72,14 @@
         "Microsoft.Extensions.Configuration.Abstractions",
         "Microsoft.Extensions.DependencyInjection",
         "Microsoft.Extensions.DependencyInjection.Abstractions",
+        "Microsoft.Extensions.Diagnostics.Abstractions",
+        "Microsoft.Extensions.FileProviders.Abstractions",
+        "Microsoft.Extensions.Hosting.Abstractions",
         "Microsoft.Extensions.Logging",
         "Microsoft.Extensions.Logging.Abstractions",
         "Microsoft.Extensions.Options",
-        "Microsoft.Extensions.Primitives"
+        "Microsoft.Extensions.Primitives",
+        "System.Diagnostics.DiagnosticSource"
       ],
       "shippedIn": ["LevelUp.Bifrost.Schema.Tool"]
     }

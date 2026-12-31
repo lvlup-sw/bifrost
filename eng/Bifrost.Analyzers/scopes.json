@@ -107,7 +107,8 @@
             "Bifrost.Schema.SchemaMigrator",
             "Bifrost.Schema.Tool.LegacyApprovalDrain",
             "Bifrost.Schema.Tool.LegacyDependencyDrain",
-            "Bifrost.Schema.Tool.Program"
+            "Bifrost.Schema.Tool.Program",
+            "Bifrost.Schema.Tool.WorkflowPreflight"
           ],
           "tables": {
             "Bifrost.Durable.Workflow.Kernel.WorkflowKernel": [
@@ -592,13 +593,27 @@
               "bifrost_server.workflow"
             ],
             "Bifrost.Schema.LegacyStoreData": [],
-            "Bifrost.Schema.SchemaMigrator": [],
+            "Bifrost.Schema.SchemaMigrator": [
+              "bifrost_allocation.generation",
+              "bifrost_server.workflow_approval",
+              "bifrost_server.workflow_checkpoint",
+              "bifrost_server.workflow_child_link",
+              "bifrost_server.workflow_join_barrier",
+              "bifrost_server.workflow_open_run_keys",
+              "bifrost_server.workflow_queue",
+              "bifrost_server.workflow_run",
+              "bifrost_server.workflow_signal",
+              "bifrost_server.workflow_signal_cursor",
+              "bifrost_server.workflow_slot",
+              "bifrost_server.workflow_timer"
+            ],
             "Bifrost.Schema.Tool.LegacyApprovalDrain": [
               "bifrost_durable.workflow_intent",
               "bifrost_durable.workflow_outcome"
             ],
             "Bifrost.Schema.Tool.LegacyDependencyDrain": [],
-            "Bifrost.Schema.Tool.Program": []
+            "Bifrost.Schema.Tool.Program": [],
+            "Bifrost.Schema.Tool.WorkflowPreflight": []
           },
           "entryPoint": "the typed conditional command of the store that owns the row"
         }

@@ -99,3 +99,24 @@ python3 verification/consumer-needs/p2ledger.py "$evidence/p2-587/candidate" e9e
 python3 verification/consumer-needs/p2followup.py "$evidence/p2-followup"
 cmp "$evidence/p2-followup/disposition.csv" docs/research/2026-12-17-consumer-needs.csv
 ```
+
+## Current kernel safety cases
+
+Use a clean candidate and a disposable PostgreSQL installation. Set the test database variables as in the
+Durable and Server suites. Each invocation takes a new output directory. Keep unsuccessful runs too.
+
+```sh
+python3 verification/consumer-needs/current.py /tmp/p0-smoke --ids 109,111,277 --serial
+python3 verification/consumer-needs/current.py /tmp/p0-smoke --ids 109,111,277 --check
+python3 verification/consumer-needs/current.py /tmp/p0-matrix
+python3 verification/consumer-needs/current.py /tmp/p0-matrix --check
+```
+
+The manifest groups companion tests under each criterion. A focused run must include every selected
+variant. Rechecking requires the same selection, discovery, test reports, logs, manifest and revision.
+The report covers current kernel cases only. It cannot change a historical rating or certify the catalogue.
+
+The current verifier records SHA-256 hashes of the test, runtime and Durable assemblies, plus Server for the server cases.
+Each local build must carry the source revision in its informational version. A stale prebuilt assembly, a binary changed
+during the run, or an incomplete build record fails verification. Archive the matching build and package manifest alongside
+the report. Use a new output directory for every attempt.

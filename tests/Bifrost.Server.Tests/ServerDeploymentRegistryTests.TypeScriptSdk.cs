@@ -65,16 +65,23 @@ public sealed partial class ServerDeploymentRegistryTests
         foreach (var entry in cases.RootElement.GetProperty("cases").EnumerateArray())
         {
             string name = entry.GetProperty("name").GetString()!;
-            string? csharpFailure = CheckCase(entry, await ExchangeAsync(csharpHttp, entry, attempt));
-            string? typescriptFailure = CheckCase(entry, await ExchangeAsync(typescriptHttp, entry, attempt)) is { } failure
+            var csharpAnswer = await ExchangeAsync(csharpHttp, entry, attempt);
+            var typescriptAnswer = await ExchangeAsync(typescriptHttp, entry, attempt);
+            string? csharpFailure = CheckCase(entry, csharpAnswer);
+            string? typescriptFailure = CheckCase(entry, typescriptAnswer) is { } failure
                 ? failure + " " + typescript.ErrorText
                 : null;
             await Assert.That(csharpFailure).IsNull().Because($"C# worker, case '{name}'");
             await Assert.That(typescriptFailure).IsNull().Because($"TypeScript worker, case '{name}'");
+            if (entry.TryGetProperty("compareResultBytes", out var compare) && compare.GetBoolean())
+            {
+                await Assert.That(ResultBytes(csharpAnswer).AsSpan().SequenceEqual(ResultBytes(typescriptAnswer))).IsTrue();
+            }
+
             checkedCases++;
         }
 
-        await Assert.That(checkedCases).IsGreaterThanOrEqualTo(17);
+        await Assert.That(checkedCases).IsGreaterThanOrEqualTo(19);
         var replay = cases.RootElement.GetProperty("cases").EnumerateArray().Single(entry => entry.GetProperty("name").GetString()!.StartsWith("a memo in the snapshot", StringComparison.Ordinal));
         await Assert.That(CheckCase(replay, await ExchangeAsync(brokenHttp, replay, attempt))).IsNotNull();
 
@@ -264,6 +271,9 @@ public sealed partial class ServerDeploymentRegistryTests
 
         _ = await runtime.StartWorkflowAsync(Tenant, new ServerWorkflowStartRequest { WorkflowName = "routed-flow", WorkflowVersion = 1, Scope = "cancel-run", InitialState = OrderState("start") });
         _ = await shipper.WaitForAsync(static e => Event(e) == "attempt");
+        await Assert.ThrowsAsync<KeyNotFoundException>(async () =>
+            await runtime.PauseWorkflowAsync(Tenant, "routed-flow", 1, "absent-run"));
+        await Assert.That(shipper.Events.Any(static item => Event(item) == "aborted")).IsFalse();
         var paused = await runtime.PauseWorkflowAsync(Tenant, "routed-flow", 1, "cancel-run", new ServerWorkflowPauseRequest { WorkflowName = "routed-flow", Scope = "cancel-run", Reason = "cancel the TypeScript step" });
         var aborted = await shipper.WaitForAsync(static e => Event(e) == "aborted");
 
@@ -408,8 +418,28 @@ public sealed partial class ServerDeploymentRegistryTests
     private static string? Disposition(JsonElement result) =>
         result.TryGetProperty("ok", out var ok) ? ok.GetProperty("disposition").GetString() : result.GetRawText();
 
+    private static byte[] ResultBytes(CaseAnswer answer)
+    {
+        foreach (string line in answer.Text.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            using var frame = JsonDocument.Parse(line);
+            if (frame.RootElement.TryGetProperty("result", out var result))
+            {
+                return Encoding.UTF8.GetBytes(result.GetRawText());
+            }
+        }
+
+        throw new InvalidOperationException("Worker returned no result.");
+    }
+
     private static string SdkDirectory()
     {
+        if (Environment.GetEnvironmentVariable("BIFROST_QUALIFICATION_SDK_DIRECTORY") is { Length: > 0 } installed)
+        {
+            return File.Exists(Path.Combine(installed, "dist", "index.js")) && File.Exists(Path.Combine(installed, "test", "fixtures", "host.mjs"))
+                ? Path.GetFullPath(installed) : throw new InvalidOperationException("Missing installed SDK or protocol fixtures.");
+        }
+
         var directory = new DirectoryInfo(AppContext.BaseDirectory);
         while (directory is not null && !File.Exists(Path.Combine(directory.FullName, "bifrost.slnx")))
         {
@@ -430,7 +460,20 @@ public sealed partial class ServerDeploymentRegistryTests
         }
 
         registry
-            .AddRawJobHandler("echo", 1, static (_, input, _) => ValueTask.FromResult(input), "echo.request", "echo.result")
+            .AddRawJobHandler("echo", 1, static (context, input, _) =>
+                ValueTask.FromResult(input.ValueKind == JsonValueKind.Object && input.TryGetProperty("identity", out var identity) &&
+                    identity.ValueKind == JsonValueKind.True
+                    ? JsonSerializer.SerializeToElement(new
+                    {
+                        context.InvocationId,
+                        context.WorkId,
+                        context.EffectScope,
+                        context.Generation,
+                        context.Attempt,
+                        context.OperationKey,
+                        Input = input,
+                    }, NodeOptions)
+                    : input), "echo.request", "echo.result")
             .AddRawJobHandler("fail", 1, static (_, _, _) => throw new InvalidOperationException("The case job fails."), "fail.request", "fail.result")
             .AddRawJobHandler(
                 "yield",
