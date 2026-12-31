@@ -247,43 +247,17 @@ public sealed partial class ServerDeploymentRegistryTests
     }
 
     /// <summary>
-    /// A program with a node that the server cannot run is refused when it is published, with the node in the reason, and
-    /// nothing is stored. A program that is already in the store, because another host published it, is refused when it is
-    /// activated, and no pointer names it. The control is a program without such a node: it is published and activated.
+    /// A format 4 program with <c>End.Emit</c> is accepted at publish and activation now that the server
+    /// co-commits terminal emission receipts through <c>ServerProgramPlanner</c> (#770 PR 4.3).
     /// </summary>
     [Test]
-    [Arguments("emission", "node 'finish' of workflow 'unserved-flow@1' is an emission at an end.")]
-    public async Task AProgramThatTheServerCannotRunIsRefusedAtPublishAndAtActivation(string feature, string reason)
+    public async Task AFormat4ProgramWithTerminalEmissionIsPublishedAndActivated()
     {
         await using var db = await PrivateDatabase.CreateAsync(RequireDatabase());
         await using var server = await StartClientHostAsync(db.ConnectionString);
-        var program = PortableProgram(UnservedFlow(feature));
-        using var http = PublisherClient(server.BaseUri);
-
-        using var publish = await http.PostAsync(
-            "/bifrost/v1/programs:publish",
-            JsonBody(new ProgramPublishRequestV1 { Format = 4, Digest = program.Digest, Document = program.PortableJson }));
-        string publishError = await publish.Content.ReadAsStringAsync();
-        await Assert.That(publish.StatusCode).IsEqualTo(HttpStatusCode.BadRequest).Because(publishError);
-        await Assert.That(ErrorOf(publishError)).Contains(reason);
-        await Assert.That(await CountAsync(db.ConnectionString, "SELECT count(*) FROM bifrost_server.portable_program WHERE tenant = $1", PortableTenant)).IsEqualTo(0L);
-
-        await ExecuteAlertSetupAsync(
-            db.ConnectionString,
-            "SELECT o_code FROM bifrost_server.publish_program_v1($1, $2, $3, 4::smallint, 1, 'other-host', '{}'::text[], 67108864, 60, interval '1 hour')",
-            PortableTenant,
-            program.Digest,
-            Encoding.UTF8.GetBytes(program.PortableJson));
+        var program = PortableProgram(UnservedFlow("emission"));
+        await PublishAndActivateAsync(server.BaseUri, program);
         await Assert.That(await CountAsync(db.ConnectionString, "SELECT count(*) FROM bifrost_server.portable_program WHERE tenant = $1", PortableTenant)).IsEqualTo(1L);
-        using var activate = await http.PostAsync(
-            "/bifrost/v1/programs:activate",
-            JsonBody(new ProgramActivateRequestV1 { ServiceSchema = "accounts", ServiceKey = program.Graph.ServiceKey, Digest = program.Digest }));
-        string activateError = await activate.Content.ReadAsStringAsync();
-        await Assert.That(activate.StatusCode).IsEqualTo(HttpStatusCode.BadRequest).Because(activateError);
-        await Assert.That(ErrorOf(activateError)).Contains(reason);
-        await Assert.That(await CountAsync(db.ConnectionString, "SELECT count(*) FROM bifrost_server.portable_program_pointer WHERE tenant = $1", PortableTenant)).IsEqualTo(0L);
-
-        await PublishAndActivateAsync(server.BaseUri, PortableProgram(ChainFlow()));
         await Assert.That(await CountAsync(db.ConnectionString, "SELECT count(*) FROM bifrost_server.portable_program_pointer WHERE tenant = $1", PortableTenant)).IsEqualTo(1L);
     }
 

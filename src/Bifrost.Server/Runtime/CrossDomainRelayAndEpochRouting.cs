@@ -1922,14 +1922,31 @@ internal sealed class CapacityEscrowOutboxHostedService(
     IPoolWakeNotifier? wakeNotifier = null,
     ILogger? logger = null) : BackgroundService
 {
+    private readonly AsyncMonotonicWakeSignal wakeSignal = new();
+    private long pumpCount;
+
+    /// <summary>Gets the number of completed escrow relay pump iterations.</summary>
+    internal long PumpCount => Volatile.Read(ref this.pumpCount);
+
+    /// <summary>Signals the R14 escrow relay loop immediately, bypassing <see cref="BifrostServerOptions.R14RelayPollInterval"/>.</summary>
+    internal void NotifyEscrowActivity() => _ = this.wakeSignal.Notify();
+
+    public override void Dispose()
+    {
+        base.Dispose();
+        this.wakeSignal.Dispose();
+    }
+
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        while (!stoppingToken.IsCancellationRequested)
+        while (!stoppingToken.IsCancellationRequested && !this.wakeSignal.IsCompleted)
         {
+            long observed = this.wakeSignal.Observe();
             await this.PumpConfiguredPeersAsync(stoppingToken);
+            Interlocked.Increment(ref this.pumpCount);
             try
             {
-                await Task.Delay(options.R14RelayPollInterval, stoppingToken);
+                await this.wakeSignal.WaitForNextBoundedAsync(observed, options.R14RelayPollInterval, stoppingToken);
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {

@@ -735,8 +735,57 @@ public sealed partial class PlPgSqlProtocolChecksTests
         int RecordedTenantPendingCount = 0,
         int ActualTenantQueueRows = 0);
 
+    /// <summary>
+    /// PG010 (#770 PR 4.3): caller-transaction admission SQL functions (<c>enqueue_caller_tx_run_v1</c>)
+    /// must be lock-free append-only and must never lock or update shared <c>bifrost_allocation.pool</c>,
+    /// <c>bifrost_allocation.pool_tenant_active</c>, or pool pending-count rows, plus a broken control.
+    /// </summary>
+    [Test]
+    public async Task Pg010_CallerTxAdmissionSql_LocksNoSharedPoolRows_WithBrokenControl()
+    {
+        var bodies = DiscoverLatestWorkflowSchemaFunctions();
+        await Assert.That(bodies.TryGetValue("bifrost_server.enqueue_caller_tx_run_v1", out var enqueueBody)).IsTrue()
+            .Because("PG010: migration #23 must define bifrost_server.enqueue_caller_tx_run_v1");
+
+        var violations = CheckCallerTxPoolLocks("bifrost_server.enqueue_caller_tx_run_v1", enqueueBody!);
+        await Assert.That(violations).IsEmpty()
+            .Because("PG010: caller-tx admission must not lock shared pool or pending-count rows:\n" + string.Join("\n", violations));
+
+        const string brokenForUpdate = """
+            BEGIN
+                PERFORM 1 FROM bifrost_allocation.pool WHERE pool = p_pool FOR NO KEY UPDATE;
+                RETURN QUERY SELECT true, p_run_id, clock_timestamp();
+            END;
+            """;
+        const string brokenCounterUpdate = """
+            BEGIN
+                INSERT INTO bifrost_allocation.pool_tenant_active (pool, tenant, active_count)
+                VALUES (p_pool, p_tenant, 1)
+                ON CONFLICT (pool, tenant) DO UPDATE SET active_count = bifrost_allocation.pool_tenant_active.active_count + 1;
+                RETURN QUERY SELECT true, p_run_id, clock_timestamp();
+            END;
+            """;
+
+        await Assert.That(CheckCallerTxPoolLocks("broken_for_update", brokenForUpdate)).IsNotEmpty();
+        await Assert.That(CheckCallerTxPoolLocks("broken_counter_update", brokenCounterUpdate)).IsNotEmpty();
+    }
+
+    private static List<string> CheckCallerTxPoolLocks(string fnName, string body)
+    {
+        var problems = new List<string>();
+        if (CallerTxSharedPoolLockRegex().IsMatch(body))
+        {
+            problems.Add($"PG010: '{fnName}' locks or mutates a shared pool/counter row inside caller-tx admission.");
+        }
+
+        return problems;
+    }
+
     [GeneratedRegex(@"\bFOR\s+(?:NO\s+KEY\s+)?UPDATE\b", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
     private static partial Regex ForUpdateRegex();
+
+    [GeneratedRegex(@"(?:(?:FROM|UPDATE|INTO)\s+(?:bifrost_allocation\.pool(?:_tenant_active)?|bifrost_server\.workflow_pool(?:_tenant)?_pending_count)\b[\s\S]{0,240}?(?:FOR\s+(?:NO\s+KEY\s+)?UPDATE|ON\s+CONFLICT[\s\S]{0,80}?DO\s+UPDATE|SET\s+))", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
+    private static partial Regex CallerTxSharedPoolLockRegex();
 
     [GeneratedRegex(@"\b(?:clock_timestamp|statement_timestamp|now)\s*\(\s*\)", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
     private static partial Regex ClockReadRegex();

@@ -147,6 +147,7 @@
               "bifrost_server.deliver_signal_and_claim_v1",
               "bifrost_server.domain_invocation_inbox",
               "bifrost_server.domain_invocation_outbox",
+              "bifrost_server.enqueue_caller_tx_run_v1",
               "bifrost_server.finish_carriers_v2",
               "bifrost_server.finish_parallel_arm_and_fold_join_v1",
               "bifrost_server.hand_off_cross_pool_v1",

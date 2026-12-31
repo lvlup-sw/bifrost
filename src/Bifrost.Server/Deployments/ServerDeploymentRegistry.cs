@@ -2199,11 +2199,11 @@ public sealed class ServerDeploymentRegistry : IDisposable
     }
 
     /// <summary>
-    /// The one list of the features of a format 4 program that the server does not run. Remove an entry when the server
-    /// runs the feature. The list of worker graphs is <see cref="UnservedLegacyFeature"/>, which does not change with it.
+    /// The one list of the features of a format 4 program that the server does not run. Empty now that
+    /// <c>End.Emit</c> co-commits terminal emission receipts through <c>ServerProgramPlanner</c> (#770 PR 4.3).
+    /// The list of worker graphs is <see cref="UnservedLegacyFeature"/>, which does not change with it.
     /// </summary>
-    private static string? UnservedProgramFeature(NodeDefinition node) =>
-        node.Emit is not null ? "an emission at an end" : null;
+    private static string? UnservedProgramFeature(NodeDefinition node) => null;
 
     /// <summary>The features that a worker graph cannot have on the server.</summary>
     private static string? UnservedLegacyFeature(NodeDefinition node) => node.Kind switch
