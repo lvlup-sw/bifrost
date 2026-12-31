@@ -12,6 +12,13 @@ using Bifrost.Conventions;
 
 namespace Bifrost.Durable.Workflow.Kernel;
 
+/// <summary>Lifecycle control contract implemented by <see cref="GroupCommitLane{TIn, TOut}"/> instances owned by workflow hosts.</summary>
+internal interface IGroupCommitLaneControl : IAsyncDisposable
+{
+    /// <summary>Stops accepting new items, fails unstarted entries, and disposes the pacing timer without blocking.</summary>
+    void StopAccepting();
+}
+
 /// <summary>
 /// Canonical group-commit coalescer (U-21, BFI028) that amortizes per-item persistence across concurrent
 /// callers into <c>O(1/B)</c> batched commits using pooled <see cref="ManualResetValueTaskSourceCore{TResult}"/>
@@ -19,7 +26,7 @@ namespace Bifrost.Durable.Workflow.Kernel;
 /// </summary>
 /// <typeparam name="TIn">The per-caller input item type.</typeparam>
 /// <typeparam name="TOut">The per-caller result type.</typeparam>
-internal sealed class GroupCommitLane<TIn, TOut> : IAsyncDisposable
+internal sealed class GroupCommitLane<TIn, TOut> : IGroupCommitLaneControl
 {
     private readonly Func<ReadOnlyMemory<TIn>, Memory<TOut>, CancellationToken, ValueTask> executeBatchAsync;
     private readonly Func<TIn, CancellationToken, ValueTask<TOut>>? isolateItemAsync;
@@ -167,7 +174,7 @@ internal sealed class GroupCommitLane<TIn, TOut> : IAsyncDisposable
     }
 
     /// <summary>Stops accepting new items, fails unstarted entries, and disposes the pacing timer without blocking.</summary>
-    internal void StopAccepting()
+    public void StopAccepting()
     {
         List<CompletionSlot>? aborted = null;
         lock (this.gate)

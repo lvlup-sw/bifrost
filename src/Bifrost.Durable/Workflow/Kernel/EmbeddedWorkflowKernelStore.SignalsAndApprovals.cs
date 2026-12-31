@@ -834,7 +834,7 @@ internal static partial class EmbeddedWorkflowKernelStore
             WHERE wr.tenant = $1
               AND wr.service_schema = $2
               AND wc.node_key IS NOT NULL
-              AND wc.staged_dispatch->>'i' = $3
+              AND NULLIF(wc.staged_dispatch, '')::jsonb->>'i' = $3
             LIMIT 1
             """,
             conn,

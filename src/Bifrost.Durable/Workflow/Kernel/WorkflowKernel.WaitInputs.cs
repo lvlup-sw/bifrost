@@ -7,6 +7,7 @@
 using System.Text;
 using System.Text.Json;
 using Bifrost.Buffers;
+using Bifrost.Concurrency;
 using Bifrost.Conventions;
 using Bifrost.Durable.Allocation;
 using Bifrost.Postgres;
@@ -54,6 +55,21 @@ internal abstract partial class WorkflowKernel
     /// <summary>Gets the clock that measures the local wait of <see cref="DeliverSignalAsync"/>. It makes no ownership decision.</summary>
     protected virtual TimeProvider WaitClock => TimeProvider.System;
 
+    /// <summary>Gets the optional host-owned group-commit lane for coalesced wait registrations.</summary>
+    protected virtual GroupCommitLane<WaitRegistration, WaitRegistrationResult>? WaitRegistrationLane => null;
+
+    /// <summary>Creates a host-owned <see cref="GroupCommitLane{TIn, TOut}"/> bound to <c>register_waits_batch_v1</c>.</summary>
+    internal GroupCommitLane<WaitRegistration, WaitRegistrationResult> CreateWaitRegistrationLane() =>
+        new(
+            this.ExecuteRegisterWaitsBatchAsync,
+            maxBatchSize: 64,
+            maxConcurrency: 2,
+            minLinger: TimeSpan.Zero,
+            maxLinger: TimeSpan.FromMicroseconds(150),
+            lifetimeToken: this.LifetimeToken,
+            isolateItemAsync: this.ExecuteIsolatedRegisterWaitAsync,
+            isItemFault: IsBatchIsolatableFault);
+
     /// <summary>
     /// Commits a wait with its visit and its timer, and releases the pool place of the step, in one exchange.
     /// </summary>
@@ -76,58 +92,53 @@ internal abstract partial class WorkflowKernel
             return new StoredWaitRegistrationResult(WaitInputCode.Invalid, default, null, new WaitInvalid(fault));
         }
 
-        WaitTarget wait = registration.Wait;
+        if (registration.CallerTransaction is null
+            && registration.RecoveryEpoch is null
+            && this.WaitRegistrationLane is { } lane)
+        {
+            return await this.EnqueueWaitRegistrationWithBusyFallbackAsync(lane, registration, cancellationToken);
+        }
+
+        return await this.SendSingleRegisterWaitAsync(registration, cancellationToken);
+    }
+
+    private async ValueTask<WaitRegistrationResult> EnqueueWaitRegistrationWithBusyFallbackAsync(
+        GroupCommitLane<WaitRegistration, WaitRegistrationResult> lane,
+        WaitRegistration registration,
+        CancellationToken cancellationToken)
+    {
+        WaitRegistrationResult result = await lane.EnqueueAsync(registration, cancellationToken);
+        return result.Code == WaitInputCode.Busy && registration.WaitForLock
+            ? await this.SendSingleRegisterWaitAsync(registration, cancellationToken)
+            : result;
+    }
+
+    private ValueTask<WaitRegistrationResult> ExecuteIsolatedRegisterWaitAsync(
+        WaitRegistration registration,
+        CancellationToken cancellationToken) =>
+        this.SendSingleRegisterWaitAsync(registration with { WaitForLock = false }, cancellationToken);
+
+    private async ValueTask<WaitRegistrationResult> SendSingleRegisterWaitAsync(
+        WaitRegistration registration,
+        CancellationToken cancellationToken)
+    {
         string pool = registration.Pool ?? this.DefaultPool;
-        var sides = new KernelSideArrays();
-        foreach (KernelSideRecord record in registration.SideRecords)
-        {
-            sides.Add(0, record);
-        }
-
-        if (wait.Failure is { } failure)
-        {
-            sides.Add(0, KernelSideRecord.DecisionFailed(failure));
-        }
-
+        using var singleLease = PooledArrayLease<WaitRegistration>.Rent(1);
+        singleLease.Span[0] = registration;
         using var columns = PooledUnnestBatch.Open();
-        await using var cmd = new NpgsqlCommand(RegisterWaitCallSql);
-        PgParamBuilder.For(cmd.Parameters)
-            .Text(this.ServiceSchema)
-            .Text(registration.Run.Tenant)
-            .Text(registration.Run.WorkflowName)
-            .Int(registration.Run.WorkflowVersion)
-            .Text(registration.Run.Scope)
-            .BigInt(registration.Generation.Value)
-            .Int(registration.Revision.Value)
-            .Uuid(registration.Claim?.Work.Value ?? registration.CarrierClaim?.Work.Value)
-            .Uuid(registration.Claim?.Lease.Value ?? registration.CarrierClaim?.Lease.Value)
-            .SmallInt(wait.Kind)
-            .Uuid(wait.Visit.Value)
-            .Text(registration.Node)
-            .Text(registration.StateJson)
-            .Text(registration.LoopsJson)
-            .Text(registration.StagedJson ?? string.Empty)
-            .Text(pool)
-            .Interval(wait.Deadline?.Delay)
-            .TimestampTz(wait.Deadline?.Instant?.ToUniversalTime())
-            .Uuid(wait.WakeToken?.Value)
-            .Text(wait.SignalName)
-            .Text(wait.PayloadSchema)
-            .Text(wait.RequiredGrant)
-            .Text(wait.Prompt)
-            .Bool(true)
-            .Bool(registration.WaitForLock);
-        sides.AddTo(cmd, columns);
-        AddRecoveryEpoch(cmd, registration.RecoveryEpoch);
-        PgParamBuilder.For(cmd.Parameters).Uuid(registration.LapsedCarrier?.Value);
+        await using var cmd = this.CreateRegisterWaitsBatchCommand(
+            singleLease.Span[..1],
+            registration.WaitForLock,
+            registration.RecoveryEpoch,
+            columns);
 
         try
         {
             return await this.CallAsync(
                 cmd,
                 registration.CallerTransaction,
-                (kernel: this, wait, pool),
-                static (state, reader, token) => state.kernel.ReadRegistrationAsync(reader, state.wait, state.pool, token),
+                (kernel: this, registration.Wait, pool),
+                static (state, reader, token) => state.kernel.ReadSingleRegistrationAsync(reader, state.Wait, state.pool, token),
                 cancellationToken,
                 this.IsBucketFencingActive ? [this.BucketIdFor(registration.Run.Tenant, registration.Run.Scope)] : null);
         }
@@ -135,6 +146,182 @@ internal abstract partial class WorkflowKernel
         {
             return new StoredWaitRegistrationResult(
                 WaitInputCode.Invalid, default, null, new WaitInvalid($"The database refused the registration with SQLSTATE {exception.SqlState}."));
+        }
+    }
+
+    private async ValueTask ExecuteRegisterWaitsBatchAsync(
+        ReadOnlyMemory<WaitRegistration> inputs,
+        Memory<WaitRegistrationResult> outputs,
+        CancellationToken cancellationToken)
+    {
+        int count = inputs.Length;
+        if (count == 0)
+        {
+            return;
+        }
+
+        using var columns = PooledUnnestBatch.Open();
+        using var tenants = columns.Rent<string>(count);
+        using var scopes = columns.Rent<string>(count);
+        for (int i = 0; i < count; i++)
+        {
+            tenants[i] = inputs.Span[i].Run.Tenant;
+            scopes[i] = inputs.Span[i].Run.Scope;
+        }
+
+        await using var connScope = await WorkflowConnectionScope.OpenAsync(this.DataSource, cancellationToken);
+        await using var cmd = this.CreateRegisterWaitsBatchCommand(inputs.Span, waitForLock: false, recoveryEpoch: null, columns);
+        cmd.Connection = connScope.Connection;
+
+        await using var call = await this.EnterFenceAsync(cancellationToken, tenants.Segment, scopes.Segment);
+        await using var fenced = await call.ReadEpochArgumentFunctionAsync(cmd, cancellationToken);
+        await this.ReadRegisterWaitsBatchAsync(fenced.Reader, inputs, outputs, cancellationToken);
+    }
+
+    private NpgsqlCommand CreateRegisterWaitsBatchCommand(
+        ReadOnlySpan<WaitRegistration> items,
+        bool waitForLock,
+        RecoveryEpochClaim? recoveryEpoch,
+        PooledUnnestBatch columns)
+    {
+        int count = items.Length;
+        using var ords = columns.Rent<int>(count);
+        using var tenants = columns.Rent<string>(count);
+        using var wfNames = columns.Rent<string>(count);
+        using var wfVers = columns.Rent<int>(count);
+        using var scopes = columns.Rent<string>(count);
+        using var gens = columns.Rent<long>(count);
+        using var revs = columns.Rent<int>(count);
+        using var workIds = columns.Rent<Guid?>(count);
+        using var leaseIds = columns.Rent<Guid?>(count);
+        using var waitKinds = columns.Rent<short>(count);
+        using var waitIds = columns.Rent<Guid>(count);
+        using var nodes = columns.Rent<string>(count);
+        using var states = columns.Rent<string>(count);
+        using var loops = columns.Rent<string>(count);
+        using var staged = columns.Rent<string>(count);
+        using var pools = columns.Rent<string>(count);
+        using var delays = columns.Rent<TimeSpan?>(count);
+        using var deadlines = columns.Rent<DateTimeOffset?>(count);
+        using var wakeTokens = columns.Rent<Guid?>(count);
+        using var signalNames = columns.Rent<string?>(count);
+        using var payloadSchemas = columns.Rent<string?>(count);
+        using var requiredGrants = columns.Rent<string?>(count);
+        using var prompts = columns.Rent<string?>(count);
+        using var lapsedInvocations = columns.Rent<Guid?>(count);
+        var sides = new KernelSideArrays();
+
+        this.PopulateRegisterWaitsColumns(
+            items, ords.Span, tenants.Span, wfNames.Span, wfVers.Span, scopes.Span, gens.Span, revs.Span,
+            workIds.Span, leaseIds.Span, waitKinds.Span, waitIds.Span, nodes.Span, states.Span, loops.Span,
+            staged.Span, pools.Span, delays.Span, deadlines.Span, wakeTokens.Span, signalNames.Span,
+            payloadSchemas.Span, requiredGrants.Span, prompts.Span, lapsedInvocations.Span, sides);
+
+        using var setup = ResourceAcquisition.Own(new NpgsqlCommand(RegisterWaitsBatchCallSql));
+        var cmd = setup.Value;
+        PgParamBuilder.For(cmd.Parameters)
+            .Text(this.ServiceSchema)
+            .Array(NpgsqlDbType.Integer, ords)
+            .Array(NpgsqlDbType.Text, tenants)
+            .Array(NpgsqlDbType.Text, wfNames)
+            .Array(NpgsqlDbType.Integer, wfVers)
+            .Array(NpgsqlDbType.Text, scopes)
+            .Array(NpgsqlDbType.Bigint, gens)
+            .Array(NpgsqlDbType.Integer, revs)
+            .Array(NpgsqlDbType.Uuid, workIds)
+            .Array(NpgsqlDbType.Uuid, leaseIds)
+            .Array(NpgsqlDbType.Smallint, waitKinds)
+            .Array(NpgsqlDbType.Uuid, waitIds)
+            .Array(NpgsqlDbType.Text, nodes)
+            .Array(NpgsqlDbType.Text, states)
+            .Array(NpgsqlDbType.Text, loops)
+            .Array(NpgsqlDbType.Text, staged)
+            .Array(NpgsqlDbType.Text, pools)
+            .Array(NpgsqlDbType.Interval, delays)
+            .Array(NpgsqlDbType.TimestampTz, deadlines)
+            .Array(NpgsqlDbType.Uuid, wakeTokens)
+            .Array(NpgsqlDbType.Text, signalNames)
+            .Array(NpgsqlDbType.Text, payloadSchemas)
+            .Array(NpgsqlDbType.Text, requiredGrants)
+            .Array(NpgsqlDbType.Text, prompts)
+            .Array(NpgsqlDbType.Uuid, lapsedInvocations)
+            .Bool(true)
+            .Bool(waitForLock);
+        sides.AddTo(cmd, columns);
+        AddRecoveryEpoch(cmd, recoveryEpoch);
+        return setup.Transfer();
+    }
+
+    private void PopulateRegisterWaitsColumns(
+        ReadOnlySpan<WaitRegistration> items,
+        Span<int> ords,
+        Span<string> tenants,
+        Span<string> wfNames,
+        Span<int> wfVers,
+        Span<string> scopes,
+        Span<long> gens,
+        Span<int> revs,
+        Span<Guid?> workIds,
+        Span<Guid?> leaseIds,
+        Span<short> waitKinds,
+        Span<Guid> waitIds,
+        Span<string> nodes,
+        Span<string> states,
+        Span<string> loops,
+        Span<string> staged,
+        Span<string> pools,
+        Span<TimeSpan?> delays,
+        Span<DateTimeOffset?> deadlines,
+        Span<Guid?> wakeTokens,
+        Span<string?> signalNames,
+        Span<string?> payloadSchemas,
+        Span<string?> requiredGrants,
+        Span<string?> prompts,
+        Span<Guid?> lapsedInvocations,
+        KernelSideArrays sides)
+    {
+        for (int i = 0; i < items.Length; i++)
+        {
+            WaitRegistration registration = items[i];
+            WaitTarget wait = registration.Wait;
+            ords[i] = i;
+            tenants[i] = registration.Run.Tenant;
+            wfNames[i] = registration.Run.WorkflowName;
+            wfVers[i] = registration.Run.WorkflowVersion;
+            scopes[i] = registration.Run.Scope;
+            gens[i] = registration.Generation.Value;
+            revs[i] = registration.Revision.Value;
+            workIds[i] = registration.Claim?.Work.Value ?? registration.CarrierClaim?.Work.Value;
+            leaseIds[i] = registration.Claim?.Lease.Value ?? registration.CarrierClaim?.Lease.Value;
+            waitKinds[i] = wait.Kind;
+            waitIds[i] = wait.Visit.Value;
+            nodes[i] = registration.Node;
+            states[i] = registration.StateJson;
+            loops[i] = registration.LoopsJson;
+            staged[i] = registration.StagedJson ?? string.Empty;
+            pools[i] = registration.Pool ?? this.DefaultPool;
+            delays[i] = wait.Deadline?.Delay;
+            deadlines[i] = wait.Deadline?.Instant?.ToUniversalTime();
+            wakeTokens[i] = wait.WakeToken?.Value;
+            signalNames[i] = wait.SignalName;
+            payloadSchemas[i] = wait.PayloadSchema;
+            requiredGrants[i] = wait.RequiredGrant;
+            prompts[i] = wait.Prompt;
+            lapsedInvocations[i] = registration.LapsedCarrier?.Value;
+            AddWaitRegistrationSideRecords(i, registration, sides);
+        }
+    }
+
+    private static void AddWaitRegistrationSideRecords(int ord, WaitRegistration registration, KernelSideArrays sides)
+    {
+        foreach (KernelSideRecord record in registration.SideRecords)
+        {
+            sides.Add(ord, record);
+        }
+
+        if (registration.Wait.Failure is { } failure)
+        {
+            sides.Add(ord, KernelSideRecord.DecisionFailed(failure));
         }
     }
 
@@ -1419,7 +1606,7 @@ internal abstract partial class WorkflowKernel
         this.OnTimedWaitScheduled(pool, due);
     }
 
-    private async ValueTask<WaitRegistrationResult> ReadRegistrationAsync(
+    private async ValueTask<WaitRegistrationResult> ReadSingleRegistrationAsync(
         NpgsqlDataReader reader,
         WaitTarget wait,
         string pool,
@@ -1427,13 +1614,39 @@ internal abstract partial class WorkflowKernel
     {
         if (!await reader.ReadAsync(cancellationToken))
         {
-            throw new InvalidOperationException("register_wait_v1 returned no row.");
+            throw new InvalidOperationException("register_waits_batch_v1 returned no row.");
         }
 
-        var row = PgRowReader.Over(reader);
-        WaitInputCode code = ReadCode(row.Int16(0));
-        RunRevision? revision = row.Int32OrNull(1) is { } rev ? RunRevision.From(rev) : null;
-        DateTimeOffset now = row.DateTimeOffsetOrNull(2) ?? default;
+        return this.ReadRegistrationRow(PgRowReader.Over(reader), wait, pool);
+    }
+
+    private async ValueTask ReadRegisterWaitsBatchAsync(
+        NpgsqlDataReader reader,
+        ReadOnlyMemory<WaitRegistration> inputs,
+        Memory<WaitRegistrationResult> outputs,
+        CancellationToken cancellationToken)
+    {
+        int received = 0;
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            var row = PgRowReader.Over(reader);
+            int ord = row.Int32(0);
+            WaitRegistration registration = inputs.Span[ord];
+            outputs.Span[ord] = this.ReadRegistrationRow(row, registration.Wait, registration.Pool ?? this.DefaultPool);
+            received++;
+        }
+
+        if (received != inputs.Length)
+        {
+            throw new InvalidOperationException($"register_waits_batch_v1 returned {received} rows for {inputs.Length} registrations.");
+        }
+    }
+
+    private WaitRegistrationResult ReadRegistrationRow(PgRowReader row, WaitTarget wait, string pool)
+    {
+        WaitInputCode code = ReadCode(row.Int16(1));
+        RunRevision? revision = row.Int32OrNull(2) is { } rev ? RunRevision.From(rev) : null;
+        DateTimeOffset now = row.DateTimeOffsetOrNull(3) ?? default;
         var facts = new WaitInputFacts(null, revision, now, null, null);
         if (code != WaitInputCode.Applied)
         {
@@ -1444,19 +1657,19 @@ internal abstract partial class WorkflowKernel
                 code == WaitInputCode.Invalid ? new WaitInvalid("The database could not read the registration.") : null);
         }
 
-        DateTimeOffset? deadline = row.DateTimeOffsetOrNull(3);
-        BufferedSignal? signal = row.StringOrNull(4) is { } signalId
+        DateTimeOffset? deadline = row.DateTimeOffsetOrNull(4);
+        BufferedSignal? signal = row.StringOrNull(5) is { } signalId
             ? new BufferedSignal(
                 SignalDeliveryId.From(signalId),
                 wait.SignalName ?? string.Empty,
-                row.String(6),
-                row.StringOrNull(7),
-                row.DateTimeOffset(8))
+                row.String(7),
+                row.StringOrNull(8),
+                row.DateTimeOffset(9))
             : null;
 
         if (revision is not { } applied)
         {
-            throw new InvalidOperationException("register_wait_v1 applied a wait and returned no revision.");
+            throw new InvalidOperationException("register_waits_batch_v1 applied a wait and returned no revision.");
         }
 
         this.HintWake(pool, signal is not null ? now : deadline);

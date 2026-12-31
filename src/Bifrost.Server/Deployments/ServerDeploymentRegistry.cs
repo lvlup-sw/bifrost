@@ -2457,8 +2457,8 @@ public sealed class ServerDeploymentRegistry : IDisposable
 
         await using (var runCmd = new NpgsqlCommand(
             """
-            SELECT DISTINCT COALESCE(cp.state_envelope->>'schemaId', cp.state_envelope->>'s'),
-                            COALESCE((cp.state_envelope->>'schemaVersion')::integer, (cp.state_envelope->>'v')::integer)
+            SELECT DISTINCT COALESCE(NULLIF(cp.state_envelope, '')::jsonb->>'schemaId', NULLIF(cp.state_envelope, '')::jsonb->>'s'),
+                            COALESCE((NULLIF(cp.state_envelope, '')::jsonb->>'schemaVersion')::integer, (NULLIF(cp.state_envelope, '')::jsonb->>'v')::integer)
             FROM bifrost_server.workflow_run AS wr
             LEFT JOIN LATERAL (
                 SELECT wc.state_envelope

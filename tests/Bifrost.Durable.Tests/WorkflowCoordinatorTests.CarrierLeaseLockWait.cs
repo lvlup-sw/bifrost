@@ -1020,8 +1020,11 @@ public sealed partial class WorkflowCoordinatorTests
             """;
 
         private const string EnterApproval = """
-            SELECT o_code FROM bifrost_server.register_wait_v1('svc', 't', 'flow', 1, 'a', 1, 1, kt.u(102), kt.u(103),
-                5::smallint, kt.u(105), 'approve', '{"s":2}', '{}', '', 'p1')
+            SELECT o_code FROM bifrost_server.register_waits_batch_v1('svc', ARRAY[0], ARRAY['t'], ARRAY['flow'], ARRAY[1], ARRAY['a'],
+                ARRAY[1]::bigint[], ARRAY[1], ARRAY[kt.u(102)], ARRAY[kt.u(103)], ARRAY[5::smallint], ARRAY[kt.u(105)],
+                ARRAY['approve'], ARRAY['{"s":2}'], ARRAY['{}'], ARRAY[''], ARRAY['p1'],
+                ARRAY[NULL::interval], ARRAY[NULL::timestamptz], ARRAY[NULL::uuid], ARRAY[NULL::text], ARRAY[NULL::text],
+                ARRAY[NULL::text], ARRAY[NULL::text], ARRAY[NULL::uuid], true, true)
             """;
 
         private const string DecideWithReservedSlot = """

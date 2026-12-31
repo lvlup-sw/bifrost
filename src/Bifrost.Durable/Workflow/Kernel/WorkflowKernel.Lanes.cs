@@ -757,7 +757,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                 status = inp.status,
                 current_node = NULLIF(inp.next_node, ''),
                 current_effect_scope = CASE WHEN inp.next_node <> '' THEN inp.effect_scope END,
-                staged_dispatch = NULLIF(inp.staged_json, '')::jsonb,
+                staged_dispatch = NULLIF(inp.staged_json, ''),
                 active_work_id = CASE WHEN inp.next_node = '' THEN NULL ELSE wr.active_work_id END,
                 lease_id = NULL,
                 lease_expires_at = NULL,
@@ -794,7 +794,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
             SELECT upd.run_id, inp.next_rev, inp.expected_gen,
                    NULLIF(inp.next_node, ''),
                    CASE WHEN inp.next_node <> '' THEN inp.effect_scope END,
-                   inp.state_json::jsonb, inp.loops_json::jsonb, NULLIF(inp.staged_json, '')::jsonb, clock_timestamp()
+                   inp.state_json, inp.loops_json, NULLIF(inp.staged_json, ''), clock_timestamp()
             FROM input AS inp
             JOIN updated AS upd ON upd.ord = inp.ord
             ON CONFLICT (run_id, revision) DO UPDATE

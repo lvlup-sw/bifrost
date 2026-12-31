@@ -90,9 +90,9 @@ internal sealed partial class WorkflowPendingDeadlineSweeper(
           AND wr.lease_id IS NULL
           AND wr.generation >= 1
           AND wr.revision >= 1
-          AND wr.staged_dispatch->>'u' IS NOT NULL
-          AND pg_input_is_valid(wr.staged_dispatch->>'u', 'timestamptz')
-          AND (wr.staged_dispatch->>'u')::timestamptz <= $2
+          AND NULLIF(wr.staged_dispatch, '')::jsonb->>'u' IS NOT NULL
+          AND pg_input_is_valid(NULLIF(wr.staged_dispatch, '')::jsonb->>'u', 'timestamptz')
+          AND (NULLIF(wr.staged_dispatch, '')::jsonb->>'u')::timestamptz <= $2
           AND ($3::text IS NULL OR (wq.pool, wq.queued_seq) > ($3::text, $4::bigint))
         ORDER BY wq.pool, wq.queued_seq
         LIMIT 64
@@ -135,7 +135,7 @@ internal sealed partial class WorkflowPendingDeadlineSweeper(
         terminal_cp AS (
             INSERT INTO bifrost_server.workflow_checkpoint
                 (run_id, revision, generation, node_key, effect_scope, state_envelope, loop_iterations, staged_dispatch, recorded_at)
-            SELECT sr.run_id, sr.revision, sr.generation, NULL, NULL, $9::jsonb, $10::jsonb, NULL, sr.updated_at
+            SELECT sr.run_id, sr.revision, sr.generation, NULL, NULL, $9, $10, NULL, sr.updated_at
             FROM settled_run AS sr
         )
         SELECT EXISTS (SELECT 1 FROM settled_run)

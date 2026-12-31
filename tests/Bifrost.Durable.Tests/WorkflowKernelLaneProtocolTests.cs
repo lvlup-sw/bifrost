@@ -89,7 +89,7 @@ public sealed class WorkflowKernelLaneProtocolTests
             VALUES ('p1', 't', 'flow', 1, 'a', kt.u(110), now(), now(), 6);
             """);
         await db.ReplaceInFunctionAsync(
-            "claim_due_waits_v1", "SELECT clock_timestamp() AS now", "SELECT clock_timestamp() AS now FROM pg_advisory_xact_lock(1201)");
+            "claim_due_waits_v2", "SELECT clock_timestamp() AS now", "SELECT clock_timestamp() AS now FROM pg_advisory_xact_lock(1201)");
 
         using var timeout = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(30)));
         var ct = timeout.Token;
@@ -224,15 +224,18 @@ public sealed class WorkflowKernelLaneProtocolTests
         await Assert.That(await db.TextAsync("""
             SELECT o_code || ':' || o_revision || ':' || o_started
             FROM (SELECT array_agg(i ORDER BY i) AS idx FROM generate_series(0, 31) AS i) AS arms,
-            LATERAL bifrost_server.start_children_v1('', 't', 'flow', 1, 'p', 1, 1, kt.u(102), kt.u(103), 8::smallint, kt.u(110),
-                'fork', '{"s":2}', '{}', '', 'p1', 'join', NULL,
-                array_fill(NULL::uuid, ARRAY[32]), arms.idx, array_fill(NULL::text, ARRAY[32]), array_fill('flow'::text, ARRAY[32]),
+            LATERAL bifrost_server.start_children_batch_v1('', ARRAY[0], ARRAY['t'], ARRAY['flow'], ARRAY[1], ARRAY['p'],
+                ARRAY[1]::bigint[], ARRAY[1], ARRAY[kt.u(102)], ARRAY[kt.u(103)], ARRAY[8::smallint], ARRAY[kt.u(110)],
+                ARRAY['fork'], ARRAY['{"s":2}'], ARRAY['{}'], ARRAY[''], ARRAY['p1'], ARRAY['join'],
+                ARRAY[NULL::uuid], ARRAY[NULL::text], ARRAY[NULL::uuid], NULL, NULL,
+                array_fill(0, ARRAY[32]), array_fill(NULL::uuid, ARRAY[32]), arms.idx, array_fill(NULL::text, ARRAY[32]), array_fill('flow'::text, ARRAY[32]),
                 array_fill(1, ARRAY[32]), ARRAY(SELECT 'p/' || lpad(i::text, 2, '0') FROM unnest(arms.idx) AS i),
                 ARRAY(SELECT kt.u(1000 + i) FROM unnest(arms.idx) AS i), array_fill('dep'::text, ARRAY[32]),
                 array_fill('digest'::text, ARRAY[32]), array_fill(0::smallint, ARRAY[32]), array_fill('arm'::text, ARRAY[32]),
                 array_fill('e'::text, ARRAY[32]), ARRAY(SELECT '{"arm":' || i || '}' FROM unnest(arms.idx) AS i),
                 array_fill(''::text, ARRAY[32]), array_fill(''::text, ARRAY[32]),
-                ARRAY(SELECT kt.u(2000 + i) FROM unnest(arms.idx) AS i), array_fill('p1'::text, ARRAY[32]), array_fill(''::text, ARRAY[32]))
+                ARRAY(SELECT kt.u(2000 + i) FROM unnest(arms.idx) AS i), array_fill('p1'::text, ARRAY[32]), array_fill(''::text, ARRAY[32]),
+                array_fill(''::text, ARRAY[32]), NULL)
             """)).IsEqualTo("1:2:32");
         await Assert.That(await db.TextAsync(
             "SELECT count(*)::text FROM bifrost_server.claim_queued_leases_v2('p1', 100, 100, 64, 64, interval '1 minute', 64, 'fifo:1', false, '')"))
@@ -319,11 +322,13 @@ public sealed class WorkflowKernelLaneProtocolTests
             """)).IsEqualTo("a/1/first/effect-a/2/0/true,b/1/first/effect-b/2/1/true");
 
         await Assert.That(await db.TextAsync("""
-            SELECT o_code || ':' || o_started FROM bifrost_server.start_children_v1('', 't', 'flow', 1, 'p', 1, 1, kt.u(302), kt.u(303),
-                7::smallint, kt.u(320), 'call', '{"s":3}', '{}', '', 'p1', NULL, NULL,
-                ARRAY[kt.u(320)], ARRAY[0], ARRAY[NULL::text], ARRAY['flow'], ARRAY[1], ARRAY['p/child'], ARRAY[kt.u(330)],
+            SELECT o_code || ':' || o_started FROM bifrost_server.start_children_batch_v1('', ARRAY[0], ARRAY['t'], ARRAY['flow'], ARRAY[1], ARRAY['p'],
+                ARRAY[1]::bigint[], ARRAY[1], ARRAY[kt.u(302)], ARRAY[kt.u(303)], ARRAY[7::smallint], ARRAY[kt.u(320)],
+                ARRAY['call'], ARRAY['{"s":3}'], ARRAY['{}'], ARRAY[''], ARRAY['p1'], ARRAY[NULL::text],
+                ARRAY[NULL::uuid], ARRAY[NULL::text], ARRAY[NULL::uuid], NULL, NULL,
+                ARRAY[0], ARRAY[kt.u(320)], ARRAY[0], ARRAY[NULL::text], ARRAY['flow'], ARRAY[1], ARRAY['p/child'], ARRAY[kt.u(330)],
                 ARRAY['dep'], ARRAY['digest'], ARRAY[0::smallint], ARRAY['first'], ARRAY['e'], ARRAY['{"c":1}'], ARRAY[''], ARRAY[''],
-                ARRAY[kt.u(331)], ARRAY['p1'], ARRAY[''])
+                ARRAY[kt.u(331)], ARRAY['p1'], ARRAY[''], ARRAY[''], NULL)
             """)).IsEqualTo("1:1");
         await Assert.That(await db.TextAsync(
             "SELECT count(*)::text FROM bifrost_server.claim_queued_leases_v2('p1', 100, 100, 64, 64, interval '1 minute', 8, 'fifo:1', false, '')"))

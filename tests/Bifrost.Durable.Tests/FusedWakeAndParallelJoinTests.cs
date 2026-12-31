@@ -292,7 +292,8 @@ public sealed class FusedWakeAndParallelJoinTests
             await Assert.That(finalArm.JoinFolded).IsTrue();
             await Assert.That(finalArm.ParentRunId).IsEqualTo(fork.ParentRunId);
             await Assert.That(finalArm.ParentLeaseExpiresAt).IsNotNull();
-            await Assert.That(finalArm.ArmOutcomesJson).IsNotNull();
+            await Assert.That(finalArm.ArmOutcomes).IsNotNull();
+            await Assert.That(finalArm.ArmOutcomes!.Count).IsEqualTo(4);
 
             long runReadyQueueRows = await CountScalarAsync(
                 source,
