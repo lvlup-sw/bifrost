@@ -92,4 +92,41 @@ public static class BifrostServerTelemetry
         parentContext = default;
         return false;
     }
+
+    internal static void SetStepTags(Activity? activity, Guid invocationId, Guid workId, string jobKey, int attemptNumber)
+    {
+        if (activity is not { IsAllDataRequested: true })
+        {
+            return;
+        }
+
+        activity.SetTag("bifrost.invocation.id", invocationId);
+        activity.SetTag("bifrost.work.id", workId);
+        activity.SetTag("bifrost.job", jobKey);
+        activity.SetTag("bifrost.attempt", attemptNumber);
+    }
+
+    internal static void SetEffectTags(Activity? activity, Guid invocationId, Guid workId, Guid caseId)
+    {
+        if (activity is not { IsAllDataRequested: true })
+        {
+            return;
+        }
+
+        activity.SetTag("bifrost.invocation.id", invocationId);
+        activity.SetTag("bifrost.work.id", workId);
+        activity.SetTag("bifrost.effect.case.id", caseId);
+    }
+
+    internal static void SetBatchTags(Activity? activity, string tenant, string deploymentId, int batchSize)
+    {
+        if (activity is not { IsAllDataRequested: true })
+        {
+            return;
+        }
+
+        activity.SetTag("bifrost.tenant", tenant);
+        activity.SetTag("bifrost.deployment.id", deploymentId);
+        activity.SetTag("bifrost.batch.size", batchSize);
+    }
 }

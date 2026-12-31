@@ -2225,7 +2225,7 @@ public sealed partial class WorkflowCoordinatorTests
             const string RouteSql = """
                 SELECT (SELECT count(*) FROM bifrost_server.workflow_run WHERE tenant = $1)::text || '/' ||
                        (SELECT count(*) FROM bifrost_allocation.intent WHERE tenant = $1 AND pool = ANY($2) AND starts_with(payload, $3))::text || '/' ||
-                       (SELECT count(*) FROM bifrost_allocation.visit_record WHERE service_schema = $4 AND strpos(payload::text, $1) > 0)::text
+                       (SELECT count(*) FROM bifrost_allocation.visit_record WHERE service_schema = $4 AND strpos(convert_from(payload, 'UTF8'), $1) > 0)::text
                 """;
             string route;
 
@@ -2495,7 +2495,7 @@ public sealed partial class WorkflowCoordinatorTests
             const string RouteSql = """
                 SELECT (SELECT count(*) FROM bifrost_server.workflow_run WHERE tenant = $1)::text || '/' ||
                        (SELECT count(*) FROM bifrost_allocation.intent WHERE tenant = $1 AND pool = $2 AND starts_with(payload, $3))::text || '/' ||
-                       (SELECT count(*) FROM bifrost_allocation.visit_record WHERE service_schema = $4 AND strpos(payload::text, $1) > 0)::text
+                       (SELECT count(*) FROM bifrost_allocation.visit_record WHERE service_schema = $4 AND strpos(convert_from(payload, 'UTF8'), $1) > 0)::text
                 """;
             if (kind == "caller")
             {

@@ -2,6 +2,7 @@ using System.Collections.Immutable;
 using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using Bifrost.Buffers;
 using Bifrost.Caching;
@@ -18,9 +19,6 @@ internal static partial class RecoveryPostgresSnapshot
     private const int MaxCachedActivations = 256;
     private static readonly ICache<(string Scope, string Identity, string Graph), CachedActivation> VerifiedActivations =
         BoundedCache.Lfu<(string Scope, string Identity, string Graph), CachedActivation>(MaxCachedActivations);
-
-    [ThreadStatic]
-    private static CachedActivation? lastVerifiedActivation;
 
     private static async Task<ImmutableArray<RecoveryComponentRequirement>> ReadComponentsAsync(NpgsqlTransaction snapshot,
         RecoverySnapshotWitness witness, CancellationToken cancellationToken)
@@ -58,6 +56,7 @@ internal static partial class RecoveryPostgresSnapshot
         }
 
         bool serverSchemaEnrolled = enrollment.InventorySchemas.Contains("bifrost_server", StringComparer.Ordinal);
+        var seenRuns = new HashSet<(string Scope, string ActivationId, string GraphDigest)>();
         await using var kernelCmd = Command(
             snapshot,
             "SELECT DISTINCT tenant, deployment_id, graph_digest FROM bifrost_server.workflow_run WHERE service_schema = $1 AND format <> 4 AND deployment_id NOT LIKE 'program:%'");
@@ -73,6 +72,11 @@ internal static partial class RecoveryPostgresSnapshot
             string tenant = kRows.GetString(0);
             string activationId = kRows.GetString(1);
             string graphDigest = kRows.GetString(2);
+            if (!seenRuns.Add((tenant, activationId, graphDigest)))
+            {
+                continue;
+            }
+
             var batch = ReadActivationByIdentity(tenant, activationId, graphDigest, null, activationJsonById);
             output.UnionWith(batch);
         }
@@ -260,66 +264,422 @@ internal static partial class RecoveryPostgresSnapshot
         var intentWorkIds = await ReadAllocatedIntentWorkIdsAsync(tx, cancellationToken);
 
         var results = new Dictionary<(string Tenant, Guid WorkId), PinnedResult>();
-        await using var command = Command(tx, "SELECT payload::text FROM bifrost_allocation.visit_record WHERE service_schema = $1");
+        await using var command = Command(tx, "SELECT payload FROM bifrost_allocation.visit_record WHERE service_schema = $1");
         PgParamBuilder.For(command.Parameters).Text(serviceSchema);
         await using var rows = await command.ExecuteReaderAsync(cancellationToken);
         while (await rows.ReadAsync(cancellationToken))
         {
-            using var document = Parse(rows.GetString(0), diagnostic);
-            var visit = ReadMember(document.RootElement, "Visit", diagnostic, insensitive: true);
-            var intent = ReadMember(visit, "Intent", diagnostic, insensitive: true);
-            var run = ReadMember(intent, "Run", diagnostic, insensitive: true);
-            string tenant = ReadText(run, "Tenant", diagnostic, insensitive: true);
-            string activationId = ReadText(run, "ActivationId", diagnostic, insensitive: true);
-            var job = ReadMember(intent, "Job", diagnostic, insensitive: true);
-            var version = ReadMember(job, "Version", diagnostic, insensitive: true);
-            if (version.ValueKind != JsonValueKind.Number || !version.TryGetInt32(out int number) || number <= 0)
+            byte[] utf8 = PgRowReader.Over(rows).Utf8Bytes(0);
+            var parsed = ParsePinnedVisitUtf8(utf8, diagnostic);
+            string key = string.Create(CultureInfo.InvariantCulture, $"{parsed.ActivationId}:worker:{parsed.JobName}:{parsed.JobVersion}");
+            if (!known.Contains((parsed.Address.Tenant, RecoveryReferenceKind.ActivationManifest, parsed.ActivationId, parsed.ActivationId))
+                || !known.Contains((parsed.Address.Tenant, RecoveryReferenceKind.WorkerExecutable, key, parsed.ArtifactDigest))
+                || !known.Contains((parsed.Address.Tenant, RecoveryReferenceKind.WorkerHandler, $"{key}:handler:{parsed.Handler}", parsed.HandlerDigest))
+                || !known.Contains((parsed.Address.Tenant, RecoveryReferenceKind.SchemaReader, $"{key}:input", parsed.InputReaderDigest))
+                || !known.Contains((parsed.Address.Tenant, RecoveryReferenceKind.SchemaReader, $"{key}:result", parsed.ResultReaderDigest)))
             {
-                throw new RecoveryAssemblyFailure(diagnostic, tenant);
+                throw new RecoveryAssemblyFailure(diagnostic, parsed.Address.Tenant);
             }
 
-            var executable = ReadMember(intent, "Executable", diagnostic, insensitive: true);
-            string name = ReadText(job, "Name", diagnostic, insensitive: true);
-            string handler = ReadText(executable, "Handler", diagnostic, insensitive: true);
-            string key = string.Create(CultureInfo.InvariantCulture, $"{activationId}:worker:{name}:{number}");
-            if (!known.Contains((tenant, RecoveryReferenceKind.ActivationManifest, activationId, activationId))
-                || !known.Contains((tenant, RecoveryReferenceKind.WorkerExecutable, key,
-                    ReadText(executable, "ArtifactDigest", diagnostic, insensitive: true)))
-                || !known.Contains((tenant, RecoveryReferenceKind.WorkerHandler, $"{key}:handler:{handler}",
-                    ReadText(executable, "HandlerDigest", diagnostic, insensitive: true)))
-                || !known.Contains((tenant, RecoveryReferenceKind.SchemaReader, $"{key}:input",
-                    ReadText(executable, "InputReaderDigest", diagnostic, insensitive: true)))
-                || !known.Contains((tenant, RecoveryReferenceKind.SchemaReader, $"{key}:result",
-                    ReadText(executable, "ResultReaderDigest", diagnostic, insensitive: true))))
-            {
-                throw new RecoveryAssemblyFailure(diagnostic, tenant);
-            }
-
-            var address = ReadDispatchAddress(run, intent, diagnostic);
-            var linked = ReadMember(visit, "WorkId", diagnostic, insensitive: true);
-            Guid? resolvedWorkId = null;
-            if (linked.ValueKind is not (JsonValueKind.Null or JsonValueKind.Undefined))
-            {
-                if (linked.ValueKind != JsonValueKind.String || !linked.TryGetGuid(out var work) || work == Guid.Empty)
-                {
-                    throw new RecoveryAssemblyFailure(diagnostic, tenant);
-                }
-
-                resolvedWorkId = work;
-            }
-            else if (intentWorkIds.TryGetValue((tenant, address.InvocationId), out var fallbackWork))
+            Guid? resolvedWorkId = parsed.WorkId;
+            if (resolvedWorkId is null && intentWorkIds.TryGetValue((parsed.Address.Tenant, parsed.Address.InvocationId), out var fallbackWork))
             {
                 resolvedWorkId = fallbackWork;
             }
 
             if (resolvedWorkId is { } pinnedWork &&
-                !results.TryAdd((tenant, pinnedWork), new(address, activationId, ReadText(intent, "ResultSchema", diagnostic, insensitive: true))))
+                !results.TryAdd((parsed.Address.Tenant, pinnedWork), new(parsed.Address, parsed.ActivationId, parsed.ResultSchema)))
             {
-                throw new RecoveryAssemblyFailure(diagnostic, tenant);
+                throw new RecoveryAssemblyFailure(diagnostic, parsed.Address.Tenant);
             }
         }
 
         return results;
+    }
+
+    private readonly record struct ParsedPinnedVisit(
+        DispatchAddress Address,
+        string ActivationId,
+        string ResultSchema,
+        string JobName,
+        int JobVersion,
+        string Handler,
+        string ArtifactDigest,
+        string HandlerDigest,
+        string InputReaderDigest,
+        string ResultReaderDigest,
+        Guid? WorkId);
+
+    private static ParsedPinnedVisit ParsePinnedVisitUtf8(ReadOnlySpan<byte> utf8, string diagnostic)
+    {
+        try
+        {
+            return ParsePinnedVisitCore(utf8, diagnostic);
+        }
+        catch (JsonException)
+        {
+            throw new RecoveryAssemblyFailure(diagnostic);
+        }
+    }
+
+    private static ParsedPinnedVisit ParsePinnedVisitCore(ReadOnlySpan<byte> utf8, string diagnostic)
+    {
+        var reader = new Utf8JsonReader(utf8);
+        if (!reader.Read() || reader.TokenType != JsonTokenType.StartObject)
+        {
+            throw new RecoveryAssemblyFailure(diagnostic);
+        }
+
+        ParsedPinnedVisit? found = null;
+        while (reader.Read() && reader.TokenType != JsonTokenType.EndObject)
+        {
+            if (reader.TokenType != JsonTokenType.PropertyName)
+            {
+                throw new RecoveryAssemblyFailure(diagnostic);
+            }
+
+            if (!NameEquals(ref reader, "Visit"u8, "visit"u8))
+            {
+                reader.Skip();
+                continue;
+            }
+
+            if (found is not null)
+            {
+                throw new RecoveryAssemblyFailure(diagnostic);
+            }
+
+            found = ReadVisitObjectUtf8(ref reader, diagnostic);
+        }
+
+        return found ?? throw new RecoveryAssemblyFailure(diagnostic);
+    }
+
+    private static ParsedPinnedVisit ReadVisitObjectUtf8(ref Utf8JsonReader reader, string diagnostic)
+    {
+        if (!reader.Read() || reader.TokenType != JsonTokenType.StartObject)
+        {
+            throw new RecoveryAssemblyFailure(diagnostic);
+        }
+
+        bool sawWorkId = false;
+        Guid? workId = null;
+        ParsedVisitIntent? intent = null;
+
+        while (reader.Read() && reader.TokenType != JsonTokenType.EndObject)
+        {
+            if (reader.TokenType != JsonTokenType.PropertyName)
+            {
+                throw new RecoveryAssemblyFailure(diagnostic);
+            }
+
+            if (NameEquals(ref reader, "WorkId"u8, "workId"u8))
+            {
+                if (sawWorkId || !reader.Read())
+                {
+                    throw new RecoveryAssemblyFailure(diagnostic);
+                }
+
+                sawWorkId = true;
+                if (reader.TokenType == JsonTokenType.Null)
+                {
+                    continue;
+                }
+
+                if (reader.TokenType != JsonTokenType.String || !reader.TryGetGuid(out Guid parsedWork) || parsedWork == Guid.Empty)
+                {
+                    throw new RecoveryAssemblyFailure(diagnostic);
+                }
+
+                workId = parsedWork;
+                continue;
+            }
+
+            if (NameEquals(ref reader, "Intent"u8, "intent"u8))
+            {
+                if (intent is not null)
+                {
+                    throw new RecoveryAssemblyFailure(diagnostic);
+                }
+
+                intent = ReadVisitIntentUtf8(ref reader, diagnostic);
+                continue;
+            }
+
+            reader.Skip();
+        }
+
+        if (intent is not { } parsed)
+        {
+            throw new RecoveryAssemblyFailure(diagnostic);
+        }
+
+        return new(
+            parsed.Address,
+            parsed.ActivationId,
+            parsed.ResultSchema,
+            parsed.JobName,
+            parsed.JobVersion,
+            parsed.Handler,
+            parsed.ArtifactDigest,
+            parsed.HandlerDigest,
+            parsed.InputReaderDigest,
+            parsed.ResultReaderDigest,
+            workId);
+    }
+
+    private readonly record struct ParsedVisitIntent(
+        DispatchAddress Address,
+        string ActivationId,
+        string ResultSchema,
+        string JobName,
+        int JobVersion,
+        string Handler,
+        string ArtifactDigest,
+        string HandlerDigest,
+        string InputReaderDigest,
+        string ResultReaderDigest);
+
+    private static ParsedVisitIntent ReadVisitIntentUtf8(ref Utf8JsonReader reader, string diagnostic)
+    {
+        if (!reader.Read() || reader.TokenType != JsonTokenType.StartObject)
+        {
+            throw new RecoveryAssemblyFailure(diagnostic);
+        }
+
+        (string Tenant, string Scope, long Generation, string ActivationId)? run = null;
+        (string Name, int Version)? job = null;
+        (string Handler, string Artifact, string HandlerDigest, string InputReader, string ResultReader)? exec = null;
+        Guid? invocationId = null;
+        string? resultSchema = null;
+
+        while (reader.Read() && reader.TokenType != JsonTokenType.EndObject)
+        {
+            if (reader.TokenType != JsonTokenType.PropertyName)
+            {
+                throw new RecoveryAssemblyFailure(diagnostic);
+            }
+
+            ReadVisitIntentField(ref reader, diagnostic, ref run, ref job, ref exec, ref invocationId, ref resultSchema);
+        }
+
+        if (run is not { } r || job is not { } j || exec is not { } e || invocationId is null || string.IsNullOrEmpty(resultSchema))
+        {
+            throw new RecoveryAssemblyFailure(diagnostic, run?.Tenant);
+        }
+
+        return new(
+            new DispatchAddress(r.Tenant, r.Scope, r.Generation, invocationId.Value),
+            r.ActivationId,
+            resultSchema,
+            j.Name,
+            j.Version,
+            e.Handler,
+            e.Artifact,
+            e.HandlerDigest,
+            e.InputReader,
+            e.ResultReader);
+    }
+
+    private static void ReadVisitIntentField(
+        ref Utf8JsonReader reader,
+        string diagnostic,
+        ref (string Tenant, string Scope, long Generation, string ActivationId)? run,
+        ref (string Name, int Version)? job,
+        ref (string Handler, string Artifact, string HandlerDigest, string InputReader, string ResultReader)? exec,
+        ref Guid? invocationId,
+        ref string? resultSchema)
+    {
+        if (NameEquals(ref reader, "Run"u8, "run"u8))
+        {
+            if (run is not null)
+            {
+                throw new RecoveryAssemblyFailure(diagnostic);
+            }
+
+            run = ReadVisitRunUtf8(ref reader, diagnostic);
+            return;
+        }
+
+        if (NameEquals(ref reader, "Job"u8, "job"u8))
+        {
+            if (job is not null)
+            {
+                throw new RecoveryAssemblyFailure(diagnostic);
+            }
+
+            job = ReadVisitJobUtf8(ref reader, diagnostic);
+            return;
+        }
+
+        if (NameEquals(ref reader, "Executable"u8, "executable"u8))
+        {
+            if (exec is not null)
+            {
+                throw new RecoveryAssemblyFailure(diagnostic);
+            }
+
+            exec = ReadVisitExecutableUtf8(ref reader, diagnostic);
+            return;
+        }
+
+        if (NameEquals(ref reader, "InvocationId"u8, "invocationId"u8))
+        {
+            invocationId = ReadUniqueNonEmptyGuid(ref reader, invocationId, diagnostic);
+            return;
+        }
+
+        if (NameEquals(ref reader, "ResultSchema"u8, "resultSchema"u8))
+        {
+            resultSchema = ReadUniqueString(ref reader, resultSchema, diagnostic);
+            return;
+        }
+
+        reader.Skip();
+    }
+
+    private static (string Tenant, string Scope, long Generation, string ActivationId) ReadVisitRunUtf8(ref Utf8JsonReader reader, string diagnostic)
+    {
+        if (!reader.Read() || reader.TokenType != JsonTokenType.StartObject)
+        {
+            throw new RecoveryAssemblyFailure(diagnostic);
+        }
+
+        string? tenant = null;
+        string? scope = null;
+        long? generation = null;
+        string? activationId = null;
+
+        while (reader.Read() && reader.TokenType != JsonTokenType.EndObject)
+        {
+            if (reader.TokenType != JsonTokenType.PropertyName)
+            {
+                throw new RecoveryAssemblyFailure(diagnostic);
+            }
+
+            if (NameEquals(ref reader, "Tenant"u8, "tenant"u8))
+            {
+                tenant = ReadUniqueString(ref reader, tenant, diagnostic);
+            }
+            else if (NameEquals(ref reader, "Scope"u8, "scope"u8))
+            {
+                scope = ReadUniqueString(ref reader, scope, diagnostic);
+            }
+            else if (NameEquals(ref reader, "Generation"u8, "generation"u8))
+            {
+                generation = ReadUniquePositiveInt64(ref reader, generation, diagnostic);
+            }
+            else if (NameEquals(ref reader, "ActivationId"u8, "activationId"u8))
+            {
+                activationId = ReadUniqueString(ref reader, activationId, diagnostic);
+            }
+            else
+            {
+                reader.Skip();
+            }
+        }
+
+        if (string.IsNullOrEmpty(tenant) || string.IsNullOrEmpty(scope) || generation is null || string.IsNullOrEmpty(activationId))
+        {
+            throw new RecoveryAssemblyFailure(diagnostic, tenant);
+        }
+
+        return (tenant, scope, generation.Value, activationId);
+    }
+
+    private static (string Name, int Version) ReadVisitJobUtf8(ref Utf8JsonReader reader, string diagnostic)
+    {
+        if (!reader.Read() || reader.TokenType != JsonTokenType.StartObject)
+        {
+            throw new RecoveryAssemblyFailure(diagnostic);
+        }
+
+        string? name = null;
+        int? version = null;
+        while (reader.Read() && reader.TokenType != JsonTokenType.EndObject)
+        {
+            if (reader.TokenType != JsonTokenType.PropertyName)
+            {
+                throw new RecoveryAssemblyFailure(diagnostic);
+            }
+
+            if (NameEquals(ref reader, "Name"u8, "name"u8))
+            {
+                name = ReadUniqueString(ref reader, name, diagnostic);
+            }
+            else if (NameEquals(ref reader, "Version"u8, "version"u8))
+            {
+                version = ReadUniquePositiveInt32(ref reader, version, diagnostic);
+            }
+            else
+            {
+                reader.Skip();
+            }
+        }
+
+        if (string.IsNullOrEmpty(name) || version is null)
+        {
+            throw new RecoveryAssemblyFailure(diagnostic);
+        }
+
+        return (name, version.Value);
+    }
+
+    private static (string Handler, string Artifact, string HandlerDigest, string InputReader, string ResultReader) ReadVisitExecutableUtf8(
+        ref Utf8JsonReader reader,
+        string diagnostic)
+    {
+        if (!reader.Read() || reader.TokenType != JsonTokenType.StartObject)
+        {
+            throw new RecoveryAssemblyFailure(diagnostic);
+        }
+
+        string? handler = null;
+        string? artifact = null;
+        string? handlerDigest = null;
+        string? inputReader = null;
+        string? resultReader = null;
+
+        while (reader.Read() && reader.TokenType != JsonTokenType.EndObject)
+        {
+            if (reader.TokenType != JsonTokenType.PropertyName)
+            {
+                throw new RecoveryAssemblyFailure(diagnostic);
+            }
+
+            if (NameEquals(ref reader, "Handler"u8, "handler"u8))
+            {
+                handler = ReadUniqueString(ref reader, handler, diagnostic);
+            }
+            else if (NameEquals(ref reader, "ArtifactDigest"u8, "artifactDigest"u8))
+            {
+                artifact = ReadUniqueString(ref reader, artifact, diagnostic);
+            }
+            else if (NameEquals(ref reader, "HandlerDigest"u8, "handlerDigest"u8))
+            {
+                handlerDigest = ReadUniqueString(ref reader, handlerDigest, diagnostic);
+            }
+            else if (NameEquals(ref reader, "InputReaderDigest"u8, "inputReaderDigest"u8))
+            {
+                inputReader = ReadUniqueString(ref reader, inputReader, diagnostic);
+            }
+            else if (NameEquals(ref reader, "ResultReaderDigest"u8, "resultReaderDigest"u8))
+            {
+                resultReader = ReadUniqueString(ref reader, resultReader, diagnostic);
+            }
+            else
+            {
+                reader.Skip();
+            }
+        }
+
+        if (string.IsNullOrEmpty(handler) || string.IsNullOrEmpty(artifact) || string.IsNullOrEmpty(handlerDigest)
+            || string.IsNullOrEmpty(inputReader) || string.IsNullOrEmpty(resultReader))
+        {
+            throw new RecoveryAssemblyFailure(diagnostic);
+        }
+
+        return (handler, artifact, handlerDigest, inputReader, resultReader);
     }
 
     private static async Task<Dictionary<(string Tenant, Guid InvocationId), Guid>> ReadAllocatedIntentWorkIdsAsync(
@@ -338,76 +698,6 @@ internal static partial class RecoveryPostgresSnapshot
         }
 
         return intentWorkIds;
-    }
-
-    private static DispatchAddress ReadDispatchAddress(JsonElement run, JsonElement invocationOwner, string diagnostic)
-    {
-        string tenant = ReadText(run, "Tenant", diagnostic, insensitive: true);
-        string scope = ReadText(run, "Scope", diagnostic, insensitive: true);
-        var generation = ReadMember(run, "Generation", diagnostic, insensitive: true);
-        var invocation = ReadMember(invocationOwner, "InvocationId", diagnostic, insensitive: true);
-        if (generation.ValueKind != JsonValueKind.Number || !generation.TryGetInt64(out long number) || number <= 0 ||
-            invocation.ValueKind != JsonValueKind.String || !invocation.TryGetGuid(out Guid id) || id == Guid.Empty)
-        {
-            throw new RecoveryAssemblyFailure(diagnostic, tenant);
-        }
-
-        return new(tenant, scope, number, id);
-    }
-
-    private static IEnumerable<RecoveryComponentRequirement> ReadActivation(JsonElement document) =>
-        ReadActivationWithLookup(document, []);
-
-    private static IEnumerable<RecoveryComponentRequirement> ReadActivationWithLookup(
-        JsonElement document,
-        Dictionary<string, string> activationJsonById)
-    {
-        var run = ReadMember(document, "Run", ActivationInvalid, insensitive: true);
-        var captured = ReadMember(document, "ActivationManifest", ActivationInvalid, insensitive: true);
-        if (captured.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined)
-        {
-            throw new RecoveryAssemblyFailure("snapshot-unpinned-legacy-run");
-        }
-
-        var tenantElement = ReadMember(run, "Tenant", ActivationInvalid, insensitive: true);
-        var graphElement = ReadMember(run, "GraphDigest", ActivationInvalid, insensitive: true);
-        var identityElement = ReadMember(run, "ActivationId", ActivationInvalid, insensitive: true);
-        if (tenantElement.ValueKind != JsonValueKind.String
-            || graphElement.ValueKind != JsonValueKind.String
-            || identityElement.ValueKind != JsonValueKind.String
-            || captured.ValueKind != JsonValueKind.String)
-        {
-            throw new RecoveryAssemblyFailure(ActivationInvalid);
-        }
-
-        var inlineManifest = captured.GetString() is { Length: > 0 } manifest ? manifest : null;
-        var recent = lastVerifiedActivation;
-        if (inlineManifest is not null
-            && recent is not null
-            && JsonMarshal.GetRawUtf8Value(identityElement).SequenceEqual(recent.RawIdentityToken)
-            && JsonMarshal.GetRawUtf8Value(tenantElement).SequenceEqual(recent.RawTenantToken)
-            && JsonMarshal.GetRawUtf8Value(graphElement).SequenceEqual(recent.RawGraphToken)
-            && JsonMarshal.GetRawUtf8Value(captured).SequenceEqual(recent.RawManifestToken))
-        {
-            return recent.Components;
-        }
-
-        string scope = RequireNonEmptyString(tenantElement, ActivationInvalid);
-        string graph = RequireNonEmptyString(graphElement, ActivationInvalid);
-        string identity = RequireNonEmptyString(identityElement, ActivationInvalid);
-        var components = ReadActivationByIdentity(scope, identity, graph, inlineManifest, activationJsonById);
-        if (inlineManifest is not null)
-        {
-            lastVerifiedActivation = new CachedActivation(
-                inlineManifest,
-                JsonMarshal.GetRawUtf8Value(tenantElement).ToArray(),
-                JsonMarshal.GetRawUtf8Value(graphElement).ToArray(),
-                JsonMarshal.GetRawUtf8Value(identityElement).ToArray(),
-                JsonMarshal.GetRawUtf8Value(captured).ToArray(),
-                components);
-        }
-
-        return components;
     }
 
     private static RecoveryComponentRequirement[] ReadActivationByIdentity(
@@ -431,66 +721,295 @@ internal static partial class RecoveryPostgresSnapshot
             return cached.Components;
         }
 
-        if (!DigestEquals(json, identity))
+        int maxBytes = Encoding.UTF8.GetMaxByteCount(json.Length);
+        using var leased = PooledArrayLease<byte>.Rent(maxBytes);
+        int written = Encoding.UTF8.GetBytes(json, leased.Span);
+        ReadOnlySpan<byte> manifestUtf8 = leased.Span[..written];
+        if (!CanonicalJsonDigest.MatchesBytesHex(manifestUtf8, identity))
         {
             throw new RecoveryAssemblyFailure(ActivationInvalid, scope);
         }
 
-        using var manifest = Parse(json, ActivationInvalid);
-        var root = manifest.RootElement;
-        var version = ReadMember(root, "formatVersion", ActivationInvalid);
-        if (version.ValueKind != JsonValueKind.Number || !version.TryGetInt32(out int format) || format != 1
-            || !RecoveryReference.IsSha256(graph) || ReadText(root, "graphDigest", ActivationInvalid) != graph
-            || ReadMember(root, "settings", ActivationInvalid).ValueKind != JsonValueKind.Object)
+        var components = ParseActivationManifestUtf8(manifestUtf8, json, scope, identity, graph);
+        VerifiedActivations.AddOrUpdate(key, new CachedActivation(json, components));
+        return components;
+    }
+
+    private static RecoveryComponentRequirement[] ParseActivationManifestUtf8(
+        ReadOnlySpan<byte> utf8,
+        string json,
+        string scope,
+        string identity,
+        string graph)
+    {
+        if (!RecoveryReference.IsSha256(graph))
         {
             throw new RecoveryAssemblyFailure(ActivationInvalid, scope);
         }
 
-        var list = new List<RecoveryComponentRequirement>(16)
+        try
         {
-            new(scope, RecoveryReferenceKind.ActivationManifest, identity, identity, json),
-            Component(scope, RecoveryReferenceKind.CoordinatorExecutable, $"{identity}:coordinator", ReadText(root, "coordinatorArtifact", ActivationInvalid)),
-        };
-        AddComponents(list, root, "coordinatorBindings", scope, identity, RecoveryReferenceKind.CoordinatorBinding);
-        AddComponents(list, root, "coordinatorReaders", scope, identity, RecoveryReferenceKind.SchemaReader);
+            var reader = new Utf8JsonReader(utf8);
+            if (!reader.Read() || reader.TokenType != JsonTokenType.StartObject)
+            {
+                throw new RecoveryAssemblyFailure(ActivationInvalid, scope);
+            }
 
-        var workers = ReadMember(root, "workers", ActivationInvalid);
-        if (workers.ValueKind != JsonValueKind.Array)
+            var list = new List<RecoveryComponentRequirement>(16)
+            {
+                new(scope, RecoveryReferenceKind.ActivationManifest, identity, identity, json),
+            };
+            int? formatVersion = null;
+            string? manifestGraph = null;
+            bool sawSettings = false;
+            string? coordinatorArtifact = null;
+            bool sawBindings = false;
+            bool sawReaders = false;
+            bool sawWorkers = false;
+
+            while (reader.Read() && reader.TokenType != JsonTokenType.EndObject)
+            {
+                if (reader.TokenType != JsonTokenType.PropertyName)
+                {
+                    throw new RecoveryAssemblyFailure(ActivationInvalid, scope);
+                }
+
+                ReadActivationManifestField(
+                    ref reader,
+                    scope,
+                    identity,
+                    list,
+                    ref formatVersion,
+                    ref manifestGraph,
+                    ref sawSettings,
+                    ref coordinatorArtifact,
+                    ref sawBindings,
+                    ref sawReaders,
+                    ref sawWorkers);
+            }
+
+            if (formatVersion != 1 || manifestGraph != graph || !sawSettings || string.IsNullOrEmpty(coordinatorArtifact)
+                || !sawBindings || !sawReaders || !sawWorkers)
+            {
+                throw new RecoveryAssemblyFailure(ActivationInvalid, scope);
+            }
+
+            list.Add(Component(scope, RecoveryReferenceKind.CoordinatorExecutable, $"{identity}:coordinator", coordinatorArtifact));
+            return list.ToArray();
+        }
+        catch (JsonException)
+        {
+            throw new RecoveryAssemblyFailure(ActivationInvalid, scope);
+        }
+    }
+
+    private static void ReadActivationManifestField(
+        ref Utf8JsonReader reader,
+        string scope,
+        string identity,
+        List<RecoveryComponentRequirement> list,
+        ref int? formatVersion,
+        ref string? manifestGraph,
+        ref bool sawSettings,
+        ref string? coordinatorArtifact,
+        ref bool sawBindings,
+        ref bool sawReaders,
+        ref bool sawWorkers)
+    {
+        if (reader.ValueTextEquals("formatVersion"u8))
+        {
+            formatVersion = ReadUniquePositiveInt32(ref reader, formatVersion, ActivationInvalid);
+            return;
+        }
+
+        if (reader.ValueTextEquals("graphDigest"u8))
+        {
+            manifestGraph = ReadUniqueString(ref reader, manifestGraph, ActivationInvalid);
+            return;
+        }
+
+        if (reader.ValueTextEquals("settings"u8))
+        {
+            if (sawSettings || !reader.Read() || reader.TokenType != JsonTokenType.StartObject)
+            {
+                throw new RecoveryAssemblyFailure(ActivationInvalid, scope);
+            }
+
+            sawSettings = true;
+            reader.Skip();
+            return;
+        }
+
+        if (reader.ValueTextEquals("coordinatorArtifact"u8))
+        {
+            coordinatorArtifact = ReadUniqueString(ref reader, coordinatorArtifact, ActivationInvalid);
+            return;
+        }
+
+        if (reader.ValueTextEquals("coordinatorBindings"u8))
+        {
+            if (sawBindings)
+            {
+                throw new RecoveryAssemblyFailure(ActivationInvalid, scope, RecoveryReferenceKind.CoordinatorBinding);
+            }
+
+            sawBindings = true;
+            ReadComponentMapUtf8(ref reader, list, "coordinatorBindings", scope, identity, RecoveryReferenceKind.CoordinatorBinding);
+            return;
+        }
+
+        if (reader.ValueTextEquals("coordinatorReaders"u8))
+        {
+            if (sawReaders)
+            {
+                throw new RecoveryAssemblyFailure(ActivationInvalid, scope, RecoveryReferenceKind.SchemaReader);
+            }
+
+            sawReaders = true;
+            ReadComponentMapUtf8(ref reader, list, "coordinatorReaders", scope, identity, RecoveryReferenceKind.SchemaReader);
+            return;
+        }
+
+        if (reader.ValueTextEquals("workers"u8))
+        {
+            if (sawWorkers)
+            {
+                throw new RecoveryAssemblyFailure(ActivationInvalid, scope);
+            }
+
+            sawWorkers = true;
+            ReadWorkersArrayUtf8(ref reader, list, scope, identity);
+            return;
+        }
+
+        reader.Skip();
+    }
+
+    private static void ReadComponentMapUtf8(
+        ref Utf8JsonReader reader,
+        List<RecoveryComponentRequirement> destination,
+        string property,
+        string scope,
+        string identity,
+        RecoveryReferenceKind kind)
+    {
+        if (!reader.Read() || reader.TokenType != JsonTokenType.StartObject)
+        {
+            throw new RecoveryAssemblyFailure(ActivationInvalid, scope, kind);
+        }
+
+        var names = new HashSet<string>(StringComparer.Ordinal);
+        while (reader.Read() && reader.TokenType != JsonTokenType.EndObject)
+        {
+            if (reader.TokenType != JsonTokenType.PropertyName)
+            {
+                throw new RecoveryAssemblyFailure(ActivationInvalid, scope, kind);
+            }
+
+            string? entryName = reader.GetString();
+            if (string.IsNullOrWhiteSpace(entryName) || !names.Add(entryName)
+                || !reader.Read() || reader.TokenType != JsonTokenType.String
+                || reader.GetString() is not { Length: > 0 } digest)
+            {
+                throw new RecoveryAssemblyFailure(ActivationInvalid, scope, kind);
+            }
+
+            destination.Add(Component(scope, kind, $"{identity}:{property}:{entryName}", digest));
+        }
+    }
+
+    private static void ReadWorkersArrayUtf8(
+        ref Utf8JsonReader reader,
+        List<RecoveryComponentRequirement> destination,
+        string scope,
+        string identity)
+    {
+        if (!reader.Read() || reader.TokenType != JsonTokenType.StartArray)
         {
             throw new RecoveryAssemblyFailure(ActivationInvalid, scope);
         }
 
         var jobs = new HashSet<(string Name, int Version)>();
-        foreach (var worker in workers.EnumerateArray())
+        while (reader.Read() && reader.TokenType != JsonTokenType.EndArray)
         {
-            string job = ReadText(worker, "job", ActivationInvalid);
-            var workerVersion = ReadMember(worker, "version", ActivationInvalid);
-            if (workerVersion.ValueKind != JsonValueKind.Number || !workerVersion.TryGetInt32(out int number) || number < 1
-                || !jobs.Add((job, number)))
+            if (reader.TokenType != JsonTokenType.StartObject)
             {
                 throw new RecoveryAssemblyFailure(ActivationInvalid, scope);
             }
 
-            string workerKey = string.Create(CultureInfo.InvariantCulture, $"{identity}:worker:{job}:{number}");
-            list.Add(Component(scope, RecoveryReferenceKind.WorkerExecutable, workerKey, ReadText(worker, "artifactDigest", ActivationInvalid)));
-            string handler = ReadText(worker, "handler", ActivationInvalid);
-            list.Add(Component(scope, RecoveryReferenceKind.WorkerHandler, $"{workerKey}:handler:{handler}",
-                ReadText(worker, "handlerDigest", ActivationInvalid)));
-            list.Add(Component(scope, RecoveryReferenceKind.SchemaReader, $"{workerKey}:input", ReadText(worker, "inputReaderDigest", ActivationInvalid)));
-            list.Add(Component(scope, RecoveryReferenceKind.SchemaReader, $"{workerKey}:result", ReadText(worker, "resultReaderDigest", ActivationInvalid)));
+            ReadWorkerEntryUtf8(ref reader, destination, jobs, scope, identity);
+        }
+    }
+
+    private static void ReadWorkerEntryUtf8(
+        ref Utf8JsonReader reader,
+        List<RecoveryComponentRequirement> destination,
+        HashSet<(string Name, int Version)> jobs,
+        string scope,
+        string identity)
+    {
+        string? job = null;
+        int? version = null;
+        string? artifactDigest = null;
+        string? handler = null;
+        string? handlerDigest = null;
+        string? inputDigest = null;
+        string? resultDigest = null;
+
+        while (reader.Read() && reader.TokenType != JsonTokenType.EndObject)
+        {
+            if (reader.TokenType != JsonTokenType.PropertyName)
+            {
+                throw new RecoveryAssemblyFailure(ActivationInvalid, scope);
+            }
+
+            if (reader.ValueTextEquals("job"u8))
+            {
+                job = ReadUniqueString(ref reader, job, ActivationInvalid);
+            }
+            else if (reader.ValueTextEquals("version"u8))
+            {
+                version = ReadUniquePositiveInt32(ref reader, version, ActivationInvalid);
+            }
+            else if (reader.ValueTextEquals("artifactDigest"u8))
+            {
+                artifactDigest = ReadUniqueString(ref reader, artifactDigest, ActivationInvalid);
+            }
+            else if (reader.ValueTextEquals("handler"u8))
+            {
+                handler = ReadUniqueString(ref reader, handler, ActivationInvalid);
+            }
+            else if (reader.ValueTextEquals("handlerDigest"u8))
+            {
+                handlerDigest = ReadUniqueString(ref reader, handlerDigest, ActivationInvalid);
+            }
+            else if (reader.ValueTextEquals("inputReaderDigest"u8))
+            {
+                inputDigest = ReadUniqueString(ref reader, inputDigest, ActivationInvalid);
+            }
+            else if (reader.ValueTextEquals("resultReaderDigest"u8))
+            {
+                resultDigest = ReadUniqueString(ref reader, resultDigest, ActivationInvalid);
+            }
+            else
+            {
+                reader.Skip();
+            }
         }
 
-        var components = list.ToArray();
-        var verified = new CachedActivation(
-            json,
-            [],
-            [],
-            [],
-            [],
-            components);
-        VerifiedActivations.AddOrUpdate(key, verified);
+        if (string.IsNullOrEmpty(job) || version is null || !jobs.Add((job, version.Value))
+            || string.IsNullOrEmpty(artifactDigest) || string.IsNullOrEmpty(handler)
+            || string.IsNullOrEmpty(handlerDigest) || string.IsNullOrEmpty(inputDigest)
+            || string.IsNullOrEmpty(resultDigest))
+        {
+            throw new RecoveryAssemblyFailure(ActivationInvalid, scope);
+        }
 
-        return components;
+        string workerKey = string.Create(CultureInfo.InvariantCulture, $"{identity}:worker:{job}:{version.Value}");
+        destination.Add(Component(scope, RecoveryReferenceKind.WorkerExecutable, workerKey, artifactDigest));
+        destination.Add(Component(scope, RecoveryReferenceKind.WorkerHandler, $"{workerKey}:handler:{handler}", handlerDigest));
+        destination.Add(Component(scope, RecoveryReferenceKind.SchemaReader, $"{workerKey}:input", inputDigest));
+        destination.Add(Component(scope, RecoveryReferenceKind.SchemaReader, $"{workerKey}:result", resultDigest));
     }
 
     private static string ResolveActivationManifestJson(
@@ -512,64 +1031,10 @@ internal static partial class RecoveryPostgresSnapshot
         throw new RecoveryAssemblyFailure(ActivationInvalid, scope);
     }
 
-    private static string RequireNonEmptyString(JsonElement element, string diagnostic) =>
-        element.GetString() is { Length: > 0 } text ? text : throw new RecoveryAssemblyFailure(diagnostic);
-
-    private static void AddComponents(List<RecoveryComponentRequirement> destination, JsonElement root, string property, string scope,
-        string identity, RecoveryReferenceKind kind)
-    {
-        var items = ReadMember(root, property, ActivationInvalid);
-        if (items.ValueKind != JsonValueKind.Object)
-        {
-            throw new RecoveryAssemblyFailure(ActivationInvalid, scope, kind);
-        }
-
-        var names = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var entry in items.EnumerateObject())
-        {
-            string entryName = entry.Name;
-            if (!names.Add(entryName) || string.IsNullOrWhiteSpace(entryName) || entry.Value.ValueKind != JsonValueKind.String)
-            {
-                throw new RecoveryAssemblyFailure(ActivationInvalid, scope, kind);
-            }
-
-            destination.Add(Component(scope, kind, $"{identity}:{property}:{entryName}", entry.Value.GetString()!));
-        }
-    }
-
     private static RecoveryComponentRequirement Component(string scope, RecoveryReferenceKind kind, string identity, string digest) =>
         RecoveryReference.IsSha256(digest) ? new(scope, kind, identity, digest) : throw new RecoveryAssemblyFailure(ActivationInvalid, scope, kind);
 
     private static string Digest(string value) => Utf8Sha256.HexLower(value);
 
-    private static bool DigestEquals(string value, string expectedHex)
-    {
-        if (expectedHex.Length != 64)
-        {
-            return false;
-        }
-
-        Span<byte> hash = stackalloc byte[32];
-        Utf8Sha256.WriteDigest(value, hash);
-        const string hexAlphabet = "0123456789abcdef";
-        for (int i = 0; i < 32; i++)
-        {
-            byte b = hash[i];
-            if (expectedHex[i * 2] != hexAlphabet[b >> 4]
-                || expectedHex[(i * 2) + 1] != hexAlphabet[b & 0xF])
-            {
-                return false;
-            }
-        }
-
-        return true;
-    }
-
-    private sealed record CachedActivation(
-        string Json,
-        byte[] RawTenantToken,
-        byte[] RawGraphToken,
-        byte[] RawIdentityToken,
-        byte[] RawManifestToken,
-        RecoveryComponentRequirement[] Components);
+    private sealed record CachedActivation(string Json, RecoveryComponentRequirement[] Components);
 }

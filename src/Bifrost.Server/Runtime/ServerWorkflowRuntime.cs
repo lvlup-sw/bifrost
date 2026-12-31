@@ -180,6 +180,7 @@ public sealed partial class ServerWorkflowRuntime
 
         this.residentRingLocks = ringLocks;
         stepExecutor.AttachRuntimeResources(new RuntimeResources(), out this.resources);
+        this.resources.AttachJobAdmissionLane(this.CreateJobAdmissionLane(), out this.jobAdmissionLane);
         this.defaultLane = new ServerPoolLane(this, options.DefaultPool, dispatcher, this.pendingLimits, this.allocationLimits);
         this.kernel = this.defaultLane.Kernel;
         var lanes = new List<ServerPoolLane> { this.defaultLane };
@@ -3627,6 +3628,7 @@ public sealed partial class ServerWorkflowRuntime
         private readonly TaskCompletionSource stopped = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private readonly List<GroupCommitLane<WorkflowKernel.RetryLeaseRotationRequest, AllocationLease?>> retryLanes = [];
         private readonly List<GroupCommitLane<WorkflowKernel.SignalIngressBatchItem, WorkflowKernel.WaitInputResult>> signalIngressLanes = [];
+        private GroupCommitLane<StandaloneJobAdmissionItem, StandaloneJobAdmissionResult>? jobAdmissionLane;
         private ITimer? timer;
         private long armedWakeUtcTicks = long.MaxValue;
         private int disposed;
@@ -3658,6 +3660,15 @@ public sealed partial class ServerWorkflowRuntime
         {
             using var guard = this.gate.EnterScope();
             this.signalIngressLanes.Add(lane);
+            borrowed = lane;
+        }
+
+        internal void AttachJobAdmissionLane(
+            GroupCommitLane<StandaloneJobAdmissionItem, StandaloneJobAdmissionResult> lane,
+            out GroupCommitLane<StandaloneJobAdmissionItem, StandaloneJobAdmissionResult> borrowed)
+        {
+            using var guard = this.gate.EnterScope();
+            this.jobAdmissionLane = lane;
             borrowed = lane;
         }
 
@@ -3738,12 +3749,15 @@ public sealed partial class ServerWorkflowRuntime
         {
             GroupCommitLane<WorkflowKernel.RetryLeaseRotationRequest, AllocationLease?>[] retriesToDispose;
             GroupCommitLane<WorkflowKernel.SignalIngressBatchItem, WorkflowKernel.WaitInputResult>[] signalsToDispose;
+            GroupCommitLane<StandaloneJobAdmissionItem, StandaloneJobAdmissionResult>? jobsToDispose;
             using (this.gate.EnterScope())
             {
                 retriesToDispose = [.. this.retryLanes];
                 this.retryLanes.Clear();
                 signalsToDispose = [.. this.signalIngressLanes];
                 this.signalIngressLanes.Clear();
+                jobsToDispose = this.jobAdmissionLane;
+                this.jobAdmissionLane = null;
             }
 
             for (int i = 0; i < retriesToDispose.Length; i++)
@@ -3755,16 +3769,23 @@ public sealed partial class ServerWorkflowRuntime
             {
                 await signalsToDispose[i].DisposeAsync();
             }
+
+            if (jobsToDispose is not null)
+            {
+                await jobsToDispose.DisposeAsync();
+            }
         }
 
         private void StopOwnedLanesAccepting()
         {
             GroupCommitLane<WorkflowKernel.RetryLeaseRotationRequest, AllocationLease?>[] retriesToStop;
             GroupCommitLane<WorkflowKernel.SignalIngressBatchItem, WorkflowKernel.WaitInputResult>[] signalsToStop;
+            GroupCommitLane<StandaloneJobAdmissionItem, StandaloneJobAdmissionResult>? jobsToStop;
             using (this.gate.EnterScope())
             {
                 retriesToStop = [.. this.retryLanes];
                 signalsToStop = [.. this.signalIngressLanes];
+                jobsToStop = this.jobAdmissionLane;
             }
 
             for (int i = 0; i < retriesToStop.Length; i++)
@@ -3776,6 +3797,8 @@ public sealed partial class ServerWorkflowRuntime
             {
                 signalsToStop[i].StopAccepting();
             }
+
+            jobsToStop?.StopAccepting();
         }
 
         private void StopTimer()

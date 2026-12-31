@@ -64,7 +64,8 @@ internal sealed class ServerMemoWriteLane : IAsyncDisposable
         string EffectScope,
         string StepKey,
         string? SchemaId,
-        string RawValueJson);
+        string RawValueJson,
+        bool ParseStoredValue = true);
 
     internal readonly record struct MemoWriteBatchOutcome(
         LeaseFenceStatus Status,

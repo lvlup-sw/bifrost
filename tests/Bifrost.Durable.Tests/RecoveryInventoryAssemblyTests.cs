@@ -72,23 +72,27 @@ public sealed class RecoveryInventoryAssemblyTests
         authority.RedirectRetention = false;
 
         await using var resultRedirect = source.CreateCommand("""
-            UPDATE bifrost_allocation.work_result SET payload = jsonb_set(payload, '{Schema}', '"other.schema.v1"') WHERE service_schema = 'fixture_documents'
+            UPDATE bifrost_allocation.work_result
+            SET payload = convert_to(jsonb_set(convert_from(payload, 'UTF8')::jsonb, '{Schema}', '"other.schema.v1"')::text, 'UTF8')
+            WHERE service_schema = 'fixture_documents'
             """);
         await resultRedirect.ExecuteNonQueryAsync();
         var wrongResultReader = await assembly.SealAsync(target);
         await Assert.That(wrongResultReader.Failures.Single().Code).IsEqualTo("result-activation-uncovered");
         await using var resetResult = source.CreateCommand("""
-            UPDATE bifrost_allocation.work_result SET payload = jsonb_set(payload, '{Schema}', '"fixture.result.v1"') WHERE service_schema = 'fixture_documents'
+            UPDATE bifrost_allocation.work_result
+            SET payload = convert_to(jsonb_set(convert_from(payload, 'UTF8')::jsonb, '{Schema}', '"fixture.result.v1"')::text, 'UTF8')
+            WHERE service_schema = 'fixture_documents'
             """);
         await resetResult.ExecuteNonQueryAsync();
 
-        await using var readResult = source.CreateCommand("SELECT payload::text FROM bifrost_allocation.work_result WHERE service_schema = 'fixture_documents'");
-        const string UpdateResult = "UPDATE bifrost_allocation.work_result SET payload = ";
-        const string FixtureScope = " WHERE service_schema = 'fixture_documents'";
-        var originalResult = (string)(await readResult.ExecuteScalarAsync())!;
-        await RejectResultAsync(UpdateResult + "jsonb_set(payload, '{Address,Scope}', '\"wrong-scope\"')" + FixtureScope, "result-activation-uncovered");
-        await RejectResultAsync(UpdateResult + "jsonb_set(payload, '{Json}', '\"43\"')" + FixtureScope, "result-digest-mismatch");
-        await RejectResultAsync(UpdateResult + "payload || jsonb_build_object('Json', '43', 'Digest', $1)" + FixtureScope, "result-outcome-uncovered",
+        await using var readResult = source.CreateCommand("SELECT payload FROM bifrost_allocation.work_result WHERE service_schema = 'fixture_documents'");
+        const string UpdateResult = "UPDATE bifrost_allocation.work_result SET payload = convert_to((";
+        const string FixtureScope = ")::text, 'UTF8') WHERE service_schema = 'fixture_documents'";
+        var originalResult = (byte[])(await readResult.ExecuteScalarAsync())!;
+        await RejectResultAsync(UpdateResult + "jsonb_set(convert_from(payload, 'UTF8')::jsonb, '{Address,Scope}', '\"wrong-scope\"')" + FixtureScope, "result-activation-uncovered");
+        await RejectResultAsync(UpdateResult + "jsonb_set(convert_from(payload, 'UTF8')::jsonb, '{Payload}', '43')" + FixtureScope, "result-digest-mismatch");
+        await RejectResultAsync(UpdateResult + "convert_from(payload, 'UTF8')::jsonb || jsonb_build_object('Payload', 43, 'Digest', $1)" + FixtureScope, "result-outcome-uncovered",
             Convert.ToHexStringLower(SHA256.HashData("43"u8)));
 
         async Task RejectResultAsync(string update, string diagnostic, string? digest = null)
@@ -102,8 +106,8 @@ public sealed class RecoveryInventoryAssemblyTests
             await change.ExecuteNonQueryAsync();
             var rejected = await assembly.SealAsync(target);
             await Assert.That(rejected.Failures.Single().Code).IsEqualTo(diagnostic);
-            await using var restore = source.CreateCommand("UPDATE bifrost_allocation.work_result SET payload = $1::jsonb WHERE service_schema = 'fixture_documents'");
-            PgParamBuilder.For(restore.Parameters).Text(originalResult);
+            await using var restore = source.CreateCommand("UPDATE bifrost_allocation.work_result SET payload = $1 WHERE service_schema = 'fixture_documents'");
+            PgParamBuilder.For(restore.Parameters).Bytea(originalResult);
             await restore.ExecuteNonQueryAsync();
         }
 

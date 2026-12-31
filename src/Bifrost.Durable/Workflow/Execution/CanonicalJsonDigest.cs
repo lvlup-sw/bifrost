@@ -52,73 +52,6 @@ internal static class CanonicalJsonDigest
     }
 
     /// <summary>
-    /// Returns whether PostgreSQL <c>jsonb</c> stores the element so that it reads back with the same canonical digest.
-    /// It does not for a top-level <c>null</c>, a string or name with a NUL character, a number with an exponent, or a
-    /// negative zero, because <c>jsonb</c> rejects or rewrites those values.
-    /// </summary>
-    internal static bool JsonbPreserves(JsonElement element)
-    {
-        if (element.ValueKind == JsonValueKind.Null)
-        {
-            return false;
-        }
-
-        try
-        {
-            return JsonbPreservesValue(element);
-        }
-        catch (InvalidOperationException error)
-        {
-            throw new ArgumentException("JSON string contains an unpaired UTF-16 surrogate.", nameof(element), error);
-        }
-    }
-
-    private static bool JsonbPreservesValue(JsonElement element)
-    {
-        switch (element.ValueKind)
-        {
-            case JsonValueKind.Object:
-                return JsonbPreservesObject(element);
-            case JsonValueKind.Array:
-                return JsonbPreservesArray(element);
-            case JsonValueKind.String:
-                return !ContainsJsonNullEscapeUtf8(JsonMarshal.GetRawUtf8Value(element), stripQuotes: true);
-            case JsonValueKind.Number:
-                ReadOnlySpan<byte> raw = JsonMarshal.GetRawUtf8Value(element);
-                return raw.IndexOfAny((byte)'e', (byte)'E') < 0 && !(raw.Length > 1 && raw[0] == (byte)'-' && raw[1..].IndexOfAnyExcept((byte)'0', (byte)'.') < 0);
-            default:
-                return true;
-        }
-    }
-
-    private static bool JsonbPreservesObject(JsonElement element)
-    {
-        foreach (var prop in element.EnumerateObject())
-        {
-            ReadOnlySpan<byte> rawName = JsonMarshal.GetRawUtf8PropertyName(prop);
-            if (ContainsJsonNullEscapeUtf8(rawName, stripQuotes: false) || !JsonbPreservesValue(prop.Value))
-            {
-                return false;
-            }
-        }
-
-        return true;
-    }
-
-    private static bool JsonbPreservesArray(JsonElement element)
-    {
-        foreach (var item in element.EnumerateArray())
-        {
-            if (!JsonbPreservesValue(item))
-            {
-                return false;
-            }
-        }
-
-        return true;
-    }
-
-    /// <summary>
     /// Scans raw JSON UTF-8 string bytes with zero managed allocations to detect escaped NUL (<c>\u0000</c>)
     /// while validating paired UTF-16 surrogate escapes (<c>\uD800..\uDFFF</c>) identically to <c>Utf8JsonReader</c>.
     /// </summary>
@@ -232,14 +165,16 @@ internal static class CanonicalJsonDigest
 
     internal static string ComputeRawUtf8Hex(ReadOnlySpan<byte> rawUtf8) => Utf8Sha256.HexLower(rawUtf8);
 
-    internal static bool MatchesHex(JsonElement element, string expectedHex)
+    internal static bool MatchesHex(JsonElement element, string expectedHex) =>
+        MatchesHex(JsonMarshal.GetRawUtf8Value(element), element, expectedHex);
+
+    internal static bool MatchesHex(ReadOnlySpan<byte> rawUtf8, JsonElement element, string expectedHex)
     {
         if (expectedHex.Length != 64)
         {
             return false;
         }
 
-        ReadOnlySpan<byte> rawUtf8 = JsonMarshal.GetRawUtf8Value(element);
         Span<byte> hash = stackalloc byte[SHA256.HashSizeInBytes];
         SHA256.HashData(rawUtf8, hash);
         if (HashEqualsLowerHex(hash, expectedHex))
@@ -248,6 +183,18 @@ internal static class CanonicalJsonDigest
         }
 
         ComputeHash(element, hash);
+        return HashEqualsLowerHex(hash, expectedHex);
+    }
+
+    internal static bool MatchesBytesHex(ReadOnlySpan<byte> rawUtf8, string expectedHex)
+    {
+        if (expectedHex.Length != 64)
+        {
+            return false;
+        }
+
+        Span<byte> hash = stackalloc byte[SHA256.HashSizeInBytes];
+        SHA256.HashData(rawUtf8, hash);
         return HashEqualsLowerHex(hash, expectedHex);
     }
 

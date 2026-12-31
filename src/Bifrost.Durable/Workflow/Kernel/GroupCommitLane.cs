@@ -108,6 +108,18 @@ internal sealed class GroupCommitLane<TIn, TOut> : IAsyncDisposable
     /// <summary>Gets the total number of items completed across all batches.</summary>
     internal long CompletedCount => Volatile.Read(ref this.completedCount);
 
+    /// <summary>Gets a value indicating whether no batches are currently running and no items are queued.</summary>
+    internal bool IsIdle
+    {
+        get
+        {
+            lock (this.gate)
+            {
+                return this.activeFlushes == 0 && this.pending.Count == 0;
+            }
+        }
+    }
+
     /// <summary>Enqueues an item into the next coalesced batch and returns a pooled <see cref="ValueTask{TResult}"/>.</summary>
     /// <param name="item">The item to commit.</param>
     /// <param name="cancellationToken">Optional cancellation token for pre-dispatch cancellation.</param>
