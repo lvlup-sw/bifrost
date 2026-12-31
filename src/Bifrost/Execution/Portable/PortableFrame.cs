@@ -860,7 +860,6 @@ internal sealed class PortableFrame
             throw Fault(PortableFaultKind.Type, "A field path reads a member of a value that is not an object.");
         }
 
-        bool found = false;
         while (reader.Read() && reader.TokenType == JsonTokenType.PropertyName)
         {
             bool match = reader.ValueTextEquals(name);
@@ -868,15 +867,13 @@ internal sealed class PortableFrame
             if (match)
             {
                 member = this.DecodeMade(ref reader, made.Offset);
-                found = true;
+                return true;
             }
-            else
-            {
-                reader.Skip();
-            }
+
+            reader.Skip();
         }
 
-        return found;
+        return false;
     }
 
     /// <summary>Decodes the value at the reader, which reads a part of the work buffer that starts at <paramref name="origin"/>.</summary>
@@ -906,9 +903,15 @@ internal sealed class PortableFrame
 
     /// <summary>
     /// Reads an array. With a position that is not negative it gives the element there.
-    /// It always gives the number of elements.
+    /// It always gives the number of elements unless <paramref name="stopAtPosition"/> is true,
+    /// in which case it returns <c>position + 1</c> as soon as the requested element is decoded.
     /// </summary>
-    private long Element(in PortableValue array, long position, out PortableValue element, PortableStringFormat format = PortableStringFormat.None)
+    private long Element(
+        in PortableValue array,
+        long position,
+        out PortableValue element,
+        PortableStringFormat format = PortableStringFormat.None,
+        bool stopAtPosition = false)
     {
         element = default;
         if (array.Kind == PortableValueKind.Json && array.Element.ValueKind == JsonValueKind.Array)
@@ -936,16 +939,19 @@ internal sealed class PortableFrame
         long count = 0;
         while (reader.Read() && reader.TokenType != JsonTokenType.EndArray)
         {
-            if (count == position)
-            {
-                element = this.DecodeMade(ref reader, array.Offset, format);
-            }
-            else
+            if (count != position)
             {
                 reader.Skip();
+                count++;
+                continue;
             }
 
+            element = this.DecodeMade(ref reader, array.Offset, format);
             count++;
+            if (stopAtPosition)
+            {
+                return count;
+            }
         }
 
         return count;
@@ -959,7 +965,7 @@ internal sealed class PortableFrame
         }
 
         long at = position.IsBig || position.Small < 0 || position.Small > int.MaxValue ? long.MaxValue : (long)position.Small;
-        return at < this.Element(in array, at, out var element, format)
+        return at < this.Element(in array, at, out var element, format, stopAtPosition: true)
             ? element
             : throw Fault(PortableFaultKind.Missing, "The array has no element at the position.");
     }

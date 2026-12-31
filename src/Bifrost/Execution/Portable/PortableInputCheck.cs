@@ -7,6 +7,8 @@
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
+using Bifrost.Buffers;
+using Bifrost.Conventions;
 using Bifrost.Services.Compilation;
 
 namespace Bifrost.Execution.Portable;
@@ -78,7 +80,8 @@ internal static class PortableInputCheck
             return new PortableInputFault(PortableInputFaultKind.Size, string.Empty);
         }
 
-        var pass = new Pass();
+        using var lease = PassLease.Acquire();
+        var pass = lease.Value;
         try
         {
             return pass.Run(utf8, shape);
@@ -121,18 +124,82 @@ internal static class PortableInputCheck
         _ => true,
     };
 
+    private static bool IsFormattedStringValid(ref Utf8JsonReader reader, string? decoded, PortableStringFormat format)
+    {
+        if (decoded is null)
+        {
+            return InForm(reader.ValueSpan, format);
+        }
+
+        Span<byte> scratch = stackalloc byte[256];
+        using var buffer = ValueByteBuffer.Acquire(scratch, Encoding.UTF8.GetMaxByteCount(decoded.Length));
+        int written = Encoding.UTF8.GetBytes(decoded.AsSpan(), buffer.RawSpan);
+        return InForm(buffer.RawSpan.Slice(0, written), format);
+    }
+
+    [MustScopeResource]
+    [ResourcePrimitive]
+    private struct PassLease : IDisposable
+    {
+        [ThreadStatic]
+        private static Pass? cached;
+
+        private Pass? pass;
+
+        public static PassLease Acquire()
+        {
+            var instance = cached;
+            cached = null;
+            return new PassLease { pass = instance ?? new Pass() };
+        }
+
+        public readonly Pass Value => this.pass ?? throw new InvalidOperationException("PassLease is not active.");
+
+        public void Dispose()
+        {
+            var instance = this.pass;
+            this.pass = null;
+            if (instance is null)
+            {
+                return;
+            }
+
+            instance.Reset();
+            cached ??= instance;
+        }
+    }
+
     /// <summary>One open object or array of the pass.</summary>
     private sealed class Level
     {
+        private HashSet<string>? names;
+
         public PortableShape? Shape { get; set; }
 
         public bool IsObject { get; set; }
 
-        public HashSet<string> Names { get; } = new(StringComparer.Ordinal);
+        public bool UseBitmask { get; set; }
+
+        public ulong SeenMask { get; set; }
+
+        public int MatchedMemberIndex { get; set; }
+
+        public HashSet<string> Names => this.names ??= new(StringComparer.Ordinal);
 
         public string? Member { get; set; }
 
         public int Count { get; set; }
+
+        public void ClearForPool()
+        {
+            this.Shape = null;
+            this.Member = null;
+            this.SeenMask = 0;
+            this.MatchedMemberIndex = -1;
+            this.UseBitmask = false;
+            this.Count = 0;
+            this.names?.Clear();
+        }
     }
 
     /// <summary>The state of one pass: the open levels and the place of the current value.</summary>
@@ -140,6 +207,18 @@ internal static class PortableInputCheck
     {
         private readonly List<Level> levels = [];
         private int depth;
+        private int highWater;
+
+        public void Reset()
+        {
+            for (int index = 0; index < this.highWater; index++)
+            {
+                this.levels[index].ClearForPool();
+            }
+
+            this.depth = 0;
+            this.highWater = 0;
+        }
 
         public string Pointer()
         {
@@ -166,50 +245,19 @@ internal static class PortableInputCheck
             var reader = new Utf8JsonReader(utf8, Options);
             while (reader.Read())
             {
-                PortableShape? shape;
-                switch (reader.TokenType)
+                bool handled = this.TryHandleStructuralToken(ref reader, out var structuralFault);
+                if (structuralFault is { } faultKind)
                 {
-                    case JsonTokenType.PropertyName:
-                        var level = this.levels[this.depth - 1];
-                        var name = reader.GetString()!;
-                        level.Member = name;
-                        if (name.Contains('\0', StringComparison.Ordinal))
-                        {
-                            return this.Fault(PortableInputFaultKind.Nul);
-                        }
-
-                        if (!level.Names.Add(name))
-                        {
-                            return this.Fault(PortableInputFaultKind.Duplicate);
-                        }
-
-                        if (level.Shape is { Type: PortableShapeType.Object, Closed: true } closed && closed.Member(name) is null)
-                        {
-                            return this.Fault(PortableInputFaultKind.Schema);
-                        }
-
-                        continue;
-                    case JsonTokenType.EndObject:
-                        var ended = this.levels[--this.depth];
-                        if (!HasAllRequiredMembers(ended))
-                        {
-                            return this.Fault(PortableInputFaultKind.Schema);
-                        }
-
-                        continue;
-                    case JsonTokenType.EndArray:
-                        var array = this.levels[--this.depth];
-                        if (array.Shape?.MinimumLength is { } fewest && array.Count < fewest)
-                        {
-                            return this.Fault(PortableInputFaultKind.Schema);
-                        }
-
-                        continue;
+                    return this.Fault(faultKind);
                 }
 
-                shape = this.depth == 0 ? root : this.Next();
-                if (this.depth > 0 && !this.levels[this.depth - 1].IsObject && this.levels[this.depth - 1].Shape?.MaximumLength is { } most
-                    && this.levels[this.depth - 1].Count > most)
+                if (handled)
+                {
+                    continue;
+                }
+
+                var shape = this.depth == 0 ? root : this.Next();
+                if (this.ExceedsArrayMaximumLength())
                 {
                     return this.Fault(PortableInputFaultKind.Schema);
                 }
@@ -223,8 +271,114 @@ internal static class PortableInputCheck
             return null;
         }
 
+        private bool TryHandleStructuralToken(ref Utf8JsonReader reader, out PortableInputFaultKind? fault)
+        {
+            fault = null;
+            switch (reader.TokenType)
+            {
+                case JsonTokenType.PropertyName:
+                    fault = this.HandlePropertyName(ref reader, this.levels[this.depth - 1]);
+                    return true;
+                case JsonTokenType.EndObject:
+                    var ended = this.levels[--this.depth];
+                    fault = HasAllRequiredMembers(ended) ? null : PortableInputFaultKind.Schema;
+                    return true;
+                case JsonTokenType.EndArray:
+                    var array = this.levels[--this.depth];
+                    fault = array.Shape?.MinimumLength is { } fewest && array.Count < fewest
+                        ? PortableInputFaultKind.Schema
+                        : null;
+                    return true;
+                default:
+                    return false;
+            }
+        }
+
+        private bool ExceedsArrayMaximumLength() =>
+            this.depth > 0
+            && !this.levels[this.depth - 1].IsObject
+            && this.levels[this.depth - 1].Shape?.MaximumLength is { } most
+            && this.levels[this.depth - 1].Count > most;
+
+        private PortableInputFaultKind? HandlePropertyName(ref Utf8JsonReader reader, Level level)
+        {
+            if (level.UseBitmask)
+            {
+                return HandleClosedBitmaskPropertyName(ref reader, level);
+            }
+
+            var name = reader.GetString()!;
+            level.Member = name;
+            level.MatchedMemberIndex = -1;
+            if (name.Contains('\0', StringComparison.Ordinal))
+            {
+                return PortableInputFaultKind.Nul;
+            }
+
+            if (!level.Names.Add(name))
+            {
+                return PortableInputFaultKind.Duplicate;
+            }
+
+            if (level.Shape is { Type: PortableShapeType.Object, Closed: true } closed && closed.Member(name) is null)
+            {
+                return PortableInputFaultKind.Schema;
+            }
+
+            return null;
+        }
+
+        private static PortableInputFaultKind? HandleClosedBitmaskPropertyName(ref Utf8JsonReader reader, Level level)
+        {
+            if (!reader.ValueIsEscaped && reader.ValueSpan.IndexOf((byte)0) >= 0)
+            {
+                level.Member = reader.GetString()!;
+                return PortableInputFaultKind.Nul;
+            }
+
+            var shape = level.Shape!;
+            int matched = FindMemberIndex(ref reader, shape.MemberUtf8Names!);
+            if (matched < 0)
+            {
+                var unknown = reader.GetString()!;
+                level.Member = unknown;
+                return unknown.Contains('\0', StringComparison.Ordinal)
+                    ? PortableInputFaultKind.Nul
+                    : PortableInputFaultKind.Schema;
+            }
+
+            level.Member = shape.MemberNames![matched];
+            ulong bit = 1UL << matched;
+            if ((level.SeenMask & bit) != 0)
+            {
+                return PortableInputFaultKind.Duplicate;
+            }
+
+            level.SeenMask |= bit;
+            level.MatchedMemberIndex = matched;
+            return null;
+        }
+
+        private static int FindMemberIndex(ref Utf8JsonReader reader, byte[][] memberUtf8Names)
+        {
+            for (int index = 0; index < memberUtf8Names.Length; index++)
+            {
+                if (reader.ValueTextEquals(memberUtf8Names[index]))
+                {
+                    return index;
+                }
+            }
+
+            return -1;
+        }
+
         private static bool HasAllRequiredMembers(Level ended)
         {
+            if (ended.UseBitmask)
+            {
+                return (ended.SeenMask & ended.Shape!.RequiredMask) == ended.Shape.RequiredMask;
+            }
+
             if (ended.Shape?.Required is not { } required)
             {
                 return true;
@@ -247,7 +401,9 @@ internal static class PortableInputCheck
             var parent = this.levels[this.depth - 1];
             if (parent.IsObject)
             {
-                return parent.Shape?.Member(parent.Member!);
+                return parent.MatchedMemberIndex >= 0
+                    ? parent.Shape!.MemberShapes![parent.MatchedMemberIndex]
+                    : parent.Shape?.Member(parent.Member!);
             }
 
             parent.Count++;
@@ -264,9 +420,21 @@ internal static class PortableInputCheck
             }
 
             var level = this.levels[this.depth++];
+            if (this.depth > this.highWater)
+            {
+                this.highWater = this.depth;
+            }
+
             level.Shape = shape;
             level.IsObject = isObject;
-            level.Names.Clear();
+            level.UseBitmask = isObject && shape is { SupportsClosedBitmask: true };
+            level.SeenMask = 0;
+            level.MatchedMemberIndex = -1;
+            if (!level.UseBitmask)
+            {
+                level.Names.Clear();
+            }
+
             level.Member = null;
             level.Count = 0;
         }
@@ -364,8 +532,7 @@ internal static class PortableInputCheck
                 return PortableInputFaultKind.Schema;
             }
 
-            if (shape!.Format != PortableStringFormat.None
-                && !InForm(decoded is null ? reader.ValueSpan : Encoding.UTF8.GetBytes(decoded), shape.Format))
+            if (shape!.Format != PortableStringFormat.None && !IsFormattedStringValid(ref reader, decoded, shape.Format))
             {
                 return PortableInputFaultKind.Schema;
             }

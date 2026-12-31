@@ -502,8 +502,8 @@ public static class RoleArtifacts
             graph.Schedules,
             ToSortedBindings(bindingMap));
         return IsPortable(graph)
-            ? manifest with { Header = manifest.Header with { GraphDigest = ContractDigest(Write(manifest with { Header = manifest.Header with { GraphDigest = string.Empty } })) } }
-            : manifest;
+            ? (manifest with { Header = manifest.Header with { GraphDigest = ComputeContractDigest(manifest with { Header = manifest.Header with { GraphDigest = string.Empty } }) } }).WithKnownContractDigest(true)
+            : manifest.WithKnownContractDigest(false);
     }
 
     internal static WorkerManifest Worker(ServiceDefinition graph, string digest)
@@ -523,8 +523,8 @@ public static class RoleArtifacts
             Header(graph, digest, ServiceRole.Worker),
             GraphValidator.WrapImmutable(jobs));
         return IsPortable(graph)
-            ? manifest with { Header = manifest.Header with { GraphDigest = ContractDigest(Write(manifest with { Header = manifest.Header with { GraphDigest = string.Empty } })) } }
-            : manifest;
+            ? (manifest with { Header = manifest.Header with { GraphDigest = ComputeContractDigest(manifest with { Header = manifest.Header with { GraphDigest = string.Empty } }) } }).WithKnownContractDigest(true)
+            : manifest.WithKnownContractDigest(false);
     }
 
     /// <summary>Tells whether a declaration is format 4.</summary>
@@ -536,30 +536,52 @@ public static class RoleArtifacts
     /// </remarks>
     private static bool IsPortable(ServiceDefinition graph) => graph.FormatVersion == CanonicalGraphJson.PortableFormatVersion;
 
-    /// <summary>
-    /// Tells whether the digest in the header of a dispatcher manifest is the digest of the manifest itself, as format 4 gives it.
-    /// A legacy manifest carries the digest of its whole graph instead, so the answer is false for it.
-    /// </summary>
-    /// <param name="manifest">The dispatcher manifest.</param>
-    /// <returns>True for the manifest of a format 4 program whose contracts are unchanged.</returns>
-    internal static bool CarriesOwnDigest(DispatcherManifest manifest) =>
-        StringComparer.Ordinal.Equals(manifest.Header.GraphDigest, ContractDigest(Write(manifest with { Header = manifest.Header with { GraphDigest = string.Empty } })));
+    /// <summary>Verifies once whether an externally deserialized dispatcher manifest carries its own contract-scoped digest.</summary>
+    internal static bool VerifyContractScopedDigest(DispatcherManifest manifest) =>
+        StringComparer.Ordinal.Equals(
+            manifest.Header.GraphDigest,
+            ComputeContractDigest(manifest with { Header = manifest.Header with { GraphDigest = string.Empty } }));
 
-    /// <summary>
-    /// Tells whether the digest in the header of a worker manifest is the digest of the manifest itself, as format 4 gives it.
-    /// A legacy manifest carries the digest of its whole graph instead, so the answer is false for it.
-    /// </summary>
-    /// <param name="manifest">The worker manifest.</param>
-    /// <returns>True for the manifest of a format 4 program whose contracts are unchanged.</returns>
-    internal static bool CarriesOwnDigest(WorkerManifest manifest) =>
-        StringComparer.Ordinal.Equals(manifest.Header.GraphDigest, ContractDigest(Write(manifest with { Header = manifest.Header with { GraphDigest = string.Empty } })));
+    /// <summary>Verifies once whether an externally deserialized worker manifest carries its own contract-scoped digest.</summary>
+    internal static bool VerifyContractScopedDigest(WorkerManifest manifest) =>
+        StringComparer.Ordinal.Equals(
+            manifest.Header.GraphDigest,
+            ComputeContractDigest(manifest with { Header = manifest.Header with { GraphDigest = string.Empty } }));
 
+    private static string ComputeContractDigest(DispatcherManifest manifest)
+    {
+#if BIFROST_ANALYZER
+        return ContractDigest(Write(manifest));
+#else
+        using var scope = Bifrost.Buffers.PooledJsonWriterScope.RentDefaultEscaping();
+        JsonSerializer.Serialize(scope.Writer, manifest, CompilerJsonContext.Default.DispatcherManifest);
+        scope.Writer.Flush();
+        CanonicalGraphJson.TryCanonicalize(scope.WrittenSpan, out var canonical, out _);
+        return Bifrost.Buffers.Utf8Sha256.HexLower(canonical);
+#endif
+    }
+
+    private static string ComputeContractDigest(WorkerManifest manifest)
+    {
+#if BIFROST_ANALYZER
+        return ContractDigest(Write(manifest));
+#else
+        using var scope = Bifrost.Buffers.PooledJsonWriterScope.RentDefaultEscaping();
+        JsonSerializer.Serialize(scope.Writer, manifest, CompilerJsonContext.Default.WorkerManifest);
+        scope.Writer.Flush();
+        CanonicalGraphJson.TryCanonicalize(scope.WrittenSpan, out var canonical, out _);
+        return Bifrost.Buffers.Utf8Sha256.HexLower(canonical);
+#endif
+    }
+
+#if BIFROST_ANALYZER
     /// <summary>Computes the contract digest of a serialized role manifest: the SHA-256 of its RFC 8785 bytes.</summary>
     private static string ContractDigest(string json)
     {
         CanonicalGraphJson.TryCanonicalize(System.Text.Encoding.UTF8.GetBytes(json), out var canonical, out _);
         return CanonicalGraphJson.ComputeDigest(canonical);
     }
+#endif
 
     /// <summary>Adds a binding that the host registers. A position with an expression is evaluated, so the host registers no function for it.</summary>
     private static void TryAddBinding(Dictionary<string, BindingReference> map, BindingReference? binding)

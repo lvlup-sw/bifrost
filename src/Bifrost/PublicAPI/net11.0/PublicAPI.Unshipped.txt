@@ -1,1 +1,5 @@
 #nullable enable
+Bifrost.Services.Compilation.DispatcherManifest.Equals(Bifrost.Services.Compilation.DispatcherManifest? other) -> bool
+Bifrost.Services.Compilation.WorkerManifest.Equals(Bifrost.Services.Compilation.WorkerManifest? other) -> bool
+override Bifrost.Services.Compilation.DispatcherManifest.GetHashCode() -> int
+override Bifrost.Services.Compilation.WorkerManifest.GetHashCode() -> int

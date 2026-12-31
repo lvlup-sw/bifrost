@@ -71,8 +71,8 @@ public sealed partial class LocalDispatcher : IAsyncDisposable
             return false;
         }
 
-        bool ownDispatcher = RoleArtifacts.CarriesOwnDigest(dispatcher);
-        bool ownWorker = RoleArtifacts.CarriesOwnDigest(worker);
+        bool ownDispatcher = dispatcher.HasContractScopedDigest;
+        bool ownWorker = worker.HasContractScopedDigest;
         return ownDispatcher || ownWorker
             ? ownDispatcher && ownWorker
             : StringComparer.Ordinal.Equals(dispatcher.Header.GraphDigest, worker.Header.GraphDigest);
@@ -111,7 +111,7 @@ public sealed partial class LocalDispatcher : IAsyncDisposable
         {
             if (!availablePools.Contains(job.Pool) || !workerJobs.TryGetValue(job.Key, out var handler) ||
                 !StringComparer.Ordinal.Equals(job.InputSchema, handler.InputSchema) ||
-                (RoleArtifacts.CarriesOwnDigest(manifest) && job.ResultSchema is null) ||
+                (manifest.HasContractScopedDigest && job.ResultSchema is null) ||
                 (job.ResultSchema is not null && !StringComparer.Ordinal.Equals(job.ResultSchema, handler.ResultSchema)))
             {
                 throw new InvalidOperationException("The dispatcher job route or worker schema does not match.");

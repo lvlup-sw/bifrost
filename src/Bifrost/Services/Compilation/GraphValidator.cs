@@ -1383,24 +1383,7 @@ internal static partial class GraphValidator
         _ => "<invalid>",
     };
 
-    private static bool IsPortableId(string? id)
-    {
-        if (id is not { Length: > 0 and <= 128 } || !PortablePlatform.IsAsciiLetterOrDigit(id[0]))
-        {
-            return false;
-        }
-
-        for (var i = 1; i < id.Length; i++)
-        {
-            var ch = id[i];
-            if (!PortablePlatform.IsAsciiLetterOrDigit(ch) && ch is not ('.' or '_' or ':' or '-'))
-            {
-                return false;
-            }
-        }
-
-        return true;
-    }
+    private static bool IsPortableId(string? id) => PortableIdentity.IsValidIdentifier(id);
 
     private static void RequireId(string? id, string path, List<CompilerDiagnostic> errors)
     {

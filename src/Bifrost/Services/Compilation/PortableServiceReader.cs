@@ -558,7 +558,17 @@ internal static class PortableServiceReader
     internal static ServiceDefinition? Read(string canonical, Func<string, string?>? programs, out CompilerDiagnostic? diagnostic)
     {
         using var document = JsonDocument.Parse(canonical, DocumentOptions);
-        var root = document.RootElement;
+        return ReadDocument(document.RootElement, canonical, programs, out diagnostic);
+    }
+
+    internal static ServiceDefinition? Read(ReadOnlyMemory<byte> canonicalUtf8, string canonical, Func<string, string?>? programs, out CompilerDiagnostic? diagnostic)
+    {
+        using var document = JsonDocument.Parse(canonicalUtf8, DocumentOptions);
+        return ReadDocument(document.RootElement, canonical, programs, out diagnostic);
+    }
+
+    private static ServiceDefinition? ReadDocument(JsonElement root, string canonical, Func<string, string?>? programs, out CompilerDiagnostic? diagnostic)
+    {
         diagnostic = DefinitionShape.Check(root, string.Empty) ?? CheckFeatures(root) ?? CheckRoutes(root)
             ?? PortableTypeChecker.CheckProgram(root, programs);
         if (diagnostic is not null)
