@@ -4,6 +4,7 @@
 // </copyright>
 // =============================================================================
 
+using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 
@@ -570,10 +571,21 @@ public sealed partial class PlPgSqlProtocolChecksTests
                     + (SELECT count(*)::int FROM (SELECT 1 FROM bifrost_allocation.workflow_pending AS wp WHERE wp.pool = $1) AS lim);
             END;
             """;
+        const string brokenNestedExistsLimit = """
+            BEGIN
+                RETURN (SELECT count(*)::int FROM (
+                    SELECT 1 FROM bifrost_server.workflow_queue
+                    WHERE EXISTS (
+                        SELECT 1 FROM bifrost_server.workflow_run LIMIT 1
+                    )
+                ) AS q);
+            END;
+            """;
 
         await Assert.That(CheckNoUnboundedHotTableAggregates("bifrost_server.broken_queue_count_v1", brokenQueueCount)).IsNotEmpty();
         await Assert.That(CheckNoUnboundedHotTableAggregates("bifrost_server.broken_run_sum_v1", brokenRunSum)).IsNotEmpty();
         await Assert.That(CheckNoUnboundedHotTableAggregates("bifrost_server.broken_unbounded_subquery_v1", brokenUnboundedSubquery)).IsNotEmpty();
+        await Assert.That(CheckNoUnboundedHotTableAggregates("bifrost_server.broken_nested_exists_limit_v1", brokenNestedExistsLimit)).IsNotEmpty();
         await Assert.That(CheckNoUnboundedHotTableAggregates("bifrost_server.valid_counter_v1", validCounterAndBoundedProbe)).IsEmpty();
     }
 
@@ -623,7 +635,7 @@ public sealed partial class PlPgSqlProtocolChecksTests
             }
 
             var tableMatch = HotRuntimeTableFromRegex().Match(subquery);
-            if (!tableMatch.Success || SqlLimitRegex().IsMatch(subquery))
+            if (!tableMatch.Success || HasOuterLimit(subquery))
             {
                 continue;
             }
@@ -632,6 +644,83 @@ public sealed partial class PlPgSqlProtocolChecksTests
             string table = tableMatch.Groups[1].Value;
             problems.Add($"PG009: {functionName} executes un-LIMITed {agg}(...) over derived table FROM {table}");
         }
+    }
+
+    private static bool HasOuterLimit(string subquery)
+    {
+        string topLevel = StripNestedParentheses(subquery);
+        if (SqlLimitRegex().IsMatch(topLevel))
+        {
+            return true;
+        }
+
+        if (!topLevel.Contains("UNION", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        var arms = ExtractTopLevelParenthesizedGroups(subquery);
+        return arms.Count > 0 && arms.All(HasOuterLimit);
+    }
+
+    private static string StripNestedParentheses(string text)
+    {
+        var sb = new StringBuilder(text.Length);
+        int depth = 0;
+        foreach (char c in text)
+        {
+            if (c == '(')
+            {
+                depth++;
+                continue;
+            }
+
+            if (c == ')')
+            {
+                depth = Math.Max(0, depth - 1);
+                continue;
+            }
+
+            if (depth == 0)
+            {
+                sb.Append(c);
+            }
+        }
+
+        return sb.ToString();
+    }
+
+    private static List<string> ExtractTopLevelParenthesizedGroups(string text)
+    {
+        var groups = new List<string>();
+        int depth = 0;
+        int start = -1;
+        for (int i = 0; i < text.Length; i++)
+        {
+            char c = text[i];
+            if (c == '(')
+            {
+                start = depth == 0 ? i + 1 : start;
+                depth++;
+                continue;
+            }
+
+            if (c != ')')
+            {
+                continue;
+            }
+
+            depth--;
+            if (depth != 0 || start < 0)
+            {
+                continue;
+            }
+
+            groups.Add(text.Substring(start, i - start));
+            start = -1;
+        }
+
+        return groups;
     }
 
     private static string? ExtractBalancedParenthesized(string text, int openIndex)

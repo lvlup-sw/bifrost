@@ -449,4 +449,100 @@ public sealed class PortableServiceDefinitionTests
             ? edited
             : throw new InvalidOperationException("The edit changed nothing.");
     }
+
+    /// <summary>
+    /// Verifies that writing a compiled <c>Sleep.until</c> service graph via <see cref="PortableServiceWriter"/>
+    /// emits both the required <c>duration</c> literal and <c>until</c> so <see cref="ServiceCompiler.CompileJson"/>
+    /// round-trips the Instant-output sleep step cleanly.
+    /// </summary>
+    [Test]
+    public async Task SleepUntilRoundTripsThroughPortableServiceWriterAndReader()
+    {
+        var original = Compile(CanonicalGraphJsonConformance.FixtureDocument("sleep-until/valid"));
+        var expressions = CollectGraphExpressions(original.Graph);
+        var shapes = original.Graph.Schemas.ToDictionary(static s => s.Id, static s => s.Shape, StringComparer.Ordinal);
+        string rewritten = PortableServiceWriter.Write(original.Graph, expressions, shapes);
+
+        var roundTripped = ServiceCompiler.CompileJson(rewritten);
+        await Assert.That(roundTripped.Diagnostics).IsEmpty();
+        var sleepNode = roundTripped.Service!.Graph.Workflows[1].Nodes.Single(static n => n.Kind == NodeKind.Sleep);
+        await Assert.That(sleepNode.Function).IsNotNull();
+        await Assert.That(sleepNode.Function!.OutputSchema).IsEqualTo(PlatformSchemas.Instant);
+        await Assert.That(sleepNode.Function.Expression).IsNotNull();
+    }
+
+    private static Dictionary<string, string> CollectGraphExpressions(ServiceDefinition graph)
+    {
+        var map = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var pool in graph.Pools)
+        {
+            AddBindingExpression(map, pool.Tenant);
+            AddBindingExpression(map, pool.FairnessKey);
+        }
+
+        foreach (var schedule in graph.Schedules)
+        {
+            AddBindingExpression(map, schedule.Input);
+        }
+
+        foreach (var workflow in graph.Workflows)
+        {
+            CollectWorkflowExpressions(map, workflow);
+        }
+
+        return map;
+    }
+
+    private static void CollectWorkflowExpressions(Dictionary<string, string> map, WorkflowDefinition workflow)
+    {
+        foreach (var node in workflow.Nodes)
+        {
+            AddBindingExpression(map, node.Function);
+            AddBindingExpression(map, node.Dispatch?.Request);
+            AddBindingExpression(map, node.Dispatch?.Operation);
+            AddBindingExpression(map, node.Dispatch?.Deadline);
+            AddBindingExpression(map, node.Subworkflow?.Input);
+            AddBindingExpression(map, node.Subworkflow?.Completion);
+            AddBindingExpression(map, node.Compensation?.Function);
+            AddBindingExpression(map, node.Compensation?.Dispatch?.Request);
+            AddBindingExpression(map, node.Compensation?.Dispatch?.Operation);
+            AddBindingExpression(map, node.Compensation?.Dispatch?.Deadline);
+            AddBindingExpression(map, node.Compensation?.Dispatch?.OnSuccess);
+            AddBindingExpression(map, node.Emit?.Projection);
+            foreach (var edge in node.Edges)
+            {
+                AddBindingExpression(map, edge.Function);
+            }
+        }
+    }
+
+    private static void AddBindingExpression(Dictionary<string, string> map, BindingReference? binding)
+    {
+        if (binding?.Expression is { } expr)
+        {
+            map[binding.Id] = expr;
+        }
+    }
+
+    /// <summary>
+    /// Verifies that a hand-built non-portable <c>NodeKind.Sleep</c> node with an Instant-output named binding
+    /// (without an inline <c>Expression</c>) is rejected during graph validation rather than failing at runtime.
+    /// </summary>
+    [Test]
+    public async Task NamedInstantSleepBindingWithoutExpressionIsRejected()
+    {
+        var original = Compile(CanonicalGraphJsonConformance.FixtureDocument("sleep-until/valid"));
+        var graph = original.Graph;
+        var workflow = graph.Workflows[1];
+        var updatedNodes = workflow.Nodes.Select(static node =>
+            node.Kind == NodeKind.Sleep && node.Function is not null
+                ? node with { Function = node.Function with { Expression = null } }
+                : node).ToImmutableArray();
+        var updatedWorkflows = graph.Workflows.SetItem(1, workflow with { Nodes = updatedNodes });
+        var brokenGraph = graph with { Workflows = updatedWorkflows };
+
+        var compilation = ServiceCompiler.Compile(brokenGraph);
+        await Assert.That(compilation.Service).IsNull();
+        await Assert.That(compilation.Diagnostics).IsNotEmpty();
+    }
 }

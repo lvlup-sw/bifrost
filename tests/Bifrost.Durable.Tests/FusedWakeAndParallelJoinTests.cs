@@ -89,6 +89,7 @@ public sealed class FusedWakeAndParallelJoinTests
             await Assert.That(dupResult.Code).IsEqualTo(WorkflowKernel.WaitInputCode.Duplicate);
 
             var appRun = await SeedWaitingApprovalRunAsync(source, tenant, pool, "app-late-1", ct);
+            Guid appDecisionId = Guid.CreateVersion7();
             Guid appInv = Guid.CreateVersion7();
             Guid appWork = Guid.CreateVersion7();
             Guid appLease = Guid.CreateVersion7();
@@ -101,7 +102,7 @@ public sealed class FusedWakeAndParallelJoinTests
                     ExpectedGeneration: 1,
                     ExpectedRevision: 1,
                     appRun.ApprovalId,
-                    DecisionId: Guid.CreateVersion7(),
+                    DecisionId: appDecisionId,
                     DecisionStatus: "Approved",
                     Actor: "reviewer",
                     Reason: "ok",
@@ -122,6 +123,40 @@ public sealed class FusedWakeAndParallelJoinTests
             await Assert.That(appResult.Admitted).IsTrue();
             await Assert.That(appExchangesDelta).IsGreaterThanOrEqualTo(1L);
             await Assert.That(appExchangesDelta).IsLessThanOrEqualTo(2L);
+
+            var appDup = await kernel.RecordApprovalAndClaimAsync(
+                new WorkflowKernel.FusedApprovalClaimRequest(
+                    pool, appRun.Key, 1, 1, appRun.ApprovalId, appDecisionId, "Approved",
+                    "reviewer", "ok", "Running", "post_approval_step", appInv.ToString("N"),
+                    "{\"ok\":true}", "{}", null, appInv, appWork, appLease, true),
+                ct);
+            await Assert.That(appDup.Code).IsEqualTo(WorkflowKernel.WaitInputCode.Duplicate);
+
+            var appConflict = await kernel.RecordApprovalAndClaimAsync(
+                new WorkflowKernel.FusedApprovalClaimRequest(
+                    pool, appRun.Key, 1, 1, appRun.ApprovalId, Guid.CreateVersion7(), "Rejected",
+                    "reviewer", "no", "Running", "post_approval_step", appInv.ToString("N"),
+                    "{\"ok\":false}", "{}", null, appInv, appWork, appLease, true),
+                ct);
+            await Assert.That(appConflict.Code).IsEqualTo(WorkflowKernel.WaitInputCode.Conflict);
+
+            var deniedRun = await SeedWaitingSignalRunAsync(source, tenant, pool, "sig-denied-1", ct);
+            Guid deniedInv = Guid.CreateVersion7();
+            var deniedResult = await kernel.DeliverSignalAndClaimAsync(
+                new WorkflowKernel.FusedSignalClaimRequest(
+                    pool, deniedRun.Key, 1, 1, deniedRun.CursorId, "dedup-denied-1", "approved",
+                    "sig.v1", "sha-denied-1", "{\"ok\":true}", "tester", "Running", "post_signal_step",
+                    deniedInv.ToString("N"), "{\"approved\":true}", "{}", null, deniedInv, Guid.CreateVersion7(), Guid.CreateVersion7(), GrantLease: false),
+                ct);
+            await Assert.That(deniedResult.Code).IsEqualTo(WorkflowKernel.WaitInputCode.Applied);
+            await Assert.That(deniedResult.Admitted).IsFalse();
+
+            long kind3Rows = await CountScalarAsync(
+                source,
+                "SELECT count(*)::bigint FROM bifrost_server.workflow_queue WHERE tenant = $1 AND scope = 'sig-denied-1' AND queue_kind = 3",
+                tenant,
+                ct);
+            await Assert.That(kind3Rows).IsEqualTo(1L);
         }
         finally
         {

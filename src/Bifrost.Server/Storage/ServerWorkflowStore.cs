@@ -694,6 +694,19 @@ internal sealed partial class ServerWorkflowStore
         await genCmd.ExecuteNonQueryAsync(cancellationToken);
     }
 
+    internal static async Task VerifyAdmissionDeadlineBeforeCommitAsync(
+        NpgsqlTransaction tx,
+        DateTimeOffset admissionDeadline,
+        CancellationToken cancellationToken)
+    {
+        await using var check = new NpgsqlCommand("SELECT clock_timestamp() < $1", tx.Connection, tx);
+        PgParamBuilder.For(check.Parameters).TimestampTz(admissionDeadline);
+        if (await check.ExecuteScalarAsync(cancellationToken) is not true)
+        {
+            throw new TimeoutException("Workflow admission deadline elapsed before commit.");
+        }
+    }
+
     internal static async Task<bool> InsertNewWorkflowRunInTransactionAsync(
         NpgsqlTransaction tx,
         string tenant,

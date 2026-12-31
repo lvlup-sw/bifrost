@@ -2352,6 +2352,11 @@ public sealed partial class ServerWorkflowRuntime
                     cancellationToken);
             }
 
+            if (admissionDeadline is { } deadline)
+            {
+                await ServerWorkflowStore.VerifyAdmissionDeadlineBeforeCommitAsync(tx, deadline, cancellationToken);
+            }
+
             await FencedCommit.CommitOnceAsync(tx, cancellationToken);
         }
 

@@ -731,7 +731,7 @@ internal sealed class ServerProgram
                 endNode,
                 "terminal-projection:" + committedRevision.ToString(CultureInfo.InvariantCulture)),
             now);
-        if (transition.SideRecords is { Count: > 0 } carried)
+        if (transition.CarriedRecords is { Count: > 0 } carried)
         {
             review.Carry(carried);
         }

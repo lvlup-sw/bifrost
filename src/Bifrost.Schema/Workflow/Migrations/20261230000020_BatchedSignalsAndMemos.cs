@@ -96,7 +96,7 @@ internal sealed class BatchedSignalsAndMemos : Microsoft.EntityFrameworkCore.Mig
             ),
             timing AS MATERIALIZED (
                 SELECT clock_timestamp() AS observed_at
-                FROM (SELECT 1 FROM locked LIMIT 1) AS lock_barrier
+                FROM (SELECT count(*) AS locked_rows FROM locked) AS lock_barrier
             ),
             checked AS MATERIALIZED (
                 SELECT l.tenant, l.invocation_id, l.generation, l.work_id, l.lease_id, l.lease_expires_at,

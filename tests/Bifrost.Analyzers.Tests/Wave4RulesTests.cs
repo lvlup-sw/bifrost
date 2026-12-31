@@ -127,12 +127,23 @@ public sealed class Wave4RulesTests
                     target = deadline.AddMinutes(2);
                     this.ArmLocalWakeTimer(target, notifyPeers: false);
                 }
+
+                public void BadConditionalResetAfterPadding(DateTimeOffset deadline, bool reset)
+                {
+                    DateTimeOffset target = deadline + TimeSpan.FromMilliseconds(15);
+                    if (reset)
+                    {
+                        target = deadline;
+                    }
+
+                    this.ArmLocalWakeTimer(target, notifyPeers: false);
+                }
             }
             """;
 
         var result = await AnalyzerHarness.RunAsync(source, scope);
 
         await Assert.That(result.CompilerErrors).IsEmpty();
-        await Assert.That(result.Ids).IsEquivalentTo([BfiCatalog.Bfi005, BfiCatalog.Bfi005, BfiCatalog.Bfi005, BfiCatalog.Bfi005]);
+        await Assert.That(result.Ids).IsEquivalentTo([BfiCatalog.Bfi005, BfiCatalog.Bfi005, BfiCatalog.Bfi005, BfiCatalog.Bfi005, BfiCatalog.Bfi005]);
     }
 }

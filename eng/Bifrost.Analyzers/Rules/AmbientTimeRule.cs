@@ -144,10 +144,18 @@ internal static class AmbientTimeRule
         }
 
         var root = FindRootOperation(invocation);
-        int latestSpanStart = -1;
-        bool latestHasPadding = false;
-        FindLatestReachingLocalWrite(root, localRef.Local, invocation.Syntax.SpanStart, ref latestSpanStart, ref latestHasPadding);
-        return latestHasPadding;
+        var writes = new List<(int SpanStart, bool HasPadding, bool Unconditional)>();
+        CollectReachingLocalWrites(root, localRef.Local, invocation, writes);
+        writes.Sort(static (left, right) => left.SpanStart.CompareTo(right.SpanStart));
+        bool paddedReaches = false;
+        foreach (var write in writes)
+        {
+            paddedReaches = write.Unconditional
+                ? write.HasPadding
+                : paddedReaches || write.HasPadding;
+        }
+
+        return paddedReaches;
     }
 
     private static IOperation FindRootOperation(IOperation operation)
@@ -161,37 +169,67 @@ internal static class AmbientTimeRule
         return current;
     }
 
-    private static void FindLatestReachingLocalWrite(
+    private static void CollectReachingLocalWrites(
         IOperation operation,
         ILocalSymbol targetLocal,
-        int callSpanStart,
-        ref int latestSpanStart,
-        ref bool latestHasPadding)
+        IOperation invocation,
+        List<(int SpanStart, bool HasPadding, bool Unconditional)> writes)
     {
+        int callSpanStart = invocation.Syntax.SpanStart;
         int spanStart = operation.Syntax.SpanStart;
         if (operation is IVariableDeclaratorOperation declarator
             && spanStart < callSpanStart
-            && spanStart >= latestSpanStart
             && SymbolEqualityComparer.Default.Equals(declarator.Symbol, targetLocal))
         {
-            latestSpanStart = spanStart;
-            latestHasPadding = ContainsPositiveTimeSpanPadding(declarator.Initializer?.Value);
+            writes.Add((
+                spanStart,
+                ContainsPositiveTimeSpanPadding(declarator.Initializer?.Value),
+                IsUnconditionalRelativeToCall(declarator, invocation)));
         }
         else if (operation is ISimpleAssignmentOperation assignment
             && spanStart < callSpanStart
-            && spanStart >= latestSpanStart
             && assignment.Target is ILocalReferenceOperation targetRef
             && SymbolEqualityComparer.Default.Equals(targetRef.Local, targetLocal))
         {
-            latestSpanStart = spanStart;
-            latestHasPadding = ContainsPositiveTimeSpanPadding(assignment.Value);
+            writes.Add((
+                spanStart,
+                ContainsPositiveTimeSpanPadding(assignment.Value),
+                IsUnconditionalRelativeToCall(assignment, invocation)));
         }
 
         foreach (var child in operation.ChildOperations)
         {
-            FindLatestReachingLocalWrite(child, targetLocal, callSpanStart, ref latestSpanStart, ref latestHasPadding);
+            CollectReachingLocalWrites(child, targetLocal, invocation, writes);
         }
     }
+
+    private static bool IsUnconditionalRelativeToCall(IOperation write, IOperation invocation)
+    {
+        var callAncestors = new HashSet<IOperation>();
+        for (var current = invocation; current is not null; current = current.Parent)
+        {
+            callAncestors.Add(current);
+        }
+
+        for (var current = write.Parent; current is not null && !callAncestors.Contains(current); current = current.Parent)
+        {
+            if (IsConditionalOrBranchOperation(current))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static bool IsConditionalOrBranchOperation(IOperation operation) =>
+        operation is IConditionalOperation
+            or ISwitchOperation
+            or ISwitchCaseOperation
+            or ILoopOperation
+            or ICatchClauseOperation
+            or IAnonymousFunctionOperation
+            or ILocalFunctionOperation;
 
     private static bool IsWakeTimerCall(string methodName) =>
         methodName.IndexOf("ArmLocalWakeTimer", StringComparison.Ordinal) >= 0

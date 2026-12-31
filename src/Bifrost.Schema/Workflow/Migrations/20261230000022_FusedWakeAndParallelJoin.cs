@@ -249,7 +249,7 @@ internal sealed class FusedWakeAndParallelJoin : Microsoft.EntityFrameworkCore.M
                     invocation_id, queued_at, not_before, queue_kind)
                 VALUES (
                     p_pool, p_tenant, p_wf_name, p_wf_ver, p_scope,
-                    COALESCE(p_next_invocation, p_next_work, gen_random_uuid()), v_now, NULL::timestamptz, 1::smallint)
+                    COALESCE(p_next_invocation, p_next_work, gen_random_uuid()), v_now, NULL::timestamptz, 3::smallint)
                 ON CONFLICT (tenant, workflow_name, workflow_version, scope) DO NOTHING;
             END IF;
 
@@ -308,6 +308,7 @@ internal sealed class FusedWakeAndParallelJoin : Microsoft.EntityFrameworkCore.M
             v_app_status text;
             v_app_decision uuid;
             v_app_timeout timestamptz;
+            v_app_rev integer;
             v_lease_exp timestamptz;
             v_admitted boolean := false;
             v_pool_active integer := 0;
@@ -356,8 +357,8 @@ internal sealed class FusedWakeAndParallelJoin : Microsoft.EntityFrameworkCore.M
                 RETURN;
             END IF;
 
-            SELECT wa.status, wa.decision_id, wa.timeout_at
-            INTO v_app_status, v_app_decision, v_app_timeout
+            SELECT wa.status, wa.decision_id, wa.timeout_at, wa.revision
+            INTO v_app_status, v_app_decision, v_app_timeout, v_app_rev
             FROM bifrost_server.workflow_approval AS wa
             WHERE wa.approval_id = p_approval_id
               AND wa.tenant = p_tenant
@@ -365,7 +366,6 @@ internal sealed class FusedWakeAndParallelJoin : Microsoft.EntityFrameworkCore.M
               AND wa.workflow_version = p_wf_ver
               AND wa.scope = p_scope
               AND wa.generation = v_gen
-              AND wa.revision = v_rev
             FOR UPDATE;
 
             IF NOT FOUND THEN
@@ -382,7 +382,7 @@ internal sealed class FusedWakeAndParallelJoin : Microsoft.EntityFrameworkCore.M
                 RETURN;
             END IF;
 
-            IF v_gen <> p_expected_gen OR v_rev <> p_expected_rev OR v_status <> 'Waiting'
+            IF v_gen <> p_expected_gen OR v_rev <> p_expected_rev OR v_app_rev <> v_rev OR v_status <> 'Waiting'
                OR (v_app_timeout IS NOT NULL AND v_app_timeout <= v_now) THEN
                 RETURN QUERY SELECT 5::smallint, v_rev, v_now, NULL::timestamptz, false;
                 RETURN;
@@ -462,7 +462,7 @@ internal sealed class FusedWakeAndParallelJoin : Microsoft.EntityFrameworkCore.M
                     invocation_id, queued_at, not_before, queue_kind)
                 VALUES (
                     p_pool, p_tenant, p_wf_name, p_wf_ver, p_scope,
-                    COALESCE(p_next_invocation, p_next_work, gen_random_uuid()), v_now, NULL::timestamptz, 1::smallint)
+                    COALESCE(p_next_invocation, p_next_work, gen_random_uuid()), v_now, NULL::timestamptz, 3::smallint)
                 ON CONFLICT (tenant, workflow_name, workflow_version, scope) DO NOTHING;
             END IF;
 
