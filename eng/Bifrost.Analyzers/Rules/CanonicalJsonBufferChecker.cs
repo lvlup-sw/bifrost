@@ -135,14 +135,14 @@ internal sealed partial class CanonicalJsonBufferChecker
             return;
         }
 
-        if (method.Name == "RentRelaxed"
+        if (method.Name is "RentRelaxed" or "RentValidatedRelaxed"
             && method.ContainingType is { Name: "PooledJsonWriterScope" }
             && TypeNames.EnclosingIn(context.ContainingSymbol, this.sortOwners) is null
             && TypeNames.EnclosingIn(context.ContainingSymbol, this.writerOwners) is null
             && TypeNames.EnclosingIn(context.ContainingSymbol, this.zeroAllocTargets) is null
             && BodyCallsSha256(Root(invocation)))
         {
-            this.ReportTarget(context, "PooledJsonWriterScope.RentRelaxed()", "PooledJsonWriterScope.RentDefaultEscaping() or RentValidatedRelaxed()");
+            this.ReportTarget(context, "PooledJsonWriterScope." + method.Name + "()", "PooledJsonWriterScope.RentDefaultEscaping()");
             return;
         }
 

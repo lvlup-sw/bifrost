@@ -858,7 +858,7 @@ public sealed class CanonicalJsonBufferRuleTests
     }
 
     [Test]
-    public async Task RejectsUnvalidatedRelaxedJsonWriterUsedForSha256IdentityKey()
+    public async Task RejectsRelaxedJsonWritersUsedForSha256IdentityKey()
     {
         const string source = """
             using System;
@@ -886,7 +886,7 @@ public sealed class CanonicalJsonBufferRuleTests
                         return Utf8Sha256.HexLower(scope.WrittenSpan);
                     }
 
-                    public string GoodExplicitValidatedRelaxedHash()
+                    public string BadValidatedRelaxedHash()
                     {
                         using var scope = PooledJsonWriterScope.RentValidatedRelaxed();
                         return Utf8Sha256.HexLower(scope.WrittenSpan);
@@ -904,7 +904,7 @@ public sealed class CanonicalJsonBufferRuleTests
         var result = await AnalyzerHarness.RunAsync(source, Scope);
 
         await Assert.That(result.CompilerErrors).IsEmpty();
-        await Assert.That(result.Ids).IsEquivalentTo([BfiCatalog.Bfi022]);
+        await Assert.That(result.Ids).IsEquivalentTo([BfiCatalog.Bfi022, BfiCatalog.Bfi022]);
     }
 
     private static string WithMember(string declaration) => Usings + $$"""
