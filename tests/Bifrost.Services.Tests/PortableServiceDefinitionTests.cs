@@ -85,10 +85,11 @@ public sealed class PortableServiceDefinitionTests
         await Assert.That(missing).IsEmpty();
 
         var brokenSchemas = schemas.ToDictionary(entry => entry.Key, entry => entry.Value.DeepClone());
-        brokenSchemas["WorkflowSleepStepV4"]!["properties"]!["undocumentedExpr"] =
+        brokenSchemas["WorkflowSleepStepV4"]!["properties"]!["expression"] =
             JsonNode.Parse("""{"$ref":"PortableExpressionV1.json#/$defs/PortableExpressionV1"}""");
-        await Assert.That(UncoveredPortableExpressionProperties(brokenSchemas, fixtures))
-            .Contains("WorkflowSleepStepV4.undocumentedExpr (missing valid fixture)");
+        var brokenMissing = UncoveredPortableExpressionProperties(brokenSchemas, fixtures);
+        await Assert.That(brokenMissing).Contains("WorkflowSleepStepV4.expression (missing valid fixture)");
+        await Assert.That(brokenMissing).Contains("WorkflowSleepStepV4.expression (missing BF105 fixture)");
 
         var validServiceFixtures = fixtures
             .Where(static fixture => fixture.Valid
@@ -148,40 +149,147 @@ public sealed class PortableServiceDefinitionTests
         IReadOnlyDictionary<string, JsonNode> schemas,
         IReadOnlyList<PortableDeclarationFixture> fixtures)
     {
-        var validSegments = new HashSet<string>(StringComparer.Ordinal);
-        var bf105Segments = new HashSet<string>(StringComparer.Ordinal);
+        var validPairs = new HashSet<(string Model, string Property)>();
+        var bf105Pairs = new HashSet<(string Model, string Property)>();
         foreach (var fixture in fixtures)
         {
-            if (fixture.Pointer.Length == 0)
+            if (fixture.Pointer.Length == 0
+                || ResolveFixtureModelProperty(schemas, fixture) is not { } pair)
             {
                 continue;
             }
 
-            string segment = fixture.Pointer[(fixture.Pointer.LastIndexOf('/') + 1)..];
             if (fixture.Valid)
             {
-                validSegments.Add(segment);
+                validPairs.Add(pair);
             }
             else if (fixture.ErrorId == "BF105")
             {
-                bf105Segments.Add(segment);
+                bf105Pairs.Add(pair);
             }
         }
 
         var missing = new List<string>();
         foreach (var (modelName, schema) in schemas.OrderBy(static entry => entry.Key, StringComparer.Ordinal))
         {
-            CollectUncoveredModelExpressions(modelName, schema, validSegments, bf105Segments, missing);
+            CollectUncoveredModelExpressions(modelName, schema, validPairs, bf105Pairs, missing);
         }
 
         return missing;
     }
 
+    private static (string Model, string Property)? ResolveFixtureModelProperty(
+        IReadOnlyDictionary<string, JsonNode> schemas,
+        PortableDeclarationFixture fixture)
+    {
+        if (!schemas.TryGetValue(fixture.Root, out var schemaNode))
+        {
+            return null;
+        }
+
+        string[] segments = fixture.Pointer.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        if (segments.Length == 0)
+        {
+            return null;
+        }
+
+        string modelName = fixture.Root;
+        JsonNode? docNode = CanonicalGraphJsonConformance.FixtureDocument(fixture.Name);
+        for (int i = 0; i < segments.Length - 1; i++)
+        {
+            if (!TryStepSchemaModel(schemas, segments[i], ref modelName, ref schemaNode, ref docNode))
+            {
+                return null;
+            }
+        }
+
+        return (modelName, segments[^1]);
+    }
+
+    private static bool TryStepSchemaModel(
+        IReadOnlyDictionary<string, JsonNode> schemas,
+        string segment,
+        ref string modelName,
+        ref JsonNode schemaNode,
+        ref JsonNode? docNode)
+    {
+        docNode = StepJsonPointer(docNode, segment);
+        JsonNode? nextSchema = int.TryParse(segment, out _)
+            ? schemaNode["items"]
+            : schemaNode["properties"]?[segment];
+        if (nextSchema is null)
+        {
+            return false;
+        }
+
+        (modelName, schemaNode) = DereferenceSchema(schemas, modelName, nextSchema);
+        if (schemaNode["anyOf"] is JsonArray arms && docNode is JsonObject obj && (string?)obj["kind"] is { } kind)
+        {
+            (modelName, schemaNode) = MatchAnyOfByKind(schemas, modelName, schemaNode, arms, kind);
+        }
+
+        return true;
+    }
+
+    private static (string Model, JsonNode Schema) DereferenceSchema(
+        IReadOnlyDictionary<string, JsonNode> schemas,
+        string fallbackModel,
+        JsonNode node)
+    {
+        if ((string?)node["$ref"] is not { } reference)
+        {
+            return (fallbackModel, node);
+        }
+
+        string target = reference[(reference.LastIndexOf('/') + 1)..];
+        return schemas.TryGetValue(target, out var resolved) ? (target, resolved) : (fallbackModel, node);
+    }
+
+    private static (string Model, JsonNode Schema) MatchAnyOfByKind(
+        IReadOnlyDictionary<string, JsonNode> schemas,
+        string fallbackModel,
+        JsonNode fallbackSchema,
+        JsonArray arms,
+        string kind)
+    {
+        foreach (var arm in arms)
+        {
+            if (arm is null)
+            {
+                continue;
+            }
+
+            var (armModel, armSchema) = DereferenceSchema(schemas, fallbackModel, arm);
+            if (MatchesSchemaKind(armSchema["properties"]?["kind"], kind))
+            {
+                return (armModel, armSchema);
+            }
+        }
+
+        return (fallbackModel, fallbackSchema);
+    }
+
+    private static bool MatchesSchemaKind(JsonNode? kindSchema, string kind)
+    {
+        if (kindSchema is null)
+        {
+            return false;
+        }
+
+        if ((string?)kindSchema["const"] == kind)
+        {
+            return true;
+        }
+
+        return kindSchema["enum"] is JsonArray values
+            && values.Any(v => (string?)v == kind);
+    }
+
     private static void CollectUncoveredModelExpressions(
         string modelName,
         JsonNode schema,
-        HashSet<string> validSegments,
-        HashSet<string> bf105Segments,
+        HashSet<(string Model, string Property)> validPairs,
+        HashSet<(string Model, string Property)> bf105Pairs,
         List<string> missing)
     {
         if (modelName.StartsWith("Portable", StringComparison.Ordinal) || schema["properties"] is not JsonObject props)
@@ -197,12 +305,12 @@ public sealed class PortableServiceDefinitionTests
                 continue;
             }
 
-            if (!validSegments.Contains(property.Key))
+            if (!validPairs.Contains((modelName, property.Key)))
             {
                 missing.Add($"{modelName}.{property.Key} (missing valid fixture)");
             }
 
-            if (!bf105Segments.Contains(property.Key))
+            if (!bf105Pairs.Contains((modelName, property.Key)))
             {
                 missing.Add($"{modelName}.{property.Key} (missing BF105 fixture)");
             }

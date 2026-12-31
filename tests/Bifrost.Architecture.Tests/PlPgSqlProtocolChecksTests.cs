@@ -1035,16 +1035,38 @@ public sealed partial class PlPgSqlProtocolChecksTests
             END;
             """;
 
+        const string brokenMismatchedPriorApprovalLock = """
+            BEGIN
+                SELECT wa.status, wa.revision
+                INTO v_app_status, v_app_rev
+                FROM bifrost_server.workflow_approval AS wa
+                WHERE wa.approval_id = p_other_approval_id
+                  AND wa.tenant = p_tenant
+                  AND wa.workflow_name = p_wf_name
+                  AND wa.workflow_version = p_wf_ver
+                  AND wa.scope = p_scope
+                  AND wa.generation = v_gen
+                FOR UPDATE;
+
+                UPDATE bifrost_server.workflow_approval
+                SET status = 'Approved'
+                WHERE approval_id = p_approval_id;
+            END;
+            """;
+
         await Assert.That(CheckPlPgSqlChildArtifactIdentity("broken_unbound_approval", brokenUnboundApproval)).IsNotEmpty();
         await Assert.That(CheckPlPgSqlChildArtifactIdentity("broken_revision_filtered_approval_lookup", brokenRevisionFilteredApprovalLookup)).IsNotEmpty();
+        await Assert.That(CheckPlPgSqlChildArtifactIdentity("broken_mismatched_prior_lock", brokenMismatchedPriorApprovalLock)).IsNotEmpty();
     }
 
     /// <summary>
     /// PG011 (U-12, U-13, U-14): enforces (a) shared <c>*_batch_v*</c> functions locking <c>workflow_run</c>
-    /// support <c>SKIP LOCKED</c>; (b) <c>bifrost_server.*</c> functions incrementing
-    /// <c>bifrost_allocation.pool.active_count</c> lock pool rows before <c>workflow_run</c> and check ceilings;
-    /// and (c) functions inserting <c>bifrost_allocation.generation ... ON CONFLICT DO NOTHING</c> before
-    /// <c>INSERT INTO bifrost_server.workflow_run</c> fence generation 1 with <c>FOR SHARE</c>.
+    /// support <c>SKIP LOCKED</c> directly on each <c>workflow_run</c> lock (across both <c>FROM</c>/<c>JOIN</c> and
+    /// update/share lock modes, with explicit documentation for owner-held lease-fenced batches); (b)
+    /// <c>bifrost_server.*</c> functions incrementing <c>bifrost_allocation.pool.active_count</c> lock pool rows
+    /// before <c>workflow_run</c> and check ceilings; and (c) functions inserting
+    /// <c>bifrost_allocation.generation ... ON CONFLICT DO NOTHING</c> before
+    /// <c>INSERT INTO bifrost_server.workflow_run</c> fence generation 1 with <c>FOR SHARE</c> or <c>RETURNING</c> <c>JOIN</c>.
     /// </summary>
     [Test]
     public async Task Pg011_BatchSkipLockedCapacityAndGenerationFencing_WithBrokenControl()
@@ -1062,6 +1084,28 @@ public sealed partial class PlPgSqlProtocolChecksTests
         const string brokenBlockingBatch = """
             BEGIN
                 PERFORM 1 FROM bifrost_server.workflow_run WHERE tenant = ANY(p_tenant) FOR NO KEY UPDATE;
+            END;
+            """;
+        const string brokenUnrelatedSkipLockedBatch = """
+            BEGIN
+                PERFORM 1 FROM bifrost_allocation.generation WHERE tenant = ANY(p_tenant) FOR SHARE SKIP LOCKED;
+                PERFORM 1 FROM bifrost_server.workflow_run WHERE tenant = ANY(p_tenant) FOR NO KEY UPDATE;
+            END;
+            """;
+        const string brokenJoinUpdateBatch = """
+            BEGIN
+                PERFORM 1
+                FROM req AS r
+                JOIN bifrost_server.workflow_run AS wr ON wr.tenant = r.tenant
+                FOR NO KEY UPDATE OF wr;
+            END;
+            """;
+        const string brokenJoinShareBatch = """
+            BEGIN
+                PERFORM 1
+                FROM bifrost_server.workflow_slot AS s
+                JOIN bifrost_server.workflow_run AS wr ON wr.tenant = s.tenant
+                FOR SHARE OF wr;
             END;
             """;
         const string brokenUncappedIncrement = """
@@ -1115,6 +1159,9 @@ public sealed partial class PlPgSqlProtocolChecksTests
             """;
 
         await Assert.That(CheckPg011Protocol("bifrost_server.broken_batch_v1", brokenBlockingBatch)).IsNotEmpty();
+        await Assert.That(CheckPg011Protocol("bifrost_server.broken_unrelated_skip_batch_v1", brokenUnrelatedSkipLockedBatch)).IsNotEmpty();
+        await Assert.That(CheckPg011Protocol("bifrost_server.broken_join_update_batch_v1", brokenJoinUpdateBatch)).IsNotEmpty();
+        await Assert.That(CheckPg011Protocol("bifrost_server.broken_join_share_batch_v1", brokenJoinShareBatch)).IsNotEmpty();
         await Assert.That(CheckPg011Protocol("bifrost_server.broken_uncapped_v1", brokenUncappedIncrement)).IsNotEmpty();
         await Assert.That(CheckPg011Protocol("bifrost_server.broken_unfenced_v1", brokenUnfencedGen1)).IsNotEmpty();
         await Assert.That(CheckPg011Protocol("bifrost_server.broken_sibling_unfenced_v1", brokenLongSubqueryWithSiblingFence)).IsNotEmpty();
@@ -1206,8 +1253,11 @@ public sealed partial class PlPgSqlProtocolChecksTests
         foreach (Match match in ChildArtifactUpdateByIdRegex().Matches(body))
         {
             string table = match.Groups[1].Value;
+            string idColumn = match.Groups[2].Value;
+            string idExpr = match.Groups[3].Value;
             string statement = match.Value;
-            if (HasFullParentRunIdentityPredicates(statement) || HasPriorLockedParentRunIdentityCheck(body, match.Index, table))
+            if (HasFullParentRunIdentityPredicates(statement)
+                || HasPriorLockedParentRunIdentityCheck(body, match.Index, table, idColumn, idExpr))
             {
                 continue;
             }
@@ -1234,12 +1284,43 @@ public sealed partial class PlPgSqlProtocolChecksTests
         return problems;
     }
 
-    private static bool HasPriorLockedParentRunIdentityCheck(string body, int updateIndex, string table)
+    private static bool HasPriorLockedParentRunIdentityCheck(
+        string body,
+        int updateIndex,
+        string table,
+        string idColumn,
+        string idExpr)
     {
         string prefix = body[..updateIndex];
-        bool locksTable = prefix.Contains($"bifrost_server.{table}", StringComparison.OrdinalIgnoreCase)
-            && ForUpdateRegex().IsMatch(prefix);
-        return locksTable && HasFullParentRunIdentityPredicates(prefix);
+        foreach (Match selectMatch in PriorLockedArtifactSelectRegex().Matches(prefix))
+        {
+            if (MatchesLockedArtifactIdentity(body, updateIndex, selectMatch, table, idColumn, idExpr))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool MatchesLockedArtifactIdentity(
+        string body,
+        int updateIndex,
+        Match selectMatch,
+        string table,
+        string idColumn,
+        string idExpr)
+    {
+        if (!string.Equals(selectMatch.Groups[1].Value, table, StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        string selectSql = selectMatch.Value;
+        string escapedId = Regex.Escape(idExpr);
+        bool bindsSameId = Regex.IsMatch(selectSql, $@"\b{Regex.Escape(idColumn)}\s*=\s*{escapedId}\b", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)
+            || Regex.IsMatch(selectSql, $@"\bINTO\b[^;]*?\b{escapedId}\b", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase | RegexOptions.Singleline);
+        return bindsSameId && HasFullParentRunIdentityPredicates(body[selectMatch.Index..updateIndex]);
     }
 
     private static bool HasFullParentRunIdentityPredicates(string statement) =>
@@ -1261,13 +1342,48 @@ public sealed partial class PlPgSqlProtocolChecksTests
 
     private static void CheckBatchSkipLocked(string fnName, string body, List<string> problems)
     {
-        bool isBatchFunction = fnName.Contains("_batch_v", StringComparison.OrdinalIgnoreCase);
-        bool locksWorkflowRun = WorkflowRunLockRegex().IsMatch(body);
-        if (isBatchFunction && locksWorkflowRun && !body.Contains("SKIP LOCKED", StringComparison.OrdinalIgnoreCase))
+        if (!fnName.Contains("_batch_v", StringComparison.OrdinalIgnoreCase)
+            || IsOwnerHeldBlockingBatchFunction(fnName))
         {
-            problems.Add($"PG011: batch function '{fnName}' locks workflow_run without SKIP LOCKED (head-of-line blocking hazard).");
+            return;
+        }
+
+        var locks = WorkflowRunLockRegex().Matches(body);
+        if (locks.Count == 0)
+        {
+            return;
+        }
+
+        bool hasWorkflowRunSkipLocked = locks.Cast<Match>()
+            .Any(static m => m.Value.Contains("SKIP LOCKED", StringComparison.OrdinalIgnoreCase));
+        foreach (Match lockMatch in locks)
+        {
+            if (lockMatch.Value.Contains("SKIP LOCKED", StringComparison.OrdinalIgnoreCase)
+                || (hasWorkflowRunSkipLocked && IsInsideWaitBranch(body, lockMatch.Index)))
+            {
+                continue;
+            }
+
+            problems.Add($"PG011: batch function '{fnName}' locks workflow_run without SKIP LOCKED on that lock (head-of-line blocking hazard).");
         }
     }
+
+    private static bool IsInsideWaitBranch(string body, int index)
+    {
+        int start = Math.Max(0, index - 1600);
+        return body[start..index].Contains("IF p_wait THEN", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// Identifies owner-held lease-fenced batch functions that intentionally wait on <c>workflow_run</c> rather than
+    /// skipping locked rows: <c>rotate_step_leases_batch_v1</c> (skipping a transiently locked row would falsely report
+    /// <c>LeaseLost</c> and abort a live step retry) and <c>write_attempt_step_memos_batch_v1</c> (required by
+    /// <c>PG003</c>/U-10 <c>ServerMemoLeaseLockWaitTests</c> to block on <c>FOR SHARE</c> behind concurrent lease-expiry
+    /// holders before sampling <c>clock_timestamp()</c>).
+    /// </summary>
+    private static bool IsOwnerHeldBlockingBatchFunction(string fnName) =>
+        fnName.Equals("bifrost_server.rotate_step_leases_batch_v1", StringComparison.OrdinalIgnoreCase)
+        || fnName.Equals("bifrost_server.write_attempt_step_memos_batch_v1", StringComparison.OrdinalIgnoreCase);
 
     private static void CheckPoolIncrementCapAndLockOrder(string fnName, string body, List<string> problems)
     {
@@ -1386,8 +1502,11 @@ public sealed partial class PlPgSqlProtocolChecksTests
     [GeneratedRegex(@"\bclock_timestamp\s*\(\s*\)[^;]{0,160}?\bFROM\s*\(\s*SELECT\b[^;]{0,120}?\bFROM\s+locked\b[^;]{0,80}?\bLIMIT\b", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase | RegexOptions.Singleline)]
     private static partial Regex LazyLimitLockBarrierRegex();
 
-    [GeneratedRegex(@"\bUPDATE\s+bifrost_server\.(workflow_signal_cursor|workflow_approval)\b[\s\S]{0,600}?\bWHERE\b[^;]+?\b(?:cursor_id|approval_id)\s*=\s*[^;]+;", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"\bUPDATE\s+bifrost_server\.(workflow_signal_cursor|workflow_approval)\b[\s\S]{0,600}?\bWHERE\b[^;]*?\b(cursor_id|approval_id)\s*=\s*([a-z0-9_.]+)[^;]*;", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
     private static partial Regex ChildArtifactUpdateByIdRegex();
+
+    [GeneratedRegex(@"\bSELECT\b[^;]{0,1200}?\bFROM\s+bifrost_server\.(workflow_signal_cursor|workflow_approval)\b[^;]{0,800}?\bFOR\s+(?:NO\s+KEY\s+)?UPDATE\b[^;]*;", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase | RegexOptions.Singleline)]
+    private static partial Regex PriorLockedArtifactSelectRegex();
 
     [GeneratedRegex(@"\bFROM\s+bifrost_server\.workflow_approval\b[^;]{0,500}?\brevision\s*=\s*v_r?rev\b[^;]{0,200}?\bFOR\s+UPDATE\b", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase | RegexOptions.Singleline)]
     private static partial Regex ApprovalLookupRevisionFilterRegex();
@@ -1395,7 +1514,7 @@ public sealed partial class PlPgSqlProtocolChecksTests
     [GeneratedRegex(@"\bp_next_status\s*=\s*'Running'[^;]{0,400}?\bINSERT\s+INTO\s+bifrost_server\.workflow_queue\b[^;]{0,400}?\b1(?:::smallint)?\s*\)", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase | RegexOptions.Singleline)]
     private static partial Regex RunningSuccessorQueueKind1Regex();
 
-    [GeneratedRegex(@"\bFROM\s+bifrost_server\.workflow_run\b[\s\S]{0,400}?\bFOR\s+(?:NO\s+KEY\s+)?UPDATE\b", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"\b(?:FROM|JOIN)\s+bifrost_server\.workflow_run\b[^;]{0,600}?\bFOR\s+(?:(?:NO\s+KEY\s+)?UPDATE|(?:KEY\s+)?SHARE)(?:\s+OF\s+[a-z0-9_]+)?(?:\s+SKIP\s+LOCKED)?\b", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase | RegexOptions.Singleline)]
     private static partial Regex WorkflowRunLockRegex();
 
     [GeneratedRegex(@"\bFROM\s+bifrost_allocation\.pool\b[\s\S]{0,240}?\bFOR\s+(?:NO\s+KEY\s+)?UPDATE\b", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]

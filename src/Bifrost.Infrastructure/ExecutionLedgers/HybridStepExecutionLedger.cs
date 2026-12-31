@@ -108,7 +108,7 @@ public sealed class HybridStepExecutionLedger : IStepExecutionLedger
     {
         ArgumentNullException.ThrowIfNull(input, nameof(input));
 
-        using var writerScope = PooledJsonWriterScope.RentDefaultEscaping();
+        using var writerScope = PooledJsonWriterScope.RentValidatedRelaxed();
         JsonSerializer.Serialize(writerScope.Writer, input);
         writerScope.Writer.Flush();
         return Utf8Sha256.HexLower(writerScope.WrittenSpan);

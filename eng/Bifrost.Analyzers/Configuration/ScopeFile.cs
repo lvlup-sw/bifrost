@@ -47,7 +47,7 @@ internal sealed class ScopeFile
             [BfiCatalog.Bfi010] = ImmutableArray.Create("projects", "entryPoint"),
             [BfiCatalog.Bfi011] = ImmutableArray.Create("projects", "scopedResources", "entryPoint"),
             [BfiCatalog.Bfi012] = ImmutableArray.Create("projects", "owners", "entryPoint"),
-            [BfiCatalog.Bfi013] = ImmutableArray.Create("projects", "entryPoint"),
+            [BfiCatalog.Bfi013] = ImmutableArray.Create("projects", "owners", "entryPoint"),
             [BfiCatalog.Bfi014] = ImmutableArray.Create("projects", "entryPoint"),
             [BfiCatalog.Bfi015] = ImmutableArray.Create("projects", "closedOutcomes", "entryPoint"),
             [BfiCatalog.Bfi016] = ImmutableArray.Create("projects", "boundaries", "entryPoint"),

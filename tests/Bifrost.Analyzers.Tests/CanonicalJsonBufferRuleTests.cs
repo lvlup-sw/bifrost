@@ -858,7 +858,7 @@ public sealed class CanonicalJsonBufferRuleTests
     }
 
     [Test]
-    public async Task RejectsRelaxedJsonWriterUsedForSha256IdentityKey()
+    public async Task RejectsUnvalidatedRelaxedJsonWriterUsedForSha256IdentityKey()
     {
         const string source = """
             using System;
@@ -880,7 +880,13 @@ public sealed class CanonicalJsonBufferRuleTests
 
                 public sealed class IdentityHasher
                 {
-                    public string BadRelaxedHash()
+                    public string BadUnvalidatedRelaxedHash()
+                    {
+                        using var scope = PooledJsonWriterScope.RentRelaxed();
+                        return Utf8Sha256.HexLower(scope.WrittenSpan);
+                    }
+
+                    public string GoodExplicitValidatedRelaxedHash()
                     {
                         using var scope = PooledJsonWriterScope.RentValidatedRelaxed();
                         return Utf8Sha256.HexLower(scope.WrittenSpan);

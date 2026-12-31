@@ -151,6 +151,7 @@ public sealed class Wave4RulesTests
     public async Task RejectsPgStatDatabaseXactCommitAndParallelWalLsnDiffInTests()
     {
         var scope = AnalyzerHarness.Scope(BfiCatalog.Bfi013, """
+            "owners": ["Fixture.ApprovedBenchmarkCounters"],
             "entryPoint": "ExchangeCounter"
             """);
         string xactSql = "SELECT xact" + "_commit::bigint FROM pg_stat" + "_database WHERE datname = current_database()";
@@ -185,11 +186,26 @@ public sealed class Wave4RulesTests
                 public string GoodDeadlockCheck() =>
                     "{{deadlockSql}}";
             }
+
+            public static class ApprovedBenchmarkCounters
+            {
+                public static string ReadAllowedCounters() =>
+                    "{{xactSql}}";
+            }
+            """;
+        string benchmarkFilenameProbe = $$"""
+            namespace Fixture;
+
+            public sealed class UnapprovedBenchmarkNamedTest
+            {
+                public string BadXactInBenchmarkNamedFile() =>
+                    "{{xactSql}}";
+            }
             """;
 
-        var result = await AnalyzerHarness.RunAsync(source, scope);
+        var result = await AnalyzerHarness.RunAsync(source, scope, others: [("FakeDrainBenchmark.cs", benchmarkFilenameProbe)]);
 
         await Assert.That(result.CompilerErrors).IsEmpty();
-        await Assert.That(result.Ids).IsEquivalentTo([BfiCatalog.Bfi013, BfiCatalog.Bfi013]);
+        await Assert.That(result.Ids).IsEquivalentTo([BfiCatalog.Bfi013, BfiCatalog.Bfi013, BfiCatalog.Bfi013]);
     }
 }

@@ -42,13 +42,14 @@ internal static class TestDeterminismRule
     {
         _ = problems;
         var templatesPrefix = BuildTemplatesPrefix(repositoryRoot);
+        var benchmarkOwners = new HashSet<string>(scope.Owners, StringComparer.Ordinal);
         SyncOverAsyncChecker.Register(start, symbols, BfiCatalog.TestDeterminism, reporter);
 
         start.RegisterOperationAction(
             context => CheckInvocation(context, (IInvocationOperation)context.Operation, symbols, scope.EntryPoint, templatesPrefix, reporter),
             OperationKind.Invocation);
         start.RegisterOperationAction(
-            context => CheckLiteral(context, (ILiteralOperation)context.Operation, scope.EntryPoint, templatesPrefix, reporter),
+            context => CheckLiteral(context, (ILiteralOperation)context.Operation, scope.EntryPoint, templatesPrefix, benchmarkOwners, reporter),
             OperationKind.Literal);
     }
 
@@ -170,6 +171,7 @@ internal static class TestDeterminismRule
         ILiteralOperation literal,
         string entryPoint,
         string? templatesPrefix,
+        HashSet<string> benchmarkOwners,
         RuleReporter reporter)
     {
         if (literal.ConstantValue is not { HasValue: true, Value: string text }
@@ -203,7 +205,7 @@ internal static class TestDeterminismRule
             return;
         }
 
-        if (!IsBenchmarkDriverFile(literal.Syntax.SyntaxTree.FilePath)
+        if (TypeNames.EnclosingIn(context.ContainingSymbol, benchmarkOwners) is null
             && text.IndexOf("pg_stat_database", StringComparison.OrdinalIgnoreCase) >= 0
             && text.IndexOf("xact_commit", StringComparison.OrdinalIgnoreCase) >= 0)
         {
@@ -229,10 +231,6 @@ internal static class TestDeterminismRule
                 "[NotInParallel] to isolate cluster-wide WAL measurement (" + entryPoint + ")");
         }
     }
-
-    private static bool IsBenchmarkDriverFile(string? filePath) =>
-        filePath is { Length: > 0 } path
-        && path.EndsWith("Benchmark.cs", StringComparison.OrdinalIgnoreCase);
 
     private static bool IsTestMethodWithoutNotInParallel(ISymbol? symbol)
     {

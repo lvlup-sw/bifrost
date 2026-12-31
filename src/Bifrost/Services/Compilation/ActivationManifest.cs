@@ -39,7 +39,7 @@ public sealed class ActivationManifest
         Workers = workerEntries;
         workers = workerEntries.ToImmutableDictionary(entry => entry.Job);
 
-        using var json = Bifrost.Buffers.PooledJsonWriterScope.RentDefaultEscaping();
+        using var json = Bifrost.Buffers.PooledJsonWriterScope.RentValidatedRelaxed();
         var writer = json.Writer;
         writer.WriteStartObject();
         writer.WriteNumber("formatVersion", FormatVersion);

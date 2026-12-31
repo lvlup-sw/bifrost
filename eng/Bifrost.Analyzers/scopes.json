@@ -947,6 +947,9 @@
         "Bifrost.WorkerRunner.Docker.Tests",
         "Bifrost.WorkerRunner.Testing.Tests"
       ],
+      "owners": [
+        "Bifrost.Durable.Tests.WorkflowCoordinatorTests+HostedDrainBenchmarkCounters"
+      ],
       "entryPoint": "DeterministicLatch, async/await, StrictSequenceAssert, and AsyncResourceStack"
     },
     "BFI014": {
