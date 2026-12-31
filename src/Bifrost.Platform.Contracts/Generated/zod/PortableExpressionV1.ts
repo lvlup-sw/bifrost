@@ -115,6 +115,16 @@ export const PortableCompensationV1Schema = z.strictObject({
 
 export type PortableCompensationV1 = z.infer<typeof PortableCompensationV1Schema>;
 
+export const PortableInstantV1Schema = z.string().regex(new RegExp("^(([0-9]{3}[1-9]|[0-9]{2}[1-9]0|[0-9][1-9]00|[1-9]000)-((0[13578]|1[02])-(0[1-9]|[12][0-9]|3[01])|(0[469]|11)-(0[1-9]|[12][0-9]|30)|02-(0[1-9]|1[0-9]|2[0-8]))|([0-9]{2}(0[48]|[2468][048]|[13579][26])|(0[48]|[2468][048]|[13579][26])00)-02-29)T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]\\.[0-9]{3}Z$"));
+
+export type PortableInstantV1 = z.infer<typeof PortableInstantV1Schema>;
+
+export const PortableDatabaseClockV1Schema = z.strictObject({
+    "now": PortableInstantV1Schema,
+  });
+
+export type PortableDatabaseClockV1 = z.infer<typeof PortableDatabaseClockV1Schema>;
+
 export const PortableDecimalV1Schema = z.string().regex(new RegExp("^(0|-?[1-9][0-9]{0,17}|-?(0|[1-9][0-9]{0,17})\\.[0-9]{0,9}[1-9])$"));
 
 export type PortableDecimalV1 = z.infer<typeof PortableDecimalV1Schema>;
@@ -137,7 +147,7 @@ export const PortableDurationValueV1Schema = z.strictObject({
 
 export type PortableDurationValueV1 = z.infer<typeof PortableDurationValueV1Schema>;
 
-export const PortableInputV1Schema = z.enum(["state", "result", "failure", "cancellation", "supersession", "review", "payload", "child", "arms", "compensation", "receipt", "input", "occurrence"]);
+export const PortableInputV1Schema = z.enum(["state", "result", "failure", "cancellation", "supersession", "review", "payload", "child", "arms", "compensation", "receipt", "input", "occurrence", "now"]);
 
 export type PortableInputV1 = z.infer<typeof PortableInputV1Schema>;
 
@@ -148,10 +158,6 @@ export const PortableFieldV1Schema = z.strictObject({
   });
 
 export type PortableFieldV1 = z.infer<typeof PortableFieldV1Schema>;
-
-export const PortableInstantV1Schema = z.string().regex(new RegExp("^(([0-9]{3}[1-9]|[0-9]{2}[1-9]0|[0-9][1-9]00|[1-9]000)-((0[13578]|1[02])-(0[1-9]|[12][0-9]|3[01])|(0[469]|11)-(0[1-9]|[12][0-9]|30)|02-(0[1-9]|1[0-9]|2[0-8]))|([0-9]{2}(0[48]|[2468][048]|[13579][26])|(0[48]|[2468][048]|[13579][26])00)-02-29)T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]\\.[0-9]{3}Z$"));
-
-export type PortableInstantV1 = z.infer<typeof PortableInstantV1Schema>;
 
 export const PortableInstantValueV1Schema = z.strictObject({
     "type": z.literal("instant"),
@@ -309,6 +315,7 @@ export const PortableInputShapesV1Schema = z.strictObject({
     "receipt": PortableReceiptV1Schema,
     "input": z.unknown(),
     "occurrence": PortableOccurrenceV1Schema,
+    "now": PortableDatabaseClockV1Schema.optional(),
   });
 
 export type PortableInputShapesV1 = z.infer<typeof PortableInputShapesV1Schema>;

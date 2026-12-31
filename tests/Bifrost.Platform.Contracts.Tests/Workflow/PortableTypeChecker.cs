@@ -718,7 +718,7 @@ internal sealed class PortableTypeChecker
                     this.Expect(step["expression"], here + "/expression", onlyState, state, faults);
                     break;
                 case "Sleep":
-                    this.Expect(step["duration"], here + "/duration", onlyState, Scalar(Kind.Duration), faults);
+                    this.CheckSleepStep(step, here, onlyState, state, faults);
                     break;
                 case "Dispatch":
                     var job = jobs[Key(step["dispatch"]!["job"])];
@@ -760,6 +760,23 @@ internal sealed class PortableTypeChecker
             var sourceShape = program!["schemas"]!.AsArray().First(s => (string)s!["id"]! == (string)sourceWorkflow["stateSchema"]!)!["shape"]!;
             this.Expect(migrations[m]!["state"], pointer, new Dictionary<string, PType> { ["state"] = FromShape(sourceShape) }, state, faults);
         }
+    }
+
+    private void CheckSleepStep(
+        JsonNode step,
+        string at,
+        Dictionary<string, PType> onlyState,
+        PType state,
+        List<(string Id, string Path)> faults)
+    {
+        this.Expect(step["duration"], at + "/duration", onlyState, Scalar(Kind.Duration), faults);
+        if (step["until"] is not { } until)
+        {
+            return;
+        }
+
+        var withClock = new Dictionary<string, PType> { ["state"] = state, ["now"] = this.Input("now") };
+        this.Expect(until, at + "/until", withClock, Scalar(Kind.Instant), faults);
     }
 
     private void CheckChildCall(JsonNode call, string at, PType state, PType childState, List<(string Id, string Path)> faults)

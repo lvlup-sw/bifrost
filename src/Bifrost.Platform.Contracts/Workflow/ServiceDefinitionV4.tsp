@@ -819,15 +819,18 @@ namespace ServiceDefinitions {
     diagnostic?: ServiceIdentifierV4;
   }
 
-  /** Waits until a duration passes. */
+  /** Waits until a duration passes or until an optional target instant is reached. */
   @extension("additionalProperties", false)
   model WorkflowSleepStepV4 {
     kind: "Sleep";
     key: ServiceIdentifierV4;
     routes: WorkflowRouteV4[];
 
-    /** Sleep. Input `state`, result duration. A fixed sleep is a duration literal. */
+    /** Sleep. Input `state` (and optional recorded `now`), result duration. A fixed sleep is a duration literal. */
     duration: PortableExpressionV1;
+
+    /** Optional target wake deadline. Input `state` (and optional recorded `now`), result `PortableInstantV1`. Overrides `duration` when present. */
+    until?: PortableExpressionV1;
 
     retry?: ServiceRetryPolicyV4;
     compensation?: WorkflowCompensationV4;

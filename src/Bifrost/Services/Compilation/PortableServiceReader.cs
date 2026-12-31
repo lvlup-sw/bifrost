@@ -92,7 +92,7 @@ internal static class PortableServiceReader
 
     private static readonly ContractShape ExpressionInput = new EnumShape(
         "PortableInputV1",
-        "state", "result", "failure", "cancellation", "supersession", "review", "payload", "child", "arms", "compensation", "receipt", "input", "occurrence");
+        "state", "result", "failure", "cancellation", "supersession", "review", "payload", "child", "arms", "compensation", "receipt", "input", "occurrence", "now");
 
     private static readonly ContractShape ValueUnion = new UnionShape(
         "PortableValueV1",
@@ -307,7 +307,7 @@ internal static class PortableServiceReader
                     Required("projection", Expression),
                     Required("messageSchema", Identifier),
                     Required("messageVersion", Positive)))),
-        Step("WorkflowSleepStepV4", "Sleep", true, false, Required("duration", Expression)),
+        Step("WorkflowSleepStepV4", "Sleep", true, false, Required("duration", Expression), Optional("until", Expression)),
         Step(
             "WorkflowSignalStepV4",
             "Signal",

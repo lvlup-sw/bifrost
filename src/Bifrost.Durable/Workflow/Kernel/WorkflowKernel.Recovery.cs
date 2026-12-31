@@ -1013,6 +1013,67 @@ internal abstract partial class WorkflowKernel
         return items;
     }
 
+    /// <summary>The due wait cursors and trailing remaining pool horizon returned by <c>claim_due_waits_v2</c>.</summary>
+    /// <param name="Items">The claimed due wait cursors.</param>
+    /// <param name="Horizon">The remaining exact wake horizon for the pool.</param>
+    internal readonly record struct DueWaitsPage(List<DueSleepCursor> Items, TimedHorizon Horizon);
+
+    internal async Task<DueWaitsPage> ClaimDueWaitsWithHorizonAsync(
+        string pool,
+        int limit,
+        Guid[] ownWork,
+        Guid[] ownLeases,
+        CancellationToken cancellationToken)
+    {
+        var items = new List<DueSleepCursor>();
+        if (limit <= 0)
+        {
+            return new DueWaitsPage(items, default);
+        }
+
+        await using var connScope = await WorkflowConnectionScope.OpenAsync(this.DataSource, cancellationToken);
+        await using var cmd = new NpgsqlCommand(ClaimDueWaitsWithHorizonCallSql, connScope.Connection);
+        using var ownWorkCol = PooledUnnestColumn<Guid>.CopyFrom(ownWork);
+        using var ownLeasesCol = PooledUnnestColumn<Guid>.CopyFrom(ownLeases);
+        PgParamBuilder.For(cmd.Parameters)
+            .Text(pool)
+            .Interval(this.StepLeaseDuration)
+            .Int(limit)
+            .Bool(!this.PrefixGenerationScope)
+            .Text(this.ServiceSchema)
+            .Array(NpgsqlDbType.Uuid, ownWorkCol)
+            .Array(NpgsqlDbType.Uuid, ownLeasesCol);
+
+        await using var call = await this.EnterFenceAsync(cancellationToken);
+        await using var fenced = await call.ReadFunctionAsync(cmd, cancellationToken);
+        var reader = fenced.Reader;
+        TimedHorizon horizon = default;
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            var row = PgRowReader.Over(reader);
+            if (row.Boolean(0))
+            {
+                horizon = new TimedHorizon(row.DateTimeOffsetOrNull(17), row.DateTimeOffsetOrNull(18));
+                continue;
+            }
+
+            items.Add(new DueSleepCursor(
+                row.String(2),
+                new Run(row.String(3), row.Int32(4), row.String(5), row.String(7), row.String(8), row.Int64(9)),
+                row.Guid(6),
+                row.Int32(10),
+                row.String(11),
+                row.StringOrNull(12),
+                row.String(13),
+                row.String(14),
+                row.StringOrNull(15),
+                row.StringOrNull(16),
+                row.Int16(1)));
+        }
+
+        return new DueWaitsPage(items, horizon);
+    }
+
     /// <summary>
     /// The probe of a carrier pool: whether an intent of a kernel run waits for its grant there. It is the first statement
     /// of the grant transaction, so it carries the recovery fence and an idle pool sends nothing more.

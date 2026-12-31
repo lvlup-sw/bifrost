@@ -10,6 +10,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Runtime.ExceptionServices;
 using System.Text.Json;
+using Bifrost.Concurrency;
 using Bifrost.Contracts.Generated;
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow.Kernel;
@@ -580,19 +581,20 @@ public sealed partial class ServerWorkflowRuntime
     /// <returns>The first failure of an item that stays for a later sweep, or null. A failure never stops the other items.</returns>
     private async Task<Exception?> DrainDueSleepsCoreAsync(ServerPoolLane lane, CancellationToken cancellationToken)
     {
+        const int PageSize = 256;
         Exception? unserved = null;
         while (!cancellationToken.IsCancellationRequested)
         {
-            var dueWaits = await lane.Kernel.ClaimDueWaitsAsync(lane.Name, 64, cancellationToken);
-            if (dueWaits.Count == 0)
+            var page = await lane.Kernel.ClaimDueWaitsWithHorizonAsync(lane.Name, PageSize, [], [], cancellationToken);
+            if (page.Items.Count == 0)
             {
                 break;
             }
 
-            var page = new DueWaitPage(this, cancellationToken);
-            await page.ServeAsync(dueWaits);
-            unserved ??= page.Unserved;
-            if (dueWaits.Count < 64)
+            var waitPage = new DueWaitPage(this, cancellationToken);
+            await waitPage.ServeAsync(page.Items);
+            unserved ??= waitPage.Unserved;
+            if (page.Items.Count < PageSize)
             {
                 break;
             }
@@ -637,7 +639,9 @@ public sealed partial class ServerWorkflowRuntime
             return;
         }
 
-        DateTimeOffset target = dueAt <= now ? now + TimeSpan.FromMilliseconds(retryWaits ? 50 : 15) : dueAt;
+        DateTimeOffset target = dueAt <= now && retryWaits
+            ? WakeHorizonPolicy.RetryBackoffTarget(now, TimeSpan.FromMilliseconds(50))
+            : WakeHorizonPolicy.ExactTarget(dueAt, now);
         this.ArmLocalWakeTimer(target, notifyPeers: false);
     }
 

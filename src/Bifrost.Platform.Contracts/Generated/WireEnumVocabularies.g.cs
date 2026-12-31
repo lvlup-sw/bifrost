@@ -301,7 +301,7 @@ namespace Bifrost.Contracts.Generated
             "index",
         };
 
-        /// <summary>The 13 wire values of the closed <c>PortableInputV1</c> enum.</summary>
+        /// <summary>The 14 wire values of the closed <c>PortableInputV1</c> enum.</summary>
         public static readonly string[] PortableInputV1 = new[]
         {
             "state",
@@ -317,6 +317,7 @@ namespace Bifrost.Contracts.Generated
             "receipt",
             "input",
             "occurrence",
+            "now",
         };
 
         /// <summary>The 3 wire values of the closed <c>PortableUnaryOperatorV1</c> enum.</summary>

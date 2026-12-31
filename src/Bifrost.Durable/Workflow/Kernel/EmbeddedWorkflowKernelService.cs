@@ -91,7 +91,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
     private readonly ConcurrentDictionary<Guid, CarriedGrantAddress> carriedAddresses = new();
     private readonly KeyedAsyncMutex<VersionedKey> scopeInitializers = new();
     private readonly ConcurrentDictionary<string, (bool Timed, bool Reclaim)> pendingResweepPools = new(StringComparer.Ordinal);
-    private readonly AsyncMutex sweepGate = new();
+    private readonly KeyedAsyncMutex<string> sweepGates = new(StringComparer.Ordinal);
     private readonly AsyncMutex initGate = new();
     private DatabaseClockSample? databaseClock;
     private bool planOnHostClock;
@@ -125,7 +125,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
 
     internal bool Quiescent() =>
         this.isReady && this.startupSweepDone.Task.IsCompletedSuccessfully &&
-        this.sweepGate.IsAvailable && this.pendingResweepPools.IsEmpty &&
+        this.sweepGates.ActiveKeyCount == 0 && this.pendingResweepPools.IsEmpty &&
         this.CurrentGeneration is not { HasGrants: true } && this.activeLeases.IsEmpty;
 
     internal TimeProvider Clock => clock;
@@ -972,7 +972,10 @@ internal sealed partial class EmbeddedWorkflowKernelService(
 
     private async ValueTask WaitForSweepGateAsync(CancellationToken cancellationToken)
     {
-        using var lease = await this.sweepGate.AcquireAsync(cancellationToken);
+        foreach (string poolName in this.poolKernels.Keys)
+        {
+            using var lease = await this.sweepGates.AcquireAsync(poolName, cancellationToken);
+        }
     }
 
     private async Task WaitForSweepDrainThenCancelExecutionAsync(CancellationToken cancellationToken)
@@ -1026,7 +1029,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
         var stopping = this.CurrentGeneration?.BeginStop() ?? Task.CompletedTask;
         var pending = this.ExecuteTask is { IsCompleted: false } executing ? Task.WhenAll(executing, stopping) : stopping;
         TrackedLoopOwner.DisposeAfter(pending, this.scopeInitializers);
-        TrackedLoopOwner.DisposeAfter(pending, this.sweepGate);
+        TrackedLoopOwner.DisposeAfter(pending, this.sweepGates);
         TrackedLoopOwner.DisposeAfter(pending, this.initGate);
     }
 
@@ -1640,7 +1643,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
             static (_, prior, request) => (prior.Timed || request.Timed, prior.Reclaim || request.Reclaim),
             (Timed: checkTimedHorizon, Reclaim: reclaimExpired));
         cancellationToken.ThrowIfCancellationRequested();
-        if (!this.sweepGate.TryAcquire(out var gateLease))
+        if (!this.sweepGates.TryAcquire(pool, out var gateLease))
         {
             return;
         }
@@ -1649,8 +1652,8 @@ internal sealed partial class EmbeddedWorkflowKernelService(
         {
             await this.RunPoolSweepPassAsync(pool, poolKernel, gateLease, cancellationToken);
             if (cancellationToken.IsCancellationRequested ||
-                this.pendingResweepPools.IsEmpty ||
-                !this.sweepGate.TryAcquire(out gateLease))
+                !this.pendingResweepPools.ContainsKey(pool) ||
+                !this.sweepGates.TryAcquire(pool, out gateLease))
             {
                 break;
             }
@@ -1660,13 +1663,13 @@ internal sealed partial class EmbeddedWorkflowKernelService(
     private async Task RunPoolSweepPassAsync(
         string pool,
         EmbeddedPoolKernel poolKernel,
-        AsyncMutex.Lease gateLease,
+        KeyedAsyncMutex<string>.Lease gateLease,
         CancellationToken cancellationToken)
     {
         using var scope = gateLease;
         try
         {
-            await this.DrainPendingPoolResweepsUnderGateAsync(cancellationToken);
+            await this.DrainPendingSinglePoolResweepsAsync(pool, poolKernel, cancellationToken);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -1674,47 +1677,23 @@ internal sealed partial class EmbeddedWorkflowKernelService(
         catch (Exception error)
         {
             LogKernelSweepFailure(logger, pool, error);
-            poolKernel.ArmLocalWakeTimer(clock.GetUtcNow().AddSeconds(1), notifyPeers: false);
+            poolKernel.ArmLocalWakeTimer(WakeHorizonPolicy.RetryBackoffTarget(clock.GetUtcNow(), TimeSpan.FromSeconds(1)), notifyPeers: false);
         }
     }
 
-    private async Task DrainPendingPoolResweepsUnderGateAsync(CancellationToken cancellationToken)
+    private async Task DrainPendingSinglePoolResweepsAsync(
+        string pool,
+        EmbeddedPoolKernel poolKernel,
+        CancellationToken cancellationToken)
     {
-        while (!cancellationToken.IsCancellationRequested && !this.pendingResweepPools.IsEmpty)
+        while (!cancellationToken.IsCancellationRequested &&
+            this.pendingResweepPools.TryRemove(pool, out var pending))
         {
-            if (!await this.DrainPendingPoolResweepSnapshotAsync(cancellationToken))
+            if (!await this.SweepSinglePoolSafeAsync(poolKernel, pending.Reclaim, pending.Timed, cancellationToken))
             {
                 return;
             }
         }
-    }
-
-    private async ValueTask<bool> DrainPendingPoolResweepSnapshotAsync(CancellationToken cancellationToken)
-    {
-        foreach (var entry in this.pendingResweepPools)
-        {
-            if (cancellationToken.IsCancellationRequested)
-            {
-                return false;
-            }
-
-            if (!this.pendingResweepPools.TryRemove(entry.Key, out var pending))
-            {
-                continue;
-            }
-
-            if (!this.poolKernels.TryGetValue(entry.Key, out var pk) || pk.SubmitOnly)
-            {
-                continue;
-            }
-
-            if (!await this.SweepSinglePoolSafeAsync(pk, pending.Reclaim, pending.Timed, cancellationToken))
-            {
-                return false;
-            }
-        }
-
-        return true;
     }
 
     private async ValueTask<bool> SweepSinglePoolSafeAsync(
@@ -1735,49 +1714,12 @@ internal sealed partial class EmbeddedWorkflowKernelService(
         catch (Exception error)
         {
             LogKernelSweepFailure(logger, poolKernel.PoolName, error);
-            poolKernel.ArmLocalWakeTimer(clock.GetUtcNow().AddSeconds(1), notifyPeers: false);
+            poolKernel.ArmLocalWakeTimer(WakeHorizonPolicy.RetryBackoffTarget(clock.GetUtcNow(), TimeSpan.FromSeconds(1)), notifyPeers: false);
             return true;
         }
     }
 
     private async Task SweepAllPoolsAsync(bool reclaimExpired, CancellationToken cancellationToken)
-    {
-        if (!await this.RunInitialAllPoolsSweepPassAsync(reclaimExpired, cancellationToken))
-        {
-            return;
-        }
-
-        while (!cancellationToken.IsCancellationRequested &&
-            !this.pendingResweepPools.IsEmpty &&
-            this.sweepGate.TryAcquire(out var nextLease))
-        {
-            await this.RunFollowUpAllPoolsSweepPassAsync(nextLease, cancellationToken);
-        }
-    }
-
-    private async ValueTask<bool> RunInitialAllPoolsSweepPassAsync(bool reclaimExpired, CancellationToken cancellationToken)
-    {
-        try
-        {
-            using var gateLease = await this.sweepGate.AcquireAsync(cancellationToken);
-            await this.SweepRegisteredPoolsOnceAsync(reclaimExpired, cancellationToken);
-            await this.DrainPendingPoolResweepsUnderGateAsync(cancellationToken);
-            return true;
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-            return false;
-        }
-    }
-
-    private async Task RunFollowUpAllPoolsSweepPassAsync(AsyncMutex.Lease gateLease, CancellationToken cancellationToken)
-    {
-        using var scope = gateLease;
-        await this.SweepRegisteredPoolsOnceAsync(reclaimExpired: false, cancellationToken);
-        await this.DrainPendingPoolResweepsUnderGateAsync(cancellationToken);
-    }
-
-    private async Task SweepRegisteredPoolsOnceAsync(bool reclaimExpired, CancellationToken cancellationToken)
     {
         foreach (var poolKernel in this.poolKernels.Values)
         {
@@ -1786,6 +1728,21 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                 continue;
             }
 
+            if (!await this.SweepPoolUnderGateAsync(poolKernel, reclaimExpired, cancellationToken))
+            {
+                return;
+            }
+        }
+    }
+
+    private async ValueTask<bool> SweepPoolUnderGateAsync(
+        EmbeddedPoolKernel poolKernel,
+        bool reclaimExpired,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            using var gateLease = await this.sweepGates.AcquireAsync(poolKernel.PoolName, cancellationToken);
             this.pendingResweepPools.TryRemove(poolKernel.PoolName, out var pending);
             if (!await this.SweepSinglePoolSafeAsync(
                 poolKernel,
@@ -1793,8 +1750,15 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                 refreshTimedHorizon: true,
                 cancellationToken))
             {
-                return;
+                return false;
             }
+
+            await this.DrainPendingSinglePoolResweepsAsync(poolKernel.PoolName, poolKernel, cancellationToken);
+            return true;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            return false;
         }
     }
 
@@ -1939,9 +1903,10 @@ internal sealed partial class EmbeddedWorkflowKernelService(
         }
 
         bool inspectTimed = reclaimExpired || refreshTimedHorizon || poolKernel.HasPotentialTimedWaits;
+        WorkflowKernel.TimedHorizon? claimedHorizon = null;
         if (inspectTimed)
         {
-            await this.DrainDueSleepsOnPoolAsync(poolKernel, cancellationToken);
+            claimedHorizon = await this.DrainDueSleepsOnPoolAsync(poolKernel, includeOwnLeases: true, cancellationToken);
         }
 
         if (reclaimExpired)
@@ -1956,7 +1921,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
 
         if (inspectTimed)
         {
-            await this.RefreshPoolTimedWakeHorizonAsync(poolKernel, cancellationToken);
+            await this.ApplyOrRefreshPoolTimedWakeHorizonAsync(poolKernel, claimedHorizon, cancellationToken);
         }
     }
 
@@ -1968,8 +1933,8 @@ internal sealed partial class EmbeddedWorkflowKernelService(
     {
         if (!this.CarrierPoolsDrainNoSleeps && (reclaimExpired || refreshTimedHorizon || poolKernel.HasPotentialTimedWaits))
         {
-            await this.DrainDueSleepsOnPoolAsync(poolKernel, cancellationToken);
-            await this.RefreshCarrierPoolTimedWakeAsync(poolKernel, cancellationToken);
+            var claimedHorizon = await this.DrainDueSleepsOnPoolAsync(poolKernel, includeOwnLeases: false, cancellationToken);
+            await this.ApplyOrRefreshCarrierPoolTimedWakeAsync(poolKernel, claimedHorizon, cancellationToken);
         }
 
         _ = poolKernel.ConsumeQueuedCarrierWake();
@@ -2232,7 +2197,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
 
         if (stillBlocked)
         {
-            poolKernel.ArmLocalWakeTimer(clock.GetUtcNow().AddMilliseconds(25), notifyPeers: false);
+            poolKernel.ArmLocalWakeTimer(WakeHorizonPolicy.RetryBackoffTarget(clock.GetUtcNow(), TimeSpan.FromMilliseconds(25)), notifyPeers: false);
         }
 
         if (admitted > 0)
@@ -2335,42 +2300,73 @@ internal sealed partial class EmbeddedWorkflowKernelService(
         }
     }
 
-    private async Task DrainDueSleepsOnPoolAsync(EmbeddedPoolKernel poolKernel, CancellationToken cancellationToken)
+    private async Task<WorkflowKernel.TimedHorizon?> DrainDueSleepsOnPoolAsync(
+        EmbeddedPoolKernel poolKernel,
+        bool includeOwnLeases,
+        CancellationToken cancellationToken)
     {
         if (this.activations is null)
         {
-            return;
+            return null;
         }
 
+        const int PageSize = 256;
+        WorkflowKernel.TimedHorizon? lastHorizon = null;
         while (!cancellationToken.IsCancellationRequested)
         {
-            var dueWaits = await poolKernel.ClaimDueWaitsAsync(poolKernel.PoolName, 64, cancellationToken);
-            if (dueWaits.Count == 0)
+            var (ownWork, ownLeases) = includeOwnLeases ? this.SnapshotActiveLeases() : (Array.Empty<Guid>(), Array.Empty<Guid>());
+            var page = await poolKernel.ClaimDueWaitsWithHorizonAsync(poolKernel.PoolName, PageSize, ownWork, ownLeases, cancellationToken);
+            lastHorizon = page.Horizon;
+            if (page.Items.Count == 0)
             {
                 break;
             }
 
             await EmbeddedWorkflowKernelStore.ApplyDueKernelWaitsAsync(
                 this.CreateWaitHost(poolKernel),
-                dueWaits,
+                page.Items,
                 clock,
                 poolKernel.ReportSweepFailure,
                 cancellationToken);
 
-            if (dueWaits.Count < 64)
+            if (page.Items.Count < PageSize)
             {
                 break;
             }
         }
+
+        return lastHorizon;
+    }
+
+    private (Guid[] WorkIds, Guid[] LeaseIds) SnapshotActiveLeases()
+    {
+        if (this.activeLeases.IsEmpty)
+        {
+            return (Array.Empty<Guid>(), Array.Empty<Guid>());
+        }
+
+        var activeSnapshot = this.activeLeases.Values.Where(static entry => !entry.IsCanceled).ToArray();
+        var workIds = new Guid[activeSnapshot.Length];
+        var leaseIds = new Guid[activeSnapshot.Length];
+        for (int i = 0; i < activeSnapshot.Length; i++)
+        {
+            workIds[i] = activeSnapshot[i].WorkId;
+            leaseIds[i] = activeSnapshot[i].LeaseId;
+        }
+
+        return (workIds, leaseIds);
     }
 
     /// <summary>
     /// Arms the pool timer of a pool that needs a carrier for the earliest due wait of the pool (task 4.1). Such a pool has
     /// no kernel lease of its own, so the timed read sets no reclaim mark: the intake keeps its own mark for the carriers.
     /// </summary>
-    private async Task RefreshCarrierPoolTimedWakeAsync(EmbeddedPoolKernel poolKernel, CancellationToken cancellationToken)
+    private async Task ApplyOrRefreshCarrierPoolTimedWakeAsync(
+        EmbeddedPoolKernel poolKernel,
+        WorkflowKernel.TimedHorizon? claimedHorizon,
+        CancellationToken cancellationToken)
     {
-        var horizon = await poolKernel.ReadTimedHorizonAsync(poolKernel.PoolName, [], [], cancellationToken);
+        var horizon = claimedHorizon ?? await poolKernel.ReadTimedHorizonAsync(poolKernel.PoolName, [], [], cancellationToken);
         if (horizon.DueAt is not { } dueAt)
         {
             poolKernel.ClearPotentialTimedWaits();
@@ -2378,19 +2374,26 @@ internal sealed partial class EmbeddedWorkflowKernelService(
         }
 
         poolKernel.RecordTimedWaitParked();
-        DateTimeOffset now = clock.GetUtcNow();
-        poolKernel.ArmLocalWakeTimer(dueAt <= now ? now + TimeSpan.FromMilliseconds(15) : dueAt + TimeSpan.FromMilliseconds(15), notifyPeers: false);
+        poolKernel.ArmLocalWakeTimer(WakeHorizonPolicy.ExactTarget(dueAt, clock.GetUtcNow()), notifyPeers: false);
     }
 
-    private async Task RefreshPoolTimedWakeHorizonAsync(EmbeddedPoolKernel poolKernel, CancellationToken cancellationToken)
+    private async Task ApplyOrRefreshPoolTimedWakeHorizonAsync(
+        EmbeddedPoolKernel poolKernel,
+        WorkflowKernel.TimedHorizon? claimedHorizon,
+        CancellationToken cancellationToken)
     {
         var reclaimToken = poolKernel.ObserveReclaimAtWake();
-        var activeSnapshot = this.activeLeases.Values.Where(static entry => !entry.IsCanceled).Select(static entry => (entry.WorkId, entry.LeaseId)).ToArray();
-        var horizon = await poolKernel.ReadTimedHorizonAsync(
-            poolKernel.PoolName,
-            [.. activeSnapshot.Select(static item => item.WorkId)],
-            [.. activeSnapshot.Select(static item => item.LeaseId)],
-            cancellationToken);
+        WorkflowKernel.TimedHorizon horizon;
+        if (claimedHorizon is { } known)
+        {
+            horizon = known;
+        }
+        else
+        {
+            var (ownWork, ownLeases) = this.SnapshotActiveLeases();
+            horizon = await poolKernel.ReadTimedHorizonAsync(poolKernel.PoolName, ownWork, ownLeases, cancellationToken);
+        }
+
         if (horizon.LeaseExpiresAt is not null)
         {
             poolKernel.MarkReclaimAtWake();
@@ -2414,9 +2417,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
         }
 
         poolKernel.RecordTimedWaitParked();
-        DateTimeOffset now = clock.GetUtcNow();
-        DateTimeOffset target = dueAt <= now ? now + TimeSpan.FromMilliseconds(15) : dueAt + TimeSpan.FromMilliseconds(15);
-        poolKernel.ArmLocalWakeTimer(target, notifyPeers: false);
+        poolKernel.ArmLocalWakeTimer(WakeHorizonPolicy.ExactTarget(dueAt, clock.GetUtcNow()), notifyPeers: false);
     }
 
     /// <summary>

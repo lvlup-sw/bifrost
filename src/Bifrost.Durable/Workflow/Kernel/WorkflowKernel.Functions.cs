@@ -295,6 +295,13 @@ internal abstract partial class WorkflowKernel
         "o_generation, o_revision, o_current_node, o_effect_scope, o_state_json, o_loops_json, o_staged_json, o_origin_json " +
         "FROM bifrost_server.claim_due_waits_v1($1, $2, $3, $4, $5)";
 
+    /// <summary>Leases up to 256 due wait cursors and returns the remaining exact pool wake horizon in one SQL round-trip.</summary>
+    internal const string ClaimDueWaitsWithHorizonCallSql =
+        "SELECT o_is_horizon, o_queue_kind, o_tenant, o_wf_name, o_wf_ver, o_scope, o_invocation_id, o_deployment_id, " +
+        "o_graph_digest, o_generation, o_revision, o_current_node, o_effect_scope, o_state_json, o_loops_json, " +
+        "o_staged_json, o_origin_json, o_next_due_at, o_earliest_lease_expires_at " +
+        "FROM bifrost_server.claim_due_waits_v2($1, $2, $3, $4, $5, $6, $7)";
+
     /// <summary>
     /// Reads the snapshots of up to 128 runs, the programs the host does not hold, and the settled children, arms and
     /// ledger entries of those runs, in one exchange and one statement. The arguments are the four key arrays (tenant,

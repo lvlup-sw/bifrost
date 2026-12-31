@@ -139,6 +139,7 @@
               "bifrost_server.advance_leases_v2",
               "bifrost_server.apply_wait_inputs_v1",
               "bifrost_server.claim_due_waits_v1",
+              "bifrost_server.claim_due_waits_v2",
               "bifrost_server.claim_expired_leases_v2",
               "bifrost_server.claim_queued_leases_v2",
               "bifrost_server.commit_lane_batch_v1",

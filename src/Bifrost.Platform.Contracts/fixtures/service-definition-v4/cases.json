@@ -29663,5 +29663,702 @@
     },
     "canonical": "{\"formatVersion\":4,\"imports\":[],\"jobs\":[{\"dependency\":\"payments\",\"handler\":\"orders.charge\",\"inputSchema\":\"order.v1\",\"key\":{\"name\":\"charge\",\"version\":1},\"operationDependencies\":[\"ledger\"],\"pool\":\"main\",\"receiptRetention\":\"PT86400S\",\"recovery\":\"Idempotent\",\"resultSchema\":\"order.v1\",\"standaloneRetry\":{\"delay\":\"PT1.5S\",\"maxAttempts\":3}},{\"batch\":{\"flushBeforeDeadline\":\"PT0.25S\",\"keySelector\":\"order.key.v1\",\"maxAge\":\"PT5S\",\"maxAttempts\":2,\"maxBytes\":1024,\"maxItems\":10},\"handler\":\"orders.settle\",\"inputSchema\":\"order.v1\",\"key\":{\"name\":\"settle\",\"version\":1},\"pool\":\"main\",\"receiptRetention\":\"PT86400S\",\"recovery\":\"Idempotent\",\"resultSchema\":\"order.v1\"}],\"pools\":[{\"capacity\":8,\"key\":\"main\",\"maximumCapacity\":8,\"minimumCapacity\":1,\"ordering\":\"TenantRotation\",\"perTenantConcurrency\":2,\"routing\":{\"fairnessKey\":{\"input\":\"input\",\"kind\":\"field\",\"path\":[\"customer\"]},\"inputSchema\":\"route.v1\",\"tenant\":{\"input\":\"input\",\"kind\":\"field\",\"path\":[\"tenant\"]}}}],\"requiredCapabilities\":[],\"roleContracts\":[],\"schedules\":[],\"schemas\":[{\"digest\":\"daf8dbe9cdc4b0b690b3f1d166b1c759f612ab321cadff88f14042553a78f114\",\"id\":\"order.v1\",\"shape\":{\"closed\":true,\"properties\":{\"count\":{\"maximum\":9007199254740991,\"minimum\":0,\"type\":\"integer\"},\"customer\":{\"minLength\":1,\"type\":\"string\"},\"note\":{\"maxLength\":64,\"nullable\":true,\"type\":\"string\"},\"ok\":{\"type\":\"boolean\"},\"ratio\":{\"type\":\"number\"},\"tags\":{\"items\":{\"type\":\"string\",\"values\":[\"a\",\"b\"]},\"maxItems\":4,\"type\":\"array\"},\"tenant\":{\"minLength\":1,\"type\":\"string\"},\"total\":{\"format\":\"decimal\",\"type\":\"string\"}},\"required\":[\"total\",\"count\",\"tenant\",\"customer\"],\"type\":\"object\"}},{\"digest\":\"6a25195c1b8faa3e03c8f0fe8addeb5d5ea79d24d13e105cd6707148d20b91ed\",\"id\":\"route.v1\",\"shape\":{\"closed\":false,\"properties\":{\"customer\":{\"minLength\":1,\"type\":\"string\"},\"tenant\":{\"minLength\":1,\"type\":\"string\"}},\"required\":[\"tenant\",\"customer\"],\"type\":\"object\"}},{\"digest\":\"b9c81d02e8e8c1342053a6c62ded08841beb648db2c48e46fe8e3b530677235d\",\"id\":\"order.message.v1\",\"shape\":{\"closed\":true,\"properties\":{\"big\":{\"format\":\"integer\",\"type\":\"string\"},\"count\":{\"maximum\":9007199254740991,\"minimum\":0,\"type\":\"integer\"},\"end\":{\"type\":\"string\"},\"runId\":{\"type\":\"string\"}},\"required\":[\"runId\",\"end\",\"count\",\"big\"],\"type\":\"object\"}}],\"serviceKey\":\"orders\",\"workflows\":[{\"entry\":\"finish\",\"key\":{\"name\":\"child\",\"version\":1},\"stateSchema\":\"order.v1\",\"steps\":[{\"key\":\"finish\",\"kind\":\"End\"}]},{\"entry\":\"nap\",\"key\":{\"name\":\"parent\",\"version\":2},\"stateSchema\":\"order.v1\",\"steps\":[{\"duration\":{\"condition\":{\"kind\":\"binary\",\"left\":{\"input\":\"state\",\"kind\":\"field\",\"path\":[\"total\"]},\"op\":\"less-than\",\"right\":{\"kind\":\"literal\",\"value\":{\"type\":\"decimal\",\"value\":\"0.00000000001\"}}},\"else\":{\"kind\":\"literal\",\"value\":{\"type\":\"duration\",\"value\":\"PT0.001S\"}},\"kind\":\"if\",\"then\":{\"kind\":\"literal\",\"value\":{\"type\":\"duration\",\"value\":\"PT1S\"}}},\"key\":\"nap\",\"kind\":\"Sleep\",\"routes\":[{\"kind\":\"Next\",\"label\":\"next\",\"target\":\"loop\"}]},{\"key\":\"loop\",\"kind\":\"Loop\",\"maxIterations\":3,\"routes\":[{\"expression\":{\"kind\":\"all\",\"operands\":[{\"kind\":\"any\",\"operands\":[{\"kind\":\"literal\",\"value\":{\"type\":\"boolean\",\"value\":true}}]},{\"kind\":\"unary\",\"op\":\"not\",\"operand\":{\"kind\":\"binary\",\"left\":{\"input\":\"state\",\"kind\":\"field\",\"path\":[\"note\"]},\"op\":\"equal\",\"right\":{\"kind\":\"literal\",\"value\":{\"type\":\"null\"}}}}]},\"kind\":\"Iterate\",\"label\":\"again\",\"target\":\"nap\"},{\"kind\":\"Exit\",\"label\":\"done\",\"target\":\"finish\"}]},{\"key\":\"finish\",\"kind\":\"End\"}]}]}",
     "digest": "dcc7aa8ff11eedadb5eca61c58b8c696390556b9b5f9f273951f969a4b46dded"
+  },
+  {
+    "name": "sleep-until/valid",
+    "case": "sleep-until",
+    "valid": true,
+    "schemaValid": true,
+    "position": "Sleep",
+    "pointer": "/workflows/1/steps/0/until",
+    "inputs": [
+      "state",
+      "now"
+    ],
+    "result": "instant",
+    "root": "ServiceDefinitionV4",
+    "document": {
+      "serviceKey": "orders",
+      "formatVersion": 4,
+      "schemas": [
+        {
+          "id": "order.v1",
+          "digest": "daf8dbe9cdc4b0b690b3f1d166b1c759f612ab321cadff88f14042553a78f114",
+          "shape": {
+            "type": "object",
+            "properties": {
+              "total": {
+                "type": "string",
+                "format": "decimal"
+              },
+              "count": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "tags": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "values": [
+                    "a",
+                    "b"
+                  ]
+                },
+                "maxItems": 4
+              },
+              "note": {
+                "type": "string",
+                "nullable": true,
+                "maxLength": 64
+              },
+              "ok": {
+                "type": "boolean"
+              },
+              "ratio": {
+                "type": "number"
+              },
+              "tenant": {
+                "type": "string",
+                "minLength": 1
+              },
+              "customer": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": [
+              "total",
+              "count",
+              "tenant",
+              "customer"
+            ],
+            "closed": true
+          }
+        },
+        {
+          "id": "route.v1",
+          "digest": "6a25195c1b8faa3e03c8f0fe8addeb5d5ea79d24d13e105cd6707148d20b91ed",
+          "shape": {
+            "type": "object",
+            "properties": {
+              "tenant": {
+                "type": "string",
+                "minLength": 1
+              },
+              "customer": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": [
+              "tenant",
+              "customer"
+            ],
+            "closed": false
+          }
+        },
+        {
+          "id": "order.message.v1",
+          "digest": "b9c81d02e8e8c1342053a6c62ded08841beb648db2c48e46fe8e3b530677235d",
+          "shape": {
+            "type": "object",
+            "properties": {
+              "runId": {
+                "type": "string"
+              },
+              "end": {
+                "type": "string"
+              },
+              "count": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "big": {
+                "type": "string",
+                "format": "integer"
+              }
+            },
+            "required": [
+              "runId",
+              "end",
+              "count",
+              "big"
+            ],
+            "closed": true
+          }
+        }
+      ],
+      "pools": [
+        {
+          "key": "main",
+          "ordering": "TenantRotation",
+          "capacity": 8,
+          "perTenantConcurrency": 2,
+          "minimumCapacity": 1,
+          "maximumCapacity": 8,
+          "routing": {
+            "inputSchema": "route.v1",
+            "tenant": {
+              "kind": "field",
+              "input": "input",
+              "path": [
+                "tenant"
+              ]
+            },
+            "fairnessKey": {
+              "kind": "field",
+              "input": "input",
+              "path": [
+                "customer"
+              ]
+            }
+          }
+        }
+      ],
+      "jobs": [
+        {
+          "key": {
+            "name": "charge",
+            "version": 1
+          },
+          "pool": "main",
+          "inputSchema": "order.v1",
+          "resultSchema": "order.v1",
+          "recovery": "Idempotent",
+          "dependency": "payments",
+          "receiptRetention": "PT86400S",
+          "handler": "orders.charge",
+          "operationDependencies": [
+            "ledger"
+          ],
+          "standaloneRetry": {
+            "maxAttempts": 3,
+            "delay": "PT1.5S"
+          }
+        },
+        {
+          "key": {
+            "name": "settle",
+            "version": 1
+          },
+          "pool": "main",
+          "inputSchema": "order.v1",
+          "resultSchema": "order.v1",
+          "recovery": "Idempotent",
+          "receiptRetention": "PT86400S",
+          "handler": "orders.settle",
+          "batch": {
+            "keySelector": "order.key.v1",
+            "maxItems": 10,
+            "maxAge": "PT5S",
+            "flushBeforeDeadline": "PT0.25S",
+            "maxBytes": 1024,
+            "maxAttempts": 2
+          }
+        }
+      ],
+      "workflows": [
+        {
+          "key": {
+            "name": "child",
+            "version": 1
+          },
+          "stateSchema": "order.v1",
+          "entry": "finish",
+          "steps": [
+            {
+              "kind": "End",
+              "key": "finish"
+            }
+          ]
+        },
+        {
+          "key": {
+            "name": "parent",
+            "version": 2
+          },
+          "stateSchema": "order.v1",
+          "entry": "nap",
+          "steps": [
+            {
+              "kind": "Sleep",
+              "key": "nap",
+              "routes": [
+                {
+                  "kind": "Next",
+                  "label": "next",
+                  "target": "loop"
+                }
+              ],
+              "duration": {
+                "kind": "if",
+                "condition": {
+                  "kind": "binary",
+                  "op": "less-than",
+                  "left": {
+                    "kind": "field",
+                    "input": "state",
+                    "path": [
+                      "total"
+                    ]
+                  },
+                  "right": {
+                    "kind": "literal",
+                    "value": {
+                      "type": "decimal",
+                      "value": "10.5"
+                    }
+                  }
+                },
+                "then": {
+                  "kind": "literal",
+                  "value": {
+                    "type": "duration",
+                    "value": "PT1S"
+                  }
+                },
+                "else": {
+                  "kind": "literal",
+                  "value": {
+                    "type": "duration",
+                    "value": "PT0.001S"
+                  }
+                }
+              },
+              "until": {
+                "kind": "binary",
+                "op": "add",
+                "left": {
+                  "kind": "field",
+                  "input": "now",
+                  "path": [
+                    "now"
+                  ]
+                },
+                "right": {
+                  "kind": "literal",
+                  "value": {
+                    "type": "duration",
+                    "value": "PT5S"
+                  }
+                }
+              }
+            },
+            {
+              "kind": "Loop",
+              "key": "loop",
+              "maxIterations": 3,
+              "routes": [
+                {
+                  "kind": "Iterate",
+                  "label": "again",
+                  "target": "nap",
+                  "expression": {
+                    "kind": "all",
+                    "operands": [
+                      {
+                        "kind": "any",
+                        "operands": [
+                          {
+                            "kind": "literal",
+                            "value": {
+                              "type": "boolean",
+                              "value": true
+                            }
+                          }
+                        ]
+                      },
+                      {
+                        "kind": "unary",
+                        "op": "not",
+                        "operand": {
+                          "kind": "binary",
+                          "op": "equal",
+                          "left": {
+                            "kind": "field",
+                            "input": "state",
+                            "path": [
+                              "note"
+                            ]
+                          },
+                          "right": {
+                            "kind": "literal",
+                            "value": {
+                              "type": "null"
+                            }
+                          }
+                        }
+                      }
+                    ]
+                  }
+                },
+                {
+                  "kind": "Exit",
+                  "label": "done",
+                  "target": "finish"
+                }
+              ]
+            },
+            {
+              "kind": "End",
+              "key": "finish"
+            }
+          ]
+        }
+      ],
+      "schedules": [],
+      "requiredCapabilities": [],
+      "roleContracts": [],
+      "imports": []
+    },
+    "canonical": "{\"formatVersion\":4,\"imports\":[],\"jobs\":[{\"dependency\":\"payments\",\"handler\":\"orders.charge\",\"inputSchema\":\"order.v1\",\"key\":{\"name\":\"charge\",\"version\":1},\"operationDependencies\":[\"ledger\"],\"pool\":\"main\",\"receiptRetention\":\"PT86400S\",\"recovery\":\"Idempotent\",\"resultSchema\":\"order.v1\",\"standaloneRetry\":{\"delay\":\"PT1.5S\",\"maxAttempts\":3}},{\"batch\":{\"flushBeforeDeadline\":\"PT0.25S\",\"keySelector\":\"order.key.v1\",\"maxAge\":\"PT5S\",\"maxAttempts\":2,\"maxBytes\":1024,\"maxItems\":10},\"handler\":\"orders.settle\",\"inputSchema\":\"order.v1\",\"key\":{\"name\":\"settle\",\"version\":1},\"pool\":\"main\",\"receiptRetention\":\"PT86400S\",\"recovery\":\"Idempotent\",\"resultSchema\":\"order.v1\"}],\"pools\":[{\"capacity\":8,\"key\":\"main\",\"maximumCapacity\":8,\"minimumCapacity\":1,\"ordering\":\"TenantRotation\",\"perTenantConcurrency\":2,\"routing\":{\"fairnessKey\":{\"input\":\"input\",\"kind\":\"field\",\"path\":[\"customer\"]},\"inputSchema\":\"route.v1\",\"tenant\":{\"input\":\"input\",\"kind\":\"field\",\"path\":[\"tenant\"]}}}],\"requiredCapabilities\":[],\"roleContracts\":[],\"schedules\":[],\"schemas\":[{\"digest\":\"daf8dbe9cdc4b0b690b3f1d166b1c759f612ab321cadff88f14042553a78f114\",\"id\":\"order.v1\",\"shape\":{\"closed\":true,\"properties\":{\"count\":{\"maximum\":9007199254740991,\"minimum\":0,\"type\":\"integer\"},\"customer\":{\"minLength\":1,\"type\":\"string\"},\"note\":{\"maxLength\":64,\"nullable\":true,\"type\":\"string\"},\"ok\":{\"type\":\"boolean\"},\"ratio\":{\"type\":\"number\"},\"tags\":{\"items\":{\"type\":\"string\",\"values\":[\"a\",\"b\"]},\"maxItems\":4,\"type\":\"array\"},\"tenant\":{\"minLength\":1,\"type\":\"string\"},\"total\":{\"format\":\"decimal\",\"type\":\"string\"}},\"required\":[\"total\",\"count\",\"tenant\",\"customer\"],\"type\":\"object\"}},{\"digest\":\"6a25195c1b8faa3e03c8f0fe8addeb5d5ea79d24d13e105cd6707148d20b91ed\",\"id\":\"route.v1\",\"shape\":{\"closed\":false,\"properties\":{\"customer\":{\"minLength\":1,\"type\":\"string\"},\"tenant\":{\"minLength\":1,\"type\":\"string\"}},\"required\":[\"tenant\",\"customer\"],\"type\":\"object\"}},{\"digest\":\"b9c81d02e8e8c1342053a6c62ded08841beb648db2c48e46fe8e3b530677235d\",\"id\":\"order.message.v1\",\"shape\":{\"closed\":true,\"properties\":{\"big\":{\"format\":\"integer\",\"type\":\"string\"},\"count\":{\"maximum\":9007199254740991,\"minimum\":0,\"type\":\"integer\"},\"end\":{\"type\":\"string\"},\"runId\":{\"type\":\"string\"}},\"required\":[\"runId\",\"end\",\"count\",\"big\"],\"type\":\"object\"}}],\"serviceKey\":\"orders\",\"workflows\":[{\"entry\":\"finish\",\"key\":{\"name\":\"child\",\"version\":1},\"stateSchema\":\"order.v1\",\"steps\":[{\"key\":\"finish\",\"kind\":\"End\"}]},{\"entry\":\"nap\",\"key\":{\"name\":\"parent\",\"version\":2},\"stateSchema\":\"order.v1\",\"steps\":[{\"duration\":{\"condition\":{\"kind\":\"binary\",\"left\":{\"input\":\"state\",\"kind\":\"field\",\"path\":[\"total\"]},\"op\":\"less-than\",\"right\":{\"kind\":\"literal\",\"value\":{\"type\":\"decimal\",\"value\":\"10.5\"}}},\"else\":{\"kind\":\"literal\",\"value\":{\"type\":\"duration\",\"value\":\"PT0.001S\"}},\"kind\":\"if\",\"then\":{\"kind\":\"literal\",\"value\":{\"type\":\"duration\",\"value\":\"PT1S\"}}},\"key\":\"nap\",\"kind\":\"Sleep\",\"routes\":[{\"kind\":\"Next\",\"label\":\"next\",\"target\":\"loop\"}],\"until\":{\"kind\":\"binary\",\"left\":{\"input\":\"now\",\"kind\":\"field\",\"path\":[\"now\"]},\"op\":\"add\",\"right\":{\"kind\":\"literal\",\"value\":{\"type\":\"duration\",\"value\":\"PT5S\"}}}},{\"key\":\"loop\",\"kind\":\"Loop\",\"maxIterations\":3,\"routes\":[{\"expression\":{\"kind\":\"all\",\"operands\":[{\"kind\":\"any\",\"operands\":[{\"kind\":\"literal\",\"value\":{\"type\":\"boolean\",\"value\":true}}]},{\"kind\":\"unary\",\"op\":\"not\",\"operand\":{\"kind\":\"binary\",\"left\":{\"input\":\"state\",\"kind\":\"field\",\"path\":[\"note\"]},\"op\":\"equal\",\"right\":{\"kind\":\"literal\",\"value\":{\"type\":\"null\"}}}}]},\"kind\":\"Iterate\",\"label\":\"again\",\"target\":\"nap\"},{\"kind\":\"Exit\",\"label\":\"done\",\"target\":\"finish\"}]},{\"key\":\"finish\",\"kind\":\"End\"}]}]}",
+    "digest": "0c8da290cc38a09bc8ef2d2bca7d168c30feb5d873a1fa0f16ff1fc2a687e109"
+  },
+  {
+    "name": "sleep-until/wrong-type",
+    "case": "sleep-until",
+    "valid": false,
+    "schemaValid": true,
+    "position": "Sleep",
+    "pointer": "/workflows/1/steps/0/until",
+    "inputs": [
+      "state",
+      "now"
+    ],
+    "result": "instant",
+    "root": "ServiceDefinitionV4",
+    "error": {
+      "id": "BF105",
+      "path": "/workflows/1/steps/0/until"
+    },
+    "document": {
+      "serviceKey": "orders",
+      "formatVersion": 4,
+      "schemas": [
+        {
+          "id": "order.v1",
+          "digest": "daf8dbe9cdc4b0b690b3f1d166b1c759f612ab321cadff88f14042553a78f114",
+          "shape": {
+            "type": "object",
+            "properties": {
+              "total": {
+                "type": "string",
+                "format": "decimal"
+              },
+              "count": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "tags": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "values": [
+                    "a",
+                    "b"
+                  ]
+                },
+                "maxItems": 4
+              },
+              "note": {
+                "type": "string",
+                "nullable": true,
+                "maxLength": 64
+              },
+              "ok": {
+                "type": "boolean"
+              },
+              "ratio": {
+                "type": "number"
+              },
+              "tenant": {
+                "type": "string",
+                "minLength": 1
+              },
+              "customer": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": [
+              "total",
+              "count",
+              "tenant",
+              "customer"
+            ],
+            "closed": true
+          }
+        },
+        {
+          "id": "route.v1",
+          "digest": "6a25195c1b8faa3e03c8f0fe8addeb5d5ea79d24d13e105cd6707148d20b91ed",
+          "shape": {
+            "type": "object",
+            "properties": {
+              "tenant": {
+                "type": "string",
+                "minLength": 1
+              },
+              "customer": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": [
+              "tenant",
+              "customer"
+            ],
+            "closed": false
+          }
+        },
+        {
+          "id": "order.message.v1",
+          "digest": "b9c81d02e8e8c1342053a6c62ded08841beb648db2c48e46fe8e3b530677235d",
+          "shape": {
+            "type": "object",
+            "properties": {
+              "runId": {
+                "type": "string"
+              },
+              "end": {
+                "type": "string"
+              },
+              "count": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "big": {
+                "type": "string",
+                "format": "integer"
+              }
+            },
+            "required": [
+              "runId",
+              "end",
+              "count",
+              "big"
+            ],
+            "closed": true
+          }
+        }
+      ],
+      "pools": [
+        {
+          "key": "main",
+          "ordering": "TenantRotation",
+          "capacity": 8,
+          "perTenantConcurrency": 2,
+          "minimumCapacity": 1,
+          "maximumCapacity": 8,
+          "routing": {
+            "inputSchema": "route.v1",
+            "tenant": {
+              "kind": "field",
+              "input": "input",
+              "path": [
+                "tenant"
+              ]
+            },
+            "fairnessKey": {
+              "kind": "field",
+              "input": "input",
+              "path": [
+                "customer"
+              ]
+            }
+          }
+        }
+      ],
+      "jobs": [
+        {
+          "key": {
+            "name": "charge",
+            "version": 1
+          },
+          "pool": "main",
+          "inputSchema": "order.v1",
+          "resultSchema": "order.v1",
+          "recovery": "Idempotent",
+          "dependency": "payments",
+          "receiptRetention": "PT86400S",
+          "handler": "orders.charge",
+          "operationDependencies": [
+            "ledger"
+          ],
+          "standaloneRetry": {
+            "maxAttempts": 3,
+            "delay": "PT1.5S"
+          }
+        },
+        {
+          "key": {
+            "name": "settle",
+            "version": 1
+          },
+          "pool": "main",
+          "inputSchema": "order.v1",
+          "resultSchema": "order.v1",
+          "recovery": "Idempotent",
+          "receiptRetention": "PT86400S",
+          "handler": "orders.settle",
+          "batch": {
+            "keySelector": "order.key.v1",
+            "maxItems": 10,
+            "maxAge": "PT5S",
+            "flushBeforeDeadline": "PT0.25S",
+            "maxBytes": 1024,
+            "maxAttempts": 2
+          }
+        }
+      ],
+      "workflows": [
+        {
+          "key": {
+            "name": "child",
+            "version": 1
+          },
+          "stateSchema": "order.v1",
+          "entry": "finish",
+          "steps": [
+            {
+              "kind": "End",
+              "key": "finish"
+            }
+          ]
+        },
+        {
+          "key": {
+            "name": "parent",
+            "version": 2
+          },
+          "stateSchema": "order.v1",
+          "entry": "nap",
+          "steps": [
+            {
+              "kind": "Sleep",
+              "key": "nap",
+              "routes": [
+                {
+                  "kind": "Next",
+                  "label": "next",
+                  "target": "loop"
+                }
+              ],
+              "duration": {
+                "kind": "if",
+                "condition": {
+                  "kind": "binary",
+                  "op": "less-than",
+                  "left": {
+                    "kind": "field",
+                    "input": "state",
+                    "path": [
+                      "total"
+                    ]
+                  },
+                  "right": {
+                    "kind": "literal",
+                    "value": {
+                      "type": "decimal",
+                      "value": "10.5"
+                    }
+                  }
+                },
+                "then": {
+                  "kind": "literal",
+                  "value": {
+                    "type": "duration",
+                    "value": "PT1S"
+                  }
+                },
+                "else": {
+                  "kind": "literal",
+                  "value": {
+                    "type": "duration",
+                    "value": "PT0.001S"
+                  }
+                }
+              },
+              "until": {
+                "kind": "literal",
+                "value": {
+                  "type": "duration",
+                  "value": "PT5S"
+                }
+              }
+            },
+            {
+              "kind": "Loop",
+              "key": "loop",
+              "maxIterations": 3,
+              "routes": [
+                {
+                  "kind": "Iterate",
+                  "label": "again",
+                  "target": "nap",
+                  "expression": {
+                    "kind": "all",
+                    "operands": [
+                      {
+                        "kind": "any",
+                        "operands": [
+                          {
+                            "kind": "literal",
+                            "value": {
+                              "type": "boolean",
+                              "value": true
+                            }
+                          }
+                        ]
+                      },
+                      {
+                        "kind": "unary",
+                        "op": "not",
+                        "operand": {
+                          "kind": "binary",
+                          "op": "equal",
+                          "left": {
+                            "kind": "field",
+                            "input": "state",
+                            "path": [
+                              "note"
+                            ]
+                          },
+                          "right": {
+                            "kind": "literal",
+                            "value": {
+                              "type": "null"
+                            }
+                          }
+                        }
+                      }
+                    ]
+                  }
+                },
+                {
+                  "kind": "Exit",
+                  "label": "done",
+                  "target": "finish"
+                }
+              ]
+            },
+            {
+              "kind": "End",
+              "key": "finish"
+            }
+          ]
+        }
+      ],
+      "schedules": [],
+      "requiredCapabilities": [],
+      "roleContracts": [],
+      "imports": []
+    },
+    "canonical": "{\"formatVersion\":4,\"imports\":[],\"jobs\":[{\"dependency\":\"payments\",\"handler\":\"orders.charge\",\"inputSchema\":\"order.v1\",\"key\":{\"name\":\"charge\",\"version\":1},\"operationDependencies\":[\"ledger\"],\"pool\":\"main\",\"receiptRetention\":\"PT86400S\",\"recovery\":\"Idempotent\",\"resultSchema\":\"order.v1\",\"standaloneRetry\":{\"delay\":\"PT1.5S\",\"maxAttempts\":3}},{\"batch\":{\"flushBeforeDeadline\":\"PT0.25S\",\"keySelector\":\"order.key.v1\",\"maxAge\":\"PT5S\",\"maxAttempts\":2,\"maxBytes\":1024,\"maxItems\":10},\"handler\":\"orders.settle\",\"inputSchema\":\"order.v1\",\"key\":{\"name\":\"settle\",\"version\":1},\"pool\":\"main\",\"receiptRetention\":\"PT86400S\",\"recovery\":\"Idempotent\",\"resultSchema\":\"order.v1\"}],\"pools\":[{\"capacity\":8,\"key\":\"main\",\"maximumCapacity\":8,\"minimumCapacity\":1,\"ordering\":\"TenantRotation\",\"perTenantConcurrency\":2,\"routing\":{\"fairnessKey\":{\"input\":\"input\",\"kind\":\"field\",\"path\":[\"customer\"]},\"inputSchema\":\"route.v1\",\"tenant\":{\"input\":\"input\",\"kind\":\"field\",\"path\":[\"tenant\"]}}}],\"requiredCapabilities\":[],\"roleContracts\":[],\"schedules\":[],\"schemas\":[{\"digest\":\"daf8dbe9cdc4b0b690b3f1d166b1c759f612ab321cadff88f14042553a78f114\",\"id\":\"order.v1\",\"shape\":{\"closed\":true,\"properties\":{\"count\":{\"maximum\":9007199254740991,\"minimum\":0,\"type\":\"integer\"},\"customer\":{\"minLength\":1,\"type\":\"string\"},\"note\":{\"maxLength\":64,\"nullable\":true,\"type\":\"string\"},\"ok\":{\"type\":\"boolean\"},\"ratio\":{\"type\":\"number\"},\"tags\":{\"items\":{\"type\":\"string\",\"values\":[\"a\",\"b\"]},\"maxItems\":4,\"type\":\"array\"},\"tenant\":{\"minLength\":1,\"type\":\"string\"},\"total\":{\"format\":\"decimal\",\"type\":\"string\"}},\"required\":[\"total\",\"count\",\"tenant\",\"customer\"],\"type\":\"object\"}},{\"digest\":\"6a25195c1b8faa3e03c8f0fe8addeb5d5ea79d24d13e105cd6707148d20b91ed\",\"id\":\"route.v1\",\"shape\":{\"closed\":false,\"properties\":{\"customer\":{\"minLength\":1,\"type\":\"string\"},\"tenant\":{\"minLength\":1,\"type\":\"string\"}},\"required\":[\"tenant\",\"customer\"],\"type\":\"object\"}},{\"digest\":\"b9c81d02e8e8c1342053a6c62ded08841beb648db2c48e46fe8e3b530677235d\",\"id\":\"order.message.v1\",\"shape\":{\"closed\":true,\"properties\":{\"big\":{\"format\":\"integer\",\"type\":\"string\"},\"count\":{\"maximum\":9007199254740991,\"minimum\":0,\"type\":\"integer\"},\"end\":{\"type\":\"string\"},\"runId\":{\"type\":\"string\"}},\"required\":[\"runId\",\"end\",\"count\",\"big\"],\"type\":\"object\"}}],\"serviceKey\":\"orders\",\"workflows\":[{\"entry\":\"finish\",\"key\":{\"name\":\"child\",\"version\":1},\"stateSchema\":\"order.v1\",\"steps\":[{\"key\":\"finish\",\"kind\":\"End\"}]},{\"entry\":\"nap\",\"key\":{\"name\":\"parent\",\"version\":2},\"stateSchema\":\"order.v1\",\"steps\":[{\"duration\":{\"condition\":{\"kind\":\"binary\",\"left\":{\"input\":\"state\",\"kind\":\"field\",\"path\":[\"total\"]},\"op\":\"less-than\",\"right\":{\"kind\":\"literal\",\"value\":{\"type\":\"decimal\",\"value\":\"10.5\"}}},\"else\":{\"kind\":\"literal\",\"value\":{\"type\":\"duration\",\"value\":\"PT0.001S\"}},\"kind\":\"if\",\"then\":{\"kind\":\"literal\",\"value\":{\"type\":\"duration\",\"value\":\"PT1S\"}}},\"key\":\"nap\",\"kind\":\"Sleep\",\"routes\":[{\"kind\":\"Next\",\"label\":\"next\",\"target\":\"loop\"}],\"until\":{\"kind\":\"literal\",\"value\":{\"type\":\"duration\",\"value\":\"PT5S\"}}},{\"key\":\"loop\",\"kind\":\"Loop\",\"maxIterations\":3,\"routes\":[{\"expression\":{\"kind\":\"all\",\"operands\":[{\"kind\":\"any\",\"operands\":[{\"kind\":\"literal\",\"value\":{\"type\":\"boolean\",\"value\":true}}]},{\"kind\":\"unary\",\"op\":\"not\",\"operand\":{\"kind\":\"binary\",\"left\":{\"input\":\"state\",\"kind\":\"field\",\"path\":[\"note\"]},\"op\":\"equal\",\"right\":{\"kind\":\"literal\",\"value\":{\"type\":\"null\"}}}}]},\"kind\":\"Iterate\",\"label\":\"again\",\"target\":\"nap\"},{\"kind\":\"Exit\",\"label\":\"done\",\"target\":\"finish\"}]},{\"key\":\"finish\",\"kind\":\"End\"}]}]}",
+    "digest": "93a84d48886d8785e880715907b8c41af2785529784ed800078fe0bab20c235d"
   }
 ]
