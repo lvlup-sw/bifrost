@@ -461,9 +461,9 @@ internal sealed partial class ServerWorkflowStore
         await using var park = new NpgsqlCommand(
             """
             WITH locked_run AS MATERIALIZED (
-                SELECT wr.ctid AS run_tid
+                SELECT wr.run_tid
                 FROM (
-                    SELECT k.*
+                    SELECT k.ctid AS run_tid, k.generation, k.revision, k.status, k.lease_id, k.active_work_id
                     FROM bifrost_server.workflow_run AS k
                     WHERE k.tenant = $1 AND k.workflow_name = $2 AND k.workflow_version = $3
                       AND k.scope >= $4 AND k.scope <= $4

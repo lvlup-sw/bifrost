@@ -2272,9 +2272,9 @@ public sealed partial class ServerWorkflowRuntime
     }
 
     /// <summary>
-    /// Commits a new run. A start with a dispatch or a terminal start goes through the start lane. A start that waits,
-    /// and a start with a signal, commit in one transaction of this host: the run row, its first checkpoint, the
-    /// signal, and the wait with its visit and its timer through <c>register_wait_v1</c>.
+    /// Enqueues simple starts in the start lane. A start with a wait, signal, or side records commits them
+    /// in one transaction with the run row and its first checkpoint. The lane only carries side records for
+    /// existing runs, so an immediate terminal emission must use the transaction as well.
     /// </summary>
     private async ValueTask<ServerWorkflowSnapshot> CommitNewWorkflowRunAsync(
         string tenant,
@@ -2291,7 +2291,7 @@ public sealed partial class ServerWorkflowRuntime
         ServerTransition? planned = null)
     {
         bool startsInWait = IsWaitContinuation(continuation);
-        if (initialSignal is null && !startsInWait)
+        if (initialSignal is null && !startsInWait && planned?.SideRecords is not { Count: > 0 } && planned?.Failure is null)
         {
             var startTransition = planned is null
                 ? ServerTransition.FromContinuation(this, continuation, validatedNext, admissionDeadline)
