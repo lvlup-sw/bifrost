@@ -105,11 +105,12 @@ internal static class PerVisitExternalPolicy
         if (projections != 5) throw new InvalidOperationException("A trusted per-work choice was evaluated again on replay or takeover.");
 
         await using var dates = new NpgsqlCommand("""
-            SELECT count(*)=4 AND bool_and((v.payload->>'ExternalDeadline')::timestamptz =
+            SELECT count(*)=4 AND bool_and((doc.payload->>'ExternalDeadline')::timestamptz =
                 i.admitted_at + CASE WHEN i.work_id=$2 THEN interval '1 microsecond' WHEN i.work_id=$3 THEN interval '90 seconds' ELSE interval '24 seconds' END)
                 AND count(l.launch_id)=3 AND bool_and(l.launch_id IS NULL OR (l.payload->'Request'->'DurableProgress'->>'ExternalDeadline')::timestamptz =
-                    (v.payload->>'ExternalDeadline')::timestamptz)
+                    (doc.payload->>'ExternalDeadline')::timestamptz)
             FROM bifrost_allocation.intent i JOIN bifrost_allocation.visit_record v ON v.service_schema=$4 AND v.invocation_id=i.invocation_id
+            CROSS JOIN LATERAL (SELECT convert_from(v.payload, 'UTF8')::jsonb AS payload OFFSET 0) AS doc
             LEFT JOIN bifrost_allocation.supervisor_launch l ON l.service_schema=$4 AND l.work_id=i.work_id
             WHERE i.pool=$1
             """, read);
