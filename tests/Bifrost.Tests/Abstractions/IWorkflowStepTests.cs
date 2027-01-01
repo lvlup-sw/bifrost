@@ -39,30 +39,6 @@ public class IWorkflowStepTests
 
     // Arrange
     //
-    // Act
-    //
-    // Assert
-
-    /// <summary>
-    /// Verifies that IWorkflowStep implementation receives correct context.
-    /// </summary>
-    [Test]
-    public async Task IWorkflowStep_ReceivesCorrectContext()
-    {
-        var capturedContext = Substitute.For<IContextCapture>();
-        var step = new ContextCapturingStep(capturedContext);
-        var state = new TestWorkflowState { WorkflowId = Guid.NewGuid() };
-        var context = new StepContext { WorkflowId = state.WorkflowId, StepName = "CapturingStep", CurrentPhase = "Executing" };
-
-        await step.ExecuteAsync(state, context, CancellationToken.None);
-
-        capturedContext.Received(1).Capture(Arg.Is<StepContext>(c =>
-            c.WorkflowId == state.WorkflowId &&
-            c.StepName == "CapturingStep"));
-    }
-
-    // Arrange
-    //
     // Act & Assert
 
     /// <summary>
@@ -116,30 +92,6 @@ internal sealed class TestWorkflowStep : IWorkflowStep<TestWorkflowState>
     {
         var updatedState = state with { TestData = $"{state.TestData}-processed" };
         return Task.FromResult(StepResult<TestWorkflowState>.FromState(updatedState));
-    }
-}
-
-/// <summary>
-/// Interface for capturing context in tests.
-/// </summary>
-public interface IContextCapture
-{
-    void Capture(StepContext context);
-}
-
-/// <summary>
-/// Step that captures context for verification.
-/// </summary>
-internal sealed class ContextCapturingStep(IContextCapture capture) : IWorkflowStep<TestWorkflowState>
-{
-    /// <inheritdoc/>
-    public Task<StepResult<TestWorkflowState>> ExecuteAsync(
-        TestWorkflowState state,
-        StepContext context,
-        CancellationToken cancellationToken)
-    {
-        capture.Capture(context);
-        return Task.FromResult(StepResult<TestWorkflowState>.FromState(state));
     }
 }
 

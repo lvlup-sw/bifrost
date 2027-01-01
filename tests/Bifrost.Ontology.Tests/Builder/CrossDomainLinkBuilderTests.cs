@@ -3,6 +3,8 @@ using Bifrost.Ontology.Descriptors;
 
 namespace Bifrost.Ontology.Tests.Builder;
 
+public record TestAtomicNote(Guid Id, string Content);
+
 public class CrossDomainLinkBuilderTests
 {
     [Test]
