@@ -20,16 +20,27 @@ namespace Bifrost.Schema.Workflow.Migrations;
 [Migration("20261231000024_AmortizedUtf8KernelAndGenericPlans")]
 internal sealed class AmortizedUtf8KernelAndGenericPlans : Microsoft.EntityFrameworkCore.Migrations.Migration
 {
-    private const string SchemaDdlAndTriggerSplit = """
+    /// <summary>Normalize pending dispatches in the same heap rewrite. Keep the request outside null stripping.</summary>
+    private const string StagedDispatchText = """
+        CASE WHEN staged_dispatch ? 'jobName' AND NOT (staged_dispatch ? 'j') THEN
+            jsonb_strip_nulls(jsonb_build_object(
+                'j', staged_dispatch->'jobName', 'v', NULLIF(staged_dispatch->'jobVersion', '1'::jsonb),
+                'k', staged_dispatch->'operationKey', 's', staged_dispatch->'requestSchemaId',
+                'u', staged_dispatch->'deadlineUtc', 'f', staged_dispatch->'fairnessKey', 'o', staged_dispatch->'pool'))
+            || jsonb_build_object('q', staged_dispatch->'request')
+        ELSE staged_dispatch END::text
+        """;
+
+    private const string SchemaDdlAndTriggerSplit = $$"""
         DROP INDEX IF EXISTS bifrost_server.workflow_run_delivery_idx;
 
         ALTER TABLE bifrost_server.workflow_checkpoint
             ALTER COLUMN state_envelope TYPE text COLLATE "C" USING state_envelope::text,
             ALTER COLUMN loop_iterations TYPE text COLLATE "C" USING loop_iterations::text,
-            ALTER COLUMN staged_dispatch TYPE text COLLATE "C" USING staged_dispatch::text;
+            ALTER COLUMN staged_dispatch TYPE text COLLATE "C" USING {{StagedDispatchText}};
 
         ALTER TABLE bifrost_server.workflow_run
-            ALTER COLUMN staged_dispatch TYPE text COLLATE "C" USING staged_dispatch::text,
+            ALTER COLUMN staged_dispatch TYPE text COLLATE "C" USING {{StagedDispatchText}},
             ALTER COLUMN run_origin TYPE text COLLATE "C" USING run_origin::text;
 
         ALTER TABLE bifrost_server.workflow_signal

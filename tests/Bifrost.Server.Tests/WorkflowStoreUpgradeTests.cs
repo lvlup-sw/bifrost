@@ -56,6 +56,12 @@ public sealed class WorkflowStoreUpgradeTests
         await Assert.That(released.State).IsEqualTo("pending");
         await Assert.That(await ScalarAsync<long>(source, "SELECT count(*) FROM bifrost_workflow_history.history")).IsEqualTo(3L);
         await ExecuteAsync(source, Seed);
+        await ExecuteAsync(source, """
+            UPDATE bifrost_server.workflow_run
+            SET staged_dispatch = '{"jobName":"take","jobVersion":2,"operationKey":"op","requestSchemaId":"in","deadlineUtc":"2031-01-01T00:00:00Z","request":{"keep":null},"pool":"p","fairnessKey":"f"}'
+            WHERE scope = 'scope-run';
+            UPDATE bifrost_server.workflow_checkpoint SET staged_dispatch = '{"j":"pay","k":"paid","q":null}';
+            """);
 
         var refused = await Assert.ThrowsAsync<InvalidOperationException>(async () => await ServerWorkflowRuntime.InitializeStorageAsync(source));
         await Assert.That(refused).IsNotNull();
@@ -92,6 +98,14 @@ public sealed class WorkflowStoreUpgradeTests
                     AND payload::jsonb = '{"amount":12}'::jsonb) = 1
                 AND count(*) FILTER (WHERE deduplication_id = 'sig-2' AND consumed) = 1
             FROM bifrost_server.workflow_signal
+            """)).IsTrue();
+        await Assert.That(await ScalarAsync<bool>(source, """
+            SELECT staged_dispatch::jsonb = '{"j":"take","v":2,"k":"op","s":"in","u":"2031-01-01T00:00:00Z","q":{"keep":null},"o":"p","f":"f"}'::jsonb
+            FROM bifrost_server.workflow_run WHERE scope = 'scope-run'
+            """)).IsTrue();
+        await Assert.That(await ScalarAsync<bool>(source, """
+            SELECT staged_dispatch::jsonb = '{"j":"pay","k":"paid","q":null}'::jsonb
+            FROM bifrost_server.workflow_checkpoint WHERE revision = 4
             """)).IsTrue();
         await Assert.That(await ScalarAsync<long>(source, "SELECT count(*) FROM bifrost_server.workflow_checkpoint WHERE state_envelope::jsonb = '{\"order\":7}'::jsonb AND revision = 4")).IsEqualTo(1L);
         await Assert.That(await ScalarAsync<long>(source, "SELECT count(*) FROM bifrost_server.workflow_operator_event")).IsEqualTo(1L);

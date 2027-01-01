@@ -955,7 +955,7 @@ internal sealed partial class ServerWorkflowStore
                       AND COALESCE(m.payload->>'generation', '1') = r.generation::text
                       AND COALESCE(m.payload->>'deploymentId', '') = r.deployment_id
                       AND COALESCE(NULLIF(m.payload->>'graphDigest', ''), repeat('0', 64)) = CASE WHEN r.graph_digest IN ('', 'sha256:' || repeat('0', 64)) THEN repeat('0', 64) ELSE r.graph_digest END
-                      AND m.payload->>'operationKey' = COALESCE(NULLIF(cp.staged_dispatch, '')::jsonb->>'k', NULLIF(cp.staged_dispatch, '')::jsonb->>'operationKey')
+                      AND m.payload->>'operationKey' = NULLIF(cp.staged_dispatch, '')::jsonb->>'k'
                       AND m.payload->'continuationContext'->>'currentNode' = cp.node_key
                       AND m.payload->'continuationContext'->>'expectedRunRevision' = r.revision::text))
                 RETURNING r.tenant, r.workflow_name, r.workflow_version, r.scope, r.generation, r.revision, r.current_node

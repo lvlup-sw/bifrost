@@ -77,7 +77,7 @@ internal static partial class RecoveryPostgresSnapshot
                 continue;
             }
 
-            var batch = ReadActivationByIdentity(tenant, activationId, graphDigest, null, activationJsonById);
+            var batch = ReadActivationByIdentity(tenant, activationId, graphDigest, activationJsonById);
             output.UnionWith(batch);
         }
     }
@@ -705,11 +705,10 @@ internal static partial class RecoveryPostgresSnapshot
         return intentWorkIds;
     }
 
-    private static RecoveryComponentRequirement[] ReadActivationByIdentity(
+    internal static RecoveryComponentRequirement[] ReadActivationByIdentity(
         string scope,
         string identity,
         string graph,
-        string? inlineManifest,
         Dictionary<string, string> activationJsonById)
     {
         if (string.IsNullOrWhiteSpace(scope) || string.IsNullOrWhiteSpace(identity) || string.IsNullOrWhiteSpace(graph))
@@ -717,7 +716,10 @@ internal static partial class RecoveryPostgresSnapshot
             throw new RecoveryAssemblyFailure(ActivationInvalid);
         }
 
-        string json = ResolveActivationManifestJson(scope, identity, inlineManifest, activationJsonById);
+        if (!activationJsonById.TryGetValue(identity, out string? json) || json.Length == 0)
+        {
+            throw new RecoveryAssemblyFailure(ActivationInvalid, scope);
+        }
 
         var key = (scope, identity, graph);
         if (VerifiedActivations.TryGet(key, out var cached)
@@ -1015,25 +1017,6 @@ internal static partial class RecoveryPostgresSnapshot
         destination.Add(Component(scope, RecoveryReferenceKind.WorkerHandler, $"{workerKey}:handler:{handler}", handlerDigest));
         destination.Add(Component(scope, RecoveryReferenceKind.SchemaReader, $"{workerKey}:input", inputDigest));
         destination.Add(Component(scope, RecoveryReferenceKind.SchemaReader, $"{workerKey}:result", resultDigest));
-    }
-
-    private static string ResolveActivationManifestJson(
-        string scope,
-        string identity,
-        string? inlineManifest,
-        Dictionary<string, string> activationJsonById)
-    {
-        if (!string.IsNullOrEmpty(inlineManifest))
-        {
-            return inlineManifest;
-        }
-
-        if (activationJsonById.TryGetValue(identity, out var storedManifest) && storedManifest.Length > 0)
-        {
-            return storedManifest;
-        }
-
-        throw new RecoveryAssemblyFailure(ActivationInvalid, scope);
     }
 
     private static RecoveryComponentRequirement Component(string scope, RecoveryReferenceKind kind, string identity, string digest) =>

@@ -17,6 +17,8 @@ Each release candidate has its own section. `[Unreleased]` holds the changes on 
 - **Bifrost** changes `IContinuationBindings.Invoke` and `IActivatedContinuationBindings.Invoke` on both target frameworks.
   Replace the `ImmutableArray<JsonElement>` argument with `ReadOnlySpan<JsonElement>` and pass existing arrays with `AsSpan()`.
   Copy the span if you need its contents after the call.
+- **Workflow migration 24** converts pending server dispatches to the compact format during the storage rewrite.
+  Apply the migration before starting the new server. Its runtime reads only compact dispatches.
 - **Allocator migration 56** rewrites visit and result payloads as UTF-8 bytes and moves stored result text into `Payload`.
   Restore older snapshots with the matching release's tools and apply the store migrations before running the new recovery reader.
 

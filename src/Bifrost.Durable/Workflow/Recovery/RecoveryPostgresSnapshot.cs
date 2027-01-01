@@ -469,7 +469,7 @@ internal static partial class RecoveryPostgresSnapshot
         length = (int)reader.BytesConsumed - start;
     }
 
-    private static DispatchAddress ReadDispatchAddressUtf8(ref Utf8JsonReader reader, string diagnostic)
+    internal static DispatchAddress ReadDispatchAddressUtf8(ref Utf8JsonReader reader, string diagnostic)
     {
         if (!reader.Read() || reader.TokenType != JsonTokenType.StartObject)
         {

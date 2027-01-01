@@ -65,7 +65,7 @@ public sealed partial class OperationsStore
             await using var backfill = new NpgsqlCommand("""
                 SELECT bifrost_allocation.project_operations_workflow_run(
                     d.service_schema, d.tenant, d.run_id, d.workflow_name, d.scope,
-                    d.started_at, d.status, d.operation_key, d.run_origin, true)
+                    d.started_at, d.status, d.operation_key, NULLIF(d.run_origin, '')::jsonb, true)
                 FROM bifrost_server.workflow_run d
                 WHERE d.service_schema = $1
                   AND NOT EXISTS (SELECT FROM bifrost_allocation.operations_run i

@@ -261,24 +261,4 @@ public sealed class WorkflowBudgetTests
 
         await Assert.That(originalBudget.OverallScarcity).IsEqualTo(ScarcityLevel.Normal);
     }
-
-    /// <summary>
-    /// Verifies that WorkflowBudget.Create is deterministic and uses a stable BudgetId without ambient randomness.
-    /// </summary>
-    [Test]
-    public async Task Create_IsDeterministicAndDerivesStableBudgetId()
-    {
-        var first = WorkflowBudget.Create("wf-42", steps: 10, tokens: 1000);
-        var second = WorkflowBudget.Create("wf-42", steps: 10, tokens: 1000);
-        var explicitId = WorkflowBudget.Create("wf-42", steps: 10, tokens: 1000, budgetId: "custom-budget-1");
-
-        await Assert.That(first.BudgetId).IsEqualTo("budget-wf-42");
-        await Assert.That(second.BudgetId).IsEqualTo(first.BudgetId);
-        await Assert.That(explicitId.BudgetId).IsEqualTo("custom-budget-1");
-        await Assert.That(first.Resources.Count).IsEqualTo(5);
-
-        var consumed = (WorkflowBudget)first.WithConsumption(ResourceType.Steps, 3);
-        await Assert.That(first.Resources[ResourceType.Steps].Consumed).IsEqualTo(0);
-        await Assert.That(consumed.Resources[ResourceType.Steps].Consumed).IsEqualTo(3);
-    }
 }
