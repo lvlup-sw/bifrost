@@ -398,7 +398,7 @@ public sealed class DurablePositionRuleTests
         ")]",
         "'WorkflowDurablePosition.Queued' lacks a recovery binding")]
     [Arguments(
-        "new(typeof(WorkflowKernel), nameof(WorkflowKernel.ClaimDueWaitsAsync), \"bifrost_server.claim_due_waits_v1\");",
+        "new(typeof(WorkflowKernel), nameof(WorkflowKernel.ClaimDueWaitsAsync), \"bifrost_server.claim_due_waits_v2\");",
         "default!;",
         "'WorkflowPositionBindings.RecoverSleeping' has an empty body")]
     [Arguments(

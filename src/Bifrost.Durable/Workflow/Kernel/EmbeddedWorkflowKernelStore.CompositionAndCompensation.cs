@@ -463,7 +463,7 @@ internal static partial class EmbeddedWorkflowKernelStore
                      staged_dispatch, service_schema, run_origin, started_at, updated_at)
                 SELECT $1, $2, $3, $4, $5, $6, $7,
                        $8, 0, 'Running', NULL, $9, NULL,
-                       NULL, $10, NULLIF($11, '')::jsonb, t.now, t.now
+                       NULL, $10, NULLIF($11, ''), t.now, t.now
                 FROM timing AS t
                 ON CONFLICT (tenant, workflow_name, workflow_version, scope) DO NOTHING
                 RETURNING run_id, started_at
@@ -471,8 +471,8 @@ internal static partial class EmbeddedWorkflowKernelStore
             cp AS (
                 INSERT INTO bifrost_server.workflow_checkpoint
                     (run_id, revision, generation, node_key, effect_scope, state_envelope, loop_iterations, staged_dispatch, recorded_at)
-                SELECT ins.run_id, 0, $8, NULL, NULL, $12::jsonb,
-                       CASE WHEN $13 = '{}' THEN '{}'::jsonb ELSE $13::jsonb END,
+                SELECT ins.run_id, 0, $8, NULL, NULL, $12,
+                       CASE WHEN $13 = '{}' THEN '{}' ELSE $13 END,
                        NULL, ins.started_at
                 FROM ins
             )
@@ -2020,7 +2020,7 @@ internal static partial class EmbeddedWorkflowKernelStore
             )
             INSERT INTO bifrost_server.workflow_checkpoint
                 (run_id, revision, generation, node_key, effect_scope, state_envelope, loop_iterations, staged_dispatch, recorded_at)
-            SELECT upd.run_id, $2 + 1, $5, NULL, NULL, $3::jsonb, $6::jsonb, '{"c":"00000000-0000-0000-0000-000000000000","ts":"Cancelled"}'::jsonb, $4
+            SELECT upd.run_id, $2 + 1, $5, NULL, NULL, $3, $6, '{"c":"00000000-0000-0000-0000-000000000000","ts":"Cancelled"}', $4
             FROM upd
             """,
             conn,
@@ -2932,14 +2932,14 @@ internal static partial class EmbeddedWorkflowKernelStore
                     status = 'Running',
                     current_node = $2,
                     current_effect_scope = $3,
-                    staged_dispatch = $4::jsonb,
+                    staged_dispatch = $4,
                     updated_at = $5
                 WHERE run_id = $1
                 RETURNING run_id
             )
             INSERT INTO bifrost_server.workflow_checkpoint
                 (run_id, revision, generation, node_key, effect_scope, state_envelope, loop_iterations, staged_dispatch, recorded_at)
-            SELECT upd.run_id, 1, 1, $2, $3, $6::jsonb, $7::jsonb, $4::jsonb, $5
+            SELECT upd.run_id, 1, 1, $2, $3, $6, $7, $4, $5
             FROM upd
             """,
             conn,
@@ -2974,7 +2974,7 @@ internal static partial class EmbeddedWorkflowKernelStore
                     status = 'Running',
                     current_node = $3,
                     current_effect_scope = $4,
-                    staged_dispatch = $5::jsonb,
+                    staged_dispatch = $5,
                     active_work_id = NULL,
                     lease_id = NULL,
                     lease_expires_at = NULL,
@@ -2987,7 +2987,7 @@ internal static partial class EmbeddedWorkflowKernelStore
             )
             INSERT INTO bifrost_server.workflow_checkpoint
                 (run_id, revision, generation, node_key, effect_scope, state_envelope, loop_iterations, staged_dispatch, recorded_at)
-            SELECT upd.run_id, $2 + 1, $9, $3, $4, $7::jsonb, $8::jsonb, $5::jsonb, $6
+            SELECT upd.run_id, $2 + 1, $9, $3, $4, $7, $8, $5, $6
             FROM upd
             RETURNING run_id
             """,

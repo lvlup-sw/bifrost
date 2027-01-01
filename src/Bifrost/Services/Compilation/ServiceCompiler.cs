@@ -54,14 +54,14 @@ public static class ServiceCompiler
     internal static ServiceCompilation CompileJson(
         string json, IReadOnlyDictionary<VersionedKey, ServiceDefinition>? modules, Func<string, string?>? programs)
     {
-        var graph = ReadPortableJson(json, programs, out var error);
+        var graph = ReadPortableJsonCore(json, programs, out var portableDigest, out var error);
         if (graph is null)
         {
             return new(null, [error!]);
         }
 
         var result = graph.FormatVersion == CanonicalGraphJson.PortableFormatVersion
-            ? CompilePortable(graph, modules)
+            ? CompilePortable(graph, modules, portableDigest)
             : Compile(graph, modules);
         return result.IsSuccess ? result : result with
         {
@@ -83,10 +83,15 @@ public static class ServiceCompiler
     /// <param name="programs">Gives the canonical text of a program by its digest, or null when the caller has no store of programs.</param>
     /// <param name="diagnostic">The first fault, when the result is null.</param>
     /// <returns>The definition, or null.</returns>
-    internal static ServiceDefinition? ReadPortableJson(string json, Func<string, string?>? programs, out CompilerDiagnostic? diagnostic)
+    internal static ServiceDefinition? ReadPortableJson(string json, Func<string, string?>? programs, out CompilerDiagnostic? diagnostic) =>
+        ReadPortableJsonCore(json, programs, out _, out diagnostic);
+
+    private static ServiceDefinition? ReadPortableJsonCore(
+        string json, Func<string, string?>? programs, out string? portableDigest, out CompilerDiagnostic? diagnostic)
     {
         PortablePlatform.ThrowIfNull(json, nameof(json));
-        var portable = ProbeHeader(json, programs, out diagnostic);
+        portableDigest = null;
+        var portable = ProbeHeader(json, programs, out portableDigest, out diagnostic);
         if (diagnostic is not null || portable is not null)
         {
             return portable;
@@ -113,6 +118,8 @@ public static class ServiceCompiler
 
     /// <summary>Reads the header of a declaration, and reads the whole declaration when it is format 4.</summary>
     /// <param name="json">The declaration text.</param>
+    /// <param name="programs">Gives the canonical text of a program by its digest, or null when the caller has no store of programs.</param>
+    /// <param name="portableDigest">Receives the SHA-256 digest of the canonical UTF-8 bytes when the declaration is format 4.</param>
     /// <param name="diagnostic">
     /// The <c>BF102</c> of a format version or a feature that this host does not support, or the first fault of a
     /// format 4 declaration. Null when the declaration reader of format 1 and 2 must read the document.
@@ -123,9 +130,11 @@ public static class ServiceCompiler
     /// reader reports it as <c>BF001</c>, as before. The probe stops at the format version of a legacy declaration,
     /// so it adds one copy of the text and no second parse.
     /// </remarks>
-    private static ServiceDefinition? ProbeHeader(string json, Func<string, string?>? programs, out CompilerDiagnostic? diagnostic)
+    private static ServiceDefinition? ProbeHeader(
+        string json, Func<string, string?>? programs, out string? portableDigest, out CompilerDiagnostic? diagnostic)
     {
         diagnostic = null;
+        portableDigest = null;
         int length;
         try
         {
@@ -138,10 +147,11 @@ public static class ServiceCompiler
 
         using var lease = Bifrost.Buffers.PooledArrayLease<byte>.Rent(length);
         StrictUtf8.GetBytes(json, 0, json.Length, lease.RawArray, 0);
-        return ProbeHeaderBytes(lease.Span, programs, out diagnostic);
+        return ProbeHeaderBytes(lease.Span, programs, out portableDigest, out diagnostic);
     }
 
-    private static ServiceDefinition? ProbeHeaderBytes(ReadOnlySpan<byte> bytes, Func<string, string?>? programs, out CompilerDiagnostic? diagnostic)
+    private static ServiceDefinition? ProbeHeaderBytes(
+        ReadOnlySpan<byte> bytes, Func<string, string?>? programs, out string? portableDigest, out CompilerDiagnostic? diagnostic)
     {
         var (fault, portable) = CanonicalGraphJson.Header.Probe(bytes).Match(
             legacy: static _ => ((CompilerDiagnostic?)null, false),
@@ -156,13 +166,21 @@ public static class ServiceCompiler
             }, false),
             undetermined: static () => ((CompilerDiagnostic?)null, false));
         diagnostic = fault;
-        return portable ? ReadPortableDocument(bytes, programs, out diagnostic) : null;
+        if (!portable)
+        {
+            portableDigest = null;
+            return null;
+        }
+
+        return ReadPortableDocument(bytes, programs, out portableDigest, out diagnostic);
     }
 
     /// <summary>Canonicalizes a format 4 declaration and reads its canonical text.</summary>
     /// <remarks>A document with no canonical form, for example one with a repeated member name, gives <c>BF001</c> at its place.</remarks>
-    private static ServiceDefinition? ReadPortableDocument(ReadOnlySpan<byte> utf8Json, Func<string, string?>? programs, out CompilerDiagnostic? diagnostic)
+    private static ServiceDefinition? ReadPortableDocument(
+        ReadOnlySpan<byte> utf8Json, Func<string, string?>? programs, out string? portableDigest, out CompilerDiagnostic? diagnostic)
     {
+        portableDigest = null;
         if (!CanonicalGraphJson.TryCanonicalize(utf8Json, out var canonical, out var fault))
         {
             var reason = fault.Kind switch
@@ -176,7 +194,14 @@ public static class ServiceCompiler
             return null;
         }
 
-        return PortableServiceReader.Read(StrictUtf8.GetString(canonical), programs, out diagnostic);
+        var canonicalText = StrictUtf8.GetString(canonical);
+        var definition = PortableServiceReader.Read(canonical, canonicalText, programs, out diagnostic);
+        if (definition is not null)
+        {
+            portableDigest = CanonicalGraphJson.ComputeDigest(canonical);
+        }
+
+        return definition;
     }
 
     /// <summary>Compiles a declaration without evaluating or invoking any application bindings.</summary>
@@ -222,7 +247,8 @@ public static class ServiceCompiler
     /// </remarks>
     private static ServiceCompilation CompilePortable(
         ServiceDefinition graph,
-        IReadOnlyDictionary<VersionedKey, ServiceDefinition>? modules)
+        IReadOnlyDictionary<VersionedKey, ServiceDefinition>? modules,
+        string? precomputedDigest = null)
     {
         var diagnostics = new List<CompilerDiagnostic>();
         GraphValidator.Validate(graph, diagnostics);
@@ -244,11 +270,18 @@ public static class ServiceCompiler
         }
 
         var json = graph.PortableSource!;
-        return new(Emit(graph, PortableDigest(json), json, resolved), []);
+        return new(Emit(graph, precomputedDigest ?? PortableDigest(json), json, resolved), []);
     }
 
     /// <summary>Computes the digest of a format 4 declaration: the SHA-256 of its canonical text.</summary>
-    private static string PortableDigest(string canonical) => CanonicalGraphJson.ComputeDigest(StrictUtf8.GetBytes(canonical));
+    private static string PortableDigest(string canonical)
+    {
+#if BIFROST_ANALYZER
+        return CanonicalGraphJson.ComputeDigest(StrictUtf8.GetBytes(canonical));
+#else
+        return Bifrost.Buffers.Utf8Sha256.HexLower(canonical);
+#endif
+    }
 
     /// <summary>
     /// Tells whether a format 4 model is the model that its canonical text gives. A copy that was changed after it was
@@ -300,12 +333,29 @@ public static class ServiceCompiler
 
     private static (string Json, string Digest) Serialize(ServiceDefinition graph)
     {
+#if BIFROST_ANALYZER
         var utf8 = JsonSerializer.SerializeToUtf8Bytes(graph, CompilerJsonContext.Default.ServiceDefinition);
         return (Encoding.UTF8.GetString(utf8), PortablePlatform.Sha256Hex(utf8));
+#else
+        using var scope = Bifrost.Buffers.PooledJsonWriterScope.RentDefaultEscaping();
+        JsonSerializer.Serialize(scope.Writer, graph, CompilerJsonContext.Default.ServiceDefinition);
+        scope.Writer.Flush();
+        var span = scope.WrittenSpan;
+        return (Encoding.UTF8.GetString(span), Bifrost.Buffers.Utf8Sha256.HexLower(span));
+#endif
     }
 
-    private static string ComputeDigest(ServiceDefinition graph) =>
-        PortablePlatform.Sha256Hex(JsonSerializer.SerializeToUtf8Bytes(graph, CompilerJsonContext.Default.ServiceDefinition));
+    private static string ComputeDigest(ServiceDefinition graph)
+    {
+#if BIFROST_ANALYZER
+        return PortablePlatform.Sha256Hex(JsonSerializer.SerializeToUtf8Bytes(graph, CompilerJsonContext.Default.ServiceDefinition));
+#else
+        using var scope = Bifrost.Buffers.PooledJsonWriterScope.RentDefaultEscaping();
+        JsonSerializer.Serialize(scope.Writer, graph, CompilerJsonContext.Default.ServiceDefinition);
+        scope.Writer.Flush();
+        return Bifrost.Buffers.Utf8Sha256.HexLower(scope.WrittenSpan);
+#endif
+    }
 
     private static void ResolveImports(
         ServiceDefinition graph,

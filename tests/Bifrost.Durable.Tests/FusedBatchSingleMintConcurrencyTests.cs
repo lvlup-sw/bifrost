@@ -330,7 +330,7 @@ public sealed class FusedBatchSingleMintConcurrencyTests
 
         public System.Text.Json.JsonElement Invoke(
             BindingReference binding,
-            System.Collections.Immutable.ImmutableArray<System.Text.Json.JsonElement> args,
+            ReadOnlySpan<System.Text.Json.JsonElement> args,
             WorkflowActivationContext context) => args[0];
     }
 

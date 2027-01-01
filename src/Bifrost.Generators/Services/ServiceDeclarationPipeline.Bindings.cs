@@ -66,6 +66,13 @@ internal static partial class ServiceDeclarationPipeline
         }
 
         var cases = new StringBuilder();
+        var stateStepCases = new StringBuilder();
+        var guardCases = new StringBuilder();
+        var instantCases = new StringBuilder();
+        var opKeyCases = new StringBuilder();
+        var joinCases = new StringBuilder();
+        var materializeTypes = new List<(string TypeDisplay, string SlotExpr)>();
+        var materializeTypeSet = new HashSet<string>(StringComparer.Ordinal);
         var hooks = new StringBuilder();
         var refusals = new List<string>();
         var hookNames = new HashSet<string>(StringComparer.Ordinal);
@@ -82,6 +89,20 @@ internal static partial class ServiceDeclarationPipeline
             }
 
             return "ref this." + fieldName;
+        }
+
+        void RegisterMaterializeType(ITypeSymbol type)
+        {
+            if (ScalarKind(type) is not null)
+            {
+                return;
+            }
+
+            var display = type.ToDisplayString(BindingTypeFormat);
+            if (materializeTypeSet.Add(display))
+            {
+                materializeTypes.Add((display, RegisterTypeSlot(type)));
+            }
         }
 
         for (var index = 0; index < ids.Count; index++)
@@ -101,6 +122,19 @@ internal static partial class ServiceDeclarationPipeline
             if (target.Callee is { } callee && method is not null)
             {
                 EmitCallableBindingReturn(cases, id, callee, target.Accessor, method, routeGuards, outcomeCases, RegisterTypeSlot);
+                EmitTypedBindingCases(
+                    id,
+                    callee,
+                    target.Accessor,
+                    method,
+                    routeGuards,
+                    stateStepCases,
+                    guardCases,
+                    instantCases,
+                    opKeyCases,
+                    joinCases,
+                    RegisterTypeSlot,
+                    RegisterMaterializeType);
                 continue;
             }
 
@@ -113,7 +147,7 @@ internal static partial class ServiceDeclarationPipeline
                 .Append("        /// <param name=\"arguments\">JSON values in compiled input order.</param>\n")
                 .Append("        /// <returns>A JSON value matching the compiled output schema.</returns>\n")
                 .Append("        private partial ").Append(Json).Append("JsonElement ").Append(hook).Append("(global::Bifrost.Services.BindingReference binding, ")
-                .Append(Immutable).Append("ImmutableArray<").Append(Json).Append("JsonElement> arguments);\n");
+                .Append("global::System.ReadOnlySpan<").Append(Json).Append("JsonElement> arguments);\n");
         }
 
         if (refusals.Count > 0 && !completes)
@@ -199,18 +233,260 @@ internal static partial class ServiceDeclarationPipeline
             .Append("        public static bool Declares(string id) => id is ").Append(declares).Append(";\n\n")
             .Append("        /// <inheritdoc/>\n")
             .Append("        public ").Append(Json).Append("JsonElement Invoke(global::Bifrost.Services.BindingReference binding, ")
-            .Append(Immutable).Append("ImmutableArray<").Append(Json).Append("JsonElement> arguments)\n        {\n")
+            .Append("global::System.ReadOnlySpan<").Append(Json).Append("JsonElement> arguments)\n        {\n")
             .Append("            global::System.ArgumentNullException.ThrowIfNull(binding);\n")
             .Append("            switch (binding.Id)\n            {\n")
             .Append(cases)
             .Append("                default:\n")
             .Append("                    throw new global::System.InvalidOperationException(\"The service declares no binding '\" + binding.Id + \"'.\");\n")
             .Append("            }\n        }\n\n");
+        AppendTypedMethods(source, stateStepCases, guardCases, instantCases, opKeyCases, joinCases, materializeTypes);
         AppendActivation(source, bindingsClass, signalInterface);
         AppendConversions(source);
         source.Append(hooks).Append(accessors).Append("}\n");
         var hint = Bifrost.Buffers.Utf8Sha256.HexLower(service.Graph.ServiceKey);
         sources.Add(($"BifrostBindings_{hint}.g.cs", source.ToString().Replace("\n    ", "\n")));
+    }
+
+    private static void EmitTypedBindingCases(
+        string id,
+        string callee,
+        bool usesAccessor,
+        BindingImplementation method,
+        IReadOnlyDictionary<string, IFieldSymbol> routeGuards,
+        StringBuilder stateStepCases,
+        StringBuilder guardCases,
+        StringBuilder instantCases,
+        StringBuilder opKeyCases,
+        StringBuilder joinCases,
+        Func<ITypeSymbol, string> registerTypeSlot,
+        Action<ITypeSymbol> registerMaterializeType)
+    {
+        if (method.ParameterTypes.Length == 1)
+        {
+            EmitSingleArgTypedCase(
+                id, callee, usesAccessor, method, routeGuards, stateStepCases, guardCases, instantCases, opKeyCases, registerTypeSlot, registerMaterializeType);
+            return;
+        }
+
+        if (method.ParameterTypes.Length != 2 ||
+            !TryGetJoinedArmStateType(method.ParameterTypes[1], out var armStateType) ||
+            armStateType is null ||
+            ScalarKind(method.ReturnType) is not null)
+        {
+            return;
+        }
+
+        var seedArg = ReadStateArgument(method.ParameterTypes[0], "seed", id, registerTypeSlot);
+        var armsArg = "this.ReadJoinArms<" + armStateType.ToDisplayString(BindingTypeFormat) + ">(arms, " + registerTypeSlot(armStateType) + ", " + Quoted(id) + ")";
+        var args = usesAccessor ? "null, " + seedArg + ", " + armsArg : seedArg + ", " + armsArg;
+        joinCases.Append("                case ").Append(Quoted(id)).Append(":\n")
+            .Append("                    ExpectSchemaCount(binding, 2);\n")
+            .Append("                    return WrapTypedState(").Append(callee).Append('(').Append(args).Append("), binding.OutputSchema);\n");
+        registerMaterializeType(method.ReturnType);
+    }
+
+    private static void EmitSingleArgTypedCase(
+        string id,
+        string callee,
+        bool usesAccessor,
+        BindingImplementation method,
+        IReadOnlyDictionary<string, IFieldSymbol> routeGuards,
+        StringBuilder stateStepCases,
+        StringBuilder guardCases,
+        StringBuilder instantCases,
+        StringBuilder opKeyCases,
+        Func<ITypeSymbol, string> registerTypeSlot,
+        Action<ITypeSymbol> registerMaterializeType)
+    {
+        var stateArg = ReadStateArgument(method.ParameterTypes[0], "state", id, registerTypeSlot);
+        var call = callee + "(" + (usesAccessor ? "null, " : string.Empty) + stateArg + ")";
+        if (routeGuards.TryGetValue(id, out var route))
+        {
+            guardCases.Append("                case ").Append(Quoted(id)).Append(":\n")
+                .Append("                    ExpectSchemaCount(binding, 1);\n")
+                .Append("                    return MatchesRoute(").Append(call).Append(", ")
+                .Append(route.ContainingType.ToDisplayString(BindingTypeFormat)).Append(".@").Append(route.Name).Append(");\n");
+            return;
+        }
+
+        var returnKind = ScalarKind(method.ReturnType);
+        if (returnKind == "bool")
+        {
+            guardCases.Append("                case ").Append(Quoted(id)).Append(":\n")
+                .Append("                    ExpectSchemaCount(binding, 1);\n")
+                .Append("                    return ").Append(call).Append(";\n");
+            return;
+        }
+
+        if (returnKind == "instant")
+        {
+            instantCases.Append("                case ").Append(Quoted(id)).Append(":\n")
+                .Append("                    ExpectSchemaCount(binding, 1);\n")
+                .Append("                    return ").Append(call).Append(";\n");
+            return;
+        }
+
+        if (returnKind is "operation" or "string")
+        {
+            var expr = returnKind == "operation" ? call : "new global::Bifrost.Services.OperationKey(" + call + ")";
+            opKeyCases.Append("                case ").Append(Quoted(id)).Append(":\n")
+                .Append("                    ExpectSchemaCount(binding, 1);\n")
+                .Append("                    return ").Append(expr).Append(";\n");
+            return;
+        }
+
+        if (returnKind is not null || ScalarKind(method.ParameterTypes[0]) is not null)
+        {
+            return;
+        }
+
+        stateStepCases.Append("                case ").Append(Quoted(id)).Append(":\n")
+            .Append("                    ExpectSchemaCount(binding, 1);\n")
+            .Append("                    return WrapTypedState(").Append(call).Append(", binding.OutputSchema);\n");
+        registerMaterializeType(method.ReturnType);
+    }
+
+    private static string ReadStateArgument(ITypeSymbol type, string stateParam, string id, Func<ITypeSymbol, string> registerTypeSlot)
+    {
+        if (ScalarKind(type) is not null)
+        {
+            var jsonExpr = "this.MaterializeState(in " + stateParam + ")";
+            return ScalarKind(type) switch
+            {
+                "element" => jsonExpr,
+                "operation" => "new global::Bifrost.Services.OperationKey(" + jsonExpr + ".GetString()!)",
+                "string" => jsonExpr + ".GetString()!",
+                "bool" => jsonExpr + ".GetBoolean()",
+                "instant" => jsonExpr + ".GetDateTimeOffset()",
+                "duration" => "global::System.TimeSpan.Parse(" + jsonExpr + ".GetString()!, " + Invariant + ")",
+                "int" => jsonExpr + ".GetInt32()",
+                "long" => jsonExpr + ".GetInt64()",
+                _ => jsonExpr,
+            };
+        }
+
+        var display = type.ToDisplayString(BindingTypeFormat);
+        return type.IsReferenceType && type.NullableAnnotation != NullableAnnotation.Annotated
+            ? "this.RequiredState<" + display + ">(in " + stateParam + ", " + registerTypeSlot(type) + ", " + Quoted(id) + ")"
+            : "this.ReadState<" + display + ">(in " + stateParam + ", " + registerTypeSlot(type) + ")";
+    }
+
+    private static bool TryGetJoinedArmStateType(ITypeSymbol parameterType, out ITypeSymbol? armStateType)
+    {
+        armStateType = null;
+        if (parameterType is not INamedTypeSymbol arrayType || !arrayType.IsGenericType || arrayType.TypeArguments.Length != 1)
+        {
+            return false;
+        }
+
+        if (arrayType.OriginalDefinition.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) != "global::System.Collections.Immutable.ImmutableArray<T>")
+        {
+            return false;
+        }
+
+        if (arrayType.TypeArguments[0] is not INamedTypeSymbol armType || !armType.IsGenericType || armType.TypeArguments.Length != 1)
+        {
+            return false;
+        }
+
+        if (armType.OriginalDefinition.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) != "global::Bifrost.Services.JoinedWorkflowArm<TState>")
+        {
+            return false;
+        }
+
+        armStateType = armType.TypeArguments[0];
+        return true;
+    }
+
+    private static void AppendTypedMethods(
+        StringBuilder source,
+        StringBuilder stateStepCases,
+        StringBuilder guardCases,
+        StringBuilder instantCases,
+        StringBuilder opKeyCases,
+        StringBuilder joinCases,
+        List<(string TypeDisplay, string SlotExpr)> materializeTypes)
+    {
+        source.Append("        /// <inheritdoc/>\n")
+            .Append("        public ").Append(Continuation).Append("WorkflowStateValue InvokeStateStep(global::Bifrost.Services.BindingReference binding, in ")
+            .Append(Continuation).Append("WorkflowStateValue state)\n        {\n")
+            .Append("            global::System.ArgumentNullException.ThrowIfNull(binding);\n")
+            .Append("            switch (binding.Id)\n            {\n")
+            .Append(stateStepCases)
+            .Append("                default:\n")
+            .Append("                {\n")
+            .Append("                    var json = this.MaterializeState(in state);\n")
+            .Append("                    return ").Append(Continuation).Append("WorkflowStateValue.FromJson(this.Invoke(binding, global::System.Runtime.InteropServices.MemoryMarshal.CreateReadOnlySpan(ref json, 1)).Clone());\n")
+            .Append("                }\n")
+            .Append("            }\n        }\n\n");
+
+        source.Append("        /// <inheritdoc/>\n")
+            .Append("        public bool InvokeGuard(global::Bifrost.Services.BindingReference binding, in ")
+            .Append(Continuation).Append("WorkflowStateValue state)\n        {\n")
+            .Append("            global::System.ArgumentNullException.ThrowIfNull(binding);\n")
+            .Append("            switch (binding.Id)\n            {\n")
+            .Append(guardCases)
+            .Append("                default:\n")
+            .Append("                {\n")
+            .Append("                    var json = this.MaterializeState(in state);\n")
+            .Append("                    return this.Invoke(binding, global::System.Runtime.InteropServices.MemoryMarshal.CreateReadOnlySpan(ref json, 1)).GetBoolean();\n")
+            .Append("                }\n")
+            .Append("            }\n        }\n\n");
+
+        source.Append("        /// <inheritdoc/>\n")
+            .Append("        public global::System.DateTimeOffset InvokeInstant(global::Bifrost.Services.BindingReference binding, in ")
+            .Append(Continuation).Append("WorkflowStateValue state)\n        {\n")
+            .Append("            global::System.ArgumentNullException.ThrowIfNull(binding);\n")
+            .Append("            switch (binding.Id)\n            {\n")
+            .Append(instantCases)
+            .Append("                default:\n")
+            .Append("                {\n")
+            .Append("                    var json = this.MaterializeState(in state);\n")
+            .Append("                    return this.Invoke(binding, global::System.Runtime.InteropServices.MemoryMarshal.CreateReadOnlySpan(ref json, 1)).GetDateTimeOffset();\n")
+            .Append("                }\n")
+            .Append("            }\n        }\n\n");
+
+        source.Append("        /// <inheritdoc/>\n")
+            .Append("        public global::Bifrost.Services.OperationKey InvokeOperationKey(global::Bifrost.Services.BindingReference binding, in ")
+            .Append(Continuation).Append("WorkflowStateValue state)\n        {\n")
+            .Append("            global::System.ArgumentNullException.ThrowIfNull(binding);\n")
+            .Append("            switch (binding.Id)\n            {\n")
+            .Append(opKeyCases)
+            .Append("                default:\n")
+            .Append("                {\n")
+            .Append("                    var json = this.MaterializeState(in state);\n")
+            .Append("                    return new global::Bifrost.Services.OperationKey(this.Invoke(binding, global::System.Runtime.InteropServices.MemoryMarshal.CreateReadOnlySpan(ref json, 1)).GetString() ?? string.Empty);\n")
+            .Append("                }\n")
+            .Append("            }\n        }\n\n");
+
+        source.Append("        /// <inheritdoc/>\n")
+            .Append("        public ").Append(Continuation).Append("WorkflowStateValue InvokeJoin(global::Bifrost.Services.BindingReference binding, in ")
+            .Append(Continuation).Append("WorkflowStateValue seed, global::System.ReadOnlySpan<")
+            .Append(Continuation).Append("JoinArmOutcome> arms)\n        {\n")
+            .Append("            global::System.ArgumentNullException.ThrowIfNull(binding);\n")
+            .Append("            switch (binding.Id)\n            {\n")
+            .Append(joinCases)
+            .Append("                default:\n")
+            .Append("                {\n")
+            .Append("                    global::System.ReadOnlySpan<").Append(Json).Append("JsonElement> args = [this.MaterializeState(in seed), ").Append(Continuation).Append("JoinArmOutcome.ToJsonArray(arms)];\n")
+            .Append("                    return ").Append(Continuation).Append("WorkflowStateValue.FromJson(this.Invoke(binding, args).Clone());\n")
+            .Append("                }\n")
+            .Append("            }\n        }\n\n");
+
+        source.Append("        /// <inheritdoc/>\n")
+            .Append("        public ").Append(Json).Append("JsonElement MaterializeState(in ").Append(Continuation).Append("WorkflowStateValue state)\n        {\n")
+            .Append("            if (state.HasJson) return state.Json;\n")
+            .Append("            switch (state.Typed)\n            {\n");
+        foreach (var (typeDisplay, slotExpr) in materializeTypes)
+        {
+            source.Append("                case ").Append(typeDisplay).Append(" typed:\n")
+                .Append("                    return this.Write<").Append(typeDisplay).Append(">(typed, ").Append(slotExpr).Append(");\n");
+        }
+
+        source.Append("                default:\n")
+            .Append("                    throw new global::System.InvalidOperationException(\"The bindings cannot materialize typed workflow state '\" + state.Schema + \"'.\");\n")
+            .Append("            }\n        }\n\n");
     }
 
     private static void EmitCallableBindingReturn(
@@ -532,9 +808,28 @@ internal static partial class ServiceDeclarationPipeline
             .Append("            public ").Append(Immutable).Append("ImmutableArray<").Append(ServiceCompilation).Append("ActivationComponent> Bindings { get; }\n\n")
             .Append("            public ").Append(Immutable).Append("ImmutableArray<").Append(ServiceCompilation).Append("ActivationComponent> Readers { get; }\n\n")
             .Append("            public ").Append(Json).Append("JsonElement Invoke(global::Bifrost.Services.BindingReference binding, ")
-            .Append(Immutable).Append("ImmutableArray<").Append(Json).Append("JsonElement> arguments, ")
+            .Append("global::System.ReadOnlySpan<").Append(Json).Append("JsonElement> arguments, ")
             .Append(Continuation).Append("WorkflowActivationContext context) =>\n")
-            .Append("                this.owner.Invoke(binding, arguments);\n");
+            .Append("                this.owner.Invoke(binding, arguments);\n\n")
+            .Append("            public ").Append(Continuation).Append("WorkflowStateValue InvokeStateStep(global::Bifrost.Services.BindingReference binding, in ")
+            .Append(Continuation).Append("WorkflowStateValue state, ").Append(Continuation).Append("WorkflowActivationContext context) =>\n")
+            .Append("                this.owner.InvokeStateStep(binding, in state);\n\n")
+            .Append("            public bool InvokeGuard(global::Bifrost.Services.BindingReference binding, in ")
+            .Append(Continuation).Append("WorkflowStateValue state, ").Append(Continuation).Append("WorkflowActivationContext context) =>\n")
+            .Append("                this.owner.InvokeGuard(binding, in state);\n\n")
+            .Append("            public global::System.DateTimeOffset InvokeInstant(global::Bifrost.Services.BindingReference binding, in ")
+            .Append(Continuation).Append("WorkflowStateValue state, ").Append(Continuation).Append("WorkflowActivationContext context) =>\n")
+            .Append("                this.owner.InvokeInstant(binding, in state);\n\n")
+            .Append("            public global::Bifrost.Services.OperationKey InvokeOperationKey(global::Bifrost.Services.BindingReference binding, in ")
+            .Append(Continuation).Append("WorkflowStateValue state, ").Append(Continuation).Append("WorkflowActivationContext context) =>\n")
+            .Append("                this.owner.InvokeOperationKey(binding, in state);\n\n")
+            .Append("            public ").Append(Continuation).Append("WorkflowStateValue InvokeJoin(global::Bifrost.Services.BindingReference binding, in ")
+            .Append(Continuation).Append("WorkflowStateValue seed, global::System.ReadOnlySpan<").Append(Continuation).Append("JoinArmOutcome> arms, ")
+            .Append(Continuation).Append("WorkflowActivationContext context) =>\n")
+            .Append("                this.owner.InvokeJoin(binding, in seed, arms);\n\n")
+            .Append("            public ").Append(Json).Append("JsonElement MaterializeState(in ").Append(Continuation).Append("WorkflowStateValue state, ")
+            .Append(Continuation).Append("WorkflowActivationContext context) =>\n")
+            .Append("                this.owner.MaterializeState(in state);\n");
         if (signalInterface.Length > 0)
         {
             AppendSignalEnumeration(source, "this.owner");
@@ -545,29 +840,45 @@ internal static partial class ServiceDeclarationPipeline
 
     private static void AppendConversions(StringBuilder source)
     {
-        source.Append("        private static readonly ").Append(Json).Append("JsonSerializerOptions ScalarJsonOptions =\n")
-            .Append("            new() { TypeInfoResolver = new ScalarJsonResolver() };\n")
-            .Append("        private static readonly ").Append(Json).Append("Serialization.Metadata.JsonTypeInfo<string?> ScalarTextTypeInfo =\n")
-            .Append("            ").Append(Json).Append("Serialization.Metadata.JsonMetadataServices.CreateValueInfo<string?>(\n")
-            .Append("                ScalarJsonOptions, ").Append(Json).Append("Serialization.Metadata.JsonMetadataServices.StringConverter);\n")
-            .Append("        private static readonly ").Append(Json).Append("Serialization.Metadata.JsonTypeInfo<global::System.DateTimeOffset> ScalarInstantTypeInfo =\n")
-            .Append("            ").Append(Json).Append("Serialization.Metadata.JsonMetadataServices.CreateValueInfo<global::System.DateTimeOffset>(\n")
-            .Append("                ScalarJsonOptions, ").Append(Json).Append("Serialization.Metadata.JsonMetadataServices.DateTimeOffsetConverter);\n")
-            .Append("        private static readonly ").Append(Json).Append("Serialization.Metadata.JsonTypeInfo<long> ScalarIntegerTypeInfo =\n")
-            .Append("            ").Append(Json).Append("Serialization.Metadata.JsonMetadataServices.CreateValueInfo<long>(\n")
-            .Append("                ScalarJsonOptions, ").Append(Json).Append("Serialization.Metadata.JsonMetadataServices.Int64Converter);\n")
-            .Append("        private static readonly ").Append(Json).Append("JsonElement TrueFlag = ParseConstant(\"true\"u8);\n")
-            .Append("        private static readonly ").Append(Json).Append("JsonElement FalseFlag = ParseConstant(\"false\"u8);\n\n")
+        source.Append("        private static readonly ").Append(Json).Append("JsonElement TrueFlag = ParseConstant(\"true\"u8);\n")
+            .Append("        private static readonly ").Append(Json).Append("JsonElement FalseFlag = ParseConstant(\"false\"u8);\n")
+            .Append("        private static readonly ").Append(Json).Append("JsonElement NullLiteral = ParseConstant(\"null\"u8);\n\n")
             .Append("        private ").Append(Json).Append("Serialization.Metadata.JsonTypeInfo<T> ResolveTypeInfo<T>(\n")
             .Append("            ref ").Append(Json).Append("Serialization.Metadata.JsonTypeInfo<T>? slot)\n        {\n")
             .Append("            var resolved = (").Append(Json).Append("Serialization.Metadata.JsonTypeInfo<T>)this.json.GetTypeInfo(typeof(T));\n")
             .Append("            if (this.json.IsReadOnly) global::System.Threading.Volatile.Write(ref slot, resolved);\n")
             .Append("            return resolved;\n        }\n\n")
             .Append("        private static void Expect(global::Bifrost.Services.BindingReference binding, ")
-            .Append(Immutable).Append("ImmutableArray<").Append(Json).Append("JsonElement> arguments, int count)\n        {\n")
-            .Append("            if (arguments.IsDefault || arguments.Length != count || binding.InputSchemas.Length != count)\n            {\n")
+            .Append("global::System.ReadOnlySpan<").Append(Json).Append("JsonElement> arguments, int count)\n        {\n")
+            .Append("            if (arguments.Length != count || binding.InputSchemas.Length != count)\n            {\n")
             .Append("                throw new global::System.ArgumentException(\"Binding '\" + binding.Id + \"' takes \" + count + \" arguments.\", nameof(arguments));\n")
             .Append("            }\n        }\n\n")
+            .Append("        private static void ExpectSchemaCount(global::Bifrost.Services.BindingReference binding, int count)\n        {\n")
+            .Append("            if (binding.InputSchemas.Length != count)\n            {\n")
+            .Append("                throw new global::System.ArgumentException(\"Binding '\" + binding.Id + \"' takes \" + count + \" arguments.\", nameof(binding));\n")
+            .Append("            }\n        }\n\n")
+            .Append("        private static ").Append(Continuation).Append("WorkflowStateValue WrapTypedState<T>(T value, string schema) =>\n")
+            .Append("            value is null ? ").Append(Continuation).Append("WorkflowStateValue.FromJson(NullLiteral) : ")
+            .Append(Continuation).Append("WorkflowStateValue.FromTyped(value, schema);\n\n")
+            .Append("        private T ReadState<T>(in ").Append(Continuation).Append("WorkflowStateValue state,\n")
+            .Append("            ref ").Append(Json).Append("Serialization.Metadata.JsonTypeInfo<T>? slot) =>\n")
+            .Append("            state.Typed is T typed ? typed : this.Read<T>(state.Json, ref slot);\n\n")
+            .Append("        private T RequiredState<T>(in ").Append(Continuation).Append("WorkflowStateValue state,\n")
+            .Append("            ref ").Append(Json).Append("Serialization.Metadata.JsonTypeInfo<T>? slot, string binding) where T : class =>\n")
+            .Append("            state.Typed is T typed ? typed : this.Required<T>(state.Json, ref slot, binding);\n\n")
+            .Append("        private ").Append(Immutable).Append("ImmutableArray<global::Bifrost.Services.JoinedWorkflowArm<TState>> ReadJoinArms<TState>(\n")
+            .Append("            global::System.ReadOnlySpan<").Append(Continuation).Append("JoinArmOutcome> arms,\n")
+            .Append("            ref ").Append(Json).Append("Serialization.Metadata.JsonTypeInfo<TState>? slot, string binding)\n        {\n")
+            .Append("            if (arms.IsEmpty) return ").Append(Immutable).Append("ImmutableArray<global::Bifrost.Services.JoinedWorkflowArm<TState>>.Empty;\n")
+            .Append("            var builder = new global::Bifrost.Services.JoinedWorkflowArm<TState>[arms.Length];\n")
+            .Append("            var info = global::System.Threading.Volatile.Read(ref slot) ?? this.ResolveTypeInfo(ref slot);\n")
+            .Append("            for (int i = 0; i < arms.Length; i++)\n            {\n")
+            .Append("                var arm = arms[i];\n")
+            .Append("                var armState = ").Append(Json).Append("JsonSerializer.Deserialize(arm.State, info);\n")
+            .Append("                if (armState is null) throw new ").Append(Json).Append("JsonException(\"Binding '\" + binding + \"' requires a \" + typeof(TState).Name + \" value.\");\n")
+            .Append("                builder[i] = new global::Bifrost.Services.JoinedWorkflowArm<TState>(arm.Arm, arm.Outcome, armState);\n")
+            .Append("            }\n")
+            .Append("            return global::System.Runtime.InteropServices.ImmutableCollectionsMarshal.AsImmutableArray(builder);\n        }\n\n")
             .Append("        private T Read<T>(").Append(Json).Append("JsonElement value,\n")
             .Append("            ref ").Append(Json).Append("Serialization.Metadata.JsonTypeInfo<T>? slot) =>\n")
             .Append("            ").Append(Json).Append("JsonSerializer.Deserialize(value,\n")
@@ -581,19 +892,25 @@ internal static partial class ServiceDeclarationPipeline
             .Append("            ref ").Append(Json).Append("Serialization.Metadata.JsonTypeInfo<T>? slot) =>\n")
             .Append("            ").Append(Json).Append("JsonSerializer.SerializeToElement(value,\n")
             .Append("                global::System.Threading.Volatile.Read(ref slot) ?? this.ResolveTypeInfo(ref slot));\n\n")
-            .Append("        private static ").Append(Json).Append("JsonElement Text(string? value) =>\n")
-            .Append("            ").Append(Json).Append("JsonSerializer.SerializeToElement(value, ScalarTextTypeInfo);\n\n")
+            .Append("        private static ").Append(Json).Append("JsonElement Text(string? value)\n        {\n")
+            .Append("            if (value is null) return NullLiteral;\n")
+            .Append("            var buffer = new global::System.Buffers.ArrayBufferWriter<byte>(value.Length + 8);\n")
+            .Append("            using (var writer = new ").Append(Json).Append("Utf8JsonWriter(buffer)) writer.WriteStringValue(value);\n")
+            .Append("            return ParseConstant(buffer.WrittenSpan);\n        }\n\n")
             .Append("        private static ").Append(Json).Append("JsonElement Flag(bool value) => value ? TrueFlag : FalseFlag;\n\n")
-            .Append("        private static ").Append(Json).Append("JsonElement Instant(global::System.DateTimeOffset value) =>\n")
-            .Append("            ").Append(Json).Append("JsonSerializer.SerializeToElement(value, ScalarInstantTypeInfo);\n\n")
-            .Append("        private static ").Append(Json).Append("JsonElement Integer(long value) =>\n")
-            .Append("            ").Append(Json).Append("JsonSerializer.SerializeToElement(value, ScalarIntegerTypeInfo);\n\n")
+            .Append("        private static ").Append(Json).Append("JsonElement Instant(global::System.DateTimeOffset value)\n        {\n")
+            .Append("            global::System.Span<byte> buf = stackalloc byte[64];\n")
+            .Append("            buf[0] = (byte)'\"';\n")
+            .Append("            global::System.Buffers.Text.Utf8Formatter.TryFormat(value, buf.Slice(1), out int written, new global::System.Buffers.StandardFormat('O'));\n")
+            .Append("            buf[written + 1] = (byte)'\"';\n")
+            .Append("            return ParseConstant(buf.Slice(0, written + 2));\n        }\n\n")
+            .Append("        private static ").Append(Json).Append("JsonElement Integer(long value)\n        {\n")
+            .Append("            global::System.Span<byte> buf = stackalloc byte[32];\n")
+            .Append("            global::System.Buffers.Text.Utf8Formatter.TryFormat(value, buf, out int written);\n")
+            .Append("            return ParseConstant(buf.Slice(0, written));\n        }\n\n")
             .Append("        private static ").Append(Json).Append("JsonElement ParseConstant(global::System.ReadOnlySpan<byte> utf8)\n        {\n")
             .Append("            var reader = new ").Append(Json).Append("Utf8JsonReader(utf8);\n")
-            .Append("            return ").Append(Json).Append("JsonElement.ParseValue(ref reader);\n        }\n\n")
-            .Append("        private sealed class ScalarJsonResolver : ").Append(Json).Append("Serialization.Metadata.IJsonTypeInfoResolver\n        {\n")
-            .Append("            public ").Append(Json).Append("Serialization.Metadata.JsonTypeInfo? GetTypeInfo(\n")
-            .Append("                global::System.Type type, ").Append(Json).Append("JsonSerializerOptions options) => null;\n        }\n");
+            .Append("            return ").Append(Json).Append("JsonElement.ParseValue(ref reader);\n        }\n");
     }
 
     private readonly record struct BindingCall(string? Callee, bool Accessor, string? Refusal);

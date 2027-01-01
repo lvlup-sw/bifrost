@@ -115,8 +115,10 @@ public sealed partial class WorkflowKernelProtocolSqlTests
 
     private const string StartReview = """
         SELECT kt.start('x', 100);
-        SELECT bifrost_server.register_wait_v1('', 't', 'flow', 1, 'x', 1, 1, kt.u(102), kt.u(103),
-            9::smallint, kt.u(105), 'first', '{"s":1}', '{}', '', '',
+        SELECT bifrost_server.register_waits_batch_v1('', ARRAY[0], ARRAY['t'], ARRAY['flow'], ARRAY[1], ARRAY['x'], ARRAY[1]::bigint[], ARRAY[1], ARRAY[kt.u(102)], ARRAY[kt.u(103)],
+            ARRAY[9::smallint], ARRAY[kt.u(105)], ARRAY['first'], ARRAY['{"s":1}'], ARRAY['{}'], ARRAY[''], ARRAY[''],
+            ARRAY[NULL::interval], ARRAY[NULL::timestamptz], ARRAY[NULL::uuid], ARRAY[NULL::text], ARRAY[NULL::text], ARRAY[NULL::text], ARRAY[NULL::text], ARRAY[NULL::uuid],
+            p_wait => true,
             p_side_ord => ARRAY[0], p_side_kind => ARRAY[5::smallint], p_side_uuid1 => ARRAY[NULL::uuid],
             p_side_uuid2 => ARRAY[NULL::uuid], p_side_uuid3 => ARRAY[NULL::uuid], p_side_int => ARRAY[0],
             p_side_big => ARRAY[NULL::bigint], p_side_text1 => ARRAY['fault'], p_side_text2 => ARRAY['first'],
@@ -170,8 +172,9 @@ public sealed partial class WorkflowKernelProtocolSqlTests
             Expiry = RunExpiry,
             Replacement = RunReplacement,
             Write = """
-                SELECT o_code::text FROM bifrost_server.register_wait_v1('', 't', 'flow', 1, 'x', {gen}, 1, kt.u(102), kt.u(103),
-                    2::smallint, kt.u(105), 'nap', '{}', '{}', '', 'p1', p_delay => interval '1 hour')
+                SELECT o_code::text FROM bifrost_server.register_waits_batch_v1('', ARRAY[0], ARRAY['t'], ARRAY['flow'], ARRAY[1], ARRAY['x'], ARRAY[{gen}]::bigint[], ARRAY[1], ARRAY[kt.u(102)], ARRAY[kt.u(103)],
+                    ARRAY[2::smallint], ARRAY[kt.u(105)], ARRAY['nap'], ARRAY['{}'], ARRAY['{}'], ARRAY[''], ARRAY['p1'],
+                    ARRAY[interval '1 hour'], ARRAY[NULL::timestamptz], ARRAY[NULL::uuid], ARRAY[NULL::text], ARRAY[NULL::text], ARRAY[NULL::text], ARRAY[NULL::text], ARRAY[NULL::uuid], p_wait => true)
                 """,
             Refused = "6",
             Applied = "1",
@@ -452,8 +455,9 @@ public sealed partial class WorkflowKernelProtocolSqlTests
             Expiry = CarrierExpiry,
             Replacement = CarrierReplacement,
             Write = """
-                SELECT o_code::text FROM bifrost_server.register_wait_v1('', 't', 'flow', 1, 'x', {gen}, 1, kt.u(102), kt.u(103),
-                    2::smallint, kt.u(105), 'nap', '{}', '{}', '', 'p1', p_delay => interval '1 hour')
+                SELECT o_code::text FROM bifrost_server.register_waits_batch_v1('', ARRAY[0], ARRAY['t'], ARRAY['flow'], ARRAY[1], ARRAY['x'], ARRAY[{gen}]::bigint[], ARRAY[1], ARRAY[kt.u(102)], ARRAY[kt.u(103)],
+                    ARRAY[2::smallint], ARRAY[kt.u(105)], ARRAY['nap'], ARRAY['{}'], ARRAY['{}'], ARRAY[''], ARRAY['p1'],
+                    ARRAY[interval '1 hour'], ARRAY[NULL::timestamptz], ARRAY[NULL::uuid], ARRAY[NULL::text], ARRAY[NULL::text], ARRAY[NULL::text], ARRAY[NULL::text], ARRAY[NULL::uuid], p_wait => true)
                 """,
             WrongScopeHolder = CarrierScopeHolder,
             WrongScopeRelease = CarrierScopeMove,
@@ -471,11 +475,12 @@ public sealed partial class WorkflowKernelProtocolSqlTests
             Expiry = CarrierExpiry,
             Replacement = CarrierReplacement,
             Write = """
-                SELECT o_code::text FROM bifrost_server.start_children_v1('', 't', 'flow', 1, 'x', {gen}, 1, kt.u(102), kt.u(103),
-                    7::smallint, kt.u(120), 'call', '{"s":2}', '{}', '', 'p1', NULL, NULL,
-                    ARRAY[kt.u(120)], ARRAY[0], ARRAY[NULL::text], ARRAY['child'], ARRAY[1], ARRAY['x/child'], ARRAY[kt.u(130)],
+                SELECT o_code::text FROM bifrost_server.start_children_batch_v1('', ARRAY[0], ARRAY['t'], ARRAY['flow'], ARRAY[1], ARRAY['x'], ARRAY[{gen}]::bigint[], ARRAY[1], ARRAY[kt.u(102)], ARRAY[kt.u(103)],
+                    ARRAY[7::smallint], ARRAY[kt.u(120)], ARRAY['call'], ARRAY['{"s":2}'], ARRAY['{}'], ARRAY[''], ARRAY['p1'], ARRAY[NULL::text], ARRAY[NULL::uuid], ARRAY[NULL::text], ARRAY[NULL::uuid],
+                    NULL::integer[], NULL::uuid[],
+                    ARRAY[0], ARRAY[kt.u(120)], ARRAY[0], ARRAY[NULL::text], ARRAY['child'], ARRAY[1], ARRAY['x/child'], ARRAY[kt.u(130)],
                     ARRAY['dep'], ARRAY['digest'], ARRAY[0::smallint], ARRAY['first'], ARRAY['e'], ARRAY['{}'], ARRAY[''], ARRAY[''],
-                    ARRAY[kt.u(131)], ARRAY['p2'], ARRAY[''], p_child_carrier => ARRAY[CarrierIntent]::jsonb[])
+                    ARRAY[kt.u(131)], ARRAY['p2'], ARRAY[''], ARRAY['{}'], ARRAY[CarrierIntent]::jsonb[], p_wait => true)
                 """.Replace("CarrierIntent", CarrierSuccessorIntent.Replace("{scope}", "wf:child@1:x/child", StringComparison.Ordinal), StringComparison.Ordinal),
             WrongScopeHolder = CarrierScopeHolder,
             WrongScopeRelease = CarrierScopeMove,
@@ -732,11 +737,12 @@ public sealed partial class WorkflowKernelProtocolSqlTests
                     p_next_pool => ARRAY['p2'], p_wait => true, p_next_carrier => ARRAY[{{Intent("wf:flow@1:x")}}]::jsonb[])
                 """,
             _ => $$"""
-                SELECT o_code::text FROM bifrost_server.start_children_v1('', 't', 'flow', 1, 'x', 1, 1, kt.u(102), kt.u(103),
-                    7::smallint, kt.u(120), 'call', '{"s":2}', '{}', '', 'p1', NULL, NULL,
-                    ARRAY[kt.u(120)], ARRAY[0], ARRAY[NULL::text], ARRAY['child'], ARRAY[1], ARRAY['x/child'], ARRAY[kt.u(130)],
+                SELECT o_code::text FROM bifrost_server.start_children_batch_v1('', ARRAY[0], ARRAY['t'], ARRAY['flow'], ARRAY[1], ARRAY['x'], ARRAY[1]::bigint[], ARRAY[1], ARRAY[kt.u(102)], ARRAY[kt.u(103)],
+                    ARRAY[7::smallint], ARRAY[kt.u(120)], ARRAY['call'], ARRAY['{"s":2}'], ARRAY['{}'], ARRAY[''], ARRAY['p1'], ARRAY[NULL::text], ARRAY[NULL::uuid], ARRAY[NULL::text], ARRAY[NULL::uuid],
+                    NULL::integer[], NULL::uuid[],
+                    ARRAY[0], ARRAY[kt.u(120)], ARRAY[0], ARRAY[NULL::text], ARRAY['child'], ARRAY[1], ARRAY['x/child'], ARRAY[kt.u(130)],
                     ARRAY['dep'], ARRAY['digest'], ARRAY[0::smallint], ARRAY['first'], ARRAY['e'], ARRAY['{}'], ARRAY[''], ARRAY[''],
-                    ARRAY[kt.u(131)], ARRAY['p2'], ARRAY[''], p_child_carrier => ARRAY[{{Intent("wf:child@1:x/child")}}]::jsonb[])
+                    ARRAY[kt.u(131)], ARRAY['p2'], ARRAY[''], ARRAY['{}'], ARRAY[{{Intent("wf:child@1:x/child")}}]::jsonb[], p_wait => true)
                 """,
         };
         string before = await db.TextAsync(LeaseFacts);
@@ -891,8 +897,8 @@ public sealed partial class WorkflowKernelProtocolSqlTests
 
         await Assert.That(await db.TextAsync("""
             SELECT (o_deadline - o_now = interval '1 hour')::text || '/' || o_code
-            FROM bifrost_server.register_wait_v1('', 't', 'flow', 1, 'a', 1, 1, kt.u(102), kt.u(103), 2::smallint, kt.u(105), 'nap',
-                '{}', '{}', '', 'p1', p_delay => interval '1 hour')
+            FROM bifrost_server.register_waits_batch_v1('', ARRAY[0], ARRAY['t'], ARRAY['flow'], ARRAY[1], ARRAY['a'], ARRAY[1]::bigint[], ARRAY[1], ARRAY[kt.u(102)], ARRAY[kt.u(103)], ARRAY[2::smallint], ARRAY[kt.u(105)], ARRAY['nap'],
+                ARRAY['{}'], ARRAY['{}'], ARRAY[''], ARRAY['p1'], ARRAY[interval '1 hour'], ARRAY[NULL::timestamptz], ARRAY[NULL::uuid], ARRAY[NULL::text], ARRAY[NULL::text], ARRAY[NULL::text], ARRAY[NULL::text], ARRAY[NULL::uuid], p_wait => true)
             """)).IsEqualTo("true/1");
         await Assert.That(await db.TextAsync("""
             SELECT ((SELECT due_at FROM bifrost_server.workflow_timer WHERE timer_id = kt.u(105))

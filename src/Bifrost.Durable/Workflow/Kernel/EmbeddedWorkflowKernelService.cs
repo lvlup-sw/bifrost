@@ -5916,6 +5916,11 @@ internal sealed partial class EmbeddedWorkflowKernelService(
         private readonly GroupCommitLane<RetryLeaseRotationRequest, AllocationLease?> retryRotationLane;
         private readonly GroupCommitLane<SignalIngressBatchItem, WaitInputResult> signalIngressLane;
         private readonly GroupCommitLane<WaitInputProposalBatchItem, WaitInputResult> waitInputProposalLane;
+        private readonly GroupCommitLane<WaitRegistration, WaitRegistrationResult> waitRegistrationLane;
+        private readonly GroupCommitLane<ChildrenStart, ChildrenStartResult> childrenStartLane;
+        private readonly GroupCommitLane<FusedSignalClaimRequest, FusedWaitClaimResult> fusedSignalClaimLane;
+        private readonly GroupCommitLane<FusedApprovalClaimRequest, FusedWaitClaimResult> fusedApprovalClaimLane;
+        private readonly GroupCommitLane<FinishParallelArmRequest, FoldedParallelArmResult> parallelArmFoldLane;
         private readonly Lock wakeTimerGate = new();
         private ITimer? wakeTimer;
         private long armedWakeUtcTicks = long.MaxValue;
@@ -5955,6 +5960,11 @@ internal sealed partial class EmbeddedWorkflowKernelService(
             this.retryRotationLane = this.CreateRetryRotationLane();
             this.signalIngressLane = this.CreateSignalIngressLane();
             this.waitInputProposalLane = this.CreateWaitInputProposalLane();
+            this.waitRegistrationLane = this.CreateWaitRegistrationLane();
+            this.childrenStartLane = this.CreateChildrenStartLane();
+            this.fusedSignalClaimLane = this.CreateFusedSignalClaimLane();
+            this.fusedApprovalClaimLane = this.CreateFusedApprovalClaimLane();
+            this.parallelArmFoldLane = this.CreateParallelArmFoldLane();
             this.QueueDeniedStarts = true;
             this.CarrierPoolCeiling = poolCeiling;
             this.Supervised = supervised;
@@ -5971,6 +5981,16 @@ internal sealed partial class EmbeddedWorkflowKernelService(
         protected override GroupCommitLane<SignalIngressBatchItem, WaitInputResult> SignalIngressLane => this.signalIngressLane;
 
         protected override GroupCommitLane<WaitInputProposalBatchItem, WaitInputResult> WaitInputProposalLane => this.waitInputProposalLane;
+
+        protected override GroupCommitLane<WaitRegistration, WaitRegistrationResult> WaitRegistrationLane => this.waitRegistrationLane;
+
+        protected override GroupCommitLane<ChildrenStart, ChildrenStartResult> ChildrenStartLane => this.childrenStartLane;
+
+        protected override GroupCommitLane<FusedSignalClaimRequest, FusedWaitClaimResult> FusedSignalClaimLane => this.fusedSignalClaimLane;
+
+        protected override GroupCommitLane<FusedApprovalClaimRequest, FusedWaitClaimResult> FusedApprovalClaimLane => this.fusedApprovalClaimLane;
+
+        protected override GroupCommitLane<FinishParallelArmRequest, FoldedParallelArmResult> ParallelArmFoldLane => this.parallelArmFoldLane;
 
         internal string PoolName => this.pool;
 
@@ -6239,6 +6259,11 @@ internal sealed partial class EmbeddedWorkflowKernelService(
             await this.retryRotationLane.DisposeAsync();
             await this.signalIngressLane.DisposeAsync();
             await this.waitInputProposalLane.DisposeAsync();
+            await this.waitRegistrationLane.DisposeAsync();
+            await this.childrenStartLane.DisposeAsync();
+            await this.fusedSignalClaimLane.DisposeAsync();
+            await this.fusedApprovalClaimLane.DisposeAsync();
+            await this.parallelArmFoldLane.DisposeAsync();
         }
 
         private void OnWakeTimerFired()

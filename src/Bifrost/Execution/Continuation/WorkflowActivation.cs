@@ -45,15 +45,58 @@ public interface IActivatedContinuationBindings
     ImmutableArray<ActivationComponent> Readers { get; }
 
     /// <summary>Invokes a deterministic binding using only its arguments and recorded activation context.</summary>
-    JsonElement Invoke(BindingReference binding, ImmutableArray<JsonElement> arguments, WorkflowActivationContext context);
+    JsonElement Invoke(BindingReference binding, ReadOnlySpan<JsonElement> arguments, WorkflowActivationContext context);
+
+    /// <summary>Applies a single-argument pure state transition binding, preserving live typed state when supported.</summary>
+    WorkflowStateValue InvokeStateStep(BindingReference binding, in WorkflowStateValue state, WorkflowActivationContext context)
+    {
+        JsonElement json = this.MaterializeState(in state, context);
+        return WorkflowStateValue.FromJson(this.Invoke(binding, System.Runtime.InteropServices.MemoryMarshal.CreateReadOnlySpan(ref json, 1), context).Clone());
+    }
+
+    /// <summary>Evaluates a single-argument branch or loop guard directly as a <see cref="bool"/>.</summary>
+    bool InvokeGuard(BindingReference binding, in WorkflowStateValue state, WorkflowActivationContext context)
+    {
+        JsonElement json = this.MaterializeState(in state, context);
+        return this.Invoke(binding, System.Runtime.InteropServices.MemoryMarshal.CreateReadOnlySpan(ref json, 1), context).GetBoolean();
+    }
+
+    /// <summary>Evaluates a single-argument instant binding directly as a <see cref="DateTimeOffset"/>.</summary>
+    DateTimeOffset InvokeInstant(BindingReference binding, in WorkflowStateValue state, WorkflowActivationContext context)
+    {
+        JsonElement json = this.MaterializeState(in state, context);
+        return this.Invoke(binding, System.Runtime.InteropServices.MemoryMarshal.CreateReadOnlySpan(ref json, 1), context).GetDateTimeOffset();
+    }
+
+    /// <summary>Evaluates a single-argument operation-key binding directly as an <see cref="OperationKey"/>.</summary>
+    OperationKey InvokeOperationKey(BindingReference binding, in WorkflowStateValue state, WorkflowActivationContext context)
+    {
+        JsonElement json = this.MaterializeState(in state, context);
+        return new OperationKey(this.Invoke(binding, System.Runtime.InteropServices.MemoryMarshal.CreateReadOnlySpan(ref json, 1), context).GetString() ?? string.Empty);
+    }
+
+    /// <summary>Applies a join merge binding directly over completed arm outcomes without intermediate JSON re-parsing.</summary>
+    WorkflowStateValue InvokeJoin(BindingReference binding, in WorkflowStateValue seed, ReadOnlySpan<JoinArmOutcome> arms, WorkflowActivationContext context)
+    {
+        JsonElement seedJson = this.MaterializeState(in seed, context);
+        JsonElement armsJson = JsonSerializer.SerializeToElement(arms.ToArray(), ContinuationJsonContext.Default.JoinArmOutcomeArray);
+        ReadOnlySpan<JsonElement> arguments = [seedJson, armsJson];
+        return WorkflowStateValue.FromJson(this.Invoke(binding, arguments, context).Clone());
+    }
+
+    /// <summary>Materializes a <see cref="WorkflowStateValue"/> to a detached <see cref="JsonElement"/>.</summary>
+    JsonElement MaterializeState(in WorkflowStateValue state, WorkflowActivationContext context) =>
+        state.HasJson
+            ? state.Json
+            : throw new InvalidOperationException("The activated continuation bindings cannot materialize a typed workflow state without JSON representation.");
 }
 
 /// <summary>A verified coordinator executable and readers for an immutable activation.</summary>
 public sealed class WorkflowActivation
 {
     private static readonly JsonDocumentOptions StrictFactsOptions = new() { AllowDuplicateProperties = false };
-    private static readonly JsonElement EmptyObjectFacts = ParseClonedLiteral("{}");
-    private static readonly JsonElement NullFacts = ParseClonedLiteral("null");
+    private static readonly JsonElement EmptyObjectFacts = Bifrost.Buffers.DetachedJson.ParseElement("{}"u8, StrictFactsOptions);
+    private static readonly JsonElement NullFacts = Bifrost.Buffers.DetachedJson.ParseElement("null"u8, StrictFactsOptions);
     private readonly IActivatedContinuationBindings binding;
     private readonly FrozenDictionary<VersionedKey, WorkflowTransitionTable> tables;
 
@@ -132,20 +175,65 @@ public sealed class WorkflowActivation
             parsedFacts, Manifest.EffectiveSettings, outcomeAt?.ToUniversalTime()));
     }
 
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private static JsonElement ParseFacts(string rawJson) =>
-        Bifrost.Buffers.DetachedJson.ParseElement(rawJson, StrictFactsOptions);
+    /// <summary>Attaches recorded UTF-8 JSON facts and optional committed-outcome time without intermediate UTF-16 conversion.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal IContinuationBindings Bind(DateTimeOffset capturedAt, ReadOnlyMemory<byte> factsUtf8, DateTimeOffset? outcomeAt = null)
+    {
+        JsonElement parsedFacts = ParseFacts(factsUtf8.Span);
+        return new CapturedBindings(binding, new(Manifest.Identity, capturedAt.ToUniversalTime(),
+            parsedFacts, Manifest.EffectiveSettings, outcomeAt?.ToUniversalTime()));
+    }
 
-    private static JsonElement ParseClonedLiteral(string literal) =>
-        Bifrost.Buffers.DetachedJson.ParseElement(literal, StrictFactsOptions);
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static JsonElement ParseFacts(ReadOnlySpan<byte> rawUtf8)
+    {
+        if (rawUtf8.SequenceEqual("{}"u8))
+        {
+            return EmptyObjectFacts;
+        }
+
+        if (rawUtf8.SequenceEqual("null"u8))
+        {
+            return NullFacts;
+        }
+
+        return Bifrost.Buffers.DetachedJson.ParseElement(rawUtf8, StrictFactsOptions);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static JsonElement ParseFacts(string rawJson)
+    {
+        Span<byte> scratch = stackalloc byte[256];
+        using var buffer = Bifrost.Buffers.ValueByteBuffer.Acquire(scratch, System.Text.Encoding.UTF8.GetMaxByteCount(rawJson.Length));
+        int written = System.Text.Encoding.UTF8.GetBytes(rawJson.AsSpan(), buffer.RawSpan);
+        return Bifrost.Buffers.DetachedJson.ParseElement(buffer.RawSpan.Slice(0, written), StrictFactsOptions);
+    }
 
     private static bool Matches(ImmutableArray<ActivationComponent> registered, ImmutableArray<ActivationComponent> deployed) =>
         registered.SequenceEqual(deployed.OrderBy(component => component.Name, StringComparer.Ordinal));
 
     private sealed class CapturedBindings(IActivatedContinuationBindings binding, WorkflowActivationContext context) : IContinuationBindings
     {
-        public JsonElement Invoke(BindingReference reference, ImmutableArray<JsonElement> arguments) =>
+        public JsonElement Invoke(BindingReference reference, ReadOnlySpan<JsonElement> arguments) =>
             binding.Invoke(reference, arguments, context);
+
+        public WorkflowStateValue InvokeStateStep(BindingReference reference, in WorkflowStateValue state) =>
+            binding.InvokeStateStep(reference, in state, context);
+
+        public bool InvokeGuard(BindingReference reference, in WorkflowStateValue state) =>
+            binding.InvokeGuard(reference, in state, context);
+
+        public DateTimeOffset InvokeInstant(BindingReference reference, in WorkflowStateValue state) =>
+            binding.InvokeInstant(reference, in state, context);
+
+        public OperationKey InvokeOperationKey(BindingReference reference, in WorkflowStateValue state) =>
+            binding.InvokeOperationKey(reference, in state, context);
+
+        public WorkflowStateValue InvokeJoin(BindingReference reference, in WorkflowStateValue seed, ReadOnlySpan<JoinArmOutcome> arms) =>
+            binding.InvokeJoin(reference, in seed, arms, context);
+
+        public JsonElement MaterializeState(in WorkflowStateValue state) =>
+            binding.MaterializeState(in state, context);
     }
 }
 

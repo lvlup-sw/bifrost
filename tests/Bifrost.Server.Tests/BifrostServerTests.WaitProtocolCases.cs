@@ -76,21 +76,21 @@ public sealed partial class BifrostServerTests
             }
         };
 
-        long registrations = log.Count("register_wait_v1(");
+        long registrations = log.Count("register_waits_batch_v1(");
         var started = await runtime.StartWorkflowAsync(tenant, StartOf(SignalFlow, "paid", SignalDeployment), deadline.Token);
         await Assert.That(started.Status).IsEqualTo(ServerWorkflowRunStatus.Waiting);
-        await Assert.That(log.Count("register_wait_v1(") - registrations).IsEqualTo(1L);
+        await Assert.That(log.Count("register_waits_batch_v1(") - registrations).IsEqualTo(1L);
         var visit = await ReadSignalVisitAsync(db.ConnectionString, tenant, "paid");
         await Assert.That(visit.SignalName).IsEqualTo(PaymentSignal);
         await Assert.That(visit.TimeoutAt).IsNotNull();
         await Assert.That(visit.QueueKind).IsEqualTo((short)4);
 
-        long applies = log.Count("apply_wait_inputs_v1(");
-        registrations = log.Count("register_wait_v1(");
+        long applies = log.Count("apply_wait_inputs_v1(") + log.Count("deliver_signals_batch_v1(");
+        registrations = log.Count("register_waits_batch_v1(");
         var paid = await runtime.SignalWorkflowAsync(tenant, SignalFlow, 1, "paid", SignalOf(PaymentSignal, "pay-1"), deadline.Token);
         await Assert.That(paid.Status).IsEqualTo(ServerWorkflowRunStatus.Succeeded);
-        await Assert.That(log.Count("apply_wait_inputs_v1(") - applies).IsEqualTo(2L);
-        await Assert.That(log.Count("register_wait_v1(") - registrations).IsEqualTo(0L);
+        await Assert.That(log.Count("apply_wait_inputs_v1(") + log.Count("deliver_signals_batch_v1(") - applies).IsEqualTo(2L);
+        await Assert.That(log.Count("register_waits_batch_v1(") - registrations).IsEqualTo(0L);
         await Assert.That(locked).IsEmpty();
 
         await runtime.StartWorkflowAsync(tenant, StartOf(SignalFlow, "expired", SignalDeployment), deadline.Token);
@@ -782,11 +782,11 @@ public sealed partial class BifrostServerTests
         runtime.RegisterPortableServiceJson("dep-wait-counts", CompileServerApprovalCatalog().PortableJson);
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
 
-        await log.ExpectAsync(new() { ["register_wait_v1("] = 1, ["apply_wait_inputs_v1("] = 0 }, async () =>
+        await log.ExpectAsync(new() { ["register_waits_batch_v1("] = 1, ["apply_wait_inputs_v1("] = 0 }, async () =>
             await runtime.StartWorkflowAsync(tenant, StartOf("count-wf", "run-1"), deadline.Token));
-        await log.ExpectAsync(new() { ["register_wait_v1("] = 1, ["apply_wait_inputs_v1("] = 2 }, async () =>
+        await log.ExpectAsync(new() { ["register_waits_batch_v1("] = 1, ["deliver_signals_batch_v1("] = 1, ["apply_wait_inputs_v1("] = 1 }, async () =>
             await runtime.SignalWorkflowAsync(tenant, "count-wf", 1, "run-1", SignalOf("go", "go-1"), deadline.Token));
-        await log.ExpectAsync(new() { ["register_wait_v1("] = 0, ["apply_wait_inputs_v1("] = 1 }, async () =>
+        await log.ExpectAsync(new() { ["register_waits_batch_v1("] = 0, ["apply_wait_inputs_v1("] = 1 }, async () =>
         {
             await MakeSleepDueAsync(db.ConnectionString, tenant, "run-1");
             while ((await runtime.QueryWorkflowStateAsync(tenant, "count-wf", 1, "run-1", deadline.Token))!.Status != ServerWorkflowRunStatus.Succeeded)
@@ -797,7 +797,7 @@ public sealed partial class BifrostServerTests
 
         await runtime.StartWorkflowAsync(tenant, StartOf("server-approval-flow", "run-2", "dep-wait-counts"), deadline.Token);
         var approval = await ReadApprovalVisitAsync(db.ConnectionString, tenant, "run-2");
-        await log.ExpectAsync(new() { ["register_wait_v1("] = 0, ["apply_wait_inputs_v1("] = 2 }, async () =>
+        await log.ExpectAsync(new() { ["register_waits_batch_v1("] = 0, ["apply_wait_inputs_v1("] = 2 }, async () =>
             await runtime.DecideServerApprovalAsync(
                 approval.ApprovalId, Guid.CreateVersion7(), "manager-1", true, new HashSet<string>(StringComparer.Ordinal) { "orders.approve" }, deadline.Token));
 
@@ -1369,8 +1369,11 @@ public sealed partial class BifrostServerTests
                 LIMIT 1
             )
             SELECT r.o_code::text
-            FROM run, cp, bifrost_server.register_wait_v1('', $1, $2, 1, $3, run.generation, run.revision, NULL, NULL,
-                4::smallint, gen_random_uuid(), run.current_node, cp.state, cp.loops, '', 'default', p_signal_name => $4) AS r
+            FROM run, cp, bifrost_server.register_waits_batch_v1('', ARRAY[0], ARRAY[$1], ARRAY[$2], ARRAY[1], ARRAY[$3],
+                ARRAY[run.generation], ARRAY[run.revision], ARRAY[NULL::uuid], ARRAY[NULL::uuid],
+                ARRAY[4::smallint], ARRAY[gen_random_uuid()], ARRAY[run.current_node], ARRAY[cp.state], ARRAY[cp.loops],
+                ARRAY[''], ARRAY['default'], ARRAY[NULL::interval], ARRAY[NULL::timestamptz], ARRAY[NULL::uuid],
+                ARRAY[$4], ARRAY[NULL::text], ARRAY[NULL::text], ARRAY[NULL::text], ARRAY[NULL::uuid], true, true) AS r
             """,
             connection);
         PgParamBuilder.For(command.Parameters)

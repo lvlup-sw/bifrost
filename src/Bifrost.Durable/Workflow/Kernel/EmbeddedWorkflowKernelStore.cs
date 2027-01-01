@@ -247,7 +247,7 @@ internal static partial class EmbeddedWorkflowKernelStore
              LIMIT 1),
             '{}'),
         COALESCE(
-            (wr.run_origin->'initial')::text,
+            (NULLIF(wr.run_origin, '')::jsonb->'initial')::text,
             (SELECT wc.state_envelope::text
              FROM bifrost_server.workflow_checkpoint AS wc
              WHERE wc.run_id = wr.run_id
@@ -314,7 +314,7 @@ internal static partial class EmbeddedWorkflowKernelStore
          FROM (
             SELECT delivered.*
             FROM bifrost_server.workflow_run AS delivered
-            WHERE (delivered.run_origin->>'d') COLLATE "C" = $5
+            WHERE (NULLIF(delivered.run_origin, '')::jsonb->>'d') COLLATE "C" = $5
             OFFSET 0) AS wr
         WHERE wr.service_schema = $1
           AND wr.tenant = $2
@@ -527,7 +527,7 @@ internal static partial class EmbeddedWorkflowKernelStore
           AND wr.service_schema = $2
           AND wr.status = 'Running'
           AND wr.active_work_id = s.work_id
-          AND ((wr.staged_dispatch IS NOT NULL AND wr.staged_dispatch->>'i' = $4)
+          AND ((wr.staged_dispatch IS NOT NULL AND NULLIF(wr.staged_dispatch, '')::jsonb->>'i' = $4)
                OR (wr.staged_dispatch IS NULL AND s.invocation_id = $3))
         LIMIT 1
         """;
@@ -564,14 +564,14 @@ internal static partial class EmbeddedWorkflowKernelStore
           AND wr.lease_id IS NULL
           AND ((wq.queue_kind IN (0, 3) AND wr.status = 'Running' AND wr.active_work_id IS NULL)
                OR (wq.queue_kind = 1 AND wr.status = 'Waiting' AND wr.active_work_id IS NOT NULL))
-          AND (wq.invocation_id = $3 OR wr.staged_dispatch->>'i' = $4)
+          AND (wq.invocation_id = $3 OR NULLIF(wr.staged_dispatch, '')::jsonb->>'i' = $4)
         LIMIT 1
         """;
 
     private const string ReadCheckpointKernelWorkByInvocationIdSql =
         "SELECT wc.revision, wc.node_key, wc.state_envelope::text, wc.staged_dispatch::text, wc.recorded_at, " +
         "(SELECT later_cp.node_key FROM bifrost_server.workflow_checkpoint AS later_cp WHERE later_cp.run_id = wr.run_id AND later_cp.revision > wc.revision AND later_cp.node_key IS NOT NULL ORDER BY later_cp.revision ASC LIMIT 1) AS next_step_node, " +
-        "(SELECT (next_cp.staged_dispatch->>'po')::int FROM bifrost_server.workflow_checkpoint AS next_cp WHERE next_cp.run_id = wr.run_id AND next_cp.revision = wc.revision + 1) AS recorded_prev_outcome, " +
+        "(SELECT (NULLIF(next_cp.staged_dispatch, '')::jsonb->>'po')::int FROM bifrost_server.workflow_checkpoint AS next_cp WHERE next_cp.run_id = wr.run_id AND next_cp.revision = wc.revision + 1) AS recorded_prev_outcome, " +
         "stop_ev.actor, stop_ev.reason, stop_ev.recorded_at, stop_ev.target_deployment_id, " +
         KernelRunProjectionColumns + """
          FROM bifrost_server.workflow_checkpoint AS wc
@@ -594,7 +594,7 @@ internal static partial class EmbeddedWorkflowKernelStore
         WHERE wr.tenant = $1
           AND wr.service_schema = $2
           AND wc.node_key IS NOT NULL
-          AND wc.staged_dispatch->>'i' = $3
+          AND NULLIF(wc.staged_dispatch, '')::jsonb->>'i' = $3
         LIMIT 1
         """;
 
@@ -1002,8 +1002,8 @@ internal static partial class EmbeddedWorkflowKernelStore
                        $8,
                        NULL,
                        NULL,
-                       COALESCE(prev.state_envelope, '{}'::jsonb),
-                       COALESCE(prev.loop_iterations, '{}'::jsonb),
+                       COALESCE(prev.state_envelope, '{}'),
+                       COALESCE(prev.loop_iterations, '{}'),
                        NULL,
                        c.updated_at
                 FROM closed AS c

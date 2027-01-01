@@ -51,7 +51,7 @@ internal static partial class EmbeddedWorkflowKernelStore
     internal const string KernelHistorySql = """
         WITH r AS (
             SELECT wr.run_id, wr.service_schema, wr.tenant, wr.workflow_name, wr.workflow_version, wr.scope,
-                   wr.generation, wr.started_at, wr.run_origin->>'d' AS delivery, wr.derived_history
+                   wr.generation, wr.started_at, NULLIF(wr.run_origin, '')::jsonb->>'d' AS delivery, wr.derived_history
             FROM bifrost_server.workflow_run AS wr
             WHERE wr.run_id = $1),
         -- Operators can advance a generation in place. Keep those checkpoints, but
@@ -96,7 +96,7 @@ internal static partial class EmbeddedWorkflowKernelStore
                    CASE WHEN wc.node_key IS NOT NULL
                          AND ap.approval_id IS NULL AND sc.cursor_id IS NULL AND cw.wait_id IS NULL
                          AND cl.call_id IS NULL AND jb.barrier_id IS NULL AND tm.timer_id IS NULL THEN 1 END,
-                   CASE WHEN wc.node_key IS NULL THEN wc.staged_dispatch->>'ts'
+                   CASE WHEN wc.node_key IS NULL THEN NULLIF(wc.staged_dispatch, '')::jsonb->>'ts'
                         WHEN ap.approval_id IS NULL AND sc.cursor_id IS NULL AND cw.wait_id IS NULL
                          AND cl.call_id IS NULL AND jb.barrier_id IS NULL AND tm.timer_id IS NULL THEN wc.effect_scope
                         WHEN sc.cursor_id IS NOT NULL THEN sc.signal_name END
@@ -231,7 +231,7 @@ internal static partial class EmbeddedWorkflowKernelStore
             JOIN bifrost_server.workflow_checkpoint AS wc ON wc.run_id = r.run_id
             JOIN bifrost_allocation.supervisor_launch AS l
               ON l.service_schema = r.service_schema AND l.tenant = r.tenant AND l.scope = r.scope
-             AND l.generation = wc.generation AND l.invocation_id::text = wc.staged_dispatch->>'i'
+             AND l.generation = wc.generation AND l.invocation_id::text = NULLIF(wc.staged_dispatch, '')::jsonb->>'i'
             JOIN bifrost_allocation.dependency_transition AS t
               ON t.service_schema = l.service_schema AND t.work_id = l.work_id AND t.launch_number = l.launch_number
             WHERE wc.node_key IS NOT NULL AND l.payload->>'KernelRun' = 'true'
@@ -435,7 +435,7 @@ internal static partial class EmbeddedWorkflowKernelStore
                    CASE WHEN wc.node_key IS NOT NULL
                          AND ap.approval_id IS NULL AND sc.cursor_id IS NULL AND cw.wait_id IS NULL
                          AND cl.call_id IS NULL AND jb.barrier_id IS NULL AND tm.timer_id IS NULL THEN 1 END,
-                   CASE WHEN wc.node_key IS NULL THEN wc.staged_dispatch->>'ts'
+                   CASE WHEN wc.node_key IS NULL THEN NULLIF(wc.staged_dispatch, '')::jsonb->>'ts'
                         WHEN ap.approval_id IS NULL AND sc.cursor_id IS NULL AND cw.wait_id IS NULL
                          AND cl.call_id IS NULL AND jb.barrier_id IS NULL AND tm.timer_id IS NULL THEN wc.effect_scope
                         WHEN sc.cursor_id IS NOT NULL THEN sc.signal_name END
@@ -575,7 +575,7 @@ internal static partial class EmbeddedWorkflowKernelStore
             JOIN bifrost_server.workflow_checkpoint AS wc ON wc.run_id = r.run_id AND wc.generation = r.generation
             JOIN bifrost_allocation.supervisor_launch AS l
               ON l.service_schema = r.service_schema AND l.tenant = r.tenant AND l.scope = r.scope
-             AND l.generation = r.generation AND l.invocation_id::text = wc.staged_dispatch->>'i'
+             AND l.generation = r.generation AND l.invocation_id::text = NULLIF(wc.staged_dispatch, '')::jsonb->>'i'
             JOIN bifrost_allocation.dependency_transition AS t
               ON t.service_schema = l.service_schema AND t.work_id = l.work_id AND t.launch_number = l.launch_number
             WHERE wc.node_key IS NOT NULL AND l.payload->>'KernelRun' = 'true'

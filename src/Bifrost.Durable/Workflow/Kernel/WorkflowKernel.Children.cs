@@ -61,126 +61,340 @@ internal abstract partial class WorkflowKernel
             : await this.SendChildrenStartAsync(start, cancellationToken);
     }
 
-    /// <summary>Builds the call of <c>start_children_v1</c> for one composition.</summary>
-    private NpgsqlCommand CreateChildrenStartCommand(ChildrenStart start, PooledUnnestBatch columns)
+    /// <summary>Builds one <c>start_children_batch_v1</c> command for one or more parent compositions.</summary>
+    private NpgsqlCommand CreateChildrenStartBatchCommand(
+        ReadOnlySpan<ChildrenStart> items,
+        bool waitForLock,
+        RecoveryEpochClaim? recoveryEpoch,
+        PooledUnnestBatch columns)
     {
-        string pool = start.Pool ?? this.DefaultPool;
-        var sides = new KernelSideArrays();
-        sides.Add(0, start.SideRecords);
-        IReadOnlyList<ChildRunStart> runs = start.Children;
-        int count = runs.Count;
-        using var callIds = columns.Rent<Guid?>(count);
-        using var indexes = columns.Rent<int?>(count);
-        using var itemKeys = columns.Rent<string?>(count);
-        using var names = columns.Rent<string>(count);
-        using var versions = columns.Rent<int>(count);
-        using var scopes = columns.Rent<string>(count);
-        using var runIds = columns.Rent<Guid>(count);
-        using var deployments = columns.Rent<string>(count);
-        using var digests = columns.Rent<string>(count);
-        using var formats = columns.Rent<short>(count);
-        using var nodes = columns.Rent<string?>(count);
-        using var effectScopes = columns.Rent<string?>(count);
-        using var states = columns.Rent<string>(count);
-        using var staged = columns.Rent<string?>(count);
-        using var origins = columns.Rent<string?>(count);
-        using var invocations = columns.Rent<Guid>(count);
-        using var pools = columns.Rent<string>(count);
-        using var schemas = columns.Rent<string>(count);
-        using var loops = columns.Rent<string?>(count);
-        using var carriers = columns.Rent<string?>(count);
-        bool anyCarrier = false;
-        for (int index = 0; index < count; index++)
-        {
-            ChildRunStart child = runs[index];
-            callIds[index] = child.Call?.Value;
-            indexes[index] = child.ArmIndex;
-            itemKeys[index] = child.ItemKey;
-            names[index] = child.Run.WorkflowName;
-            versions[index] = child.Run.WorkflowVersion;
-            scopes[index] = child.Run.Scope;
-            runIds[index] = child.RunId;
-            deployments[index] = child.DeploymentId;
-            digests[index] = child.GraphDigest;
-            formats[index] = child.Format;
-            nodes[index] = child.Node;
-            effectScopes[index] = child.EffectScope;
-            states[index] = child.StateJson;
-            staged[index] = child.StagedJson;
-            origins[index] = child.OriginJson;
-            invocations[index] = child.Invocation.Value;
-            pools[index] = child.Pool ?? pool;
-            schemas[index] = child.StateSchema;
-            loops[index] = child.LoopsJson;
-            carriers[index] = child.Carrier?.Json;
-            anyCarrier |= child.Carrier is not null;
-        }
+        int parentCount = items.Length;
+        CountFlattenedChildren(items, out int eligibleCount, out int childCount);
 
-        using var setup = ResourceAcquisition.Own(new NpgsqlCommand(StartChildrenCallSql));
+        using var ords = columns.Rent<int>(parentCount);
+        using var tenants = columns.Rent<string>(parentCount);
+        using var wfNames = columns.Rent<string>(parentCount);
+        using var wfVers = columns.Rent<int>(parentCount);
+        using var scopes = columns.Rent<string>(parentCount);
+        using var gens = columns.Rent<long>(parentCount);
+        using var revs = columns.Rent<int>(parentCount);
+        using var workIds = columns.Rent<Guid?>(parentCount);
+        using var leaseIds = columns.Rent<Guid?>(parentCount);
+        using var waitKinds = columns.Rent<short>(parentCount);
+        using var waitIds = columns.Rent<Guid>(parentCount);
+        using var nodes = columns.Rent<string>(parentCount);
+        using var states = columns.Rent<string>(parentCount);
+        using var loops = columns.Rent<string>(parentCount);
+        using var staged = columns.Rent<string>(parentCount);
+        using var pools = columns.Rent<string>(parentCount);
+        using var joinNodes = columns.Rent<string?>(parentCount);
+        using var consumedIds = columns.Rent<Guid?>(parentCount);
+        using var members = columns.Rent<string?>(parentCount);
+        using var lapsedInvocations = columns.Rent<Guid?>(parentCount);
+
+        using var eligibleOrds = columns.Rent<int>(eligibleCount);
+        using var eligibleIds = columns.Rent<Guid>(eligibleCount);
+
+        using var childOrds = columns.Rent<int>(childCount);
+        using var childCallIds = columns.Rent<Guid?>(childCount);
+        using var childIndexes = columns.Rent<int?>(childCount);
+        using var childItemKeys = columns.Rent<string?>(childCount);
+        using var childNames = columns.Rent<string>(childCount);
+        using var childVersions = columns.Rent<int>(childCount);
+        using var childScopes = columns.Rent<string>(childCount);
+        using var childRunIds = columns.Rent<Guid>(childCount);
+        using var childDeployments = columns.Rent<string>(childCount);
+        using var childDigests = columns.Rent<string>(childCount);
+        using var childFormats = columns.Rent<short>(childCount);
+        using var childNodes = columns.Rent<string?>(childCount);
+        using var childEffectScopes = columns.Rent<string?>(childCount);
+        using var childStates = columns.Rent<string>(childCount);
+        using var childStaged = columns.Rent<string?>(childCount);
+        using var childOrigins = columns.Rent<string?>(childCount);
+        using var childInvocations = columns.Rent<Guid>(childCount);
+        using var childPools = columns.Rent<string>(childCount);
+        using var childSchemas = columns.Rent<string>(childCount);
+        using var childLoops = columns.Rent<string?>(childCount);
+        using var childCarriers = columns.Rent<string?>(childCount);
+        var sides = new KernelSideArrays();
+
+        this.PopulateChildrenParentColumns(
+            items, ords.Span, tenants.Span, wfNames.Span, wfVers.Span, scopes.Span, gens.Span, revs.Span,
+            workIds.Span, leaseIds.Span, waitKinds.Span, waitIds.Span, nodes.Span, states.Span, loops.Span,
+            staged.Span, pools.Span, joinNodes.Span, consumedIds.Span, members.Span, lapsedInvocations.Span, sides);
+        bool anyEligible = PopulateEligibleColumns(items, eligibleOrds.Span, eligibleIds.Span);
+        bool anyCarrier = this.PopulateFlattenedChildColumns(
+            items, childOrds.Span, childCallIds.Span, childIndexes.Span, childItemKeys.Span, childNames.Span,
+            childVersions.Span, childScopes.Span, childRunIds.Span, childDeployments.Span, childDigests.Span,
+            childFormats.Span, childNodes.Span, childEffectScopes.Span, childStates.Span, childStaged.Span,
+            childOrigins.Span, childInvocations.Span, childPools.Span, childSchemas.Span, childLoops.Span, childCarriers.Span);
+
+        using var setup = ResourceAcquisition.Own(new NpgsqlCommand(StartChildrenBatchCallSql));
         var cmd = setup.Value;
         PgParamBuilder.For(cmd.Parameters)
             .Text(this.ServiceSchema)
-            .Text(start.Parent.Tenant)
-            .Text(start.Parent.WorkflowName)
-            .Int(start.Parent.WorkflowVersion)
-            .Text(start.Parent.Scope)
-            .BigInt(start.Generation.Value)
-            .Int(start.Revision.Value)
-            .Uuid(start.Claim?.Work.Value ?? start.CarrierClaim?.Work.Value)
-            .Uuid(start.Claim?.Lease.Value ?? start.CarrierClaim?.Lease.Value)
-            .SmallInt(start.Composition.Kind)
-            .Uuid(start.Composition.Visit.Value)
-            .Text(start.Node)
-            .Text(start.StateJson)
-            .Text(start.LoopsJson)
-            .Text(start.StagedJson ?? string.Empty)
-            .Text(pool)
-            .Text(start.Composition.JoinNode);
-        var eligible = start.Composition.Eligible ?? [];
-        using var eligibleIds = columns.Rent<Guid>(eligible.Count);
-        for (int index = 0; index < eligibleIds.Count; index++)
+            .Array(NpgsqlDbType.Integer, ords)
+            .Array(NpgsqlDbType.Text, tenants)
+            .Array(NpgsqlDbType.Text, wfNames)
+            .Array(NpgsqlDbType.Integer, wfVers)
+            .Array(NpgsqlDbType.Text, scopes)
+            .Array(NpgsqlDbType.Bigint, gens)
+            .Array(NpgsqlDbType.Integer, revs)
+            .Array(NpgsqlDbType.Uuid, workIds)
+            .Array(NpgsqlDbType.Uuid, leaseIds)
+            .Array(NpgsqlDbType.Smallint, waitKinds)
+            .Array(NpgsqlDbType.Uuid, waitIds)
+            .Array(NpgsqlDbType.Text, nodes)
+            .Array(NpgsqlDbType.Text, states)
+            .Array(NpgsqlDbType.Text, loops)
+            .Array(NpgsqlDbType.Text, staged)
+            .Array(NpgsqlDbType.Text, pools)
+            .Array(NpgsqlDbType.Text, joinNodes)
+            .Array(NpgsqlDbType.Uuid, consumedIds)
+            .Array(NpgsqlDbType.Text, members)
+            .Array(NpgsqlDbType.Uuid, lapsedInvocations)
+            .OptionalArray(NpgsqlDbType.Integer, eligibleOrds, anyEligible)
+            .OptionalArray(NpgsqlDbType.Uuid, eligibleIds, anyEligible)
+            .Array(NpgsqlDbType.Integer, childOrds)
+            .Array(NpgsqlDbType.Uuid, childCallIds)
+            .Array(NpgsqlDbType.Integer, childIndexes)
+            .Array(NpgsqlDbType.Text, childItemKeys)
+            .Array(NpgsqlDbType.Text, childNames)
+            .Array(NpgsqlDbType.Integer, childVersions)
+            .Array(NpgsqlDbType.Text, childScopes)
+            .Array(NpgsqlDbType.Uuid, childRunIds)
+            .Array(NpgsqlDbType.Text, childDeployments)
+            .Array(NpgsqlDbType.Text, childDigests)
+            .Array(NpgsqlDbType.Smallint, childFormats)
+            .Array(NpgsqlDbType.Text, childNodes)
+            .Array(NpgsqlDbType.Text, childEffectScopes)
+            .Array(NpgsqlDbType.Text, childStates)
+            .Array(NpgsqlDbType.Text, childStaged)
+            .Array(NpgsqlDbType.Text, childOrigins)
+            .Array(NpgsqlDbType.Uuid, childInvocations)
+            .Array(NpgsqlDbType.Text, childPools)
+            .Array(NpgsqlDbType.Text, childSchemas)
+            .Array(NpgsqlDbType.Text, childLoops)
+            .OptionalArray(NpgsqlDbType.Jsonb, childCarriers, anyCarrier)
+            .Bool(true)
+            .Bool(waitForLock);
+        sides.AddTo(cmd, columns);
+        AddRecoveryEpoch(cmd, recoveryEpoch);
+        return setup.Transfer();
+    }
+
+    private static void CountFlattenedChildren(
+        ReadOnlySpan<ChildrenStart> items,
+        out int eligibleCount,
+        out int childCount)
+    {
+        eligibleCount = 0;
+        childCount = 0;
+        for (int i = 0; i < items.Length; i++)
         {
-            eligibleIds[index] = eligible[index].Value;
+            if (items[i].Composition.Eligible is { } eligible)
+            {
+                eligibleCount += eligible.Count;
+            }
+
+            childCount += items[i].Children.Count;
+        }
+    }
+
+    private void PopulateChildrenParentColumns(
+        ReadOnlySpan<ChildrenStart> items,
+        Span<int> ords,
+        Span<string> tenants,
+        Span<string> wfNames,
+        Span<int> wfVers,
+        Span<string> scopes,
+        Span<long> gens,
+        Span<int> revs,
+        Span<Guid?> workIds,
+        Span<Guid?> leaseIds,
+        Span<short> waitKinds,
+        Span<Guid> waitIds,
+        Span<string> nodes,
+        Span<string> states,
+        Span<string> loops,
+        Span<string> staged,
+        Span<string> pools,
+        Span<string?> joinNodes,
+        Span<Guid?> consumedIds,
+        Span<string?> members,
+        Span<Guid?> lapsedInvocations,
+        KernelSideArrays sides)
+    {
+        for (int i = 0; i < items.Length; i++)
+        {
+            ChildrenStart start = items[i];
+            ords[i] = i;
+            tenants[i] = start.Parent.Tenant;
+            wfNames[i] = start.Parent.WorkflowName;
+            wfVers[i] = start.Parent.WorkflowVersion;
+            scopes[i] = start.Parent.Scope;
+            gens[i] = start.Generation.Value;
+            revs[i] = start.Revision.Value;
+            workIds[i] = start.Claim?.Work.Value ?? start.CarrierClaim?.Work.Value;
+            leaseIds[i] = start.Claim?.Lease.Value ?? start.CarrierClaim?.Lease.Value;
+            waitKinds[i] = start.Composition.Kind;
+            waitIds[i] = start.Composition.Visit.Value;
+            nodes[i] = start.Node;
+            states[i] = start.StateJson;
+            loops[i] = start.LoopsJson;
+            staged[i] = start.StagedJson ?? string.Empty;
+            pools[i] = start.Pool ?? this.DefaultPool;
+            joinNodes[i] = start.Composition.JoinNode;
+            consumedIds[i] = start.Consumed?.Value;
+            members[i] = start.MembersJson;
+            lapsedInvocations[i] = start.LapsedCarrier?.Value;
+            sides.Add(i, start.SideRecords);
+        }
+    }
+
+    private static bool PopulateEligibleColumns(
+        ReadOnlySpan<ChildrenStart> items,
+        Span<int> eligibleOrds,
+        Span<Guid> eligibleIds)
+    {
+        bool anyEligible = false;
+        int cursor = 0;
+        for (int i = 0; i < items.Length; i++)
+        {
+            if (items[i].Composition.Eligible is not { } eligible)
+            {
+                continue;
+            }
+
+            anyEligible = true;
+            cursor = WriteParentEligibleIds(i, eligible, eligibleOrds, eligibleIds, cursor);
         }
 
-        PgParamBuilder.For(cmd.Parameters)
-            .OptionalArray(NpgsqlDbType.Uuid, eligibleIds, start.Composition.Eligible is not null)
-            .Array(NpgsqlDbType.Uuid, callIds)
-            .Array(NpgsqlDbType.Integer, indexes)
-            .Array(NpgsqlDbType.Text, itemKeys)
-            .Array(NpgsqlDbType.Text, names)
-            .Array(NpgsqlDbType.Integer, versions)
-            .Array(NpgsqlDbType.Text, scopes)
-            .Array(NpgsqlDbType.Uuid, runIds)
-            .Array(NpgsqlDbType.Text, deployments)
-            .Array(NpgsqlDbType.Text, digests)
-            .Array(NpgsqlDbType.Smallint, formats)
-            .Array(NpgsqlDbType.Text, nodes)
-            .Array(NpgsqlDbType.Text, effectScopes)
-            .Array(NpgsqlDbType.Text, states)
-            .Array(NpgsqlDbType.Text, staged)
-            .Array(NpgsqlDbType.Text, origins)
-            .Array(NpgsqlDbType.Uuid, invocations)
-            .Array(NpgsqlDbType.Text, pools)
-            .Array(NpgsqlDbType.Text, schemas)
-            .Bool(true)
-            .Bool(start.WaitForLock);
-        sides.AddTo(cmd, columns);
-        AddRecoveryEpoch(cmd, start.RecoveryEpoch);
-        PgParamBuilder.For(cmd.Parameters)
-            .Array(NpgsqlDbType.Text, loops)
-            .Uuid(start.Consumed?.Value)
-            .Text(start.MembersJson)
-            .OptionalArray(NpgsqlDbType.Jsonb, carriers, anyCarrier)
-            .Uuid(start.LapsedCarrier?.Value);
-        return setup.Transfer();
+        return anyEligible;
+    }
+
+    private static int WriteParentEligibleIds(
+        int parentOrd,
+        IReadOnlyList<ChildCallId> eligible,
+        Span<int> eligibleOrds,
+        Span<Guid> eligibleIds,
+        int cursor)
+    {
+        for (int j = 0; j < eligible.Count; j++)
+        {
+            eligibleOrds[cursor] = parentOrd;
+            eligibleIds[cursor] = eligible[j].Value;
+            cursor++;
+        }
+
+        return cursor;
+    }
+
+    private bool PopulateFlattenedChildColumns(
+        ReadOnlySpan<ChildrenStart> items,
+        Span<int> childOrds,
+        Span<Guid?> callIds,
+        Span<int?> indexes,
+        Span<string?> itemKeys,
+        Span<string> names,
+        Span<int> versions,
+        Span<string> scopes,
+        Span<Guid> runIds,
+        Span<string> deployments,
+        Span<string> digests,
+        Span<short> formats,
+        Span<string?> nodes,
+        Span<string?> effectScopes,
+        Span<string> states,
+        Span<string?> staged,
+        Span<string?> origins,
+        Span<Guid> invocations,
+        Span<string> pools,
+        Span<string> schemas,
+        Span<string?> loops,
+        Span<string?> carriers)
+    {
+        bool anyCarrier = false;
+        int cursor = 0;
+        for (int i = 0; i < items.Length; i++)
+        {
+            string parentPool = items[i].Pool ?? this.DefaultPool;
+            cursor = WriteParentChildrenRows(
+                i, parentPool, items[i].Children, childOrds, callIds, indexes, itemKeys, names, versions,
+                scopes, runIds, deployments, digests, formats, nodes, effectScopes, states, staged, origins,
+                invocations, pools, schemas, loops, carriers, cursor, ref anyCarrier);
+        }
+
+        return anyCarrier;
+    }
+
+    private static int WriteParentChildrenRows(
+        int parentOrd,
+        string parentPool,
+        IReadOnlyList<ChildRunStart> runs,
+        Span<int> childOrds,
+        Span<Guid?> callIds,
+        Span<int?> indexes,
+        Span<string?> itemKeys,
+        Span<string> names,
+        Span<int> versions,
+        Span<string> scopes,
+        Span<Guid> runIds,
+        Span<string> deployments,
+        Span<string> digests,
+        Span<short> formats,
+        Span<string?> nodes,
+        Span<string?> effectScopes,
+        Span<string> states,
+        Span<string?> staged,
+        Span<string?> origins,
+        Span<Guid> invocations,
+        Span<string> pools,
+        Span<string> schemas,
+        Span<string?> loops,
+        Span<string?> carriers,
+        int cursor,
+        ref bool anyCarrier)
+    {
+        for (int j = 0; j < runs.Count; j++)
+        {
+            ChildRunStart child = runs[j];
+            childOrds[cursor] = parentOrd;
+            callIds[cursor] = child.Call?.Value;
+            indexes[cursor] = child.ArmIndex;
+            itemKeys[cursor] = child.ItemKey;
+            names[cursor] = child.Run.WorkflowName;
+            versions[cursor] = child.Run.WorkflowVersion;
+            scopes[cursor] = child.Run.Scope;
+            runIds[cursor] = child.RunId;
+            deployments[cursor] = child.DeploymentId;
+            digests[cursor] = child.GraphDigest;
+            formats[cursor] = child.Format;
+            nodes[cursor] = child.Node;
+            effectScopes[cursor] = child.EffectScope;
+            states[cursor] = child.StateJson;
+            staged[cursor] = child.StagedJson;
+            origins[cursor] = child.OriginJson;
+            invocations[cursor] = child.Invocation.Value;
+            pools[cursor] = child.Pool ?? parentPool;
+            schemas[cursor] = child.StateSchema;
+            loops[cursor] = child.LoopsJson;
+            carriers[cursor] = child.Carrier?.Json;
+            anyCarrier |= child.Carrier is not null;
+            cursor++;
+        }
+
+        return cursor;
     }
 
     /// <summary>Sends one composition as a call and a transaction of its own, or in the transaction of the caller.</summary>
     private async ValueTask<ChildrenStartResult> SendChildrenStartAsync(ChildrenStart start, CancellationToken cancellationToken)
     {
+        using var singleLease = Bifrost.Buffers.PooledArrayLease<ChildrenStart>.Rent(1);
+        singleLease.Span[0] = start;
         using var columns = PooledUnnestBatch.Open();
-        await using var cmd = this.CreateChildrenStartCommand(start, columns);
+        await using var cmd = this.CreateChildrenStartBatchCommand(
+            singleLease.Span[..1], start.WaitForLock, start.RecoveryEpoch, columns);
         HashSet<string>? targetBuckets = null;
         if (this.IsBucketFencingActive)
         {
@@ -190,7 +404,7 @@ internal abstract partial class WorkflowKernel
 
         try
         {
-            return await this.CallAsync(cmd, start.CallerTransaction, ReadChildrenStartAsync, cancellationToken, targetBuckets);
+            return await this.CallAsync(cmd, start.CallerTransaction, ReadSingleChildrenStartAsync, cancellationToken, targetBuckets);
         }
         catch (PostgresException exception) when (exception.SqlState == ChildExistsSqlState)
         {
@@ -211,17 +425,41 @@ internal abstract partial class WorkflowKernel
         }
     }
 
-    private static async ValueTask<ChildrenStartResult> ReadChildrenStartAsync(NpgsqlDataReader reader, CancellationToken cancellationToken)
+    private static async ValueTask<ChildrenStartResult> ReadSingleChildrenStartAsync(NpgsqlDataReader reader, CancellationToken cancellationToken)
     {
         if (!await reader.ReadAsync(cancellationToken))
         {
-            throw new InvalidOperationException("start_children_v1 returned no row.");
+            throw new InvalidOperationException("start_children_batch_v1 returned no row.");
         }
 
-        var row = PgRowReader.Over(reader);
-        WaitInputCode code = ReadCode(row.Int16(0));
-        RunRevision? revision = row.Int32OrNull(1) is { } rev ? RunRevision.From(rev) : null;
-        DateTimeOffset now = row.DateTimeOffsetOrNull(2) ?? default;
+        return ReadChildrenStartRow(PgRowReader.Over(reader));
+    }
+
+    private static async ValueTask ReadChildrenStartBatchAsync(
+        NpgsqlDataReader reader,
+        Memory<ChildrenStartResult> outputs,
+        CancellationToken cancellationToken)
+    {
+        int received = 0;
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            var row = PgRowReader.Over(reader);
+            int ord = row.Int32(0);
+            outputs.Span[ord] = ReadChildrenStartRow(row);
+            received++;
+        }
+
+        if (received != outputs.Length)
+        {
+            throw new InvalidOperationException($"start_children_batch_v1 returned {received} rows for {outputs.Length} parents.");
+        }
+    }
+
+    private static ChildrenStartResult ReadChildrenStartRow(PgRowReader row)
+    {
+        WaitInputCode code = ReadCode(row.Int16(1));
+        RunRevision? revision = row.Int32OrNull(2) is { } rev ? RunRevision.From(rev) : null;
+        DateTimeOffset now = row.DateTimeOffsetOrNull(3) ?? default;
         var facts = new WaitInputFacts(null, revision, now, null, null);
         if (code != WaitInputCode.Applied)
         {
@@ -231,10 +469,10 @@ internal abstract partial class WorkflowKernel
 
         if (revision is not { } applied)
         {
-            throw new InvalidOperationException("start_children_v1 started children and returned no revision.");
+            throw new InvalidOperationException("start_children_batch_v1 started children and returned no revision.");
         }
 
-        return new StoredChildrenStartResult(code, facts, new StartedChildren(applied, now, row.Int32(3)), null);
+        return new StoredChildrenStartResult(code, facts, new StartedChildren(applied, now, row.Int32(4)), null);
     }
 
     /// <summary>

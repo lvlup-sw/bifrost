@@ -68,6 +68,7 @@ internal sealed record StoreDefinition(string Name, string Schema, string LockKe
                 ("20261222000053_CapacityEscrow", "75dc0487fc032eddd1c6434a49819507aa82755f8809dbad18bd086af8339c01"),
                 ("20261225000054_OperationsWorkflowProjection", "5e7a57accc8b59be77bc10f2132bb6f2ac81368385a2e2d353786fe987b46a59"),
                 ("20261225000055_DropCoordinatorRecord", "d3fad676079e3b125509564832ce39dd3a4cd90141247f96ebd940daf373d35b"),
+                ("20261231000056_Utf8ByteaVisitAndResultPayloads", "3847c4332d331080506fedcc8adcfe606bdbbe50156d9dc0faa63ac57504f932"),
             ]),
         "effects" => new("effects", "bifrost_effects", "903188073508112117", true,
             connection => new Effects.EffectsContext(new DbContextOptionsBuilder<Effects.EffectsContext>()
@@ -150,6 +151,7 @@ internal sealed record StoreDefinition(string Name, string Schema, string LockKe
                 ("20261230000021_ExactHorizonTimerWake", "77419c513304207bcc6b3fa475a914918c3d1ec5737172995e1ea3f3af5a2915"),
                 ("20261230000022_FusedWakeAndParallelJoin", "0b85a5727d50040d676d282f1b1f0e2f003001b9541bbe61323d4ad630a24c67"),
                 ("20261230000023_LockFreeCallerAdmissionAndServerEmit", "a660957e10737c52b1fdd42fd2b5fb2856d1484a85f37b074afc560551d0ee26"),
+                ("20261231000024_AmortizedUtf8KernelAndGenericPlans", "3c19955a77cfa76ef559635732412653ff1fc476a0307a27ce7ca8f6d2dcda90"),
             ]),
         _ => throw new ArgumentException("Unknown schema store.", nameof(store)),
     };

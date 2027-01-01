@@ -17,7 +17,7 @@ namespace Bifrost.Server;
 internal sealed partial class ServerWorkflowStore
 {
     /// <summary>
-    /// Calls <c>register_wait_v1</c> inside the transaction of a start or operator verb for a run holding no lease.
+    /// Calls <c>register_waits_batch_v1</c> inside the transaction of a start or operator verb for a run holding no lease.
     /// </summary>
     internal static async ValueTask<DateTimeOffset?> RegisterWaitInTransactionAsync(
         NpgsqlTransaction transaction,
@@ -34,48 +34,49 @@ internal sealed partial class ServerWorkflowStore
         string loopsJson,
         CancellationToken cancellationToken)
     {
-        await using var cmd = new NpgsqlCommand(WorkflowKernel.RegisterWaitCallSql, transaction.Connection, transaction);
+        using var columns = PooledUnnestBatch.Open();
+        await using var cmd = new NpgsqlCommand(WorkflowKernel.RegisterWaitsBatchCallSql, transaction.Connection, transaction);
         PgParamBuilder.For(cmd.Parameters)
             .Text(string.Empty)
-            .Text(tenant)
-            .Text(workflowName)
-            .Int(workflowVersion)
-            .Text(scope)
-            .BigInt(generation)
-            .Int(revision)
-            .Uuid(null)
-            .Uuid(null)
-            .SmallInt(wait.Kind)
-            .Uuid(wait.Visit.Value)
-            .Text(nodeKey)
-            .Text(stateJson)
-            .Text(loopsJson)
-            .Text(string.Empty)
-            .Text(defaultPool)
-            .Interval(wait.Deadline?.Delay)
-            .TimestampTz(wait.Deadline?.Instant?.ToUniversalTime())
-            .Uuid(wait.WakeToken?.Value)
-            .Text(wait.SignalName)
-            .Text(wait.PayloadSchema)
-            .Text(wait.RequiredGrant)
-            .Text(wait.Prompt)
+            .Single(NpgsqlTypes.NpgsqlDbType.Integer, columns, 0)
+            .Single(NpgsqlTypes.NpgsqlDbType.Text, columns, tenant)
+            .Single(NpgsqlTypes.NpgsqlDbType.Text, columns, workflowName)
+            .Single(NpgsqlTypes.NpgsqlDbType.Integer, columns, workflowVersion)
+            .Single(NpgsqlTypes.NpgsqlDbType.Text, columns, scope)
+            .Single(NpgsqlTypes.NpgsqlDbType.Bigint, columns, generation)
+            .Single(NpgsqlTypes.NpgsqlDbType.Integer, columns, revision)
+            .Single<Guid?>(NpgsqlTypes.NpgsqlDbType.Uuid, columns, null)
+            .Single<Guid?>(NpgsqlTypes.NpgsqlDbType.Uuid, columns, null)
+            .Single(NpgsqlTypes.NpgsqlDbType.Smallint, columns, wait.Kind)
+            .Single(NpgsqlTypes.NpgsqlDbType.Uuid, columns, wait.Visit.Value)
+            .Single(NpgsqlTypes.NpgsqlDbType.Text, columns, nodeKey)
+            .Single(NpgsqlTypes.NpgsqlDbType.Text, columns, stateJson)
+            .Single(NpgsqlTypes.NpgsqlDbType.Text, columns, loopsJson)
+            .Single(NpgsqlTypes.NpgsqlDbType.Text, columns, string.Empty)
+            .Single(NpgsqlTypes.NpgsqlDbType.Text, columns, defaultPool)
+            .Single<TimeSpan?>(NpgsqlTypes.NpgsqlDbType.Interval, columns, wait.Deadline?.Delay)
+            .Single<DateTimeOffset?>(NpgsqlTypes.NpgsqlDbType.TimestampTz, columns, wait.Deadline?.Instant?.ToUniversalTime())
+            .Single<Guid?>(NpgsqlTypes.NpgsqlDbType.Uuid, columns, wait.WakeToken?.Value)
+            .Single<string?>(NpgsqlTypes.NpgsqlDbType.Text, columns, wait.SignalName)
+            .Single<string?>(NpgsqlTypes.NpgsqlDbType.Text, columns, wait.PayloadSchema)
+            .Single<string?>(NpgsqlTypes.NpgsqlDbType.Text, columns, wait.RequiredGrant)
+            .Single<string?>(NpgsqlTypes.NpgsqlDbType.Text, columns, wait.Prompt)
+            .Single<Guid?>(NpgsqlTypes.NpgsqlDbType.Uuid, columns, null)
             .Bool(true)
             .Bool(true);
-        using var columns = PooledUnnestBatch.Open();
         new WorkflowKernel.KernelSideArrays().AddTo(cmd, columns);
         PgParamBuilder.For(cmd.Parameters)
             .Text(null)
-            .BigInt(null)
-            .Uuid(null);
+            .BigInt(null);
 
         await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
-        if (!await reader.ReadAsync(cancellationToken) || reader.GetInt16(0) != (short)WorkflowKernel.WaitInputCode.Applied)
+        if (!await reader.ReadAsync(cancellationToken) || reader.GetInt16(1) != (short)WorkflowKernel.WaitInputCode.Applied)
         {
             throw new WorkflowOperatorConflictException(
                 $"The wait of workflow run '{workflowName}@{workflowVersion}/{scope}' at node '{nodeKey}' was not registered, because the run moved.");
         }
 
-        return PgRowReader.Over(reader).IsNull(3) ? null : await reader.GetFieldValueAsync<DateTimeOffset>(3, cancellationToken);
+        return PgRowReader.Over(reader).IsNull(4) ? null : await reader.GetFieldValueAsync<DateTimeOffset>(4, cancellationToken);
     }
 
     /// <summary>

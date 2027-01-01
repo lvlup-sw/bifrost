@@ -118,7 +118,7 @@ internal sealed class PortableFunctions : IContinuationBindings
     /// <param name="arguments">The inputs in the order of the position, each in the wire shape that the contract gives it.</param>
     /// <returns>The result as JSON. It can be a part of an input.</returns>
     /// <exception cref="PortableEvaluationException">The expression gives no value for these inputs.</exception>
-    public JsonElement Invoke(BindingReference binding, ImmutableArray<JsonElement> arguments)
+    public JsonElement Invoke(BindingReference binding, ReadOnlySpan<JsonElement> arguments)
     {
         ArgumentNullException.ThrowIfNull(binding);
         if (binding.Expression is null)
@@ -135,6 +135,109 @@ internal sealed class PortableFunctions : IContinuationBindings
             arguments.Length > 0 ? arguments[0] : default,
             arguments.Length > 1 ? arguments[1] : default));
         return rented.Frame.Evaluate(program);
+    }
+
+    /// <inheritdoc />
+    public WorkflowStateValue InvokeStateStep(BindingReference binding, in WorkflowStateValue state)
+    {
+        ArgumentNullException.ThrowIfNull(binding);
+        if (binding.Expression is null)
+        {
+            return this.host is { } functions
+                ? functions.InvokeStateStep(binding, in state)
+                : throw new InvalidOperationException($"The function '{binding.Id}' has no expression, and the host has no function for it.");
+        }
+
+        var program = this.Program(binding);
+        this.Observer?.Invoke(binding);
+        using var rented = new RentedFrameScope(PortableFrame.Rent(this.Counters, this.MaterializeState(in state)));
+        return WorkflowStateValue.FromJson(rented.Frame.Evaluate(program));
+    }
+
+    /// <inheritdoc />
+    public bool InvokeGuard(BindingReference binding, in WorkflowStateValue state)
+    {
+        ArgumentNullException.ThrowIfNull(binding);
+        if (binding.Expression is null)
+        {
+            return this.host is { } functions
+                ? functions.InvokeGuard(binding, in state)
+                : throw new InvalidOperationException($"The function '{binding.Id}' has no expression, and the host has no function for it.");
+        }
+
+        var program = this.Program(binding);
+        this.Observer?.Invoke(binding);
+        using var rented = new RentedFrameScope(PortableFrame.Rent(this.Counters, this.MaterializeState(in state)));
+        return WorkflowCodeGateway.TestPortableGuard(rented.Frame, program, binding.Id).Match(
+            static ok => ok,
+            static failure =>
+            {
+                System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure.Exception).Throw();
+                return false;
+            });
+    }
+
+    /// <inheritdoc />
+    public DateTimeOffset InvokeInstant(BindingReference binding, in WorkflowStateValue state)
+    {
+        ArgumentNullException.ThrowIfNull(binding);
+        if (binding.Expression is null)
+        {
+            return this.host is { } functions
+                ? functions.InvokeInstant(binding, in state)
+                : throw new InvalidOperationException($"The function '{binding.Id}' has no expression, and the host has no function for it.");
+        }
+
+        var program = this.Program(binding);
+        this.Observer?.Invoke(binding);
+        using var rented = new RentedFrameScope(PortableFrame.Rent(this.Counters, this.MaterializeState(in state)));
+        return rented.Frame.Instant(program);
+    }
+
+    /// <inheritdoc />
+    public OperationKey InvokeOperationKey(BindingReference binding, in WorkflowStateValue state)
+    {
+        ArgumentNullException.ThrowIfNull(binding);
+        if (binding.Expression is null)
+        {
+            return this.host is { } functions
+                ? functions.InvokeOperationKey(binding, in state)
+                : throw new InvalidOperationException($"The function '{binding.Id}' has no expression, and the host has no function for it.");
+        }
+
+        JsonElement stateJson = this.MaterializeState(in state);
+        var value = this.Invoke(binding, MemoryMarshal.CreateReadOnlySpan(ref stateJson, 1));
+        return new OperationKey(value.GetString() ?? string.Empty);
+    }
+
+    /// <inheritdoc />
+    public WorkflowStateValue InvokeJoin(BindingReference binding, in WorkflowStateValue seed, ReadOnlySpan<JoinArmOutcome> arms)
+    {
+        ArgumentNullException.ThrowIfNull(binding);
+        if (binding.Expression is null)
+        {
+            return this.host is { } functions
+                ? functions.InvokeJoin(binding, in seed, arms)
+                : throw new InvalidOperationException($"The function '{binding.Id}' has no expression, and the host has no function for it.");
+        }
+
+        var program = this.Program(binding);
+        this.Observer?.Invoke(binding);
+        using var rented = new RentedFrameScope(PortableFrame.RentForJoin(this.Counters, this.MaterializeState(in seed), arms));
+        return WorkflowStateValue.FromJson(rented.Frame.Evaluate(program));
+    }
+
+    /// <inheritdoc />
+    public JsonElement MaterializeState(in WorkflowStateValue state)
+    {
+        if (state.HasJson)
+        {
+            return state.Json;
+        }
+
+        return this.host is { } functions
+            ? functions.MaterializeState(in state)
+            : throw new InvalidOperationException("PortableFunctions requires a JSON-backed state when no host bindings are attached.");
     }
 
     /// <summary>Evaluates a function that gives a duration, such as the function of a sleep.</summary>

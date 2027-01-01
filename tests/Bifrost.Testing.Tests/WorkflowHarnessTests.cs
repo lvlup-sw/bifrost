@@ -571,7 +571,7 @@ public sealed class WorkflowHarnessTests
 
     private sealed class Bindings(Func<bool>? project, Action<string>? fork) : IContinuationBindings
     {
-        public JsonElement Invoke(BindingReference binding, ImmutableArray<JsonElement> arguments)
+        public JsonElement Invoke(BindingReference binding, ReadOnlySpan<JsonElement> arguments)
         {
             fork?.Invoke(binding.Id);
             return binding.Id switch

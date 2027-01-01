@@ -78,7 +78,7 @@ public sealed partial class OperationsStore
             ),
             kernel_visits AS (
                 SELECT r.root_id, dispatch.invocation_id, wc.node_key,
-                       COALESCE(l.payload#>>'{Request,Executable,Handler}', wc.staged_dispatch->>'job', wc.node_key) AS role_name,
+                       COALESCE(l.payload#>>'{Request,Executable,Handler}', NULLIF(wc.staged_dispatch, '')::jsonb->>'job', wc.node_key) AS role_name,
                        nullif(rtrim(r.path, ' ›'), '') AS branch_path,
                        l.launch_id,
                        COALESCE(l.launch_number, ae.attempt, 1) AS attempt_num,
@@ -90,7 +90,7 @@ public sealed partial class OperationsStore
                    AND wc.node_key IS NOT NULL
                 CROSS JOIN LATERAL (
                     SELECT COALESCE(
-                        CASE WHEN wc.staged_dispatch->>'i' ~ '^[0-9a-fA-F-]{32,36}$' THEN (wc.staged_dispatch->>'i')::uuid END,
+                        CASE WHEN NULLIF(wc.staged_dispatch, '')::jsonb->>'i' ~ '^[0-9a-fA-F-]{32,36}$' THEN (NULLIF(wc.staged_dispatch, '')::jsonb->>'i')::uuid END,
                         CASE WHEN wc.effect_scope ~ '^[0-9a-f]{32}$' THEN wc.effect_scope::uuid END) AS invocation_id
                 ) AS dispatch
                 LEFT JOIN bifrost_allocation.supervisor_launch l

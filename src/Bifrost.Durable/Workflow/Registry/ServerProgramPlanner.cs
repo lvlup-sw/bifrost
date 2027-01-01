@@ -802,7 +802,7 @@ internal sealed class ServerProgram
 
         public ImmutableArray<ActivationComponent> Readers { get; }
 
-        public JsonElement Invoke(BindingReference binding, ImmutableArray<JsonElement> arguments, WorkflowActivationContext context) =>
+        public JsonElement Invoke(BindingReference binding, ReadOnlySpan<JsonElement> arguments, WorkflowActivationContext context) =>
             throw new InvalidOperationException($"A published program has no binding of the host: '{binding.Id}'.");
     }
 }

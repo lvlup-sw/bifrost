@@ -5,6 +5,7 @@
 // =============================================================================
 
 using Bifrost.Abstractions;
+using Bifrost.Collections;
 using Bifrost.Orchestration.Budget;
 
 namespace Bifrost.Infrastructure.Budget;
@@ -18,11 +19,13 @@ namespace Bifrost.Infrastructure.Budget;
 /// scarcity-aware decision making based on the worst-case resource availability.
 /// </para>
 /// <para>
-/// This is part of the recoverable state tuple used for workflow checkpointing.
+/// This is part of the recoverable state tuple used for workflow checkpointing and
+/// contains only deterministic state (U-16).
 /// </para>
 /// </remarks>
 public sealed record WorkflowBudget : IWorkflowBudget
 {
+    private EnumMap<ResourceType, IResourceBudget> _resources = EnumMap<ResourceType, IResourceBudget>.Empty;
     private int _cachedScarcityState;
 
     /// <summary>
@@ -41,9 +44,7 @@ public sealed record WorkflowBudget : IWorkflowBudget
     {
         BudgetId = original.BudgetId;
         WorkflowId = original.WorkflowId;
-        Resources = original.Resources;
-        CreatedAt = original.CreatedAt;
-        UpdatedAt = original.UpdatedAt;
+        _resources = original._resources;
         _cachedScarcityState = 0;
     }
 
@@ -54,17 +55,11 @@ public sealed record WorkflowBudget : IWorkflowBudget
     public required string WorkflowId { get; init; }
 
     /// <inheritdoc />
-    public required IReadOnlyDictionary<ResourceType, IResourceBudget> Resources { get; init; }
-
-    /// <summary>
-    /// Gets the timestamp when this budget was created.
-    /// </summary>
-    public DateTimeOffset CreatedAt { get; init; } = DateTimeOffset.UtcNow;
-
-    /// <summary>
-    /// Gets the timestamp when this budget was last updated.
-    /// </summary>
-    public DateTimeOffset UpdatedAt { get; init; } = DateTimeOffset.UtcNow;
+    public required IReadOnlyDictionary<ResourceType, IResourceBudget> Resources
+    {
+        get => _resources;
+        init => _resources = EnumMap<ResourceType, IResourceBudget>.From(value);
+    }
 
     /// <inheritdoc />
     public ScarcityLevel OverallScarcity
@@ -98,25 +93,22 @@ public sealed record WorkflowBudget : IWorkflowBudget
 
         return string.Equals(BudgetId, other.BudgetId, StringComparison.Ordinal)
             && string.Equals(WorkflowId, other.WorkflowId, StringComparison.Ordinal)
-            && EqualityComparer<IReadOnlyDictionary<ResourceType, IResourceBudget>>.Default.Equals(Resources, other.Resources)
-            && CreatedAt.Equals(other.CreatedAt)
-            && UpdatedAt.Equals(other.UpdatedAt);
+            && EqualityComparer<IReadOnlyDictionary<ResourceType, IResourceBudget>>.Default.Equals(_resources, other._resources);
     }
 
     /// <inheritdoc />
     public override int GetHashCode() =>
-        HashCode.Combine(BudgetId, WorkflowId, Resources, CreatedAt, UpdatedAt);
+        HashCode.Combine(BudgetId, WorkflowId, _resources);
 
-    // Return the most severe (highest ordinal) scarcity level
     private ScarcityLevel ComputeOverallScarcity()
     {
-        if (Resources is null || Resources.Count == 0)
+        if (_resources.Count == 0)
         {
             return ScarcityLevel.Abundant;
         }
 
         var max = ScarcityLevel.Abundant;
-        foreach (var resource in Resources.Values)
+        foreach (var resource in _resources.EnumerateValues())
         {
             var level = resource.Scarcity;
             if (level > max)
@@ -139,7 +131,7 @@ public sealed record WorkflowBudget : IWorkflowBudget
     };
 
     /// <summary>
-    /// Creates a new workflow budget with default allocations.
+    /// Creates a new deterministic workflow budget with default allocations.
     /// </summary>
     /// <param name="workflowId">The workflow identifier.</param>
     /// <param name="steps">Allocated steps budget.</param>
@@ -147,6 +139,7 @@ public sealed record WorkflowBudget : IWorkflowBudget
     /// <param name="executions">Allocated executions budget.</param>
     /// <param name="toolCalls">Allocated tool calls budget.</param>
     /// <param name="wallTimeSeconds">Allocated wall time in seconds.</param>
+    /// <param name="budgetId">Optional explicit deterministic budget identifier; defaults to <c>budget-{workflowId}</c>.</param>
     /// <returns>A new workflow budget with the specified allocations.</returns>
     /// <exception cref="ArgumentNullException">Thrown when workflowId is null.</exception>
     public static WorkflowBudget Create(
@@ -155,23 +148,24 @@ public sealed record WorkflowBudget : IWorkflowBudget
         double tokens = 50000,
         double executions = 15,
         double toolCalls = 40,
-        double wallTimeSeconds = 300)
+        double wallTimeSeconds = 300,
+        string? budgetId = null)
     {
         ArgumentNullException.ThrowIfNull(workflowId, nameof(workflowId));
 
-        var budgetId = $"budget-{Guid.NewGuid():N}";
-        var resources = new Dictionary<ResourceType, IResourceBudget>
-        {
-            [ResourceType.Steps] = ResourceBudget.Create(ResourceType.Steps, steps),
-            [ResourceType.Tokens] = ResourceBudget.Create(ResourceType.Tokens, tokens),
-            [ResourceType.Executions] = ResourceBudget.Create(ResourceType.Executions, executions),
-            [ResourceType.ToolCalls] = ResourceBudget.Create(ResourceType.ToolCalls, toolCalls),
-            [ResourceType.WallTime] = ResourceBudget.Create(ResourceType.WallTime, wallTimeSeconds)
-        };
+        var resolvedBudgetId = string.IsNullOrEmpty(budgetId) ? $"budget-{workflowId}" : budgetId;
+        var resources = EnumMap<ResourceType, IResourceBudget>.Create(
+            [
+                (ResourceType.Steps, ResourceBudget.Create(ResourceType.Steps, steps)),
+                (ResourceType.Tokens, ResourceBudget.Create(ResourceType.Tokens, tokens)),
+                (ResourceType.Executions, ResourceBudget.Create(ResourceType.Executions, executions)),
+                (ResourceType.ToolCalls, ResourceBudget.Create(ResourceType.ToolCalls, toolCalls)),
+                (ResourceType.WallTime, ResourceBudget.Create(ResourceType.WallTime, wallTimeSeconds)),
+            ]);
 
         return new WorkflowBudget
         {
-            BudgetId = budgetId,
+            BudgetId = resolvedBudgetId,
             WorkflowId = workflowId,
             Resources = resources
         };
@@ -180,27 +174,21 @@ public sealed record WorkflowBudget : IWorkflowBudget
     /// <inheritdoc />
     public bool HasSufficientBudget(ResourceType resourceType, double amount)
     {
-        return !Resources.TryGetValue(resourceType, out var budget) || budget.HasSufficient(amount);
+        return !_resources.TryGetValue(resourceType, out var budget) || budget.HasSufficient(amount);
     }
 
     /// <inheritdoc />
     public IWorkflowBudget WithConsumption(ResourceType resourceType, double amount)
     {
-        if (!Resources.TryGetValue(resourceType, out var budget))
+        if (!_resources.TryGetValue(resourceType, out var budget))
         {
             return this;
         }
 
         var updatedBudget = budget.WithConsumption(amount);
-        var updatedResources = new Dictionary<ResourceType, IResourceBudget>(Resources)
-        {
-            [resourceType] = updatedBudget
-        };
-
         return this with
         {
-            Resources = updatedResources,
-            UpdatedAt = DateTimeOffset.UtcNow
+            Resources = _resources.SetItem(resourceType, updatedBudget)
         };
     }
 
@@ -209,15 +197,9 @@ public sealed record WorkflowBudget : IWorkflowBudget
     {
         ArgumentNullException.ThrowIfNull(resource, nameof(resource));
 
-        var updatedResources = new Dictionary<ResourceType, IResourceBudget>(Resources)
-        {
-            [resourceType] = resource
-        };
-
         return this with
         {
-            Resources = updatedResources,
-            UpdatedAt = DateTimeOffset.UtcNow
+            Resources = _resources.SetItem(resourceType, resource)
         };
     }
 }

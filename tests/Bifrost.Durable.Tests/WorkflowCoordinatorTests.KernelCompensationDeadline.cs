@@ -87,10 +87,10 @@ public sealed partial class WorkflowCoordinatorTests
             """
             WITH moved AS (
                 UPDATE bifrost_server.workflow_run AS r
-                SET staged_dispatch = r.staged_dispatch
-                    || jsonb_build_object('u', to_jsonb((r.staged_dispatch->>'u')::timestamptz - interval '1 hour'))
+                SET staged_dispatch = (r.staged_dispatch::jsonb
+                    || jsonb_build_object('u', to_jsonb((r.staged_dispatch::jsonb->>'u')::timestamptz - interval '1 hour')))::text
                 FROM bifrost_server.workflow_queue AS parked
-                WHERE r.tenant = $1 AND r.staged_dispatch ? 'u'
+                WHERE r.tenant = $1 AND NULLIF(r.staged_dispatch, '')::jsonb ? 'u'
                   AND parked.tenant = r.tenant AND parked.scope = r.scope AND parked.not_before IS NOT NULL
                 RETURNING r.scope)
             UPDATE bifrost_server.workflow_queue AS q

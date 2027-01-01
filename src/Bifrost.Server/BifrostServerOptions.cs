@@ -907,6 +907,55 @@ public sealed class ServerLeaseTokenCodec
             claims.ExpiresAtUtc, claims.MeteredLaunch, claims.FetchAttempt);
     }
 
+    private static ReadOnlySpan<byte> PrefixUtf8 => "blt1."u8;
+
+    internal int WriteUtf8Token(
+        IBufferWriter<byte> destination,
+        string tenant,
+        string scope,
+        string effectScope,
+        Guid invocationId,
+        Guid workId,
+        Guid leaseId,
+        long generation,
+        DateTimeOffset expiresAtUtc,
+        Guid? meteredLaunch = null,
+        string? fetchAttempt = null)
+    {
+        ArgumentNullException.ThrowIfNull(destination);
+        using var buffer = new PooledByteBufferWriter(512);
+        HttpStepExecutor.WriteLeaseTokenClaimsToBuffer(
+            buffer,
+            tenant,
+            scope,
+            effectScope,
+            invocationId,
+            workId,
+            leaseId,
+            generation,
+            expiresAtUtc,
+            meteredLaunch,
+            fetchAttempt);
+        ReadOnlySpan<byte> payloadBytes = buffer.WrittenSpan;
+
+        Span<byte> mac = stackalloc byte[HMACSHA256.HashSizeInBytes];
+        HMACSHA256.HashData(this.key, payloadBytes, mac);
+
+        int payloadEncodedLen = Base64Url.GetEncodedLength(payloadBytes.Length);
+        int macEncodedLen = Base64Url.GetEncodedLength(mac.Length);
+        int totalLength = PrefixUtf8.Length + payloadEncodedLen + 1 + macEncodedLen;
+
+        Span<byte> target = destination.GetSpan(totalLength);
+        PrefixUtf8.CopyTo(target);
+        int written = Base64Url.EncodeToUtf8(payloadBytes, target[PrefixUtf8.Length..]);
+        int dotIndex = PrefixUtf8.Length + written;
+        target[dotIndex] = (byte)'.';
+        int macWritten = Base64Url.EncodeToUtf8(mac, target[(dotIndex + 1)..]);
+        int finalLength = dotIndex + 1 + macWritten;
+        destination.Advance(finalLength);
+        return finalLength;
+    }
+
     internal string Mint(
         string tenant,
         string scope,

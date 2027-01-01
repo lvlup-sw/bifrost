@@ -210,63 +210,32 @@ public sealed record WorkflowCompensationTarget(
 /// <summary>Immutable workflow state and loop positions at the cancelled dispatch.</summary>
 public sealed record WorkflowStoppedCursor(JsonElement State, ImmutableDictionary<string, int> LoopIterations);
 
-/// <summary>The validated result bytes owned by an exact committed outcome revision.</summary>
+/// <summary>The validated result payload owned by an exact committed outcome revision.</summary>
 public sealed record WorkflowResultDocument(
     string Id,
     DispatchAddress Address,
     string ActivationId,
     string Schema,
     string Digest,
-    string Json)
+    JsonElement Payload)
 {
-    /// <summary>The validated JSONB result payload, avoiding double-encoded JSON text on newly recorded results.</summary>
-    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    public JsonElement? Payload { get; init; }
-
     internal static string Key(Guid workId, long revision) =>
         string.Create(CultureInfo.InvariantCulture, $"{workId:N}:{revision}");
 
-    /// <summary>
-    /// Creates the result document for a validated result. The result is stored as <c>jsonb</c> only when its digest is
-    /// the canonical digest and <c>jsonb</c> keeps that digest. Otherwise the document keeps text whose UTF-8 bytes have
-    /// the recorded digest: the canonical text for a canonical digest, or the original bytes for a raw digest.
-    /// </summary>
+    /// <summary>Creates the result document for a validated result, preserving its exact UTF-8 JSON representation.</summary>
     internal static WorkflowResultDocument ForResult(
-        string id, DispatchAddress address, string activationId, string schema, string digest, JsonElement value)
-    {
-        bool canonical = string.Equals(CanonicalJsonDigest.ComputeHex(value), digest, StringComparison.Ordinal);
-        if (canonical && CanonicalJsonDigest.JsonbPreserves(value))
-        {
-            return new(id, address, activationId, schema, digest, string.Empty) { Payload = value.Clone() };
-        }
+        string id, DispatchAddress address, string activationId, string schema, string digest, JsonElement value) =>
+        new(id, address, activationId, schema, digest, value.Clone());
 
-        string text = canonical ? CanonicalJsonDigest.ComputeCanonicalText(value) : value.GetRawText();
-        return new(id, address, activationId, schema, digest, text);
-    }
+    /// <summary>Returns a detached copy of the stored result value.</summary>
+    internal JsonElement ReadValue() =>
+        this.Payload.ValueKind != JsonValueKind.Undefined
+            ? this.Payload.Clone()
+            : DetachedJson.ParseElement("null"u8);
 
-    /// <summary>Returns the stored result value from whichever representation the document holds.</summary>
-    internal JsonElement ReadValue()
-    {
-        if (string.IsNullOrEmpty(Json))
-        {
-            return Payload is { ValueKind: not JsonValueKind.Undefined } payload
-                ? payload.Clone()
-                : DetachedJson.ParseElement("null"u8);
-        }
-
-        return DetachedJson.ParseElement(Json);
-    }
-
-    internal bool HasAuthenticDigest()
-    {
-        if (string.IsNullOrEmpty(Json))
-        {
-            return Payload is { ValueKind: not JsonValueKind.Undefined } payload
-                && CanonicalJsonDigest.MatchesHex(payload, Digest);
-        }
-
-        return CanonicalJsonDigest.MatchesTextHex(Json, Digest);
-    }
+    internal bool HasAuthenticDigest() =>
+        this.Payload.ValueKind != JsonValueKind.Undefined
+        && CanonicalJsonDigest.MatchesHex(this.Payload, this.Digest);
 }
 
 /// <summary>The authenticated actor and pinned inference evidence committed for an exact typed result.</summary>

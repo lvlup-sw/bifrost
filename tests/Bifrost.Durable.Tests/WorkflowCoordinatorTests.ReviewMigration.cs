@@ -193,7 +193,7 @@ public sealed partial class WorkflowCoordinatorTests
     {
         await using var command = source.CreateCommand(
             """
-            SELECT wr.status || '/' || wr.generation || '/' || wr.graph_digest || '/' || (c.state_envelope->>'count')
+            SELECT wr.status || '/' || wr.generation || '/' || wr.graph_digest || '/' || (NULLIF(c.state_envelope, '')::jsonb->>'count')
                 || '/' || (SELECT count(*) FROM bifrost_server.workflow_operator_event AS e
                            WHERE e.tenant = wr.tenant AND e.scope = wr.scope AND e.action = 'migrate')
             FROM bifrost_server.workflow_run AS wr

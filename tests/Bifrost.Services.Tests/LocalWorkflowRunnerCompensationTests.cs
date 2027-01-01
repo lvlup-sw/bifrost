@@ -295,7 +295,7 @@ public sealed partial class LocalWorkflowRunnerCompensationTests
     {
         private readonly TestContinuationBindings inner = new();
 
-        public JsonElement Invoke(BindingReference binding, ImmutableArray<JsonElement> arguments)
+        public JsonElement Invoke(BindingReference binding, ReadOnlySpan<JsonElement> arguments)
         {
             if (!string.Equals(binding.Id, releasingBinding, StringComparison.Ordinal))
             {
@@ -309,7 +309,7 @@ public sealed partial class LocalWorkflowRunnerCompensationTests
 
     private sealed class TestContinuationBindings : IContinuationBindings
     {
-        public JsonElement Invoke(BindingReference binding, ImmutableArray<JsonElement> arguments) =>
+        public JsonElement Invoke(BindingReference binding, ReadOnlySpan<JsonElement> arguments) =>
             binding.Id switch
             {
                 "coord.req10" => JsonSerializer.SerializeToElement(10, LocalCompJsonContext.Default.Int32),

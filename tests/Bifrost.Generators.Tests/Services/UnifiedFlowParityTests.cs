@@ -348,7 +348,7 @@ public sealed class UnifiedFlowParityTests
                 "invoice.apply-payment" => new { amount = 1250m, reference = "ref" },
                 _ => null,
             };
-            ImmutableArray<JsonElement> args = payload is null ? [initial] : [initial, JsonSerializer.SerializeToElement(payload)];
+            JsonElement[] args = payload is null ? [initial] : [initial, JsonSerializer.SerializeToElement(payload)];
             var expected = original.Adapter.Invoke(binding, args);
             await Assert.That(migrated.Adapter.Invoke(binding, args).GetRawText()).IsEqualTo(expected.GetRawText());
         }

@@ -524,7 +524,7 @@ public sealed partial class WorkflowCoordinatorTests
                 run.Tenant,
                 run.Scope))!;
             Guid activeInvocationId = Guid.Parse((string)(await host.ExecuteEffectFixtureSqlAsync(
-                "SELECT staged_dispatch->>'i' FROM bifrost_server.workflow_run WHERE tenant = $1 AND scope = $2",
+                "SELECT NULLIF(staged_dispatch, '')::jsonb->>'i' FROM bifrost_server.workflow_run WHERE tenant = $1 AND scope = $2",
                 run.Tenant,
                 run.Scope))!);
             var principal = new RemoteJobPrincipal { TenantId = run.Tenant, ActorId = "producer" };

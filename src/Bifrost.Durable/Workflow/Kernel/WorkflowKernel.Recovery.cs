@@ -959,57 +959,7 @@ internal abstract partial class WorkflowKernel
         int limit,
         CancellationToken cancellationToken)
     {
-        var items = new List<DueSleepCursor>();
-        if (limit <= 0)
-        {
-            return items;
-        }
-
-        await using var connScope = await WorkflowConnectionScope.OpenAsync(this.DataSource, cancellationToken);
-        await using var cmd = new NpgsqlCommand(ClaimDueWaitsCallSql, connScope.Connection);
-        PgParamBuilder.For(cmd.Parameters)
-            .Text(pool)
-            .Interval(this.StepLeaseDuration)
-            .Int(limit)
-            .Bool(!this.PrefixGenerationScope)
-            .Text(this.ServiceSchema);
-
-        await using var call = await this.EnterFenceAsync(cancellationToken);
-        await using var fenced = await call.ReadFunctionAsync(cmd, cancellationToken);
-        var reader = fenced.Reader;
-        while (await reader.ReadAsync(cancellationToken))
-        {
-            var row = PgRowReader.Over(reader);
-            short queueKind = row.Int16(0);
-            string tenant = row.String(1);
-            string wfName = row.String(2);
-            int wfVer = row.Int32(3);
-            string scope = row.String(4);
-            Guid cursorId = row.Guid(5);
-            string depId = row.String(6);
-            string graphDigest = row.String(7);
-            long generation = row.Int64(8);
-            int revision = row.Int32(9);
-            string currentNode = row.String(10);
-            string? effectScope = row.StringOrNull(11);
-            string stateJson = row.String(12);
-            string loopsJson = row.String(13);
-            string? stagedJson = row.StringOrNull(14);
-            string? runOriginJson = row.StringOrNull(15);
-            items.Add(new DueSleepCursor(
-                tenant,
-                new Run(wfName, wfVer, scope, depId, graphDigest, generation),
-                cursorId,
-                revision,
-                currentNode,
-                effectScope,
-                stateJson,
-                loopsJson,
-                stagedJson,
-                runOriginJson,
-                queueKind));
-        }
-
+        var (items, _) = await this.ClaimDueWaitsWithHorizonAsync(pool, limit, [], [], cancellationToken);
         return items;
     }
 

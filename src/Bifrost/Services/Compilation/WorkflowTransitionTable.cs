@@ -262,7 +262,7 @@ public sealed class WorkflowTransitionTable
         in NodeSlot slot,
         int node,
         ref WalkFunctions functions,
-        in JsonElement state,
+        in WorkflowStateValue state,
         out int targetIndex)
     {
         if (!slot.IsBranchPrevalidated)
@@ -309,7 +309,7 @@ public sealed class WorkflowTransitionTable
         int node,
         int completedIterations,
         ref WalkFunctions functions,
-        in JsonElement state,
+        in WorkflowStateValue state,
         out int targetIndex)
     {
         if (slot.IsLoopPrevalidated)
@@ -329,11 +329,11 @@ public sealed class WorkflowTransitionTable
         return selected;
     }
 
-    private static bool EvaluateWalkGuard(ref (WalkFunctions Functions, int Node, JsonElement State) context, BindingReference guard) =>
+    private static bool EvaluateWalkGuard(ref (WalkFunctions Functions, int Node, WorkflowStateValue State) context, BindingReference guard) =>
         context.Functions.Failure is null && context.Functions.Guard(guard, context.Node, -1, in context.State);
 
     /// <summary>Selects a branch edge of a node that was not checked when the table was built.</summary>
-    private static EdgeDefinition SelectBranchUnvalidated(NodeDefinition branch, int node, ref WalkFunctions functions, in JsonElement state)
+    private static EdgeDefinition SelectBranchUnvalidated(NodeDefinition branch, int node, ref WalkFunctions functions, in WorkflowStateValue state)
     {
         var context = (functions, node, state);
         var selected = SelectBranchSlow(branch, ref context, EvaluateWalkGuard);
@@ -343,7 +343,7 @@ public sealed class WorkflowTransitionTable
 
     /// <summary>Selects a loop edge of a node that was not checked when the table was built.</summary>
     private static EdgeDefinition SelectLoopUnvalidated(
-        NodeDefinition loop, int node, int completedIterations, ref WalkFunctions functions, in JsonElement state)
+        NodeDefinition loop, int node, int completedIterations, ref WalkFunctions functions, in WorkflowStateValue state)
     {
         var context = (functions, node, state);
         var selected = SelectLoopSlow(loop, completedIterations, ref context, EvaluateWalkGuard);

@@ -185,14 +185,14 @@ public sealed partial class WorkflowCoordinatorTests
         await using var bench = await CountBench.StartAsync();
         var first = await bench.StartAsync("signal");
         await bench.WaitForCountedStatusAsync(first.Receipt.Scope, "Waiting");
-        long registrations = bench.Exchanges.Count("register_wait_v1(");
+        long registrations = bench.Exchanges.Count("register_waits_batch_v1(");
         long handOffs = bench.FinishCalls - bench.Exchanges.Count("advance_leases_v2(");
         long starts = bench.Exchanges.Count("advance_leases_v2(");
         long mark = bench.Exchanges.Exchanges;
         var second = await bench.StartAsync("signal");
         await bench.WaitForCountedStatusAsync(second.Receipt.Scope, "Waiting");
 
-        await Assert.That(bench.Exchanges.Count("register_wait_v1(") - registrations).IsEqualTo(1L);
+        await Assert.That(bench.Exchanges.Count("register_waits_batch_v1(") - registrations).IsEqualTo(1L);
         await Assert.That(bench.Exchanges.Count("advance_leases_v2(") - starts).IsEqualTo(1L);
         await Assert.That(bench.FinishCalls - bench.Exchanges.Count("advance_leases_v2(") - handOffs).IsEqualTo(0L)
             .Because(string.Join('\n', bench.Exchanges.Log.Skip((int)mark).Select(static line => line.Length <= 120 ? line : line[..120])));

@@ -182,7 +182,7 @@ internal static partial class AssuranceDefinition
             }
         }
 
-        public JsonElement Invoke(BindingReference binding, ImmutableArray<JsonElement> arguments, WorkflowActivationContext context) =>
+        public JsonElement Invoke(BindingReference binding, ReadOnlySpan<JsonElement> arguments, WorkflowActivationContext context) =>
             this.generated.Invoke(binding, arguments);
     }
 }

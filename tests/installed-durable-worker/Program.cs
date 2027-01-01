@@ -205,7 +205,7 @@ sealed class EmptyBindings : IActivatedContinuationBindings, IDurableResultReade
     public string ArtifactDigest => Digest;
     public ImmutableArray<ActivationComponent> Bindings => [];
     public ImmutableArray<ActivationComponent> Readers => [];
-    public JsonElement Invoke(BindingReference binding, ImmutableArray<JsonElement> args, WorkflowActivationContext context) => throw new InvalidOperationException();
+    public JsonElement Invoke(BindingReference binding, ReadOnlySpan<JsonElement> args, WorkflowActivationContext context) => throw new InvalidOperationException();
     public bool Accepts(string schema, string readerDigest, JsonElement result) => schema == "number" && readerDigest == Digest && result.TryGetInt32(out _);
 }
 

@@ -109,7 +109,7 @@ internal static class WorkflowCodeGateway
     internal static WorkflowCodeOutcome<JsonElement> Invoke(
         IContinuationBindings bindings,
         BindingReference binding,
-        ImmutableArray<JsonElement> arguments,
+        ReadOnlySpan<JsonElement> arguments,
         string operation)
     {
         ArgumentNullException.ThrowIfNull(bindings);
@@ -133,7 +133,7 @@ internal static class WorkflowCodeGateway
     internal static WorkflowCodeOutcome<JsonElement> InvokeCloned(
         IContinuationBindings bindings,
         BindingReference binding,
-        ImmutableArray<JsonElement> arguments,
+        ReadOnlySpan<JsonElement> arguments,
         string operation)
     {
         ArgumentNullException.ThrowIfNull(bindings);
@@ -145,6 +145,126 @@ internal static class WorkflowCodeGateway
         catch (Exception error) when (error is not OperationCanceledException)
         {
             return WorkflowCodeOutcome<JsonElement>.Failed(new WorkflowCodeFailure(error, operation, binding.Id));
+        }
+    }
+
+    /// <summary>Invokes a pure state step binding through the canonical gateway, preserving live typed state.</summary>
+    internal static WorkflowCodeOutcome<WorkflowStateValue> InvokeStateStep(
+        IContinuationBindings bindings,
+        BindingReference binding,
+        in WorkflowStateValue state,
+        string operation)
+    {
+        ArgumentNullException.ThrowIfNull(bindings);
+        ArgumentNullException.ThrowIfNull(binding);
+        try
+        {
+            return WorkflowCodeOutcome<WorkflowStateValue>.Succeeded(bindings.InvokeStateStep(binding, in state));
+        }
+        catch (Exception error) when (error is not OperationCanceledException)
+        {
+            return WorkflowCodeOutcome<WorkflowStateValue>.Failed(new WorkflowCodeFailure(error, operation, binding.Id));
+        }
+    }
+
+    /// <summary>Evaluates a branch or loop guard binding directly as a <see cref="bool"/> through the canonical gateway.</summary>
+    internal static WorkflowCodeOutcome<bool> InvokeGuard(
+        IContinuationBindings bindings,
+        BindingReference binding,
+        in WorkflowStateValue state,
+        string operation)
+    {
+        ArgumentNullException.ThrowIfNull(bindings);
+        ArgumentNullException.ThrowIfNull(binding);
+        try
+        {
+            return WorkflowCodeOutcome<bool>.Succeeded(bindings.InvokeGuard(binding, in state));
+        }
+        catch (Exception error) when (error is not OperationCanceledException)
+        {
+            return WorkflowCodeOutcome<bool>.Failed(new WorkflowCodeFailure(error, operation, binding.Id));
+        }
+    }
+
+    /// <summary>Evaluates an instant binding directly as a UTC <see cref="DateTimeOffset"/> through the canonical gateway.</summary>
+    internal static WorkflowCodeOutcome<DateTimeOffset> InvokeInstant(
+        IContinuationBindings bindings,
+        BindingReference binding,
+        in WorkflowStateValue state,
+        string operation)
+    {
+        ArgumentNullException.ThrowIfNull(bindings);
+        ArgumentNullException.ThrowIfNull(binding);
+        try
+        {
+            return WorkflowCodeOutcome<DateTimeOffset>.Succeeded(bindings.InvokeInstant(binding, in state).ToUniversalTime());
+        }
+        catch (Exception error) when (error is not OperationCanceledException)
+        {
+            return WorkflowCodeOutcome<DateTimeOffset>.Failed(new WorkflowCodeFailure(error, operation, binding.Id));
+        }
+    }
+
+    /// <summary>Evaluates an operation-key binding directly as a validated <see cref="OperationKey"/> through the canonical gateway.</summary>
+    internal static WorkflowCodeOutcome<OperationKey> InvokeOperationKey(
+        IContinuationBindings bindings,
+        BindingReference binding,
+        in WorkflowStateValue state,
+        string operation)
+    {
+        ArgumentNullException.ThrowIfNull(bindings);
+        ArgumentNullException.ThrowIfNull(binding);
+        try
+        {
+            return WorkflowCodeOutcome<OperationKey>.Succeeded(bindings.InvokeOperationKey(binding, in state));
+        }
+        catch (Exception error) when (error is not OperationCanceledException)
+        {
+            return WorkflowCodeOutcome<OperationKey>.Failed(new WorkflowCodeFailure(error, operation, binding.Id));
+        }
+    }
+
+    /// <summary>Evaluates a join merge binding directly over completed arm outcomes through the canonical gateway.</summary>
+    internal static WorkflowCodeOutcome<JsonElement> TryInvokeJoin(
+        IContinuationBindings bindings,
+        BindingReference binding,
+        in WorkflowStateValue seed,
+        ReadOnlySpan<JoinArmOutcome> arms,
+        string operation)
+    {
+        ArgumentNullException.ThrowIfNull(bindings);
+        ArgumentNullException.ThrowIfNull(binding);
+        try
+        {
+            var merged = bindings.InvokeJoin(binding, in seed, arms);
+            var materialized = merged.HasJson ? merged.Json : bindings.MaterializeState(in merged);
+            return WorkflowCodeOutcome<JsonElement>.Succeeded(materialized);
+        }
+        catch (Exception error) when (error is not OperationCanceledException)
+        {
+            return WorkflowCodeOutcome<JsonElement>.Failed(new WorkflowCodeFailure(error, operation, binding.Id));
+        }
+    }
+
+    /// <summary>Materializes a live typed <see cref="WorkflowStateValue"/> to detached JSON through the canonical gateway.</summary>
+    internal static WorkflowCodeOutcome<JsonElement> MaterializeState(
+        IContinuationBindings bindings,
+        in WorkflowStateValue state,
+        string operation)
+    {
+        ArgumentNullException.ThrowIfNull(bindings);
+        if (state.HasJson)
+        {
+            return WorkflowCodeOutcome<JsonElement>.Succeeded(state.Json);
+        }
+
+        try
+        {
+            return WorkflowCodeOutcome<JsonElement>.Succeeded(bindings.MaterializeState(in state));
+        }
+        catch (Exception error) when (error is not OperationCanceledException)
+        {
+            return WorkflowCodeOutcome<JsonElement>.Failed(new WorkflowCodeFailure(error, operation));
         }
     }
 
