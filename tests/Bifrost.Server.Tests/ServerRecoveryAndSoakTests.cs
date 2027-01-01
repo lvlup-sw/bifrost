@@ -1275,7 +1275,7 @@ public sealed class ServerRecoveryAndSoakTests
                 (run_id, revision, generation, node_key, effect_scope,
                  state_envelope, loop_iterations, staged_dispatch)
             SELECT run_id, revision, generation, current_node, 'effect1',
-                   @state::jsonb, '{}'::jsonb, @dispatch::jsonb
+                   @state, '{}', @dispatch
             FROM bifrost_server.workflow_run;
 
             INSERT INTO bifrost_allocation.generation (tenant, scope, generation)
@@ -1321,7 +1321,7 @@ public sealed class ServerRecoveryAndSoakTests
         {
             PgParamBuilder.For(seed.Parameters)
                 .Text("state", JsonSerializer.Serialize(MakeStateEnvelope(JsonSerializer.SerializeToElement(new { value = 0 })), WireOptions))
-                .Text("dispatch", JsonSerializer.Serialize(MakeDispatch("job", new StepValue(0), "first"), WireOptions));
+                .Text("dispatch", ServerWorkflowRuntime.SerializeStoredStagedDispatch(MakeDispatch("job", new StepValue(0), "first")));
             await seed.ExecuteNonQueryAsync();
         }
 
@@ -2413,7 +2413,7 @@ public sealed class ServerRecoveryAndSoakTests
             new AllocationLimits { Pool = 32, PerTenant = 32, FirstInFirstOut = true });
 
         string stateJson = JsonSerializer.Serialize(MakeStateEnvelope(JsonSerializer.SerializeToElement(new { value = 10 }, WireOptions)), WireOptions);
-        string stagedJson = JsonSerializer.Serialize(
+        string stagedJson = ServerWorkflowRuntime.SerializeStoredStagedDispatch(
             new StagedDispatchIntentV1
             {
                 JobName = "sweep-step-1",
@@ -2422,8 +2422,7 @@ public sealed class ServerRecoveryAndSoakTests
                 RequestSchemaId = "sweep.req",
                 OperationKey = "op-1",
                 DeadlineUtc = DateTimeOffset.UtcNow.AddHours(1).ToString("O", CultureInfo.InvariantCulture),
-            },
-            WireOptions);
+            });
 
         await using (var seedConnScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(db.ConnectionString))
         {
@@ -3157,7 +3156,7 @@ public sealed class ServerRecoveryAndSoakTests
         Guid carrierWorkId = Guid.CreateVersion7();
         Guid carrierLeaseId = Guid.CreateVersion7();
         string stateJson = JsonSerializer.Serialize(initEnvelope, WireOptions);
-        string stagedS2Json = JsonSerializer.Serialize(MakeDispatch("dr3-job", new StepValue(10), "s2"), WireOptions);
+        string stagedS2Json = ServerWorkflowRuntime.SerializeStoredStagedDispatch(MakeDispatch("dr3-job", new StepValue(10), "s2"));
         string carrierPayloadJson = JsonSerializer.Serialize(
             new
             {
@@ -3211,14 +3210,14 @@ public sealed class ServerRecoveryAndSoakTests
                 VALUES (
                     'tenant-dr3', 'fast-dr3', 1, 'expired-carrier-run', $1,
                     'dep-dr3', $2, 1, 1, 'Running', 's2',
-                    'expired-carrier-run', '33333333333373338333333333333333', $3::jsonb, $5,
+                    'expired-carrier-run', '33333333333373338333333333333333', $3, $5,
                     clock_timestamp() - interval '5 seconds', clock_timestamp() - interval '5 seconds'
                 )
             ),
             ins_cp AS (
                 INSERT INTO bifrost_server.workflow_checkpoint
                     (run_id, revision, generation, node_key, effect_scope, state_envelope, loop_iterations, staged_dispatch)
-                VALUES ($1, 1, 1, 's2', '33333333333373338333333333333333', $4::jsonb, '{}'::jsonb, $3::jsonb)
+                VALUES ($1, 1, 1, 's2', '33333333333373338333333333333333', $4, '{}', $3)
             ),
             ins_intent AS (
                 INSERT INTO bifrost_allocation.intent (
@@ -3292,13 +3291,13 @@ public sealed class ServerRecoveryAndSoakTests
                 VALUES (
                     'tenant-dr3', 'fast-dr3', 1, 'dirty-unadmitted-run', $1,
                     'dep-dr3', $2, 1, 1, 'Running', 's2',
-                    'dirty-unadmitted-run', '44444444444474448444444444444444', $3::jsonb,
+                    'dirty-unadmitted-run', '44444444444474448444444444444444', $3,
                     clock_timestamp() - interval '5 seconds', clock_timestamp() - interval '5 seconds'
                 )
             )
             INSERT INTO bifrost_server.workflow_checkpoint
                 (run_id, revision, generation, node_key, effect_scope, state_envelope, loop_iterations, staged_dispatch)
-            VALUES ($1, 1, 1, 's2', '44444444444474448444444444444444', $4::jsonb, '{}'::jsonb, $3::jsonb)
+            VALUES ($1, 1, 1, 's2', '44444444444474448444444444444444', $4, '{}', $3)
             """,
             statsConn))
         {
@@ -3403,7 +3402,7 @@ public sealed class ServerRecoveryAndSoakTests
                 VALUES (
                     $1, 'sweep-flow', 1, $2, $3,
                     'dep-sweep', $4, 1, 1, 'Running', 'step-1',
-                    $2, $6, $7::jsonb, $8,
+                    $2, $6, $7, $8,
                     clock_timestamp(), clock_timestamp(), $9,
                     CASE WHEN $13 THEN clock_timestamp() - interval '5 seconds' ELSE clock_timestamp() + interval '10 minutes' END,
                     $10
@@ -3412,7 +3411,7 @@ public sealed class ServerRecoveryAndSoakTests
             ins_cp AS (
                 INSERT INTO bifrost_server.workflow_checkpoint
                     (run_id, revision, generation, node_key, effect_scope, state_envelope, loop_iterations, staged_dispatch)
-                VALUES ($3, 1, 1, 'step-1', $6, $5::jsonb, '{}'::jsonb, $7::jsonb)
+                VALUES ($3, 1, 1, 'step-1', $6, $5, '{}', $7)
             )
             INSERT INTO bifrost_server.workflow_slot (
                 tenant, work_id, invocation_id, pool, workflow_name, workflow_version, scope, taken_at
