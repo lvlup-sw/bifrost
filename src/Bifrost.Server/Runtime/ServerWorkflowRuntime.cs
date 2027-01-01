@@ -2825,7 +2825,7 @@ public sealed partial class ServerWorkflowRuntime
     {
         using var checkpoint = new CheckpointPublication(stagedDispatch is not null);
         string? stagedJson = stagedDispatch is not null
-            ? JsonSerializer.Serialize(stagedDispatch, WireOptions)
+            ? SerializeStoredStagedDispatch(stagedDispatch)
             : null;
         await ServerWorkflowStore.RecordCheckpointInTransactionAsync(
             tx,
