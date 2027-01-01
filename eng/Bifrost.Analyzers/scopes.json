@@ -297,7 +297,6 @@
               "bifrost_allocation.pool_tenant_active",
               "bifrost_allocation.shard_held_work",
               "bifrost_allocation.workflow_pending",
-              "bifrost_effects.external_effect_permit",
               "bifrost_server.close_visits_v1",
               "bifrost_server.domain_invocation_outbox",
               "bifrost_server.sync_wait_queue_v1",
