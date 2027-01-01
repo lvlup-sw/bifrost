@@ -330,7 +330,7 @@ internal sealed partial class CanonicalJsonBufferChecker
         }
 
         if (TypeNames.EnclosingIn(context.ContainingSymbol, this.detachOwners) is null
-            && this.BodyExtractsRawJsonBeforeParse(Root(invocation), invocation))
+            && this.IsRawJsonInput(FirstArgument(invocation.Arguments), MaxHops))
         {
             this.ReportTarget(
                 context,
@@ -384,22 +384,44 @@ internal sealed partial class CanonicalJsonBufferChecker
             && TypeNames.FullName(named.OriginalDefinition) is "System.ReadOnlyMemory`1" or "System.ReadOnlySpan`1";
     }
 
-    private bool BodyExtractsRawJsonBeforeParse(IOperation root, IInvocationOperation parseCall)
+    private bool IsRawJsonInput(IOperation? input, int hops)
     {
-        int parseEnd = parseCall.Syntax.Span.End;
-        foreach (var op in root.Descendants())
+        var value = RoslynUnwrap.AllConversions(input);
+        if (value is ILocalReferenceOperation local && hops > 0)
         {
-            if (op is not IInvocationOperation call || call.Syntax.SpanStart > parseEnd)
-            {
-                continue;
-            }
+            return this.LocalContainsRawJson(local, hops - 1);
+        }
 
-            if (call.TargetMethod.Name == "GetRawText" && this.types.IsElement(call.TargetMethod.ContainingType))
-            {
-                return true;
-            }
+        if (value is IConditionalOperation branch)
+        {
+            return this.IsRawJsonInput(branch.WhenTrue, hops) || this.IsRawJsonInput(branch.WhenFalse, hops);
+        }
 
-            if (call.TargetMethod.Name == "GetRawUtf8Value" && this.types.IsJsonMarshal(call.TargetMethod.ContainingType))
+        if (value is not IInvocationOperation call)
+        {
+            return false;
+        }
+
+        var method = call.TargetMethod;
+        if ((method.Name == "GetRawText" && this.types.IsElement(method.ContainingType))
+            || (method.Name == "GetRawUtf8Value" && this.types.IsJsonMarshal(method.ContainingType)))
+        {
+            return true;
+        }
+
+        return method.Name switch
+        {
+            "GetBytes" or "GetString" or "AsMemory" or "AsSpan" => this.IsRawJsonInput(FirstArgument(call.Arguments), hops),
+            "ToArray" or "ToString" => this.IsRawJsonInput(call.Instance ?? FirstArgument(call.Arguments), hops),
+            _ => false,
+        };
+    }
+
+    private bool LocalContainsRawJson(ILocalReferenceOperation local, int hops)
+    {
+        foreach (var value in ReachingLocalValues.At(local))
+        {
+            if (this.IsRawJsonInput(value, hops))
             {
                 return true;
             }

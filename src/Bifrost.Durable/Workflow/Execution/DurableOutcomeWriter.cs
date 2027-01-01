@@ -711,7 +711,7 @@ public sealed partial class DurableOutcomeWriter(
 
     private static int ValidateElementAndCheckCanonical(JsonElement element, int depth, ref bool canonical)
     {
-        if (depth > 64)
+        if (depth > 64 && element.ValueKind is JsonValueKind.Object or JsonValueKind.Array)
         {
             ThrowMaxDepthExceeded();
         }

@@ -179,6 +179,9 @@ internal sealed class PortableFrame
     private long cap = PortableLimits.MaximumBytes;
     private PortableBudget? budget;
 
+    /// <summary>Gets the number of properties visited in buffered member lookups on this frame rental.</summary>
+    internal int MemberReads { get; private set; }
+
     private bool Changed => this.replaced || this.count != 0;
 
     /// <summary>Gives a frame for one transition. The same thread gets the same frame again after <see cref="Return"/>.</summary>
@@ -262,6 +265,7 @@ internal sealed class PortableFrame
         this.count = 0;
         this.used = 0;
         this.deepest = 0;
+        this.MemberReads = 0;
         spare = this;
     }
 
@@ -955,6 +959,7 @@ internal sealed class PortableFrame
 
         while (reader.Read() && reader.TokenType == JsonTokenType.PropertyName)
         {
+            this.MemberReads++;
             bool match = reader.ValueTextEquals(name);
             reader.Read();
             if (match)

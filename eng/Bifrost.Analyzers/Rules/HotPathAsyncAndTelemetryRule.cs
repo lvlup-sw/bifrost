@@ -167,14 +167,21 @@ internal static class HotPathAsyncAndTelemetryRule
 
     private static bool IsGuardedByIsAllDataRequested(IInvocationOperation invocation)
     {
-        for (var current = invocation.Parent; current is not null; current = current.Parent)
+        var receiver = invocation.Instance;
+        if (receiver is IConditionalAccessInstanceOperation && invocation.Parent is IConditionalAccessOperation access)
         {
-            if (current is IConditionalOperation conditional && MentionsIsAllDataRequested(conditional.Condition))
+            receiver = access.Operation;
+        }
+
+        for (IOperation? current = invocation; current is not null; current = current.Parent)
+        {
+            if (current.Parent is IConditionalOperation branch && current != branch.Condition
+                && ProvesDataRequested(branch.Condition, receiver, current == branch.WhenTrue))
             {
                 return true;
             }
 
-            if (current is IBlockOperation block && PrecedingStatementGuardsIsAllDataRequested(block, invocation))
+            if (current.Parent is IBlockOperation block && HasExitGuard(block, current, receiver))
             {
                 return true;
             }
@@ -183,19 +190,20 @@ internal static class HotPathAsyncAndTelemetryRule
         return false;
     }
 
-    private static bool PrecedingStatementGuardsIsAllDataRequested(IBlockOperation block, IInvocationOperation invocation)
+    private static bool HasExitGuard(IBlockOperation block, IOperation child, IOperation? receiver)
     {
-        int callStart = invocation.Syntax.SpanStart;
-        foreach (var statement in block.Operations)
+        for (int i = block.Operations.IndexOf(child) - 1; i >= 0; i--)
         {
-            if (statement.Syntax.SpanStart >= callStart)
+            var statement = block.Operations[i];
+            if (statement is IExpressionStatementOperation { Operation: IAssignmentOperation assignment }
+                && ReachingLocalValues.SameReceiver(assignment.Target, receiver))
             {
-                break;
+                return false;
             }
 
             if (statement is IConditionalOperation { WhenFalse: null } guard
-                && MentionsIsAllDataRequested(guard.Condition)
-                && IsExitingGuard(guard.WhenTrue))
+                && IsExitingGuard(guard.WhenTrue)
+                && ProvesDataRequested(guard.Condition, receiver, false))
             {
                 return true;
             }
@@ -220,23 +228,44 @@ internal static class HotPathAsyncAndTelemetryRule
         return last is IReturnOperation or IThrowOperation or IBranchOperation;
     }
 
-    private static bool MentionsIsAllDataRequested(IOperation? operation)
+    private static bool ProvesDataRequested(IOperation condition, IOperation? receiver, bool taken)
     {
-        if (operation is null)
+        return RoslynUnwrap.AllConversions(condition) switch
+        {
+            IUnaryOperation { OperatorKind: UnaryOperatorKind.Not } negated =>
+                ProvesDataRequested(negated.Operand, receiver, !taken),
+            IBinaryOperation { OperatorKind: BinaryOperatorKind.ConditionalAnd } both when taken =>
+                ProvesDataRequested(both.LeftOperand, receiver, true) || ProvesDataRequested(both.RightOperand, receiver, true),
+            IBinaryOperation { OperatorKind: BinaryOperatorKind.ConditionalOr } either when !taken =>
+                ProvesDataRequested(either.LeftOperand, receiver, false) || ProvesDataRequested(either.RightOperand, receiver, false),
+            IBinaryOperation { OperatorKind: BinaryOperatorKind.Equals or BinaryOperatorKind.NotEquals,
+                RightOperand.ConstantValue: { HasValue: true, Value: bool expected } } comparison =>
+                ProvesDataRequested(comparison.LeftOperand, receiver, taken == (expected == (comparison.OperatorKind == BinaryOperatorKind.Equals))),
+            IIsPatternOperation test when ReachingLocalValues.SameReceiver(test.Value, receiver) => MatchesRequestedPattern(test.Pattern, taken),
+            IPropertyReferenceOperation { Property.Name: "IsAllDataRequested" } property when taken =>
+                ReachingLocalValues.SameReceiver(property.Instance, receiver),
+            IConditionalAccessOperation { WhenNotNull: IPropertyReferenceOperation { Property.Name: "IsAllDataRequested" } } access when taken =>
+                ReachingLocalValues.SameReceiver(access.Operation, receiver),
+            _ => false,
+        };
+    }
+
+    private static bool MatchesRequestedPattern(IPatternOperation pattern, bool taken)
+    {
+        if (pattern is INegatedPatternOperation negated)
+        {
+            return MatchesRequestedPattern(negated.Pattern, !taken);
+        }
+
+        if (!taken || pattern is not IRecursivePatternOperation properties)
         {
             return false;
         }
 
-        foreach (var node in operation.DescendantsAndSelf())
+        foreach (var property in properties.PropertySubpatterns)
         {
-            if (node is IPropertyReferenceOperation prop && prop.Property.Name == "IsAllDataRequested")
-            {
-                return true;
-            }
-
-            if (node is IPropertySubpatternOperation subpattern
-                && subpattern.Member is IPropertyReferenceOperation subProp
-                && subProp.Property.Name == "IsAllDataRequested")
+            if (property.Member is IPropertyReferenceOperation { Property.Name: "IsAllDataRequested" }
+                && property.Pattern is IConstantPatternOperation { Value.ConstantValue: { HasValue: true, Value: true } })
             {
                 return true;
             }

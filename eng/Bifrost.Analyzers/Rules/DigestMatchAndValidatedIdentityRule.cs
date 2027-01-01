@@ -74,7 +74,7 @@ internal static class DigestMatchAndValidatedIdentityRule
                 return;
             }
 
-            var computed = FindDigestComputation(binary.LeftOperand, binary) ?? FindDigestComputation(binary.RightOperand, binary);
+            var computed = FindDigestComputation(binary.LeftOperand) ?? FindDigestComputation(binary.RightOperand);
             if (computed is null)
             {
                 return;
@@ -156,18 +156,18 @@ internal static class DigestMatchAndValidatedIdentityRule
         computed = null;
         if (invocation.Instance is not null)
         {
-            computed = FindDigestComputation(invocation.Instance, invocation);
+            computed = FindDigestComputation(invocation.Instance);
         }
 
         foreach (var arg in invocation.Arguments)
         {
-            computed ??= FindDigestComputation(arg.Value, invocation);
+            computed ??= FindDigestComputation(arg.Value);
         }
 
         return computed is not null;
     }
 
-    private static string? FindDigestComputation(IOperation? operation, IOperation anchor)
+    private static string? FindDigestComputation(IOperation? operation, int hops = 3)
     {
         var unwrapped = RoslynUnwrap.AllConversions(operation);
         if (unwrapped is IInvocationOperation call)
@@ -175,33 +175,16 @@ internal static class DigestMatchAndValidatedIdentityRule
             return FormatDigestCall(call.TargetMethod);
         }
 
-        if (unwrapped is not ILocalReferenceOperation localRef)
+        if (hops == 0 || unwrapped is not ILocalReferenceOperation { Type.SpecialType: SpecialType.System_String } localRef)
         {
             return null;
         }
 
-        return FindLocalDigestComputation(FindRoot(anchor), localRef.Local);
-    }
-
-    private static string? FindLocalDigestComputation(IOperation root, ILocalSymbol local)
-    {
-        foreach (var node in root.Descendants())
+        foreach (var value in ReachingLocalValues.At(localRef))
         {
-            if (node is IVariableDeclaratorOperation declarator
-                && SymbolEqualityComparer.Default.Equals(declarator.Symbol, local)
-                && RoslynUnwrap.AllConversions(declarator.Initializer?.Value) is IInvocationOperation initCall
-                && FormatDigestCall(initCall.TargetMethod) is { } initLabel)
+            if (FindDigestComputation(value, hops - 1) is { } label)
             {
-                return initLabel;
-            }
-
-            if (node is ISimpleAssignmentOperation assignment
-                && assignment.Target is ILocalReferenceOperation target
-                && SymbolEqualityComparer.Default.Equals(target.Local, local)
-                && RoslynUnwrap.AllConversions(assignment.Value) is IInvocationOperation assignCall
-                && FormatDigestCall(assignCall.TargetMethod) is { } assignLabel)
-            {
-                return assignLabel;
+                return label;
             }
         }
 
@@ -244,17 +227,6 @@ internal static class DigestMatchAndValidatedIdentityRule
 
         memberLabel = fieldOwner.Name + "." + field.Field.Name;
         return true;
-    }
-
-    private static IOperation FindRoot(IOperation operation)
-    {
-        var current = operation;
-        while (current.Parent is { } parent)
-        {
-            current = parent;
-        }
-
-        return current;
     }
 
     private static string Place(ISymbol? symbol)

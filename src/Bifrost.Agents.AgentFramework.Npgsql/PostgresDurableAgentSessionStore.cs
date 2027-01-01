@@ -456,7 +456,7 @@ public sealed class PostgresDurableAgentSessionStore : IRenewableAgentSessionSto
 
     private static bool ExceedsMaxDepth(JsonElement element, int maxDepth, int depth = 0)
     {
-        if (depth > maxDepth)
+        if (depth >= maxDepth && element.ValueKind is JsonValueKind.Object or JsonValueKind.Array)
         {
             return true;
         }

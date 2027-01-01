@@ -151,12 +151,19 @@ public sealed partial class PlPgSqlProtocolChecksTests
             """;
 
         await Assert.That(CheckPg006GenericPlanFunction("bifrost_server.broken_oltp_v1", missingGenericControl)).IsNotEmpty();
-        await Assert.That(CheckPg006GenericPlanFunction("bifrost_server.valid_oltp_v1", validGenericControl)).IsEmpty();
+        const string validName = "bifrost_server.valid_oltp_v1";
+        const string custom = "ALTER FUNCTION bifrost_server.valid_oltp_v1(uuid[]) SET plan_cache_mode TO force_custom_plan;";
+        const string generic = "ALTER FUNCTION bifrost_server.valid_oltp_v1(uuid[]) SET plan_cache_mode = force_generic_plan;";
+        await Assert.That(CheckPg006GenericPlanFunction(validName, validGenericControl)).IsEmpty();
+        await Assert.That(CheckPg006GenericPlanFunction(validName, validGenericControl + custom)).IsNotEmpty();
+        await Assert.That(CheckPg006GenericPlanFunction(validName, validGenericControl + custom + generic)).IsEmpty();
+        await Assert.That(CheckPg006GenericPlanFunction(validName, validGenericControl + "ALTER FUNCTION bifrost_server.valid_oltp_v1(uuid[]) RESET jit;")).IsNotEmpty();
+        await Assert.That(CheckPg006GenericPlanFunction(validName, validGenericControl + "ALTER FUNCTION bifrost_server.valid_oltp_v1(uuid[]) RESET ALL;")).IsNotEmpty();
     }
 
     /// <summary>
     /// PG014 (U-22): every active <c>FOR EACH ROW</c> <c>UPDATE</c> trigger on a hot runtime table
-    /// carries a SQL-level <c>WHEN (... IS DISTINCT FROM ...)</c> guard.
+    /// guards a change of the same column with <c>IS DISTINCT FROM</c> or a strict revision transition.
     /// </summary>
     [Test]
     public async Task Pg014_HotTableForEachRowUpdateTriggers_RequireWhenGuard_WithBrokenControl()
@@ -171,7 +178,7 @@ public sealed partial class PlPgSqlProtocolChecksTests
         }
 
         await Assert.That(violations).IsEmpty()
-            .Because("PG014: every active FOR EACH ROW UPDATE trigger on a hot runtime table must carry a WHEN (... IS DISTINCT FROM ...) guard:\n" + string.Join("\n", violations));
+            .Because("PG014: every active FOR EACH ROW UPDATE trigger on a hot runtime table must guard an OLD to NEW change in WHEN:\n" + string.Join("\n", violations));
 
         const string unguardedTrigger = """
             CREATE TRIGGER bad_run_update
@@ -188,6 +195,10 @@ public sealed partial class PlPgSqlProtocolChecksTests
             """;
 
         await Assert.That(CheckPg014HotTrigger("bifrost_server.workflow_run", "bad_run_update", unguardedTrigger)).IsNotEmpty();
+        var nullOnly = guardedTrigger.Replace("IS DISTINCT FROM OLD.status", "IS NOT NULL", StringComparison.Ordinal);
+        var unrelated = guardedTrigger.Replace("OLD.status", "OLD.run_id", StringComparison.Ordinal);
+        await Assert.That(CheckPg014HotTrigger("bifrost_server.workflow_run", "null_only", nullOnly)).IsNotEmpty();
+        await Assert.That(CheckPg014HotTrigger("bifrost_server.workflow_run", "unrelated", unrelated)).IsNotEmpty();
         await Assert.That(CheckPg014HotTrigger("bifrost_server.workflow_run", "good_run_update", guardedTrigger)).IsEmpty();
     }
 
@@ -271,6 +282,18 @@ public sealed partial class PlPgSqlProtocolChecksTests
             END;
             $$;
             """;
+        const string brokenLoop = """
+            CREATE FUNCTION bifrost_server.bad_loop_v1(p_pools text[])
+            RETURNS void LANGUAGE plpgsql AS $$
+            DECLARE item text;
+            BEGIN
+                PERFORM x FROM unnest(p_pools) AS x GROUP BY x;
+                FOREACH item IN ARRAY p_pools LOOP
+                    UPDATE bifrost_allocation.pool SET active_count = active_count + 1 WHERE name = item;
+                END LOOP;
+            END;
+            $$;
+            """;
         const string validBatchedPoolWrite = """
             CREATE OR REPLACE FUNCTION bifrost_server.good_batch_pool_v1(p_pools text[])
             RETURNS void LANGUAGE plpgsql AS $$
@@ -289,23 +312,38 @@ public sealed partial class PlPgSqlProtocolChecksTests
             """;
 
         await Assert.That(CheckPg016SharedRowAmortization("bifrost_server.bad_scalar_pool_v1", brokenScalarPoolWrite)).IsNotEmpty();
+        await Assert.That(CheckPg016SharedRowAmortization("bifrost_server.bad_loop_v1", brokenLoop)).IsNotEmpty();
         await Assert.That(CheckPg016SharedRowAmortization("bifrost_server.good_batch_pool_v1", validBatchedPoolWrite)).IsEmpty();
     }
 
     private static List<string> CheckPg006GenericPlanFunction(string fnName, string fullSql)
     {
         var problems = new List<string>();
-        if (!EnableSeqscanOffRegex().IsMatch(fullSql))
+        var settings = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var options = FunctionBodyRegex().Replace(fullSql, string.Empty);
+        foreach (Match clause in FunctionSettingRegex().Matches(options))
+        {
+            string key = clause.Groups["key"].Value;
+            if (key.Equals("all", StringComparison.OrdinalIgnoreCase))
+            {
+                settings.Clear();
+                continue;
+            }
+
+            settings[key] = clause.Groups["value"].Value;
+        }
+
+        if (!string.Equals(settings.GetValueOrDefault("enable_seqscan"), "off", StringComparison.OrdinalIgnoreCase))
         {
             problems.Add($"PG006: '{fnName}' is missing 'SET enable_seqscan = off'.");
         }
 
-        if (!JitOffRegex().IsMatch(fullSql))
+        if (!string.Equals(settings.GetValueOrDefault("jit"), "off", StringComparison.OrdinalIgnoreCase))
         {
             problems.Add($"PG006: '{fnName}' is missing 'SET jit = off'.");
         }
 
-        if (!ForceGenericPlanRegex().IsMatch(fullSql))
+        if (!string.Equals(settings.GetValueOrDefault("plan_cache_mode"), "force_generic_plan", StringComparison.OrdinalIgnoreCase))
         {
             problems.Add($"PG006: '{fnName}' is missing 'SET plan_cache_mode = force_generic_plan'.");
         }
@@ -325,7 +363,7 @@ public sealed partial class PlPgSqlProtocolChecksTests
 
         if (!TriggerWhenGuardRegex().IsMatch(definitionSql))
         {
-            problems.Add($"PG014: FOR EACH ROW UPDATE trigger '{triggerName}' on hot table '{tableName}' lacks a SQL-level WHEN (...) guard.");
+            problems.Add($"PG014: FOR EACH ROW UPDATE trigger '{triggerName}' on hot table '{tableName}' lacks a change comparison in WHEN.");
         }
 
         return problems;
@@ -355,10 +393,11 @@ public sealed partial class PlPgSqlProtocolChecksTests
         int returnsIdx = definitionSql.IndexOf("RETURNS", StringComparison.OrdinalIgnoreCase);
         string header = returnsIdx > 0 ? definitionSql[..returnsIdx] : definitionSql;
         bool hasArrayInput = header.Contains("[]", StringComparison.Ordinal);
-        bool hasGroupBy = definitionSql.Contains("GROUP BY", StringComparison.OrdinalIgnoreCase);
-        if (!hasArrayInput || !hasGroupBy)
+        bool groupedMutation = definitionSql.Split(';').Any(static statement =>
+            SharedContentionMutationRegex().IsMatch(statement) && GroupedUnnestRegex().IsMatch(statement));
+        if (!hasArrayInput || !groupedMutation)
         {
-            problems.Add($"PG016: '{fnName}' mutates shared contention table '{sharedMatch.Groups[1].Value}' without array ([]) batch inputs and GROUP BY delta amortization.");
+            problems.Add($"PG016: '{fnName}' mutates shared contention table '{sharedMatch.Groups[1].Value}' without array inputs and grouped unnest deltas in the mutation.");
         }
 
         return problems;
@@ -469,7 +508,7 @@ public sealed partial class PlPgSqlProtocolChecksTests
     [GeneratedRegex(@"CREATE\s+(?:OR\s+REPLACE\s+)?FUNCTION\s+([a-z0-9_]+\.[a-z0-9_]+)\s*\(([\s\S]*?)\)\s*RETURNS[\s\S]*?AS\s+\$([a-z0-9_]*)\$[\s\S]*?\$\3\$[^;]*;", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
     private static partial Regex ActiveCreateFunctionRegex();
 
-    [GeneratedRegex(@"ALTER\s+FUNCTION\s+([a-z0-9_]+\.[a-z0-9_]+)\s*\([^;]*?SET\s+[^;]+;", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"ALTER\s+FUNCTION\s+([a-z0-9_]+\.[a-z0-9_]+)\s*\([^;]*?\b(?:SET|RESET)\s+[^;]+;", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
     private static partial Regex ActiveAlterFunctionRegex();
 
     [GeneratedRegex(@"DROP\s+FUNCTION\s+(?:IF\s+EXISTS\s+)?([a-z0-9_]+\.[a-z0-9_]+)", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
@@ -481,14 +520,14 @@ public sealed partial class PlPgSqlProtocolChecksTests
     [GeneratedRegex(@"DROP\s+TRIGGER\s+(?:IF\s+EXISTS\s+)?([a-z0-9_]+)\s+ON\s+([a-z0-9_]+\.[a-z0-9_]+)", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
     private static partial Regex ActiveDropTriggerRegex();
 
-    [GeneratedRegex(@"\bSET\s+enable_seqscan\s*(?:=|\bTO\b)\s*'?off'?\b", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
-    private static partial Regex EnableSeqscanOffRegex();
+    [GeneratedRegex(@"\bAS\s+\$(\w*)\$[\s\S]*?\$\1\$", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
+    private static partial Regex FunctionBodyRegex();
 
-    [GeneratedRegex(@"\bSET\s+jit\s*(?:=|\bTO\b)\s*'?off'?\b", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
-    private static partial Regex JitOffRegex();
+    [GeneratedRegex(@"\b(?:SET\s+(?<key>enable_seqscan|jit|plan_cache_mode)\s*(?:=|\bTO\b)\s*'?(?<value>\w+)|RESET\s+(?<key>enable_seqscan|jit|plan_cache_mode|all)\b)", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
+    private static partial Regex FunctionSettingRegex();
 
-    [GeneratedRegex(@"\bSET\s+plan_cache_mode\s*(?:=|\bTO\b)\s*'?force_generic_plan'?\b", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
-    private static partial Regex ForceGenericPlanRegex();
+    [GeneratedRegex(@"\bunnest\s*\([\s\S]*?\bGROUP\s+BY\b", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
+    private static partial Regex GroupedUnnestRegex();
 
     [GeneratedRegex(@"\bFOR\s+EACH\s+ROW\b", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
     private static partial Regex ForEachRowRegex();
@@ -496,7 +535,7 @@ public sealed partial class PlPgSqlProtocolChecksTests
     [GeneratedRegex(@"\bUPDATE\b", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
     private static partial Regex TriggerUpdateEventRegex();
 
-    [GeneratedRegex(@"\bWHEN\s*\([^)]*\b(?:IS\s+DISTINCT\s+FROM|IS\s+NOT\s+NULL|IS\s+NULL|<>|!=|=)\b", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"\bWHEN\s*\([\s\S]*?\b(?:OLD\.(\w+)\s+IS\s+DISTINCT\s+FROM\s+NEW\.\1\b|NEW\.(\w+)\s+IS\s+DISTINCT\s+FROM\s+OLD\.\2\b|OLD\.(\w+)\s*=\s*(\d+)\s+AND\s+NEW\.\3\s*>\s*\4\b)", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
     private static partial Regex TriggerWhenGuardRegex();
 
     [GeneratedRegex(@"::jsonb\b|\bjsonb_build_object\s*\(|\bjsonb_agg\s*\(", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]

@@ -134,11 +134,11 @@ internal static class LookupAndIdentifierSubstrateRule
         public void CheckObjectCreation(OperationAnalysisContext context)
         {
             var creation = (IObjectCreationOperation)context.Operation;
-            if (creation.Arguments.Length == 0
-                || context.ContainingSymbol is not IMethodSymbol method
+            if (context.ContainingSymbol is not IMethodSymbol method
                 || !method.Name.StartsWith("With", StringComparison.Ordinal)
                 || method.ContainingType is not { IsRecord: true }
-                || !IsClosedEnumDictionary(creation.Type))
+                || !IsClosedEnumDictionary(creation.Type)
+                || !HasSourceCollection(creation.Constructor))
             {
                 return;
             }
@@ -213,6 +213,18 @@ internal static class LookupAndIdentifierSubstrateRule
         }
 
         return false;
+    }
+
+    private static bool HasSourceCollection(IMethodSymbol? constructor)
+    {
+        if (constructor is not { Parameters.Length: > 0 }
+            || constructor.Parameters[0].Type is not INamedTypeSymbol source)
+        {
+            return false;
+        }
+
+        return TypeNames.FullName(source.OriginalDefinition) is
+            "System.Collections.Generic.IDictionary`2" or "System.Collections.Generic.IEnumerable`1";
     }
 
     private static bool IsClosedEnumDictionary(ITypeSymbol? type)

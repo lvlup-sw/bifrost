@@ -381,15 +381,14 @@ internal static class UnbatchedHotPathPersistenceRule
 
     private static bool BodyUsesArrayBatchParameter(IInvocationOperation invocation)
     {
-        IOperation root = invocation;
-        while (root.Parent is { } parent)
+        for (IOperation? current = invocation; current is not null; current = current.Parent)
         {
-            root = parent;
-        }
+            if (current is IAnonymousFunctionOperation or ILocalFunctionOperation)
+            {
+                break;
+            }
 
-        foreach (var node in root.Descendants())
-        {
-            if (IsArrayBatchNode(node))
+            if (current.Parent is IBlockOperation block && HasBatchBinding(block, current, invocation.Instance))
             {
                 return true;
             }
@@ -398,25 +397,84 @@ internal static class UnbatchedHotPathPersistenceRule
         return false;
     }
 
-    private static bool IsArrayBatchNode(IOperation node)
+    private static bool HasBatchBinding(IBlockOperation block, IOperation child, IOperation? command)
     {
-        if (node is IFieldReferenceOperation field
-            && field.Field.Name == "Array"
-            && field.Field.ContainingType?.Name == "NpgsqlDbType")
+        for (int i = block.Operations.IndexOf(child) - 1; i >= 0; i--)
         {
-            return true;
+            var statement = block.Operations[i];
+            if (statement is IExpressionStatementOperation { Operation: IAssignmentOperation assignment }
+                && ReachingLocalValues.SameReceiver(assignment.Target, command))
+            {
+                return false;
+            }
+
+            if (statement is IExpressionStatementOperation or IVariableDeclarationGroupOperation
+                && BindsArray(statement, command))
+            {
+                return true;
+            }
         }
 
-        if (node is IInvocationOperation call
-            && call.TargetMethod.ContainingType is { Name: "PgParamBuilder" or "PooledUnnestBatch" or "PooledUnnestColumn" }
-            && call.TargetMethod.Name.IndexOf("Array", StringComparison.Ordinal) >= 0)
+        return false;
+    }
+
+    private static bool BindsArray(IOperation statement, IOperation? command)
+    {
+        foreach (var operation in statement.Descendants())
         {
-            return true;
+            if (operation is IInvocationOperation call && IsArrayBinding(call)
+                && UsesParametersOf(call.Instance, command, 3))
+            {
+                return true;
+            }
         }
 
-        return node is IObjectCreationOperation created
-            && created.Type is INamedTypeSymbol createdType
-            && createdType.Name is "PooledUnnestBatch" or "PooledUnnestColumn";
+        return false;
+    }
+
+    private static bool IsArrayBinding(IInvocationOperation call)
+    {
+        if (call.TargetMethod.ContainingType.Name == "PgParamBuilder")
+        {
+            return call.TargetMethod.Name.IndexOf("Array", StringComparison.Ordinal) >= 0;
+        }
+
+        if (!call.TargetMethod.Name.StartsWith("Add", StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        foreach (var node in call.Descendants())
+        {
+            if (node is IFieldReferenceOperation { Field: { Name: "Array", ContainingType.Name: "NpgsqlDbType" } })
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool UsesParametersOf(IOperation? expression, IOperation? command, int hops)
+    {
+        var value = RoslynUnwrap.AllConversions(expression);
+        while (value is IInvocationOperation { TargetMethod.ContainingType.Name: "PgParamBuilder" } builder)
+        {
+            value = builder.Instance ?? (builder.Arguments.Length > 0 ? builder.Arguments[0].Value : null);
+        }
+
+        if (value is IPropertyReferenceOperation { Property.Name: "Parameters" } parameters)
+        {
+            return ReachingLocalValues.SameReceiver(parameters.Instance, command);
+        }
+
+        if (hops == 0 || value is not ILocalReferenceOperation local)
+        {
+            return false;
+        }
+
+        var sources = ReachingLocalValues.At(local);
+        return sources.Count == 1 && UsesParametersOf(sources[0], command, hops - 1);
     }
 
     private static bool IsInsideCatchClause(IOperation operation)

@@ -41,7 +41,7 @@ public static class ScheduleOccurrenceCalculator
     private const int ScanLimit = 512;
     private const int BatchLimit = 100;
     private const long MaxGeneration = 9_007_199_254_740_991;
-    private static readonly Encoding ManualRequestEncoding = new UTF8Encoding(false, true);
+    private static readonly Encoding StrictUtf8 = new UTF8Encoding(false, true);
 
 #if !BIFROST_ANALYZER
     internal const int MaxCachedExpressions = 4096;
@@ -444,7 +444,7 @@ public static class ScheduleOccurrenceCalculator
     {
         CheckScope(scope);
         PortablePlatform.ThrowIfNullOrWhiteSpace(requestId, nameof(requestId));
-        if (requestId.IndexOf('\0') >= 0 || ManualRequestEncoding.GetByteCount(requestId) > 512)
+        if (requestId.IndexOf('\0') >= 0 || StrictUtf8.GetByteCount(requestId) > 512)
         {
             throw new ArgumentException("Use at most 512 UTF-8 bytes without NUL.", nameof(requestId));
         }
@@ -462,19 +462,19 @@ public static class ScheduleOccurrenceCalculator
             Span<byte> utf8 = stackalloc byte[1024];
             prefix.CopyTo(utf8);
             int pos = prefix.Length;
-            pos += ManualRequestEncoding.GetBytes(scope.Service.AsSpan(), utf8.Slice(pos));
+            pos += StrictUtf8.GetBytes(scope.Service.AsSpan(), utf8.Slice(pos));
             utf8[pos++] = 0;
-            pos += ManualRequestEncoding.GetBytes(scope.Tenant.AsSpan(), utf8.Slice(pos));
+            pos += StrictUtf8.GetBytes(scope.Tenant.AsSpan(), utf8.Slice(pos));
             utf8[pos++] = 0;
-            pos += ManualRequestEncoding.GetBytes(scope.Key.AsSpan(), utf8.Slice(pos));
+            pos += StrictUtf8.GetBytes(scope.Key.AsSpan(), utf8.Slice(pos));
             utf8[pos++] = 0;
-            pos += ManualRequestEncoding.GetBytes(requestId.AsSpan(), utf8.Slice(pos));
+            pos += StrictUtf8.GetBytes(requestId.AsSpan(), utf8.Slice(pos));
 
             return Bifrost.Buffers.Utf8Sha256.HexLower(utf8[..pos]);
         }
 #endif
 
-        return PortablePlatform.Sha256Hex(ManualRequestEncoding.GetBytes(
+        return PortablePlatform.Sha256Hex(StrictUtf8.GetBytes(
             $"bifrost-manual-schedule-v2\0{scope.Service}\0{scope.Tenant}\0{scope.Key}\0{requestId}"));
     }
 
@@ -782,7 +782,7 @@ public static class ScheduleOccurrenceCalculator
             return false;
         }
 
-        var reader = new Utf8JsonReader(System.Text.Encoding.UTF8.GetBytes(registration.PayloadJson));
+        var reader = new Utf8JsonReader(StrictUtf8.GetBytes(registration.PayloadJson));
         if (!reader.Read())
         {
             throw new JsonException("The cadence registration payload is empty.");

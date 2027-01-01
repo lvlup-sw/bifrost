@@ -994,10 +994,25 @@ public class DeterministicChecksTests
     [Test]
     public async Task Check22_1_WorkflowResultDocumentHasNoDoubleEncodedJsonShim()
     {
-        var files = RepoTree.Files("src", "*.cs");
-        var hits = RepoTree.Grep(files, new Regex(@"\bJsonbPreserves\b|record\s+WorkflowResultDocument\s*\([^)]*string\s+Json\b", RegexOptions.CultureInvariant))
-            .Where(hit => !IsCommentLine(hit.Text))
-            .ToList();
+        var shim = new Regex(@"\bJsonbPreserves\b|\brecord\s+(?:(?:class|struct)\s+)?WorkflowResultDocument\s*\([^)]*\bstring\s+Json\b", RegexOptions.CultureInvariant);
+        await Assert.That(shim.IsMatch("record WorkflowResultDocument(\n    string Json,\n    int Version);")).IsTrue();
+
+        var hits = new List<Hit>();
+        foreach (var file in RepoTree.Files("src", "*.cs"))
+        {
+            var source = File.ReadAllText(file);
+            if (!source.Contains("WorkflowResultDocument", StringComparison.Ordinal) && !source.Contains("JsonbPreserves", StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            var code = SourceText.StripCSharpCommentsAndStrings(source);
+            foreach (Match match in shim.Matches(code))
+            {
+                var line = code.AsSpan(0, match.Index).Count('\n') + 1;
+                hits.Add(new Hit(RepoTree.Relative(file), line, match.Value.Trim()));
+            }
+        }
 
         await AssertNoHits(
             "22.1",

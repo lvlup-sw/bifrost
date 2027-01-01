@@ -39,11 +39,17 @@ public sealed class SerializationBoundaryConservationTests
         var planner = new WorkflowPlanner(table, bindings);
 
         var initialJson = Bifrost.Buffers.DetachedJson.ParseElement("""{"count":0}"""u8);
+        var warmup = planner.Enter(initialJson);
+        _ = planner.Walk(ref warmup);
+        bindings.Reset();
         var cursor = planner.Enter(initialJson);
+        long before = GC.GetAllocatedBytesForCurrentThread();
         while (planner.Walk(ref cursor))
         {
         }
 
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        await Assert.That(allocated).IsEqualTo(0L).Because("With prebuilt binding values, even a single planner JSON reparse allocates.");
         await Assert.That(cursor.State.GetProperty("count").GetInt32()).IsEqualTo(10);
         await Assert.That(bindings.TypedStepInvocations).IsEqualTo(10);
         await Assert.That(bindings.JsonConversions).IsLessThanOrEqualTo(2);
@@ -70,7 +76,14 @@ public sealed class SerializationBoundaryConservationTests
             arms[i] = new JoinArmOutcome($"arm-{i}", "Completed", armState);
         }
 
+        _ = planner.Join(mergeBinding, EmptySeed, arms);
+        bindings.Reset();
+        long before = GC.GetAllocatedBytesForCurrentThread();
         var merged = planner.Join(mergeBinding, EmptySeed, arms);
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        await Assert.That(allocated).IsEqualTo(0L).Because("A seed reparse or a copy of the arms would allocate.");
+        await Assert.That(bindings.Sum).IsEqualTo(136);
 
         await Assert.That(merged.GetProperty("total").GetInt32()).IsEqualTo(136);
         await Assert.That(bindings.SpanJoinInvocations).IsEqualTo(1);
@@ -113,6 +126,52 @@ public sealed class SerializationBoundaryConservationTests
         var counters = new PortableCounters();
         var frame = PortableFrame.Rent(counters, EmptySeed);
         JsonElement result;
+        int reads;
+        try
+        {
+            result = frame.Evaluate(program);
+            reads = frame.MemberReads;
+        }
+        finally
+        {
+            frame.Return();
+        }
+
+        await Assert.That(result.GetInt32()).IsEqualTo(42);
+        await Assert.That(reads).IsEqualTo(1);
+    }
+
+    /// <summary>An interrupted step keeps the live state at the last completed step visible to the host.</summary>
+    [Test]
+    public async Task CancellationMaterializesTypedStateBeforeRethrowing()
+    {
+        var table = CompileTenStepPureWorkflow().Transitions.Single();
+        var bindings = new CountingPureStepBindings { CancelAt = 4 };
+        var planner = new WorkflowPlanner(table, bindings);
+        var cursor = planner.Enter(Bifrost.Buffers.DetachedJson.ParseElement("""{"count":0}"""u8));
+        await Assert.That(() => planner.Walk(ref cursor)).Throws<OperationCanceledException>();
+        await Assert.That(cursor.State.GetProperty("count").GetInt32()).IsEqualTo(3);
+        bindings.CancelAt = 0;
+        _ = planner.Walk(ref cursor);
+        await Assert.That(cursor.State.GetProperty("count").GetInt32()).IsEqualTo(10);
+    }
+
+    /// <summary>A portable update can copy one indexed join arm and keep its other members.</summary>
+    [Test]
+    public async Task PortableUpdateTargetsAnIndexedJoinArm()
+    {
+        var expression = Bifrost.Buffers.DetachedJson.ParseElement("""
+            {
+              "kind":"update",
+              "target":{"kind":"binary","op":"index",
+                  "left":{"kind":"field","input":"arms","path":[]},
+                  "right":{"kind":"literal","value":{"type":"integer","value":0}}},
+              "set":[{"path":["state","total"],"value":{"kind":"literal","value":{"type":"integer","value":42}}}]
+            }
+            """u8);
+        var program = PortableProgram.Compile("conservation.update-arm", expression, ["state", "arms"], [null, null], null, state: false);
+        var frame = PortableFrame.RentForJoin(new PortableCounters(), EmptySeed, [new JoinArmOutcome("a", "Completed", EmptySeed)]);
+        JsonElement result;
         try
         {
             result = frame.Evaluate(program);
@@ -122,44 +181,10 @@ public sealed class SerializationBoundaryConservationTests
             frame.Return();
         }
 
-        await Assert.That(result.GetInt32()).IsEqualTo(42);
-        await Assert.That(CountAdvancesUntilFirstField(BuildThirtyTwoFieldJson())).IsEqualTo(1);
-    }
-
-    private static byte[] BuildThirtyTwoFieldJson()
-    {
-        var map = new Dictionary<string, int>(32, StringComparer.Ordinal) { ["first"] = 42 };
-        for (int i = 1; i < 32; i++)
-        {
-            map[$"trailing_{i:D2}"] = i;
-        }
-
-        return JsonSerializer.SerializeToUtf8Bytes(map);
-    }
-
-    private static int CountAdvancesUntilFirstField(ReadOnlySpan<byte> utf8)
-    {
-        var reader = new Utf8JsonReader(utf8);
-        if (!reader.Read() || reader.TokenType != JsonTokenType.StartObject)
-        {
-            return -1;
-        }
-
-        int advances = 0;
-        while (reader.Read() && reader.TokenType == JsonTokenType.PropertyName)
-        {
-            advances++;
-            bool match = reader.ValueTextEquals("first"u8);
-            reader.Read();
-            if (match)
-            {
-                return advances;
-            }
-
-            reader.Skip();
-        }
-
-        return -1;
+        await Assert.That(result.GetProperty("arm").GetString()).IsEqualTo("a");
+        await Assert.That(result.GetProperty("outcome").GetString()).IsEqualTo("Completed");
+        await Assert.That(result.GetProperty("state").GetProperty("total").GetInt32()).IsEqualTo(42);
+        await Assert.That(EmptySeed.GetProperty("total").GetInt32()).IsEqualTo(0);
     }
 
     private static CompiledService CompileTenStepPureWorkflow()
@@ -186,6 +211,17 @@ public sealed class SerializationBoundaryConservationTests
 
     private sealed class CountingPureStepBindings : IContinuationBindings
     {
+        private readonly TenStepState[] states = Enumerable.Range(0, 11).Select(static i => new TenStepState(i)).ToArray();
+        private readonly JsonElement[] materialized = Enumerable.Range(0, 11).Select(static i => SerializeState(new TenStepState(i))).ToArray();
+
+        public int CancelAt { get; set; }
+
+        public void Reset()
+        {
+            this.TypedStepInvocations = 0;
+            this.JsonConversions = 0;
+        }
+
         public int TypedStepInvocations { get; private set; }
 
         public int JsonConversions { get; private set; }
@@ -199,11 +235,15 @@ public sealed class SerializationBoundaryConservationTests
 
         public WorkflowStateValue InvokeStateStep(BindingReference binding, in WorkflowStateValue state)
         {
-            this.TypedStepInvocations++;
+            if (++this.TypedStepInvocations == this.CancelAt)
+            {
+                throw new OperationCanceledException();
+            }
+
             TenStepState current = state.Typed is TenStepState typed
                 ? typed
                 : this.DeserializeFromJson(state.Json);
-            return WorkflowStateValue.FromTyped(new TenStepState(current.Count + 1), StateSchemaId);
+            return WorkflowStateValue.FromTyped(this.states[current.Count + 1], StateSchemaId);
         }
 
         public JsonElement MaterializeState(in WorkflowStateValue state)
@@ -214,13 +254,13 @@ public sealed class SerializationBoundaryConservationTests
             }
 
             this.JsonConversions++;
-            return SerializeState((TenStepState)state.Typed!);
+            return this.materialized[((TenStepState)state.Typed!).Count];
         }
 
         private TenStepState DeserializeFromJson(JsonElement element)
         {
             this.JsonConversions++;
-            return new TenStepState(element.GetProperty("count").GetInt32());
+            return this.states[element.GetProperty("count").GetInt32()];
         }
 
         private static JsonElement SerializeState(TenStepState state) =>
@@ -229,6 +269,17 @@ public sealed class SerializationBoundaryConservationTests
 
     private sealed class CountingJoinBindings : IContinuationBindings
     {
+        private readonly JsonElement result = Bifrost.Buffers.DetachedJson.ParseElement("""{"total":136}"""u8);
+
+        public int Sum { get; private set; }
+
+        public void Reset()
+        {
+            this.SpanJoinInvocations = 0;
+            this.JsonArrayFallbackInvocations = 0;
+            this.Sum = 0;
+        }
+
         public int SpanJoinInvocations { get; private set; }
 
         public int JsonArrayFallbackInvocations { get; private set; }
@@ -248,8 +299,8 @@ public sealed class SerializationBoundaryConservationTests
                 sum += arms[i].State.GetProperty("value").GetInt32();
             }
 
-            var merged = Bifrost.Buffers.DetachedJson.ParseElement(System.Text.Encoding.UTF8.GetBytes($"{{\"total\":{sum}}}"));
-            return WorkflowStateValue.FromJson(merged);
+            this.Sum = sum;
+            return WorkflowStateValue.FromJson(this.result);
         }
     }
 }

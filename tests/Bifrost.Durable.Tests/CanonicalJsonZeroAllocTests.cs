@@ -22,6 +22,18 @@ namespace Bifrost.Durable.Tests;
 public sealed class CanonicalJsonZeroAllocTests
 {
     [Test]
+    public async Task OutcomeDepthCountsContainersAndAllowsScalarsAtTheLimit()
+    {
+        using var valid = JsonDocument.Parse(new string('[', 64) + "0" + new string(']', 64));
+        DurableOutcomeWriter.ValidateNoDuplicateProperties(valid.RootElement);
+
+        using var tooDeep = JsonDocument.Parse(
+            new string('[', 64) + "{}" + new string(']', 64),
+            new JsonDocumentOptions { MaxDepth = 65 });
+        await Assert.That(() => DurableOutcomeWriter.ValidateNoDuplicateProperties(tooDeep.RootElement)).Throws<JsonException>();
+    }
+
+    [Test]
     public async Task ContainsJsonNullEscapeUtf8MatchesUtf16UnescapeAcrossEdgeCases()
     {
         string[] rawJsonStrings =

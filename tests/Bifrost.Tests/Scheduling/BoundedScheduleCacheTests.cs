@@ -25,6 +25,24 @@ public sealed class BoundedScheduleCacheTests
     private static readonly BindingReference Binding = new("report.request", [PlatformSchemas.Occurrence], "report.input");
     private static readonly string Digest = new('c', 64);
 
+    [Test]
+    public async Task RegisteredCadenceRequiresWellFormedUtf16()
+    {
+        static bool Valid(string payload)
+        {
+            var cadence = new CadenceDefinition(CadenceKind.Custom)
+            {
+                Registration = new RegisteredCadence(JobKey, payload, TimeSpan.FromMinutes(1)),
+            };
+            return ScheduleOccurrenceCalculator.IsValid(
+                new ScheduleDefinition("calendar", 1, JobKey, cadence, "UTC", MissedOccurrencePolicy.Coalesce, null, Binding));
+        }
+
+        await Assert.That(Valid("\"\ud83d\ude00\"")).IsTrue();
+        await Assert.That(Valid("\"\ud800\"")).IsFalse();
+        await Assert.That(Valid("\"\udc00\"")).IsFalse();
+    }
+
     /// <summary>
     /// Verifies that parsing more than <see cref="ScheduleOccurrenceCalculator.MaxCachedExpressions"/>
     /// distinct cron expressions stays strictly bounded at capacity.

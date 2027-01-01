@@ -153,6 +153,16 @@ public sealed class U22ConservationRulesTests
                         return doc.RootElement.ValueKind;
                     }
 
+                    public static string IndependentParse(JsonElement element, byte[] otherUtf8)
+                    {
+                        _ = element.GetRawText();
+                        using var doc = JsonDocument.Parse(otherUtf8);
+                        return doc.RootElement.GetRawText();
+                    }
+
+                    public static string ExtractAfterParse(byte[] utf8) =>
+                        JsonDocument.Parse(utf8).RootElement.GetRawText();
+
                     public static JsonValueKind BadReparse(JsonElement element)
                     {
                         string raw = element.GetRawText();
@@ -257,6 +267,12 @@ public sealed class U22ConservationRulesTests
 
                 public sealed record BadBudget(Dictionary<Kind, long> Map)
                 {
+                    public Dictionary<Kind, long> WithCapacity() => new(4);
+
+                    public Dictionary<Kind, long> WithComparer() => new(EqualityComparer<Kind>.Default);
+
+                    public Dictionary<Kind, long> WithBoth() => new(4, EqualityComparer<Kind>.Default);
+
                     public BadBudget WithAdded(Kind k, long v)
                     {
                         var copy = new Dictionary<Kind, long>(this.Map);
@@ -323,6 +339,28 @@ public sealed class U22ConservationRulesTests
                         return await this.BadPrivateHelperAsync();
                     }
 
+                    public void Tags(Activity activity, Activity other)
+                    {
+                        if (!activity.IsAllDataRequested)
+                        {
+                            activity.SetTag("inverted", 1);
+                        }
+
+                        if (other.IsAllDataRequested)
+                        {
+                            activity.SetTag("wrong", 1);
+                        }
+
+                        if (activity.IsAllDataRequested) return;
+                        activity.SetTag("exit", 1);
+                    }
+
+                    public void Guarded(Activity activity)
+                    {
+                        if (activity is not { IsAllDataRequested: true }) return;
+                        activity.SetTag("guarded", 1);
+                    }
+
                     private async Task<int> BadPrivateHelperAsync()
                     {
                         await Task.CompletedTask;
@@ -341,7 +379,10 @@ public sealed class U22ConservationRulesTests
         var result = await AnalyzerHarness.RunAsync(source, scope);
 
         await Assert.That(result.CompilerErrors).IsEmpty();
-        await Assert.That(result.Ids).IsEquivalentTo([BfiCatalog.Bfi030, BfiCatalog.Bfi030, BfiCatalog.Bfi030]);
+        await Assert.That(result.Ids).IsEquivalentTo([
+            BfiCatalog.Bfi030, BfiCatalog.Bfi030, BfiCatalog.Bfi030,
+            BfiCatalog.Bfi030, BfiCatalog.Bfi030, BfiCatalog.Bfi030,
+        ]);
     }
 
     [Test]
@@ -370,6 +411,32 @@ public sealed class U22ConservationRulesTests
 
                 public static class Probe
                 {
+                    public static bool CompareBeforeDigest(string input)
+                    {
+                        string value = "ready";
+                        bool ready = value == "ready";
+                        value = CanonicalJsonDigest.ComputeHex(input);
+                        return ready;
+                    }
+
+                    public static bool CompareAfterOverwrite(string input)
+                    {
+                        string value = CanonicalJsonDigest.ComputeHex(input);
+                        value = input;
+                        return value.Equals("ready");
+                    }
+
+                    public static bool ConditionalOverwrite(string input, bool clear)
+                    {
+                        string value = CanonicalJsonDigest.ComputeHex(input);
+                        if (clear)
+                        {
+                            value = input;
+                        }
+
+                        return value == "ready";
+                    }
+
                     public static bool BadDigestCheck(string input, string expected)
                     {
                         var hex = CanonicalJsonDigest.ComputeHex(input);
@@ -391,6 +458,6 @@ public sealed class U22ConservationRulesTests
         var result = await AnalyzerHarness.RunAsync(source, scope);
 
         await Assert.That(result.CompilerErrors).IsEmpty();
-        await Assert.That(result.Ids).IsEquivalentTo([BfiCatalog.Bfi031, BfiCatalog.Bfi031, BfiCatalog.Bfi031]);
+        await Assert.That(result.Ids).IsEquivalentTo([BfiCatalog.Bfi031, BfiCatalog.Bfi031, BfiCatalog.Bfi031, BfiCatalog.Bfi031]);
     }
 }
