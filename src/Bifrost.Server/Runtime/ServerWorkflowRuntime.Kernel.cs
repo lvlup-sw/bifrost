@@ -61,19 +61,22 @@ public sealed partial class ServerWorkflowRuntime
     internal long KernelLaneBusyRetryCount => this.kernel.BusyRetryCount;
 
     /// <summary>
-    /// Registers the limits of a pool with the kernel of the default lane. When the pool is a served lane, that lane takes
-    /// the same limits, so that its queued drain, its wait inputs and the hand-offs into it reserve under the one set of
-    /// limits that the kernel admits with (U-14). Before, a lane kept the limits of its dispatcher, and a drain under load
-    /// could admit a third run of a tenant whose limit was two.
+    /// A served pool belongs to its own lane. Registering it on the default kernel as well would claim
+    /// the same queue twice and charge the wrong dispatcher for recovered work. The default kernel
+    /// handles additional pools without a dedicated lane.
     /// </summary>
     internal void RegisterKernelPool(
         string pool,
         WorkflowPendingLimits? pendingLimits = null,
         AllocationLimits? allocationLimits = null)
     {
-        this.kernel.RegisterPool(pool, pendingLimits, allocationLimits);
-        if (pendingLimits is { } pending && allocationLimits is { } allocation &&
-            this.lanesByPool.TryGetValue(pool, out var served))
+        if (!this.lanesByPool.TryGetValue(pool, out var served))
+        {
+            this.kernel.RegisterPool(pool, pendingLimits, allocationLimits);
+            return;
+        }
+
+        if (pendingLimits is { } pending && allocationLimits is { } allocation)
         {
             served.UseLimits(pending, allocation);
         }
