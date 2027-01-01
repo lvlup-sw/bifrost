@@ -770,13 +770,8 @@ internal sealed class PortableTypeChecker
         List<(string Id, string Path)> faults)
     {
         this.Expect(step["duration"], at + "/duration", onlyState, Scalar(Kind.Duration), faults);
-        if (step["until"] is not { } until)
-        {
-            return;
-        }
-
         var withClock = new Dictionary<string, PType> { ["state"] = state, ["now"] = this.Input("now") };
-        this.Expect(until, at + "/until", withClock, Scalar(Kind.Instant), faults);
+        this.Expect(step["until"], at + "/until", withClock, Scalar(Kind.Instant), faults);
     }
 
     private void CheckChildCall(JsonNode call, string at, PType state, PType childState, List<(string Id, string Path)> faults)

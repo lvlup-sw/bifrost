@@ -153,8 +153,8 @@ public sealed partial class BifrostClient
             : throw new HttpRequestException("The server returned outcomes for a different or invalid admission.");
     }
 
-    /// <summary>Reads tracked lease activity after the exclusive attempt-event sequence for retained, authorized work.</summary>
-    public async Task<JobAttemptHistoryV1?> FindAttemptHistoryByWorkIdAsync(JobKeyV1 job, Guid workId,
+    /// <summary>Reads tracked lease activity and committed outcome correlations after the exclusive event sequence for retained, authorized work.</summary>
+    public async Task<JobAttemptHistoryV2?> FindAttemptHistoryByWorkIdAsync(JobKeyV1 job, Guid workId,
         long after = 0, int limit = JobOutcomeHistoryPaging.DefaultLimit, CancellationToken cancellationToken = default)
     {
         ValidateWorkId(job, workId);
@@ -165,25 +165,6 @@ public sealed partial class BifrostClient
 
         using var request = new HttpRequestMessage(HttpMethod.Get,
             JobHttpProtocol.Prefix.TrimStart('/') + JobHttpProtocol.AttemptHistoryPath(job, workId, after, limit));
-        using var response = await this.httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
-        var page = await ReadJobResponseAsync<JobAttemptHistoryV1>(response, MaxHistoryBytes, cancellationToken);
-        return page is null || JobHttpProtocol.Matches(job, workId, after, limit, page)
-            ? page
-            : throw new HttpRequestException("The server returned attempt history for a different or invalid admission.");
-    }
-
-    /// <summary>Reads tracked lease activity and committed outcome correlations after the exclusive event sequence for retained, authorized work.</summary>
-    public async Task<JobAttemptHistoryV2?> FindAttemptHistoryV2ByWorkIdAsync(JobKeyV1 job, Guid workId,
-        long after = 0, int limit = JobOutcomeHistoryPaging.DefaultLimit, CancellationToken cancellationToken = default)
-    {
-        ValidateWorkId(job, workId);
-        if (!JobOutcomeHistoryPaging.IsValid(after, limit))
-        {
-            throw new ArgumentOutOfRangeException(nameof(limit), "Attempt history requires a bounded page and sequence cursor.");
-        }
-
-        using var request = new HttpRequestMessage(HttpMethod.Get,
-            JobHttpProtocol.Prefix.TrimStart('/') + JobHttpProtocol.AttemptHistoryPath(job, workId, after, limit, includeFinished: true));
         using var response = await this.httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
         var page = await ReadJobResponseAsync<JobAttemptHistoryV2>(response, MaxHistoryBytes, cancellationToken);
         return page is null || JobHttpProtocol.Matches(job, workId, after, limit, page)

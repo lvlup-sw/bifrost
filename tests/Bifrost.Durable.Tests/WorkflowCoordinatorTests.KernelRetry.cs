@@ -927,14 +927,12 @@ public sealed partial class WorkflowCoordinatorTests
             if (useWorkflowKernel)
             {
                 Guid settledWorkId = await ResolveSettledKernelWorkIdAsync(source, tenant, started.Receipt, ct);
-                var attemptHistoryV1 = scope.ServiceProvider.GetRequiredService<IRemoteJobAttemptHistory>();
-                var attemptHistoryV2 = scope.ServiceProvider.GetRequiredService<IRemoteJobAttemptHistoryV2>();
-                var v1Page = (await attemptHistoryV1.FindAttemptHistoryAsync(principal, jobKey, settledWorkId, 0, 20, ct))!;
-                var v2Page = (await attemptHistoryV2.FindAttemptHistoryV2Async(principal, jobKey, settledWorkId, 0, 20, ct))!;
-                await VerifyRunTransientRetryParityArmAsync(transientFailures, ct, principal, jobKey, workIds, settledWorkId, attemptHistoryV2);
+                var attemptHistory = scope.ServiceProvider.GetRequiredService<IRemoteJobAttemptHistory>();
+                var page = (await attemptHistory.FindAttemptHistoryAsync(principal, jobKey, settledWorkId, 0, 20, ct))!;
+                await VerifyRunTransientRetryParityArmAsync(transientFailures, ct, principal, jobKey, workIds, settledWorkId, attemptHistory);
 
-                kernelSecondaryV1 = v1Page.Entries.Count();
-                kernelSecondaryV2 = v2Page.Entries.Count();
+                kernelSecondaryV1 = CountNonFinishedAttemptEvents(page);
+                kernelSecondaryV2 = page.Entries.Length;
             }
             else
             {
@@ -1015,7 +1013,7 @@ public sealed partial class WorkflowCoordinatorTests
             JobKeyV1 jobKey,
             Guid[] workIds,
             Guid settledWorkId,
-            IRemoteJobAttemptHistoryV2 attemptHistoryV2)
+            IRemoteJobAttemptHistory attemptHistory)
         {
             if (transientFailures <= 0)
             {
@@ -1023,7 +1021,7 @@ public sealed partial class WorkflowCoordinatorTests
             }
 
             await Assert.That(settledWorkId).IsNotEqualTo(workIds[0]);
-            var prior = await attemptHistoryV2.FindAttemptHistoryV2Async(principal, jobKey, workIds[0], 0, 20, ct);
+            var prior = await attemptHistory.FindAttemptHistoryAsync(principal, jobKey, workIds[0], 0, 20, ct);
             await Assert.That(prior?.Entries.Count()).IsEqualTo(transientFailures + 2);
         }
     }
@@ -1138,10 +1136,9 @@ public sealed partial class WorkflowCoordinatorTests
 
                 Guid settledWorkId = await ResolveSettledKernelWorkIdAsync(source, tenant, started.Receipt, ct);
                 var attemptHistory = scope.ServiceProvider.GetRequiredService<IRemoteJobAttemptHistory>();
-                var attemptHistoryV2 = scope.ServiceProvider.GetRequiredService<IRemoteJobAttemptHistoryV2>();
-                var v1 = (await attemptHistory.FindAttemptHistoryAsync(principal, jobKey, settledWorkId, 0, 20, ct))!;
-                var v2 = (await attemptHistoryV2.FindAttemptHistoryV2Async(principal, jobKey, settledWorkId, 0, 20, ct))!;
-                attemptHistoryCountV1 = await VerifyKernelAttemptsAsync(source, v1.Entries.Count(), v2.Entries.Count());
+                var page = (await attemptHistory.FindAttemptHistoryAsync(principal, jobKey, settledWorkId, 0, 20, ct))!;
+                int claimCount = CountNonFinishedAttemptEvents(page);
+                attemptHistoryCountV1 = await VerifyKernelAttemptsAsync(source, claimCount, page.Entries.Length);
             }
             else
             {
@@ -1805,6 +1802,20 @@ public sealed partial class WorkflowCoordinatorTests
                 }
             }
         }
+    }
+
+    private static int CountNonFinishedAttemptEvents(JobAttemptHistoryV2 page)
+    {
+        int count = 0;
+        foreach (var entry in page.Entries)
+        {
+            if (entry.Kind != JobAttemptEventKindV2.Finished)
+            {
+                count++;
+            }
+        }
+
+        return count;
     }
 
     internal sealed record KernelRetryBenchCellResult(

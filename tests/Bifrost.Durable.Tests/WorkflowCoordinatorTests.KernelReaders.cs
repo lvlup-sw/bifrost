@@ -91,7 +91,6 @@ public sealed partial class WorkflowCoordinatorTests
             var poolSearch = scope.ServiceProvider.GetRequiredService<IRemoteWorkflowPoolWorkSearch>();
             var outcomeHistory = scope.ServiceProvider.GetRequiredService<IRemoteJobOutcomeHistory>();
             var attemptHistory = scope.ServiceProvider.GetRequiredService<IRemoteJobAttemptHistory>();
-            var attemptHistoryV2 = scope.ServiceProvider.GetRequiredService<IRemoteJobAttemptHistoryV2>();
             var launchHistory = scope.ServiceProvider.GetRequiredService<IRemoteJobWorkerLaunchHistory>();
             var workStop = scope.ServiceProvider.GetRequiredService<IRemoteJobWorkStop>();
             var actionAudit = scope.ServiceProvider.GetRequiredService<IRemoteJobActionAudit>();
@@ -127,13 +126,9 @@ public sealed partial class WorkflowCoordinatorTests
             await Assert.That(outcomes).IsNotNull();
             await Assert.That(outcomes!.Entries).IsEmpty();
 
-            var attemptsV1 = await attemptHistory.FindAttemptHistoryAsync(principal, jobKey, workId, 0, 10, ct);
-            await Assert.That(attemptsV1).IsNotNull();
-            await Assert.That(attemptsV1!.Entries.Count).IsEqualTo(1);
-
-            var attemptsV2 = await attemptHistoryV2.FindAttemptHistoryV2Async(principal, jobKey, workId, 0, 10, ct);
-            await Assert.That(attemptsV2).IsNotNull();
-            await Assert.That(attemptsV2!.Entries.Count).IsEqualTo(1);
+            var attempts = await attemptHistory.FindAttemptHistoryAsync(principal, jobKey, workId, 0, 10, ct);
+            await Assert.That(attempts).IsNotNull();
+            await Assert.That(attempts!.Entries.Count).IsEqualTo(1);
 
             var launches = await launchHistory.FindWorkerLaunchHistoryAsync(principal, jobKey, workId, 0, 10, ct);
             await Assert.That(launches).IsNotNull();

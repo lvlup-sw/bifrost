@@ -38,87 +38,6 @@ scalar ArtifactLocation extends string;
 @maxLength(127)
 scalar MediaType extends string;
 
-@doc("The state names consumed by the historical Bifrost status client.")
-enum LegacyWorkState {
-  Pending,
-  Running,
-  Succeeded,
-  Failed,
-  NeedsReview,
-  Cancelled,
-}
-
-@doc("The scope-authorized historical status projection for a retained native allocation.")
-model LegacyWorkStatusV2 {
-  workId: DashedUuid;
-  state: LegacyWorkState;
-  attempts: NonnegativeInteger;
-  acceptedAt: UtcInstant;
-  jobType: Identifier;
-  cancellationRequested: boolean;
-  revision: NonnegativeInteger;
-  parentWorkId?: DashedUuid;
-  rootWorkId?: DashedUuid;
-}
-
-@doc("The terminal or review disposition of a committed historical stop audit.")
-enum LegacyWorkStopState {
-  Cancelled,
-  NeedsReview,
-}
-
-@doc("The retained operator's original stop action.")
-model LegacyWorkStopAction {
-  actionId: DashedUuid;
-  kind: "Cancel";
-  @minLength(1)
-  @maxLength(1024)
-  reason: string;
-}
-
-@doc("The original receipt of the committed stop action.")
-model LegacyWorkStopReceipt {
-  outcome: "Applied";
-  revision: SequenceNumber;
-  state: LegacyWorkStopState;
-}
-
-@doc("The historical audit of a retained stop action.")
-model LegacyWorkStopAudit {
-  @minLength(1)
-  @maxLength(512)
-  actor: string;
-  action: LegacyWorkStopAction;
-  receipt: LegacyWorkStopReceipt;
-}
-
-@doc("The retained operator's original replacement action.")
-model LegacyWorkRerunAction {
-  actionId: DashedUuid;
-  kind: "Rerun";
-  @minLength(1)
-  @maxLength(1024)
-  reason: string;
-  expectedRevision: SequenceNumber;
-}
-
-@doc("The original parent outcome and already-issued child of the committed replacement.")
-model LegacyWorkRerunReceipt {
-  outcome: "Applied";
-  revision: SequenceNumber;
-  state: "Failed";
-  childWorkId: DashedUuid;
-}
-
-@doc("The historical audit of a committed effect-free replacement.")
-model LegacyWorkRerunAudit {
-  @minLength(1)
-  @maxLength(512)
-  actor: string;
-  action: LegacyWorkRerunAction;
-  receipt: LegacyWorkRerunReceipt;
-}
-
 @doc("Names a job independently of CLR and TypeScript type names.")
 model JobKeyV1 {
   service: Identifier;
@@ -402,28 +321,6 @@ model JobEffectFreeRerunReceiptWireV1 {
   childWorkId: DashedUuid;
   decisionId: DashedUuid;
   committedParentRevision: SequenceNumber;
-}
-
-enum JobAttemptEventKindV1 {
-  claimed,
-  expired,
-}
-
-@doc("A recorded lease grant or the expiration observed when a worker replaces it.")
-model JobAttemptEventV1 {
-  sequence: SequenceNumber;
-  attempt: SequenceNumber;
-  kind: JobAttemptEventKindV1;
-  recordedAt: UtcInstant;
-}
-
-@doc("A bounded page of tracked attempt activity for one retained admission.")
-model JobAttemptHistoryV1 {
-  schemaVersion: 1;
-  receipt: ReceiptV1;
-  @maxItems(200)
-  entries: JobAttemptEventV1[];
-  nextAfter?: SequenceNumber;
 }
 
 enum JobAttemptEventKindV2 {

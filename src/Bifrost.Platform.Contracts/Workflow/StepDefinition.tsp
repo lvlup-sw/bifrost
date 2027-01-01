@@ -11,19 +11,6 @@ using JsonSchema;
 namespace LevelUp.Bifrost.Contracts;
 
 /**
- * Reserved runtime placement for a step (v3.3.0 federation forward-compat slot).
- * Optional on every step kind; absence means the default `remit`. No behavior
- * is attached in 0.2.0 — the slot exists so a future federation release is an
- * additive minor, not a breaking V2.
- */
-@jsonSchema
-enum StepRuntime {
-  remit,
-  bifrost,
-  remote,
-}
-
-/**
  * Fields common to every wire step kind. Spread (`...StepCommon`) into each arm
  * of the `StepDefinition` discriminated union so the shared shape stays single-
  * sourced while each arm pins its own `kind` discriminator.
@@ -40,9 +27,6 @@ alias StepCommon = {
 
   /** Whether this step terminates the workflow. */
   isTerminal: boolean;
-
-  /** Reserved federation placement (default `remit`); no behavior in 0.2.0. */
-  runtime?: StepRuntime;
 
   /** Optional step configuration (confidence / retry / compensation / …). */
   configuration?: StepConfigurationDefinition;

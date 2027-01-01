@@ -63,7 +63,6 @@ public static partial class DurableRemoteJobRegistration
         services.TryAddScoped<IRemoteJobStatusByWorkId>(provider => provider.GetRequiredService<DurableRemoteJobAdmission>());
         services.TryAddScoped<IRemoteJobOutcomeHistory>(provider => provider.GetRequiredService<DurableRemoteJobAdmission>());
         services.TryAddScoped<IRemoteJobAttemptHistory>(provider => provider.GetRequiredService<DurableRemoteJobAdmission>());
-        services.TryAddScoped<IRemoteJobAttemptHistoryV2>(provider => provider.GetRequiredService<DurableRemoteJobAdmission>());
         return services;
     }
 
@@ -97,7 +96,7 @@ internal sealed partial class DurableRemoteJobAdmission(VisitAndResultStore docu
     IRemoteWorkflowSearchAccess? searchAccess, IRemoteWorkflowPoolSearchAccess? poolSearchAccess,
     DurableDispatchRoutes? dispatchRoutes = null)
     : IRemoteJobAdmission, IPostgresRemoteJobAdmission, IRemoteJobStatus, IRemoteJobStatusByWorkId,
-        IRemoteJobOutcomeHistory, IRemoteJobAttemptHistory, IRemoteJobAttemptHistoryV2, IRemoteWorkflowWorkSearch, IRemoteWorkflowPoolWorkSearch
+        IRemoteJobOutcomeHistory, IRemoteJobAttemptHistory, IRemoteWorkflowWorkSearch, IRemoteWorkflowPoolWorkSearch
 {
     public ValueTask<RemoteJobAdmission> SubmitAsync(
         RemoteJobPrincipal principal, JobRequestV1 request, CancellationToken cancellationToken = default) =>
@@ -170,20 +169,10 @@ internal sealed partial class DurableRemoteJobAdmission(VisitAndResultStore docu
             page.NextAfter);
     }
 
-    public async ValueTask<JobAttemptHistoryV1?> FindAttemptHistoryAsync(
+    public async ValueTask<JobAttemptHistoryV2?> FindAttemptHistoryAsync(
         RemoteJobPrincipal principal, JobKeyV1 job, Guid workId, long after, int limit, CancellationToken cancellationToken = default)
     {
-        var history = await this.ReadAttemptHistoryAsync(principal, job, workId, after, limit, includeFinished: false, cancellationToken);
-        return history is not { } found ? null : new(1, found.Receipt,
-            [.. found.Page.Entries.Select(item => new JobAttemptEventV1(item.Sequence, item.Attempt,
-                item.Kind == 1 ? JobAttemptEventKindV1.Claimed : JobAttemptEventKindV1.Expired, item.RecordedAt))],
-            found.Page.NextAfter);
-    }
-
-    public async ValueTask<JobAttemptHistoryV2?> FindAttemptHistoryV2Async(
-        RemoteJobPrincipal principal, JobKeyV1 job, Guid workId, long after, int limit, CancellationToken cancellationToken = default)
-    {
-        var history = await this.ReadAttemptHistoryAsync(principal, job, workId, after, limit, includeFinished: true, cancellationToken);
+        var history = await this.ReadAttemptHistoryAsync(principal, job, workId, after, limit, cancellationToken);
         return history is not { } found ? null : new(2, found.Receipt,
             [.. found.Page.Entries.Select(item => new JobAttemptEventV2(item.Sequence, item.Attempt, item.Kind switch
             {
@@ -195,7 +184,7 @@ internal sealed partial class DurableRemoteJobAdmission(VisitAndResultStore docu
     }
 
     private async Task<(ReceiptV1 Receipt, AllocationAttemptHistory Page)?> ReadAttemptHistoryAsync(
-        RemoteJobPrincipal principal, JobKeyV1 job, Guid workId, long after, int limit, bool includeFinished, CancellationToken cancellationToken)
+        RemoteJobPrincipal principal, JobKeyV1 job, Guid workId, long after, int limit, CancellationToken cancellationToken)
     {
         if (!JobOutcomeHistoryPaging.IsValid(after, limit))
         {
@@ -205,7 +194,7 @@ internal sealed partial class DurableRemoteJobAdmission(VisitAndResultStore docu
         var visit = await this.ResolveWorkAsync(principal, job, workId, cancellationToken);
         if (visit is null)
         {
-            return await this.TryReadKernelAttemptHistoryAsync(principal, job, workId, after, limit, includeFinished, cancellationToken);
+            return await this.TryReadKernelAttemptHistoryAsync(principal, job, workId, after, limit, cancellationToken);
         }
 
         var intent = visit.Visit.Intent;
@@ -213,7 +202,7 @@ internal sealed partial class DurableRemoteJobAdmission(VisitAndResultStore docu
         var connection = connectionScope.Connection;
         await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
         var page = await PostgresAllocator.FindAttemptHistoryAsync(transaction, intent, visit.Route.Pool, workId, after, limit,
-            includeFinished, cancellationToken);
+            cancellationToken);
         return page is null ? null : (Receipt(job, intent, page.Receipt), page);
     }
 

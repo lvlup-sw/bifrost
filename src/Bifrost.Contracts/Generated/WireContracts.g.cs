@@ -221,17 +221,6 @@ public sealed record JobActionAuditV1(
     DateTimeOffset RecordedAt,
     string? DecisionReason = null);
 
-/// <summary>Allowed JobAttemptEventKindV1 wire values.</summary>
-public enum JobAttemptEventKindV1
-{
-    /// <summary>Wire value claimed.</summary>
-    [JsonStringEnumMemberName("claimed")]
-    Claimed,
-    /// <summary>Wire value expired.</summary>
-    [JsonStringEnumMemberName("expired")]
-    Expired,
-}
-
 /// <summary>Allowed JobAttemptEventKindV2 wire values.</summary>
 public enum JobAttemptEventKindV2
 {
@@ -246,13 +235,6 @@ public enum JobAttemptEventKindV2
     Finished,
 }
 
-/// <summary>A recorded lease grant or the expiration observed when a worker replaces it.</summary>
-public sealed record JobAttemptEventV1(
-    long Sequence,
-    long Attempt,
-    JobAttemptEventKindV1 Kind,
-    DateTimeOffset RecordedAt);
-
 /// <summary>A committed lease event. A finished event refers to its committed outcome revision.</summary>
 public sealed record JobAttemptEventV2(
     long Sequence,
@@ -260,13 +242,6 @@ public sealed record JobAttemptEventV2(
     JobAttemptEventKindV2 Kind,
     DateTimeOffset RecordedAt,
     long? OutcomeRevision = null);
-
-/// <summary>A bounded page of tracked attempt activity for one retained admission.</summary>
-public sealed record JobAttemptHistoryV1(
-    long SchemaVersion,
-    ReceiptV1 Receipt,
-    JobAttemptEventV1[] Entries,
-    long? NextAfter = null);
 
 /// <summary>A bounded page of tracked lease activity and completion correlations for one retained admission.</summary>
 public sealed record JobAttemptHistoryV2(
@@ -568,92 +543,6 @@ public sealed record JobWorkerLaunchV1(
     DateTimeOffset? RetryAt = null,
     OutcomeKindV1? Outcome = null);
 
-/// <summary>The retained operator's original replacement action.</summary>
-public sealed record LegacyWorkRerunAction(
-    string ActionId,
-    string Kind,
-    string Reason,
-    long ExpectedRevision);
-
-/// <summary>The historical audit of a committed effect-free replacement.</summary>
-public sealed record LegacyWorkRerunAudit(
-    string Actor,
-    LegacyWorkRerunAction Action,
-    LegacyWorkRerunReceipt Receipt);
-
-/// <summary>The original parent outcome and already-issued child of the committed replacement.</summary>
-public sealed record LegacyWorkRerunReceipt(
-    string Outcome,
-    long Revision,
-    string State,
-    string ChildWorkId);
-
-/// <summary>The state names consumed by the historical Bifrost status client.</summary>
-/// <summary>Allowed LegacyWorkState wire values.</summary>
-public enum LegacyWorkState
-{
-    /// <summary>Wire value Pending.</summary>
-    [JsonStringEnumMemberName("Pending")]
-    Pending,
-    /// <summary>Wire value Running.</summary>
-    [JsonStringEnumMemberName("Running")]
-    Running,
-    /// <summary>Wire value Succeeded.</summary>
-    [JsonStringEnumMemberName("Succeeded")]
-    Succeeded,
-    /// <summary>Wire value Failed.</summary>
-    [JsonStringEnumMemberName("Failed")]
-    Failed,
-    /// <summary>Wire value NeedsReview.</summary>
-    [JsonStringEnumMemberName("NeedsReview")]
-    NeedsReview,
-    /// <summary>Wire value Cancelled.</summary>
-    [JsonStringEnumMemberName("Cancelled")]
-    Cancelled,
-}
-
-/// <summary>The scope-authorized historical status projection for a retained native allocation.</summary>
-public sealed record LegacyWorkStatusV2(
-    string WorkId,
-    LegacyWorkState State,
-    long Attempts,
-    DateTimeOffset AcceptedAt,
-    string JobType,
-    bool CancellationRequested,
-    long Revision,
-    string? ParentWorkId = null,
-    string? RootWorkId = null);
-
-/// <summary>The retained operator's original stop action.</summary>
-public sealed record LegacyWorkStopAction(
-    string ActionId,
-    string Kind,
-    string Reason);
-
-/// <summary>The historical audit of a retained stop action.</summary>
-public sealed record LegacyWorkStopAudit(
-    string Actor,
-    LegacyWorkStopAction Action,
-    LegacyWorkStopReceipt Receipt);
-
-/// <summary>The original receipt of the committed stop action.</summary>
-public sealed record LegacyWorkStopReceipt(
-    string Outcome,
-    long Revision,
-    LegacyWorkStopState State);
-
-/// <summary>The terminal or review disposition of a committed historical stop audit.</summary>
-/// <summary>Allowed LegacyWorkStopState wire values.</summary>
-public enum LegacyWorkStopState
-{
-    /// <summary>Wire value Cancelled.</summary>
-    [JsonStringEnumMemberName("Cancelled")]
-    Cancelled,
-    /// <summary>Wire value NeedsReview.</summary>
-    [JsonStringEnumMemberName("NeedsReview")]
-    NeedsReview,
-}
-
 /// <summary>Allowed OutcomeKindV1 wire values.</summary>
 public enum OutcomeKindV1
 {
@@ -939,11 +828,8 @@ public sealed record WorkflowRunCensusV1(
 [JsonSerializable(typeof(HostRoleV1))]
 [JsonSerializable(typeof(ImportedWorkStopReceiptV1))]
 [JsonSerializable(typeof(JobActionAuditV1))]
-[JsonSerializable(typeof(JobAttemptEventKindV1))]
 [JsonSerializable(typeof(JobAttemptEventKindV2))]
-[JsonSerializable(typeof(JobAttemptEventV1))]
 [JsonSerializable(typeof(JobAttemptEventV2))]
-[JsonSerializable(typeof(JobAttemptHistoryV1))]
 [JsonSerializable(typeof(JobAttemptHistoryV2))]
 [JsonSerializable(typeof(JobCapabilitiesV1))]
 [JsonSerializable(typeof(JobDependencyHistoryV1))]
@@ -972,15 +858,6 @@ public sealed record WorkflowRunCensusV1(
 [JsonSerializable(typeof(JobWorkerLaunchHistoryV1))]
 [JsonSerializable(typeof(JobWorkerLaunchStateV1))]
 [JsonSerializable(typeof(JobWorkerLaunchV1))]
-[JsonSerializable(typeof(LegacyWorkRerunAction))]
-[JsonSerializable(typeof(LegacyWorkRerunAudit))]
-[JsonSerializable(typeof(LegacyWorkRerunReceipt))]
-[JsonSerializable(typeof(LegacyWorkState))]
-[JsonSerializable(typeof(LegacyWorkStatusV2))]
-[JsonSerializable(typeof(LegacyWorkStopAction))]
-[JsonSerializable(typeof(LegacyWorkStopAudit))]
-[JsonSerializable(typeof(LegacyWorkStopReceipt))]
-[JsonSerializable(typeof(LegacyWorkStopState))]
 [JsonSerializable(typeof(OutcomeKindV1))]
 [JsonSerializable(typeof(PoolTenantCountsV1))]
 [JsonSerializable(typeof(ReceiptV1))]

@@ -21,6 +21,18 @@ Each release candidate has its own section. `[Unreleased]` holds the changes on 
   Apply the migration before starting the new server. Its runtime reads only compact dispatches.
 - **Allocator migration 56** rewrites visit and result payloads as UTF-8 bytes and moves stored result text into `Payload`.
   Restore older snapshots with the matching release's tools and apply the store migrations before running the new recovery reader.
+- **Bifrost.Client** now exposes one attempt history method on both `BifrostClient` and `IBifrostInspection`.
+  Replace `FindAttemptHistoryV2ByWorkIdAsync` with `FindAttemptHistoryByWorkIdAsync` on either type.
+  The latter now returns `Task<JobAttemptHistoryV2?>` in place of `Task<JobAttemptHistoryV1?>`.
+- **Bifrost.Contracts 0.33.0** removes `JobAttemptHistoryV1`, `JobAttemptEventV1` and `JobAttemptEventKindV1`.
+  In `Bifrost.Execution`, replace `IRemoteJobAttemptHistoryV2.FindAttemptHistoryV2Async` with
+  `IRemoteJobAttemptHistory.FindAttemptHistoryAsync`, which now returns `ValueTask<JobAttemptHistoryV2?>`.
+  The legacy work contracts and their three readers, `IRemoteLegacyWorkStatus`, `IRemoteLegacyWorkRerunAudit`
+  and `IRemoteLegacyWorkStopAudit`, have been removed without replacements.
+- **Bifrost.Ontology.MCP** removes its local action requirements, guarantees, predicates, literals, resources and related enums.
+  Import their counterparts from `Bifrost.Contracts.Generated` and use object initializers in place of positional record constructors.
+  `ActionSemanticSummary.Requires` and `ActionSemanticSummary.Ensures` now contain the generated
+  `ActionRequirementV1` and `ActionGuaranteeV1` records, respectively.
 
 ## [4.2.0-rc.1] - 2026-12-29
 

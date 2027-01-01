@@ -14,8 +14,7 @@ namespace Bifrost.Contracts.Tests.Workflow;
 /// T14 — the discriminated <c>StepDefinition</c>. Compiles the canonical
 /// <c>.tsp</c> and asserts the wire step is a 5-kind discriminated union
 /// (<c>skill | handler | gate | delegate | approval</c>) where every arm pins
-/// its <c>kind</c> discriminator and reserves the optional
-/// <c>runtime: remit | bifrost | remote</c> federation slot.
+/// its <c>kind</c> discriminator without unimplemented forward-compat slots.
 /// </summary>
 [Property("Category", "WorkflowIr")]
 [NotInParallel("tsp-compile")]
@@ -24,19 +23,13 @@ public class StepDefinitionSchemaTests
     private static readonly string[] ExpectedKinds =
         ["skill", "handler", "gate", "delegate", "approval"];
 
-    // The union root is an anyOf over the five kind arms.
-    //
-    // Each arm pins its kind const and carries the reserved runtime slot.
-    //
-    // runtime is reserved (present, optional, enum of three).
-
     /// <summary>
     /// Asserts <c>StepDefinition</c> emits an <c>anyOf</c> union over the five
-    /// kind arms, each pinning <c>kind</c> to its const and reserving
-    /// <c>runtime</c>.
+    /// kind arms, each pinning <c>kind</c> to its const and omitting the removed
+    /// forward-compatibility <c>runtime</c> slot.
     /// </summary>
     [Test]
-    public async Task StepDefinition_Discriminates_FiveKinds_ReservesRuntime()
+    public async Task StepDefinition_Discriminates_FiveKinds()
     {
         var result = await TspToolchain.CompileAsync();
         await Assert.That(result.ExitCode).IsEqualTo(0).Because(result.Output);
@@ -62,18 +55,8 @@ public class StepDefinitionSchemaTests
             var kindConst = props.GetProperty("kind").GetProperty("const").GetString();
             seenKinds.Add(kindConst!);
 
-            await Assert.That(props.TryGetProperty("runtime", out var runtime)).IsTrue()
-                .Because($"arm {armName} must reserve the runtime federation slot.");
-            var runtimeValues = EventSchemas.EnumValues(runtime);
-            await Assert.That(runtimeValues).Contains("remit");
-            await Assert.That(runtimeValues).Contains("bifrost");
-            await Assert.That(runtimeValues).Contains("remote");
-
-            var required = arm.TryGetProperty("required", out var reqEl)
-                ? reqEl.EnumerateArray().Select(e => e.GetString()).ToHashSet()
-                : new HashSet<string?>();
-            await Assert.That(required.Contains("runtime")).IsFalse()
-                .Because("runtime must be optional (default remit), not required.");
+            await Assert.That(props.TryGetProperty("runtime", out _)).IsFalse()
+                .Because($"arm {armName} must not retain the unimplemented runtime slot.");
         }
 
         foreach (var kind in ExpectedKinds)

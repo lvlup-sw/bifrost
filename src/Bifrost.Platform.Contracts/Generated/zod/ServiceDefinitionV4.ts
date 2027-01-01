@@ -454,7 +454,7 @@ export const WorkflowSleepStepV4Schema = z.strictObject({
     "kind": z.literal("Sleep"),
     "key": ServiceIdentifierV4Schema,
     "routes": z.array(WorkflowRouteV4Schema),
-    "duration": PortableExpressionV1Schema,
+    "duration": PortableExpressionV1Schema.optional(),
     "until": PortableExpressionV1Schema.optional(),
     "retry": ServiceRetryPolicyV4Schema.optional(),
     "compensation": WorkflowCompensationV4Schema.optional(),

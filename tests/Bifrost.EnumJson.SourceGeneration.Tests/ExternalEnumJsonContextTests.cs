@@ -11,7 +11,7 @@ namespace Bifrost.EnumJson.SourceGeneration.Tests;
 
 /// <summary>
 /// Proves public wire enums can be consumed by a source-generated serializer
-/// context in an assembly that has no access to either package's internals.
+/// context in an assembly that has no access to the contracts package's internals.
 /// </summary>
 public sealed class ExternalEnumJsonContextTests
 {
@@ -27,22 +27,18 @@ public sealed class ExternalEnumJsonContextTests
         var contractsOperator = JsonSerializer.Serialize(
             global::Bifrost.Contracts.Generated.ActionComparisonOperatorV1.GreaterThanOrEqual,
             ExternalEnumJsonContext.Default.ContractsComparisonOperator);
-        var mcpOperator = JsonSerializer.Serialize(
-            global::Bifrost.Ontology.MCP.ActionComparisonOperatorV1.NotEqual,
-            ExternalEnumJsonContext.Default.McpComparisonOperator);
-        var mcpScalar = JsonSerializer.Serialize(
-            global::Bifrost.Ontology.MCP.ActionPredicateScalarKindV1.Enum,
-            ExternalEnumJsonContext.Default.McpScalarKind);
-        var mcpStrength = JsonSerializer.Serialize(
-            global::Bifrost.Ontology.MCP.ActionRequirementStrengthV1.Soft,
-            ExternalEnumJsonContext.Default.McpRequirementStrength);
+        var contractsScalar = JsonSerializer.Serialize(
+            global::Bifrost.Contracts.Generated.ActionPredicateScalarKindV1.Enum,
+            ExternalEnumJsonContext.Default.ContractsScalarKind);
+        var contractsStrength = JsonSerializer.Serialize(
+            global::Bifrost.Contracts.Generated.ActionRequirementStrengthV1.Soft,
+            ExternalEnumJsonContext.Default.ContractsRequirementStrength);
 
         await Assert.That(outcome).IsEqualTo("\"tests_failed\"");
         await Assert.That(diagnostic).IsEqualTo("\"AGWF038\"");
         await Assert.That(contractsOperator).IsEqualTo("\"greater-than-or-equal\"");
-        await Assert.That(mcpOperator).IsEqualTo("\"not-equal\"");
-        await Assert.That(mcpScalar).IsEqualTo("\"enum\"");
-        await Assert.That(mcpStrength).IsEqualTo("\"soft\"");
+        await Assert.That(contractsScalar).IsEqualTo("\"enum\"");
+        await Assert.That(contractsStrength).IsEqualTo("\"soft\"");
     }
 }
 
@@ -57,12 +53,9 @@ public sealed class ExternalEnumJsonContextTests
     typeof(global::Bifrost.Contracts.Generated.ActionComparisonOperatorV1),
     TypeInfoPropertyName = "ContractsComparisonOperator")]
 [JsonSerializable(
-    typeof(global::Bifrost.Ontology.MCP.ActionComparisonOperatorV1),
-    TypeInfoPropertyName = "McpComparisonOperator")]
+    typeof(global::Bifrost.Contracts.Generated.ActionPredicateScalarKindV1),
+    TypeInfoPropertyName = "ContractsScalarKind")]
 [JsonSerializable(
-    typeof(global::Bifrost.Ontology.MCP.ActionPredicateScalarKindV1),
-    TypeInfoPropertyName = "McpScalarKind")]
-[JsonSerializable(
-    typeof(global::Bifrost.Ontology.MCP.ActionRequirementStrengthV1),
-    TypeInfoPropertyName = "McpRequirementStrength")]
+    typeof(global::Bifrost.Contracts.Generated.ActionRequirementStrengthV1),
+    TypeInfoPropertyName = "ContractsRequirementStrength")]
 internal partial class ExternalEnumJsonContext : JsonSerializerContext;

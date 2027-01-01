@@ -45,7 +45,6 @@ public sealed partial class WorkflowCoordinatorTests
         builder.Services.AddSingleton(fixture.RemoteStatusByWorkId);
         builder.Services.AddSingleton(fixture.RemoteOutcomeHistory);
         builder.Services.AddSingleton(fixture.RemoteAttemptHistory);
-        builder.Services.AddSingleton(fixture.RemoteAttemptHistoryV2);
         if (fixture.RemoteWaitHistory is { } waitHistory)
         {
             builder.Services.AddSingleton(waitHistory);

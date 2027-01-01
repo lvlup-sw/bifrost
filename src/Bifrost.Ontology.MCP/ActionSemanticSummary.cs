@@ -1,6 +1,8 @@
 using System.Collections.Immutable;
 using System.Text.Json.Serialization;
 
+using Bifrost.Contracts.Generated;
+
 namespace Bifrost.Ontology.MCP;
 
 /// <summary>
@@ -19,11 +21,11 @@ public sealed record ActionSemanticSummary(
     IReadOnlyList<Bifrost.Ontology.Descriptors.ActionResource> TouchedResources,
     string? CompensatingActionName)
 {
-    /// <summary>Typed hard and soft requirements in the Contracts 0.10 wire shape.</summary>
+    /// <summary>Typed hard and soft requirements in the canonical Contracts wire shape.</summary>
     [JsonPropertyName("requires")]
     public ImmutableArray<ActionRequirementV1> Requires { get; init; } = [];
 
-    /// <summary>Explicit post-state guarantees in the Contracts 0.10 wire shape.</summary>
+    /// <summary>Explicit post-state guarantees in the canonical Contracts wire shape.</summary>
     [JsonPropertyName("ensures")]
     public ImmutableArray<ActionGuaranteeV1> Ensures { get; init; } = [];
 }

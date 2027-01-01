@@ -1,3 +1,4 @@
+using Bifrost.Contracts.Generated;
 using Bifrost.Ontology;
 using Bifrost.Ontology.Builder;
 using Bifrost.Ontology.Descriptors;

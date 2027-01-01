@@ -443,7 +443,6 @@ internal static class PortableServiceWriter
                     }
                     else if (node.Function?.OutputSchema == PlatformSchemas.Instant)
                     {
-                        WriteDurationLiteral(json, TimeSpan.Zero);
                         this.Expression("until", node.Function);
                     }
                     else
