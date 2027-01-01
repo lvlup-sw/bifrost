@@ -11,7 +11,6 @@
     <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" />
     <PackageReference Include="ModelContextProtocol" />
     <PackageReference Include="TUnit" />
-    <PackageReference Include="NSubstitute" />
     <!-- Task 022 (DR-16 parity half, event side): validate the hosting-mapped
          abstained payload (OntologyAbstainedRecord) against the Contracts-emitted
          OntologyAbstained.json event schema. Schema loaded as a FILE; the ontology
