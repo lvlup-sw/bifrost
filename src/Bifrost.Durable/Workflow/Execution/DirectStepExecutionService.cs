@@ -68,7 +68,7 @@ internal sealed partial class DirectStepExecutionService(
             return;
         }
 
-        string[] pools = await this.ResolveLegacyDocumentPoolsAsync(routes);
+        string[] pools = await this.ResolveDocumentQueuePoolsAsync(routes);
         if (pools.Length == 0)
         {
             return;
@@ -116,7 +116,7 @@ internal sealed partial class DirectStepExecutionService(
             return;
         }
 
-        string[] pools = await this.ResolveLegacyDocumentPoolsAsync(routes);
+        string[] pools = await this.ResolveDocumentQueuePoolsAsync(routes);
         if (pools.Length == 0)
         {
             return;
@@ -165,7 +165,7 @@ internal sealed partial class DirectStepExecutionService(
         await Task.WhenAll(tasks);
     }
 
-    private async Task<string[]> ResolveLegacyDocumentPoolsAsync(DurableDispatchRoutes routes)
+    private async Task<string[]> ResolveDocumentQueuePoolsAsync(DurableDispatchRoutes routes)
     {
         var graphs = this.roles.Select(static role => role.GraphDigest).ToHashSet(StringComparer.Ordinal);
         var customLaunchers = rootServices.GetService<IsolatedWorkerLaunchers>();

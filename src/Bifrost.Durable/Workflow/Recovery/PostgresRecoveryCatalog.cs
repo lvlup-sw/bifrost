@@ -194,12 +194,12 @@ public sealed partial class PostgresRecoveryCatalog
     internal byte[] EncodeCatalogBlob(byte[] rawPayload) =>
         this.compression.Enabled
             ? VersionedBlobCodec.Encode(rawPayload, this.compression)
-            : rawPayload;
+            : VersionedBlobCodec.EncodeRaw(rawPayload);
 
     internal byte[] EncodeCatalogBlob(ReadOnlySpan<byte> rawPayload) =>
         this.compression.Enabled
             ? VersionedBlobCodec.Encode(rawPayload, this.compression)
-            : rawPayload.ToArray();
+            : VersionedBlobCodec.EncodeRaw(rawPayload);
 
     internal byte[] DecodeCatalogBlob(ReadOnlySpan<byte> storedPayload) =>
         VersionedBlobCodec.DecodeCatalogBlob(storedPayload, this.compression);

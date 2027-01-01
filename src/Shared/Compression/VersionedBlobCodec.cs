@@ -292,47 +292,15 @@ internal static class VersionedBlobCodec
     }
 
     /// <summary>
-    /// Decodes a persisted catalog blob that may be either legacy untagged UTF-8 JSON or a version-tagged compressed envelope.
+    /// Decodes a persisted version-tagged catalog blob (<c>0x00</c> raw, <c>0x01</c> Brotli, or <c>0x02</c> Zstandard).
     /// </summary>
     /// <param name="stored">The stored bytes read from the catalog.</param>
     /// <param name="options">Optional compression options providing dictionary resolvers and bounds.</param>
     /// <returns>The uncompressed UTF-8 JSON bytes.</returns>
-    internal static byte[] DecodeCatalogBlob(ReadOnlySpan<byte> stored, BlobCompressionOptions? options = null)
-    {
-        if (stored.IsEmpty)
-        {
-            return [];
-        }
+    internal static byte[] DecodeCatalogBlob(ReadOnlySpan<byte> stored, BlobCompressionOptions? options = null) =>
+        stored.IsEmpty ? [] : Decode(stored, options);
 
-        if (IsLegacyJsonStart(stored))
-        {
-            return stored.ToArray();
-        }
-
-        return Decode(stored, options);
-    }
-
-    /// <summary>
-    /// Determines whether <paramref name="blob"/> begins with an untagged UTF-8 JSON object or array token.
-    /// </summary>
-    /// <param name="blob">The stored payload bytes.</param>
-    /// <returns><see langword="true"/> if the payload starts with JSON whitespace followed by <c>{</c> or <c>[</c>.</returns>
-    internal static bool IsLegacyJsonStart(ReadOnlySpan<byte> blob)
-    {
-        foreach (byte b in blob)
-        {
-            if (b is (byte)' ' or (byte)'\t' or (byte)'\r' or (byte)'\n')
-            {
-                continue;
-            }
-
-            return b is (byte)'{' or (byte)'[';
-        }
-
-        return false;
-    }
-
-    private static byte[] EncodeRaw(ReadOnlySpan<byte> source)
+    internal static byte[] EncodeRaw(ReadOnlySpan<byte> source)
     {
         var result = new byte[CodecHeaderBytes + source.Length];
         result[0] = (byte)BlobCompressionCodecKind.Raw;

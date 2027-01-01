@@ -53,7 +53,7 @@ function directiveMessage(line) {
 }
 
 /** Gives a stand-in for a node at one position, for the reporter. */
-function pointNode(sourceFile, position) {
+export function pointNode(sourceFile, position) {
   return { getStart: () => Math.min(position, sourceFile.text.length) };
 }
 
@@ -61,7 +61,7 @@ function pointNode(sourceFile, position) {
  * Gives every comment of the file. The tokens come from the parser, and the scanner reads only the gaps
  * between them, so text inside a string, a template or a regular expression is never taken for a comment.
  */
-function commentsOf(ts, sourceFile) {
+export function commentsOf(ts, sourceFile) {
   const tokens = [];
   collectTokens(ts, sourceFile, sourceFile, tokens);
   tokens.sort((left, right) => left.start - right.start || left.end - right.end);

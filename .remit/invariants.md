@@ -826,4 +826,48 @@ invariants:
         unbatched hot-path SQL write or an unguarded FOR EACH ROW UPDATE
         trigger, or introduce ::jsonb/jsonb_agg/force_custom_plan on hot OLTP
         kernel functions? Cite the offending file + line.
+
+  - id: U-23
+    dimension: single-path-cutover-live-wiring-and-optimal-defaults
+    axis: substrate
+    cost-of-load: always-load
+    integrity-class: user
+    applies-to:
+      - src/**
+      - tests/**
+      - benchmarks/**
+      - contracts/**
+      - eng/Bifrost.Analyzers/**
+      - tools/conventions/**
+    summary: >
+      Owner: Contract, schema, runtime, options, and analyzer owners across
+      src/, contracts/, benchmarks/, eng/Bifrost.Analyzers, and
+      tools/conventions. Every change cuts over cleanly to a single live code
+      path and SQL function generation with zero [Obsolete] attributes,
+      @deprecated tags, unowned Legacy* types, coexisting V1/V2 stacks, or
+      internal out-discarding forwarding shims; every new runtime path and SQL
+      function is wired into live production execution across hosts; and every
+      optimization runs by default in src/ without fast-path disable toggles or
+      benchmark-only overrides. Enforced by BFI032 (plus BFI033 to BFI034 as the
+      U-23 stack lands), BFT009, and PG018 (plus PG017) with
+      eng/conventions/exceptions.json kept empty.
+    references:
+      - docs/architecture/invariants/U-23-single-path-cutover-live-wiring-and-optimal-defaults.md
+      - docs/architecture/invariants/deterministic-checks.md
+      - eng/Bifrost.Analyzers/BfiCatalog.cs
+      - eng/Bifrost.Analyzers/scopes.json
+      - tools/conventions/bifrost-ts-rules.mjs
+      - tests/Bifrost.Architecture.Tests/PlPgSqlProtocolChecksTests.ConservationGates.cs
+      - tests/Bifrost.Architecture.Tests/DeterministicChecksTests.cs
+    severity:
+      default: blocking
+    enforcement:
+      mode: audit
+      audit-prompt: >
+        Does the diff add [Obsolete], @deprecated, an unowned Legacy*/Backcompat*
+        symbol, coexisting *V1/*V2 contracts or SQL functions, an internal
+        out-discarding forwarding shim, an unwired internal runtime path or SQL
+        function with zero production callers, or an opt-in/opt-out boolean flag
+        or benchmark-only override that leaves src/ defaults suboptimal? Cite
+        the offending file + line.
 ---

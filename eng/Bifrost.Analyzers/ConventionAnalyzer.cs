@@ -259,6 +259,12 @@ public sealed class ConventionAnalyzer : DiagnosticAnalyzer
                 DigestMatchAndValidatedIdentityRule.Register(start, digestIdentity, reporter, ruleProblems);
             }
 
+            if (configuration.ActiveFor(BfiCatalog.Bfi032, project) is { } cleanBreak)
+            {
+                active = true;
+                CleanBreakRule.Register(start, cleanBreak, reporter, ruleProblems);
+            }
+
             foreach (var problem in ruleProblems)
             {
                 problems.Add((ScopeFile.RelativePath, problem));

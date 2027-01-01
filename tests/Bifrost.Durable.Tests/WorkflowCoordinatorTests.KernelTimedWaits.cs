@@ -770,7 +770,7 @@ public sealed partial class WorkflowCoordinatorTests
         public async Task<List<WorkflowKernel.DueSleepCursor>> MakeDueAndClaimAsync()
         {
             int count = await this.MakeDueAsync(this.Host.Database, this.Aside);
-            var due = await this.Kernel().ClaimDueWaitsAsync(this.Aside, 64, CancellationToken.None);
+            var due = (await this.Kernel().ClaimDueWaitsWithHorizonAsync(this.Aside, 64, [], [], CancellationToken.None)).Items;
             await Assert.That(due.Count).IsEqualTo(count);
             _ = await this.Host.ExecuteEffectFixtureSqlAsync(
                 "UPDATE bifrost_server.workflow_queue SET pool = $3 WHERE tenant = $1 AND pool = $2", this.Tenant, this.Aside, this.Host.PhysicalPool);

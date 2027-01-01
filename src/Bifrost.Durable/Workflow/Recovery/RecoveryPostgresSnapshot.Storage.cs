@@ -75,7 +75,7 @@ internal static partial class RecoveryPostgresSnapshot
             efStores.Add("workflow");
         }
 
-        var presentHistoryStores = await ReadLegacyMigrationsAndProbeHistoryAsync(
+        var presentHistoryStores = await ReadInstalledMigrationsAndProbeHistoryAsync(
             snapshot, installed, efStores, entries, cancellationToken);
         bool workflowHistoryVerified = presentHistoryStores.Count > 0 &&
             await ReadEfHistoryEntriesAsync(snapshot, presentHistoryStores, entries, cancellationToken);
@@ -134,7 +134,7 @@ internal static partial class RecoveryPostgresSnapshot
         }
     }
 
-    private static async Task<List<string>> ReadLegacyMigrationsAndProbeHistoryAsync(
+    private static async Task<List<string>> ReadInstalledMigrationsAndProbeHistoryAsync(
         NpgsqlTransaction snapshot,
         List<string> installed,
         List<string> efStores,

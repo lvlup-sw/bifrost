@@ -954,15 +954,6 @@ internal abstract partial class WorkflowKernel
         return true;
     }
 
-    internal async Task<List<DueSleepCursor>> ClaimDueWaitsAsync(
-        string pool,
-        int limit,
-        CancellationToken cancellationToken)
-    {
-        var (items, _) = await this.ClaimDueWaitsWithHorizonAsync(pool, limit, [], [], cancellationToken);
-        return items;
-    }
-
     /// <summary>The due wait cursors and trailing remaining pool horizon returned by <c>claim_due_waits_v2</c>.</summary>
     /// <param name="Items">The claimed due wait cursors.</param>
     /// <param name="Horizon">The remaining exact wake horizon for the pool.</param>

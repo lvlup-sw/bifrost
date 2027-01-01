@@ -80,7 +80,7 @@ public sealed partial class PostgresWorkflowScheduleJournal(
 
     internal sealed record ScheduleImport(string SourceKey, Guid Decision, string RequestDigest,
         Func<NpgsqlTransaction, CancellationToken, Task<WorkflowScheduleState?>> FenceAndPrepare,
-        Func<NpgsqlTransaction, CancellationToken, Task<bool>> FenceLegacyCleanup);
+        Func<NpgsqlTransaction, CancellationToken, Task<bool>> FenceImportedCleanup);
 
     internal ValueTask<ScheduleRegistrationOutcome> ImportAsync(WorkflowSchedule schedule, ScheduleImport import, CancellationToken cancellationToken) =>
         this.RegisterCoreAsync(schedule, null, cancellationToken, import);
@@ -189,7 +189,7 @@ public sealed partial class PostgresWorkflowScheduleJournal(
                 .Uuid(import.Decision)
                 .Text(import.RequestDigest);
             var fenced = await replay.ExecuteScalarAsync(cancellationToken);
-            if (fenced is false && await import.FenceLegacyCleanup(transaction, cancellationToken))
+            if (fenced is false && await import.FenceImportedCleanup(transaction, cancellationToken))
             {
                 await using var mark = new NpgsqlCommand("UPDATE bifrost_schedule.portable_handover SET cleanup_fenced = true WHERE source_key = $1", connection, transaction);
                 PgParamBuilder.For(mark.Parameters).Text(import.SourceKey);

@@ -24,7 +24,7 @@ Each class of plumbing has one canonical owner, and each callable stays flat (U-
    - A JavaScript or TypeScript script: `tools/conventions/script-enrollment.json`. A source of `contracts/typescript/`: `tools/conventions/enrollment.json`.
 6. **Add a new class of plumbing as one unit:** the owner, its unit tests, and its rule with rule tests, before a second copy exists.
 
-The rules are `BFI000`–`BFI026` for C# (`eng/Bifrost.Analyzers/`, and its `README.md` explains `scopes.json`), `BFT000`–`BFT008` for TypeScript (`tools/conventions/bifrost-ts-rules/`) and `PG001`–`PG008` for SQL (`PlPgSqlProtocolChecksTests`). `BFI019` covers every ring, `BFI020` each project that references Npgsql, `BFI013` the test projects, and most other `BFI` rules Ring 1 only. The full contract is `docs/architecture/invariants/U-21-canonical-substrate-and-zero-arrow.md`.
+The rules are `BFI000`–`BFI032` for C# (`eng/Bifrost.Analyzers/`, and its `README.md` explains `scopes.json`), `BFT000`–`BFT009` for TypeScript (`tools/conventions/bifrost-ts-rules/`) and `PG001`–`PG018` for SQL (`PlPgSqlProtocolChecksTests`). `BFI019` and `BFI032` cover every ring, `BFI020` each project that references Npgsql, `BFI013` the test projects, and most other `BFI` rules Ring 1 only. The full substrate and cutover contracts are `docs/architecture/invariants/U-21-canonical-substrate-and-zero-arrow.md`, `docs/architecture/invariants/U-22-representation-conservation-and-amortized-execution.md`, and `docs/architecture/invariants/U-23-single-path-cutover-live-wiring-and-optimal-defaults.md`.
 
 ### Canonical owners
 
@@ -144,6 +144,8 @@ The catalog is `docs/architecture/invariants/` and its machine-readable twin `.r
 19. **U-19** State determines the available operations: closed outcomes with a required match.
 20. **U-20** Benchmarks compare equal durability, transport and runtime settings, and prove a per-step checkpoint barrier before they report throughput.
 21. **U-21** Canonical owners and flat control flow: see [How to work](#how-to-work).
+22. **U-22** Hot-path payloads conserve one canonical UTF-8 or typed representation, topology and digests are precomputed once, and PostgreSQL OLTP writes amortize shared contention rows under generic plans.
+23. **U-23** Single-path cutovers with zero `[Obsolete]`, `@deprecated`, unowned `Legacy*`, coexisting `V1`/`V2` contracts or SQL generations, or forwarding shims; every new path and SQL function is wired in production across hosts, and optimizations run in out-of-the-box defaults.
 
 A shape that two runtimes share lives in the contracts and nowhere else.
 

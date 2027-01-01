@@ -251,10 +251,10 @@ internal static class WorkflowPositionBindings
     public static DurableDuty DiscoverSleeping() =>
         new(typeof(WorkflowKernel), nameof(WorkflowKernel.ReadEarliestDueWakeAsync), null);
 
-    /// <summary>The due-wait claim consumes the timer once.</summary>
+    /// <summary>The due-wait claim consumes the timer once and reads the trailing pool wake horizon.</summary>
     /// <returns>The duty.</returns>
     public static DurableDuty RecoverSleeping() =>
-        new(typeof(WorkflowKernel), nameof(WorkflowKernel.ClaimDueWaitsAsync), "bifrost_server.claim_due_waits_v2");
+        new(typeof(WorkflowKernel), nameof(WorkflowKernel.ClaimDueWaitsWithHorizonAsync), "bifrost_server.claim_due_waits_v2");
 
     /// <summary>An input reads the snapshot of the run with no lock, which holds the bound cursor.</summary>
     /// <returns>The duty.</returns>

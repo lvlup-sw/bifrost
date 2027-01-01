@@ -728,8 +728,8 @@ internal static class CanonicalGraphJson
         /// <summary>The name of the header member that lists the features that a reader must support.</summary>
         internal const string FeaturesMember = "features";
 
-        private static readonly Header LegacyFormat1 = new LegacyCase(1);
-        private static readonly Header LegacyFormat2 = new LegacyCase(2);
+        private static readonly Header CompiledFormat1 = new CompiledCase(1);
+        private static readonly Header CompiledFormat2 = new CompiledCase(2);
         private static readonly Header NoHeader = new UndeterminedCase();
 
         /// <summary>The features that this host supports in a portable declaration. v4.2.0 defines none.</summary>
@@ -743,7 +743,7 @@ internal static class CanonicalGraphJson
         /// <param name="utf8Json">The UTF-8 bytes of the declaration.</param>
         /// <returns>One of the five cases.</returns>
         /// <remarks>
-        /// The probe stops at a format version of 1 or 2, because a legacy declaration has no feature list. It reads
+        /// The probe stops at a format version of 1 or 2, because a compiled declaration has no feature list. It reads
         /// the other members without creating them. It gives the undetermined case when the text is not a JSON
         /// object, when the format version is absent, repeated or not a 32-bit integer, or when the feature list is
         /// repeated or not an array of strings. The declaration reader then reports that document.
@@ -802,12 +802,12 @@ internal static class CanonicalGraphJson
 
                     if (found == 1)
                     {
-                        return LegacyFormat1;
+                        return CompiledFormat1;
                     }
 
                     if (found == 2)
                     {
-                        return LegacyFormat2;
+                        return CompiledFormat2;
                     }
 
                     version = found;
@@ -935,7 +935,7 @@ internal static class CanonicalGraphJson
             return true;
         }
 
-        private sealed class LegacyCase(int formatVersion) : Header
+        private sealed class CompiledCase(int formatVersion) : Header
         {
             internal override T Match<T>(
                 Func<int, T> legacy,

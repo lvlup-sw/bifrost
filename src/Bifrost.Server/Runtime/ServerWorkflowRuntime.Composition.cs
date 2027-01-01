@@ -141,11 +141,8 @@ public sealed partial class ServerWorkflowRuntime
             };
         }
 
-        return start with { Runs = runs, StateJson = this.ToStoredState(parent, start.StateJson) };
+        return start with { Runs = runs, StateJson = this.ToStoredState(parent, start.StateJson, out _) };
     }
-
-    private string ToStoredState(StateEnvelopeV1 envelope, string stateJson) =>
-        this.ToStoredState(envelope, stateJson, out _);
 
     private string ToStoredState(StateEnvelopeV1 envelope, string stateJson, out JsonElement payload)
     {

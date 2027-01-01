@@ -1359,6 +1359,56 @@ describe("BFT008 UniversalLifecycleAndRetryCeremonyRule", () => {
   });
 });
 
+describe("BFT009 CleanBreakRule", () => {
+  it("rejects @deprecated JSDoc tags in scripts and typed sources while allowing strings", () => {
+    const broken = [
+      "/**",
+      " * @deprecated Use startWorkflow instead.",
+      " */",
+      "export function oldStart() {",
+      "  return 1;",
+      "}",
+    ].join("\n");
+    assert.deepEqual(
+      checkScript("scripts/fixture.mjs", broken).map((finding) => [finding.id, finding.line, finding.clause]),
+      [["BFT009", 2, "deprecated"]],
+    );
+    const legal = 'export const note = "@deprecated is forbidden in comments";\n';
+    assert.deepEqual(checkScript("scripts/fixture.mjs", legal), []);
+  });
+
+  it("rejects Legacy, Backcompat, and Deprecated declarations and coexisting V1/V2 siblings", () => {
+    const broken = `
+      export interface LegacyWorkStatus {
+        readonly state: string;
+      }
+      export function applyBackcompatMode() {
+        return true;
+      }
+      export interface JobAttemptHistoryV1 {
+        readonly count: number;
+      }
+      export interface JobAttemptHistoryV2 {
+        readonly count: number;
+        readonly finished: number;
+      }
+      export interface ReceiptV1 {
+        readonly id: string;
+      }
+    `;
+    const findings = checkSource(elsewhere, broken);
+    assert.deepEqual(
+      findings.map((finding) => [finding.id, finding.clause]),
+      [
+        ["BFT009", "legacy-name"],
+        ["BFT009", "legacy-name"],
+        ["BFT009", "multi-version"],
+        ["BFT009", "multi-version"],
+      ],
+    );
+  });
+});
+
 describe("the tool", () => {
   it("keeps receiver types for destructured methods, including renamed bindings and explicit receivers", () => {
     const source = `

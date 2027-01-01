@@ -417,7 +417,7 @@ internal sealed class WorkflowSignalCatalog
         var coordinatorReaders = original.Manifest.CoordinatorReaders;
         foreach (var entry in this.readers.Values)
         {
-            if (!IsCompatibleLegacyReader(entry, coordinatorReaders))
+            if (!IsCompatibleRetainedReader(entry, coordinatorReaders))
             {
                 return false;
             }
@@ -426,7 +426,7 @@ internal sealed class WorkflowSignalCatalog
         return true;
     }
 
-    private static bool IsCompatibleLegacyReader(
+    private static bool IsCompatibleRetainedReader(
         (string Schema, int Version, JsonTypeInfo Reader) entry,
         ImmutableArray<ActivationComponent> coordinatorReaders)
     {
