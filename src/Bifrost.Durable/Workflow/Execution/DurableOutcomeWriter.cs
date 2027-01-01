@@ -711,11 +711,6 @@ public sealed partial class DurableOutcomeWriter(
 
     private static int ValidateElementAndCheckCanonical(JsonElement element, int depth, ref bool canonical)
     {
-        if (depth > 64 && element.ValueKind is JsonValueKind.Object or JsonValueKind.Array)
-        {
-            ThrowMaxDepthExceeded();
-        }
-
         switch (element.ValueKind)
         {
             case JsonValueKind.Object:
@@ -745,6 +740,7 @@ public sealed partial class DurableOutcomeWriter(
 
     private static int ValidateArrayElements(JsonElement array, int depth, ref bool canonical)
     {
+        EnsureContainerDepth(depth);
         ReadOnlySpan<byte> arrayUtf8 = JsonMarshal.GetRawUtf8Value(array);
         EnsureNoTrailingComma(arrayUtf8);
         int expectedLength = 2;
@@ -764,6 +760,14 @@ public sealed partial class DurableOutcomeWriter(
         return arrayUtf8.Length;
     }
 
+    private static void EnsureContainerDepth(int depth)
+    {
+        if (depth > 64)
+        {
+            ThrowMaxDepthExceeded();
+        }
+    }
+
     private static void EnsureNoTrailingComma(ReadOnlySpan<byte> containerUtf8)
     {
         int idx = containerUtf8.Length - 2;
@@ -780,6 +784,7 @@ public sealed partial class DurableOutcomeWriter(
 
     private static int ValidateObjectProperties(JsonElement obj, int depth, ref bool canonical)
     {
+        EnsureContainerDepth(depth);
         ReadOnlySpan<byte> objUtf8 = JsonMarshal.GetRawUtf8Value(obj);
         EnsureNoTrailingComma(objUtf8);
         Span<(int Offset, int Length)> seen = stackalloc (int Offset, int Length)[64];

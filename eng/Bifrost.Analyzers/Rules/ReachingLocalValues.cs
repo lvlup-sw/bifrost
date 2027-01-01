@@ -101,11 +101,13 @@ internal static class ReachingLocalValues
     {
         foreach (var declarator in declaration.Declarators)
         {
-            if (SymbolEqualityComparer.Default.Equals(declarator.Symbol, local) && declarator.Initializer is { } initializer)
+            if (!SymbolEqualityComparer.Default.Equals(declarator.Symbol, local) || declarator.Initializer is not { } initializer)
             {
-                values.Add(initializer.Value);
-                return true;
+                continue;
             }
+
+            values.Add(initializer.Value);
+            return true;
         }
 
         return false;

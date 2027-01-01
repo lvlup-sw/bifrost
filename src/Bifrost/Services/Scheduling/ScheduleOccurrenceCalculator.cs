@@ -782,7 +782,11 @@ public static class ScheduleOccurrenceCalculator
             return false;
         }
 
-        var reader = new Utf8JsonReader(StrictUtf8.GetBytes(registration.PayloadJson));
+        string payload = registration.PayloadJson;
+        using var utf8 = Bifrost.Buffers.PooledArrayLease<byte>.Rent(StrictUtf8.GetMaxByteCount(payload.Length));
+        byte[] bytes = utf8.RawArray;
+        int written = StrictUtf8.GetBytes(payload, 0, payload.Length, bytes, 0);
+        var reader = new Utf8JsonReader(bytes.AsSpan(0, written));
         if (!reader.Read())
         {
             throw new JsonException("The cadence registration payload is empty.");

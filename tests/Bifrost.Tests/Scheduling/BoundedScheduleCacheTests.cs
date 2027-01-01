@@ -41,6 +41,11 @@ public sealed class BoundedScheduleCacheTests
         await Assert.That(Valid("\"\ud83d\ude00\"")).IsTrue();
         await Assert.That(Valid("\"\ud800\"")).IsFalse();
         await Assert.That(Valid("\"\udc00\"")).IsFalse();
+        await Assert.That(Valid("null")).IsFalse();
+        await Assert.That(Valid("{} {}")).IsFalse();
+        var longPrefix = "\"" + new string('é', 512);
+        await Assert.That(Valid(longPrefix + "\"")).IsTrue();
+        await Assert.That(Valid(longPrefix + "\ud800\"")).IsFalse();
     }
 
     /// <summary>
