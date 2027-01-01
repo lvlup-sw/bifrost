@@ -6538,8 +6538,9 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
                 return result.Completed.Count;
             }
 
+            // A single slot can only claim ordinary work. Keep the recovery hint for the next mixed batch.
             if (this.fastWakeLockCommand is not null &&
-                maxGrants > 0 &&
+                maxGrants >= 2 &&
                 await this.HasPendingRecoveryWorkAsync(cancellationToken))
             {
                 return await this.ExecuteRecoveryFloorHandoffAsync(
@@ -6584,37 +6585,8 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
                 return completed;
             }
 
-            int beforeCount = grantedDestination.Count;
             await this.ExecuteGrantAsync(grantBudget, grantedDestination, cancellationToken);
-            if (grantBudget == 1)
-            {
-                this.UpdateSingleGrantRecoveryProbe(grantedDestination, beforeCount);
-            }
-
             return completed;
-        }
-
-        private void UpdateSingleGrantRecoveryProbe(List<AllocatedWorkGrant> grantedDestination, int beforeCount)
-        {
-            bool claimedRecovery = ContainsRecoveredGrant(grantedDestination, beforeCount);
-            this.recoveryFloorActive = claimedRecovery;
-            if (!claimedRecovery)
-            {
-                this.nextRecoveryFloorProbeTicks = Stopwatch.GetTimestamp() + this.recoveryFloorProbeTicks;
-            }
-        }
-
-        private static bool ContainsRecoveredGrant(List<AllocatedWorkGrant> grantedDestination, int startIndex)
-        {
-            for (int i = startIndex; i < grantedDestination.Count; i++)
-            {
-                if (grantedDestination[i].RecoveredAttempt > 0)
-                {
-                    return true;
-                }
-            }
-
-            return false;
         }
 
         private static void ReadBatchHandoffRow(

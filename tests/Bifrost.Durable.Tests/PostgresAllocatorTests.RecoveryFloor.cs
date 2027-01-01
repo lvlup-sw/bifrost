@@ -369,6 +369,30 @@ public sealed class PostgresAllocatorRecoveryFloorTests
             var reclaimed = new System.Collections.Concurrent.ConcurrentBag<Guid>();
             var ordinaryDone = new System.Collections.Concurrent.ConcurrentBag<Guid>();
             var limits = new AllocationLimits { Pool = 64, PerTenant = 64, FirstInFirstOut = true };
+            // Force a single replacement before a mixed batch, independent of worker scheduling.
+            // Roll back these claims so the dispatcher below sees the same saturated pool.
+            await using (var scope = await WorkflowConnectionScope.OpenAsync(ds, ct))
+            await using (var tx = await scope.Connection.BeginTransactionAsync(ct))
+            {
+                await using var session = await PostgresWorkDispatcher.PreparedBatchSession.CreateAsync(
+                    scope.Connection, pool, limits, topology: null, TimeSpan.FromSeconds(30), 4,
+                    asynchronousGrantCommit: false, ct, excludedRecoveryScopePrefix: checkpointRecovery ? "wf:" : null);
+                var grants = new List<AllocatedWorkGrant>();
+                await session.ExecuteGrantAsync(2, grants, ct);
+                var ordinary = grants.Single(g => ordinaryInvIds.Contains(g.InvocationId));
+                var lease = ordinary.Lease ?? throw new InvalidOperationException("Expected an ordinary lease.");
+                var completion = new AllocationCompletionItem(ordinary.Tenant, ordinary.WorkId, lease.LeaseId,
+                    new AllocationOutcome(AllocationOutcomeKind.Succeeded, ResultReference: "ok"));
+                grants.Clear();
+                int applied = await session.ExecuteHandoffAsync([completion], 1, replaceAcceptedOnly: false, grants, ct);
+                await Assert.That(applied).IsEqualTo(1);
+                await Assert.That(ordinaryInvIds.Contains(grants.Single().InvocationId)).IsTrue();
+                grants.Clear();
+                await session.ExecuteGrantAsync(2, grants, ct);
+                await Assert.That(grants.Count(g => expiredWorkIds.Contains(g.WorkId))).IsEqualTo(1);
+                await tx.RollbackAsync(ct);
+            }
+
             await using var dispatcher = new PostgresWorkDispatcher(
                 ds,
                 pool,
