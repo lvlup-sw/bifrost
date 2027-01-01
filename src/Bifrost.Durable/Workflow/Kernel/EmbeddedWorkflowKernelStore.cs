@@ -305,8 +305,8 @@ internal static partial class EmbeddedWorkflowKernelStore
         """;
 
     /// <summary>
-    /// Reads the run of a delivery id through <c>workflow_run_delivery_idx</c>. The subquery holds only the delivery id,
-    /// and <c>OFFSET 0</c> keeps the other conditions out of it. Without the fence, a store without statistics gives
+    /// Reads the run of a delivery id through <c>workflow_run_delivery_idx</c>. The partial index requires a non-null origin,
+    /// and <c>OFFSET 0</c> keeps owner conditions out of the subquery. Without the fence, a store without statistics gives
     /// <c>workflow_run_by_workflow_idx</c> the same estimated cost, and the read then visits each run of the workflow.
     /// </summary>
     internal const string ReadKernelRunByDeliveryIdSql =
@@ -314,7 +314,8 @@ internal static partial class EmbeddedWorkflowKernelStore
          FROM (
             SELECT delivered.*
             FROM bifrost_server.workflow_run AS delivered
-            WHERE (NULLIF(delivered.run_origin, '')::jsonb->>'d') COLLATE "C" = $5
+            WHERE delivered.run_origin IS NOT NULL
+              AND (NULLIF(delivered.run_origin, '')::jsonb->>'d') COLLATE "C" = $5
             OFFSET 0) AS wr
         WHERE wr.service_schema = $1
           AND wr.tenant = $2
