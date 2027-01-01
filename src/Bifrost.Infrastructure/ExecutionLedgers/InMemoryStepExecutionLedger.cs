@@ -25,9 +25,8 @@ namespace Bifrost.Infrastructure.ExecutionLedgers;
 /// <remarks>
 /// <para>
 /// Stores cached step results in memory using a bounded W-TinyLFU cache of <see cref="BoundedCache"/>
-/// (with optional write-expiration) by default, or an unbounded <see cref="ConcurrentDictionary{TKey, TValue}"/>
-/// when explicitly opted out, keyed by a value-tuple <c>(string StepName, string InputHash)</c> to avoid
-/// composite key allocations.
+/// (with optional write-expiration), keyed by a value-tuple <c>(string StepName, string InputHash)</c>
+/// to avoid composite key allocations.
 /// </para>
 /// <para>
 /// When an optional <see cref="HybridCache"/> is supplied, L1 misses check the distributed/hybrid
@@ -46,7 +45,7 @@ public sealed class InMemoryStepExecutionLedger : IStepExecutionLedger
             | HybridCacheEntryFlags.DisableDistributedCacheWrite,
     };
 
-    private readonly ICacheStore _cacheStore;
+    private readonly BitFasterCacheStore _cacheStore;
     private readonly TimeProvider _timeProvider;
     private readonly ILogger<InMemoryStepExecutionLedger> _logger;
     private readonly HybridCache? _hybridCache;
@@ -100,9 +99,7 @@ public sealed class InMemoryStepExecutionLedger : IStepExecutionLedger
 
         var ledgerOptions = options?.Value ?? new StepExecutionLedgerOptions();
         _defaultHybridExpiration = ledgerOptions.ExpireAfterWrite;
-        _cacheStore = ledgerOptions.UseBitFasterCache
-            ? new BitFasterCacheStore(ledgerOptions.CacheCapacity, ledgerOptions.ExpireAfterWrite)
-            : new DictionaryCacheStore();
+        _cacheStore = new BitFasterCacheStore(ledgerOptions.CacheCapacity, ledgerOptions.ExpireAfterWrite);
     }
 
     internal int CachedEntryCount => _cacheStore.Count;
@@ -329,48 +326,7 @@ public sealed class InMemoryStepExecutionLedger : IStepExecutionLedger
     /// <param name="ExpiresAt">The optional expiration time.</param>
     internal sealed record CacheEntry(byte[] Data, DateTimeOffset? ExpiresAt);
 
-    private interface ICacheStore
-    {
-        int Count { get; }
-
-        bool TryGetValue((string StepName, string InputHash) key, out CacheEntry entry);
-
-        void AddOrUpdate((string StepName, string InputHash) key, CacheEntry entry);
-
-        CacheEntry GetOrAdd((string StepName, string InputHash) key, CacheEntry entry);
-
-        bool TryRemove((string StepName, string InputHash) key, CacheEntry stale);
-    }
-
-    private sealed class DictionaryCacheStore : ICacheStore
-    {
-        private readonly ConcurrentDictionary<(string StepName, string InputHash), CacheEntry> _cache =
-            new(StepCacheKeyComparer.Instance);
-
-        public int Count => _cache.Count;
-
-        public bool TryGetValue((string StepName, string InputHash) key, out CacheEntry entry)
-        {
-            return _cache.TryGetValue(key, out entry!);
-        }
-
-        public void AddOrUpdate((string StepName, string InputHash) key, CacheEntry entry)
-        {
-            _cache[key] = entry;
-        }
-
-        public CacheEntry GetOrAdd((string StepName, string InputHash) key, CacheEntry entry)
-        {
-            return _cache.GetOrAdd(key, entry);
-        }
-
-        public bool TryRemove((string StepName, string InputHash) key, CacheEntry stale)
-        {
-            return _cache.TryRemove(new KeyValuePair<(string StepName, string InputHash), CacheEntry>(key, stale));
-        }
-    }
-
-    private sealed class BitFasterCacheStore : ICacheStore
+    private sealed class BitFasterCacheStore
     {
         private readonly ICache<(string StepName, string InputHash), CacheEntry> _cache;
 

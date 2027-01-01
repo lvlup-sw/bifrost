@@ -1,4 +1,10 @@
 #nullable enable
+*REMOVED*Bifrost.Durable.Workflow.DurableWorkflowOptions.EnableEagerAdmission.get -> bool
+*REMOVED*Bifrost.Durable.Workflow.DurableWorkflowOptions.EnableEagerAdmission.set -> void
+*REMOVED*Bifrost.Durable.Workflow.DurableWorkflowOptions.EnableEagerOutcomeResume.get -> bool
+*REMOVED*Bifrost.Durable.Workflow.DurableWorkflowOptions.EnableEagerOutcomeResume.set -> void
+*REMOVED*Bifrost.Durable.Workflow.DurableWorkflowOptions.FuseContinuationInOutcomeTransaction.get -> bool
+*REMOVED*Bifrost.Durable.Workflow.DurableWorkflowOptions.FuseContinuationInOutcomeTransaction.set -> void
 *REMOVED*Bifrost.Durable.Workflow.WorkflowResultDocument.Json.get -> string!
 *REMOVED*Bifrost.Durable.Workflow.WorkflowResultDocument.Json.init -> void
 *REMOVED*Bifrost.Durable.Workflow.WorkflowResultDocument.Payload.get -> System.Text.Json.JsonElement?

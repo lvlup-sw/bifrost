@@ -24,9 +24,12 @@ namespace Bifrost.Caching.Fusion;
 /// </remarks>
 public sealed class BifrostFusionCacheOptions
 {
+    /// <summary>The default L1 memory cache size limit (10,000 entries).</summary>
+    public const long DefaultMemoryCacheSizeLimit = 10_000L;
+
     private TimeSpan _defaultDuration = TimeSpan.FromMinutes(15);
     private TimeSpan? _localCacheDuration;
-    private long? _memoryCacheSizeLimit;
+    private long _memoryCacheSizeLimit = DefaultMemoryCacheSizeLimit;
     private TimeSpan _jitterMaxDuration = TimeSpan.FromSeconds(5);
     private TimeSpan _failSafeMaxDuration = TimeSpan.FromHours(2);
     private TimeSpan _failSafeThrottleDuration = TimeSpan.FromSeconds(30);
@@ -70,21 +73,17 @@ public sealed class BifrostFusionCacheOptions
     }
 
     /// <summary>
-    /// Gets or sets an optional maximum size limit for the underlying L1 <see cref="Microsoft.Extensions.Caching.Memory.MemoryCache"/>.
-    /// When specified, FusionCache uses its own size-limited L1 instance (the shared <c>IMemoryCache</c>
-    /// keeps its options) and default entries are assigned size <c>1</c> unless overridden.
+    /// Gets or sets the positive maximum size limit for the underlying L1 <see cref="Microsoft.Extensions.Caching.Memory.MemoryCache"/>.
+    /// FusionCache uses its own size-limited L1 instance (the shared <c>IMemoryCache</c> keeps its options)
+    /// and default entries are assigned size <c>1</c> unless overridden. Defaults to <see cref="DefaultMemoryCacheSizeLimit"/>.
     /// </summary>
-    /// <exception cref="ArgumentOutOfRangeException">Thrown when non-null value is not positive.</exception>
-    public long? MemoryCacheSizeLimit
+    /// <exception cref="ArgumentOutOfRangeException">Thrown when value is zero or negative.</exception>
+    public long MemoryCacheSizeLimit
     {
         get => _memoryCacheSizeLimit;
         set
         {
-            if (value.HasValue)
-            {
-                ArgumentOutOfRangeException.ThrowIfNegativeOrZero(value.GetValueOrDefault());
-            }
-
+            ArgumentOutOfRangeException.ThrowIfNegativeOrZero(value);
             _memoryCacheSizeLimit = value;
         }
     }

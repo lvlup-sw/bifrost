@@ -168,18 +168,9 @@ internal sealed class SuiteClient(Uri server, BenchProfile profile, SuiteClients
     /// <summary>A part of the refusal that asks the client for the same signal again.</summary>
     public const string Busy = "Send it again";
 
-    private readonly HttpClient _http = new(new SocketsHttpHandler
-    {
-        EnableMultipleHttp2Connections = true,
-        AllowAutoRedirect = false,
-        PooledConnectionIdleTimeout = Timeout.InfiniteTimeSpan,
-    })
-    {
-        BaseAddress = server,
-        Timeout = TimeSpan.FromSeconds(profile.Number("session.cell_timeout_s")),
-        DefaultRequestVersion = HttpVersion.Version20,
-        DefaultVersionPolicy = HttpVersionPolicy.RequestVersionExact,
-    };
+    private readonly HttpClient _http = Bifrost.Client.BifrostClient.CreateHttp2Client(
+        server,
+        TimeSpan.FromSeconds(profile.Number("session.cell_timeout_s")));
 
     /// <summary>Publishes the program for a tenant, makes it live, and registers the worker that serves its jobs.</summary>
     public async Task DeployAsync(string tenant, SuiteProgram program, Uri worker)

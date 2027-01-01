@@ -21,21 +21,18 @@ public sealed class PgVectorOptions
     public bool AutoCreateSchema { get; set; }
 
     /// <summary>
-    /// The type of pgvector index to create. Defaults to IVFFlat.
+    /// The type of pgvector index to create. Defaults to HNSW.
     /// </summary>
-    public PgVectorIndexType IndexType { get; set; } = PgVectorIndexType.IvfFlat;
+    public PgVectorIndexType IndexType { get; set; } = PgVectorIndexType.Hnsw;
 
     /// <summary>
     /// Optional pgvector ITERATIVE-SCAN knobs (DR-13/R8) applied per similarity
-    /// query via transaction-scoped <c>SET LOCAL</c>. When set,
-    /// <see cref="PgVectorObjectSetProvider.ExecuteSimilarityAsync{T}"/> shapes the
-    /// search as an index-ordered ANN CTE and runs it inside a transaction so the
-    /// knobs take effect without leaking across pooled connections. When <c>null</c>
-    /// (the default) the pre-DR-13 single-statement similarity query is used and the
-    /// server/session defaults stand. Requires the pgvector SERVER extension &gt;=
-    /// 0.8.0.
+    /// query via transaction-scoped <c>SET LOCAL</c>. Defaults to
+    /// <see cref="IterativeScanMode.StrictOrder"/> so filtered HNSW similarity
+    /// queries never under-return rows out of the box. Set to <c>null</c> to use
+    /// the session default without <c>SET LOCAL</c>.
     /// </summary>
-    public IterativeScanOptions? IterativeScan { get; set; }
+    public IterativeScanOptions? IterativeScan { get; set; } = new() { Mode = IterativeScanMode.StrictOrder };
 
     /// <summary>
     /// The row limit applied to a structural read (<c>ExecuteAsync</c> /

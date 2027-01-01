@@ -317,7 +317,8 @@ public sealed class BifrostTransportSigningHandler : DelegatingHandler
     {
         ArgumentNullException.ThrowIfNull(request);
         Uri uri = request.RequestUri ?? throw new InvalidOperationException("Signed transport requests require an absolute RequestUri.");
-        byte[] bodyBytes = request.Content is not null
+        bool isDuplexSession = uri.AbsolutePath.EndsWith("/steps:session", StringComparison.Ordinal);
+        byte[] bodyBytes = !isDuplexSession && request.Content is not null
             ? await BoundedStreamReader.ReadContentAsync(request.Content, BoundedStreamReader.DefaultMaxBytes, cancellationToken)
             : [];
 

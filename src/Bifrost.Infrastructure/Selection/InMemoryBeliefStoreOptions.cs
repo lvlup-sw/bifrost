@@ -10,15 +10,9 @@ namespace Bifrost.Infrastructure.Selection;
 /// Configuration options for <see cref="InMemoryBeliefStore"/>.
 /// </summary>
 /// <remarks>
-/// <para>
-/// By default, <see cref="InMemoryBeliefStore"/> uses BitFaster.Caching's bounded
-/// <c>ConcurrentLru</c> with a generous capacity of <see cref="DefaultMaxCapacity"/> entries
-/// so long-lived hosts cannot grow belief state unboundedly in memory.
-/// </para>
-/// <para>
-/// Set <see cref="UseBoundedCache"/> to <c>false</c> to opt out to an unbounded
-/// <see cref="System.Collections.Concurrent.ConcurrentDictionary{TKey, TValue}"/>.
-/// </para>
+/// <see cref="InMemoryBeliefStore"/> uses BitFaster.Caching's bounded <c>ConcurrentLru</c>
+/// with a default capacity of <see cref="DefaultMaxCapacity"/> entries so long-lived hosts
+/// never grow belief state unboundedly in memory (U-21, U-23).
 /// </remarks>
 public sealed class InMemoryBeliefStoreOptions
 {
@@ -30,16 +24,7 @@ public sealed class InMemoryBeliefStoreOptions
     private int maxCapacity = DefaultMaxCapacity;
 
     /// <summary>
-    /// Gets or sets a value indicating whether bounded BitFaster caching is enabled.
-    /// </summary>
-    /// <value>
-    /// <c>true</c> to use BitFaster <c>ConcurrentLru</c> with bounded eviction (default);
-    /// <c>false</c> to use an unbounded <see cref="System.Collections.Concurrent.ConcurrentDictionary{TKey, TValue}"/>.
-    /// </value>
-    public bool UseBoundedCache { get; set; } = true;
-
-    /// <summary>
-    /// Gets or sets the maximum number of belief entries to retain when bounded caching is enabled.
+    /// Gets or sets the maximum number of belief entries to retain in memory.
     /// </summary>
     /// <value>
     /// The maximum number of entries. Default is 100,000.

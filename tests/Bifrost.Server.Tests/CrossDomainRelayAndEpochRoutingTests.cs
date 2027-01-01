@@ -812,7 +812,6 @@ public sealed class CrossDomainRelayAndEpochRoutingTests
                 opts.DeploymentName = "dep-domain-b";
                 opts.ServerBaseUri = serverBaseUri;
                 opts.AutoRegisterDeployment = false;
-                opts.EnableFusedStepSession = true;
                 opts.HeartbeatInterval = TimeSpan.FromSeconds(5);
             },
             registry =>

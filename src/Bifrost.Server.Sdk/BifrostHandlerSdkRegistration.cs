@@ -167,13 +167,6 @@ public sealed class BifrostHandlerSdkOptions
 
     /// <summary>Gets or sets an optional X.509 client certificate presented on outbound mTLS callbacks to <c>Bifrost.Server</c>.</summary>
     public X509Certificate2? ClientCertificate { get; set; }
-
-    /// <summary>
-    /// Gets or sets a value indicating whether this worker advertises and accepts duplex fused step execution
-    /// sessions (<c>POST /bifrost/v1/steps:session</c>, capability <c>fused-step-session.v1</c>) when inbound
-    /// whole-body HMAC transport signing is not enabled. Defaults to <see langword="true"/>.
-    /// </summary>
-    public bool EnableFusedStepSession { get; set; } = true;
 }
 
 /// <summary>Names the pinned activation, re-entry policy and codecs of a metered handler.</summary>
@@ -505,8 +498,7 @@ public sealed class BifrostHandlerRegistry
 
     internal HandlerDiscoveryManifestV1 BuildDiscoveryManifest(
         string deploymentName,
-        WorkflowStateUpcasterChain upcasterChain,
-        bool enableFusedStepSession = true) =>
+        WorkflowStateUpcasterChain upcasterChain) =>
         new()
         {
             ProtocolVersion = "1.0",
@@ -520,7 +512,7 @@ public sealed class BifrostHandlerRegistry
                 .ToArray(),
             Bindings = this.bindingDescriptors.ToArray(),
             Upcasters = upcasterChain.ToDiscoveryDescriptors(),
-            Capabilities = this.BuildCapabilities(enableFusedStepSession),
+            Capabilities = this.BuildCapabilities(),
             WorkflowStarts = this.workflowStartDescriptors.Count > 0 ? this.workflowStartDescriptors.ToArray() : null,
             JobContracts = this.jobContracts.Count > 0 ? this.jobContracts.ToArray() : null,
         };
@@ -535,17 +527,10 @@ public sealed class BifrostHandlerRegistry
         string.Create(CultureInfo.InvariantCulture, $"{name}@{version}");
 
     /// <summary>Lists the transport capabilities, and adds <c>portable-jobs.v1</c> when the worker states a job contract.</summary>
-    private string[]? BuildCapabilities(bool enableFusedStepSession)
-    {
-        if (this.jobContracts.Count == 0)
-        {
-            return enableFusedStepSession ? [FusedStepSessionCapability, ReusableStepSessionCapability] : null;
-        }
-
-        return enableFusedStepSession
-            ? [FusedStepSessionCapability, ReusableStepSessionCapability, PortableJobsCapability]
-            : [PortableJobsCapability];
-    }
+    private string[] BuildCapabilities() =>
+        this.jobContracts.Count == 0
+            ? [FusedStepSessionCapability, ReusableStepSessionCapability]
+            : [FusedStepSessionCapability, ReusableStepSessionCapability, PortableJobsCapability];
 
     internal sealed record RegisteredJobEntry(
         string JobName,
@@ -631,6 +616,13 @@ public static class BifrostHandlerSdkRegistration
         var registry = new BifrostHandlerRegistry();
         configureHandlers?.Invoke(registry);
 
+        services.Configure<Microsoft.AspNetCore.Server.Kestrel.Core.KestrelServerOptions>(static kestrel =>
+        {
+            if (kestrel.Limits.Http2.MaxStreamsPerConnection < 1024)
+            {
+                kestrel.Limits.Http2.MaxStreamsPerConnection = 1024;
+            }
+        });
         services.TryAddSingleton(TimeProvider.System);
         services.AddSingleton(options);
         services.AddSingleton(registry);
@@ -727,8 +719,7 @@ public static class BifrostHandlerSdkRegistration
             var chain = registry.BuildUpcasterChain(diUpcasters);
             var manifest = registry.BuildDiscoveryManifest(
                 options.DeploymentName,
-                chain,
-                options.EnableFusedStepSession && options.TransportSigningKey.IsEmpty);
+                chain);
             http.Response.StatusCode = StatusCodes.Status200OK;
             http.Response.ContentType = "application/json; charset=utf-8";
             WriteJsonToPipe(http.Response.BodyWriter, manifest, SdkWireJson.HandlerDiscoveryManifestV1);
@@ -808,15 +799,9 @@ public static class BifrostHandlerSdkRegistration
             BifrostHandlerRegistry registry,
             ServerCallbackHttpClientHolder clientHolder) =>
         {
-            if (!options.EnableFusedStepSession || !options.TransportSigningKey.IsEmpty)
+            if (options.RequireClientCertificate || !options.TransportSigningKey.IsEmpty)
             {
-                http.Response.StatusCode = StatusCodes.Status400BadRequest;
-                return;
-            }
-
-            if (options.RequireClientCertificate)
-            {
-                var authFailure = await VerifyInboundTransportAsync(
+                var authFailure = await VerifyInboundSessionHandshakeAsync(
                     http,
                     options,
                     cachedClock ?? http.RequestServices.GetService<TimeProvider>() ?? TimeProvider.System);
@@ -1660,34 +1645,69 @@ public static class BifrostHandlerSdkRegistration
         TimeProvider clock)
     {
         DateTimeOffset nowUtc = clock.GetUtcNow();
-        if (options.RequireClientCertificate)
+        var certFailure = await VerifyClientCertificateIfRequiredAsync(http, options, nowUtc);
+        if (certFailure is not null || options.TransportSigningKey.IsEmpty)
         {
-            var verdict = BifrostHandlerTransportSecurity.VerifyClientCertificate(
-                await http.Connection.GetClientCertificateAsync(http.RequestAborted),
-                nowUtc,
-                (IReadOnlySet<string>)options.AllowedClientCertificateThumbprints,
-                (IReadOnlySet<string>)options.AllowedClientCertificateSubjects);
-            if (verdict == TransportAuthVerdict.Unauthorized)
-            {
-                return Results.StatusCode(StatusCodes.Status401Unauthorized);
-            }
-
-            if (verdict == TransportAuthVerdict.Forbidden)
-            {
-                return Results.StatusCode(StatusCodes.Status403Forbidden);
-            }
-        }
-
-        if (options.TransportSigningKey.IsEmpty)
-        {
-            return null;
+            return certFailure;
         }
 
         http.Request.EnableBuffering();
         using var body = await ReadInboundPayloadAsync(http);
-        if (body is null) return Results.StatusCode(StatusCodes.Status413PayloadTooLarge);
+        if (body is null)
+        {
+            return Results.StatusCode(StatusCodes.Status413PayloadTooLarge);
+        }
 
         http.Request.Body.Position = 0;
+        return VerifyHmacSignatureHeaders(http, options, body.WrittenSpan, nowUtc);
+    }
+
+    private static async ValueTask<IResult?> VerifyInboundSessionHandshakeAsync(
+        HttpContext http,
+        BifrostHandlerSdkOptions options,
+        TimeProvider clock)
+    {
+        DateTimeOffset nowUtc = clock.GetUtcNow();
+        var certFailure = await VerifyClientCertificateIfRequiredAsync(http, options, nowUtc);
+        if (certFailure is not null || options.TransportSigningKey.IsEmpty)
+        {
+            return certFailure;
+        }
+
+        return VerifyHmacSignatureHeaders(http, options, ReadOnlySpan<byte>.Empty, nowUtc);
+    }
+
+    private static async ValueTask<IResult?> VerifyClientCertificateIfRequiredAsync(
+        HttpContext http,
+        BifrostHandlerSdkOptions options,
+        DateTimeOffset nowUtc)
+    {
+        if (!options.RequireClientCertificate)
+        {
+            return null;
+        }
+
+        var verdict = BifrostHandlerTransportSecurity.VerifyClientCertificate(
+            await http.Connection.GetClientCertificateAsync(http.RequestAborted),
+            nowUtc,
+            (IReadOnlySet<string>)options.AllowedClientCertificateThumbprints,
+            (IReadOnlySet<string>)options.AllowedClientCertificateSubjects);
+        if (verdict == TransportAuthVerdict.Unauthorized)
+        {
+            return Results.StatusCode(StatusCodes.Status401Unauthorized);
+        }
+
+        return verdict == TransportAuthVerdict.Forbidden
+            ? Results.StatusCode(StatusCodes.Status403Forbidden)
+            : null;
+    }
+
+    private static IResult? VerifyHmacSignatureHeaders(
+        HttpContext http,
+        BifrostHandlerSdkOptions options,
+        ReadOnlySpan<byte> bodyBytes,
+        DateTimeOffset nowUtc)
+    {
         string pathAndQuery = string.Concat(http.Request.PathBase.ToUriComponent(), http.Request.Path.ToUriComponent(), http.Request.QueryString.ToUriComponent());
         if (string.IsNullOrEmpty(pathAndQuery))
         {
@@ -1709,15 +1729,10 @@ public static class BifrostHandlerSdkRegistration
                 sigHeader,
                 http.Request.Method,
                 pathAndQuery,
-                body.WrittenSpan,
+                bodyBytes,
                 nowUtc,
                 options.SignatureReplayWindow);
-        if (!valid)
-        {
-            return Results.StatusCode(StatusCodes.Status401Unauthorized);
-        }
-
-        return null;
+        return valid ? null : Results.StatusCode(StatusCodes.Status401Unauthorized);
     }
 
     private static HttpClient CreateHttp2Client(BifrostHandlerSdkOptions options, TimeProvider? timeProvider) =>

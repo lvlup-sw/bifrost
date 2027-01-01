@@ -20,11 +20,8 @@ public sealed class InMemoryCacheBoundingTests
     private static readonly Regex BitFasterUsagePattern =
         new(@"\bBitFaster\.Caching\b", RegexOptions.CultureInvariant);
 
-    private static readonly Regex UseBitFasterTrueDefaultPattern =
-        new(@"bool\s+UseBitFasterCache\s*\{\s*get;\s*set;\s*\}\s*=\s*true\s*;", RegexOptions.CultureInvariant);
-
-    private static readonly Regex UseBoundedTrueDefaultPattern =
-        new(@"bool\s+UseBoundedCache\s*\{\s*get;\s*set;\s*\}\s*=\s*true\s*;", RegexOptions.CultureInvariant);
+    private static readonly Regex OptOutCacheTogglePattern =
+        new(@"\b(?:UseBitFasterCache|UseBoundedCache)\b", RegexOptions.CultureInvariant);
 
     private static readonly Regex ExpireAfterWritePattern =
         new(@"\bExpireAfterWrite\b", RegexOptions.CultureInvariant);
@@ -57,7 +54,7 @@ public sealed class InMemoryCacheBoundingTests
 
     /// <summary>
     /// Verifies that <c>StepExecutionLedgerOptions</c> and <c>InMemoryBeliefStoreOptions</c>
-    /// enable bounded BitFaster caching by default.
+    /// enforce bounded BitFaster caching unconditionally with no opt-out booleans.
     /// </summary>
     /// <returns>A task representing the asynchronous test.</returns>
     [Test]
@@ -68,19 +65,15 @@ public sealed class InMemoryCacheBoundingTests
         var beliefOptions = RepoTree.RequireFile("src/Bifrost.Infrastructure/Selection/InMemoryBeliefStoreOptions.cs");
         var beliefImpl = RepoTree.RequireFile("src/Bifrost.Infrastructure/Selection/InMemoryBeliefStore.cs");
 
-        await Assert.That(RepoTree.Grep([ledgerOptions], UseBitFasterTrueDefaultPattern, SourceText.StripCSharpCommentsAndStrings))
-            .IsNotEmpty()
-            .Because("StepExecutionLedgerOptions.UseBitFasterCache must default to true.");
+        await Assert.That(RepoTree.Grep([ledgerOptions, beliefOptions], OptOutCacheTogglePattern, SourceText.StripCSharpCommentsAndStrings))
+            .IsEmpty()
+            .Because("U-23 (BFI034): bounded cache options must not expose UseBitFasterCache or UseBoundedCache opt-out toggles.");
         await Assert.That(RepoTree.Grep([ledgerOptions], ExpireAfterWritePattern, SourceText.StripCSharpCommentsAndStrings))
             .IsNotEmpty()
             .Because("StepExecutionLedgerOptions must expose ExpireAfterWrite.");
         await Assert.That(RepoTree.Grep([ledgerImpl], BitFasterUsagePattern, SourceText.StripCSharpCommentsAndStrings))
             .IsNotEmpty()
             .Because("InMemoryStepExecutionLedger must use BitFaster.Caching.");
-
-        await Assert.That(RepoTree.Grep([beliefOptions], UseBoundedTrueDefaultPattern, SourceText.StripCSharpCommentsAndStrings))
-            .IsNotEmpty()
-            .Because("InMemoryBeliefStoreOptions.UseBoundedCache must default to true.");
         await Assert.That(RepoTree.Grep([beliefImpl], BitFasterUsagePattern, SourceText.StripCSharpCommentsAndStrings))
             .IsNotEmpty()
             .Because("InMemoryBeliefStore must use BitFaster.Caching.");

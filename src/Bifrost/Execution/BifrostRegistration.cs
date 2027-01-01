@@ -369,8 +369,8 @@ public sealed class BifrostServiceBuilder
     internal static int ResolveDefaultPoolConcurrency(PoolDefinition pool, int processorCount)
     {
         ArgumentNullException.ThrowIfNull(pool);
-        int boundedProcessors = Math.Max(1, processorCount);
-        return Math.Max(pool.PerTenantConcurrency, Math.Min(pool.Capacity, boundedProcessors));
+        _ = processorCount;
+        return Math.Max(pool.PerTenantConcurrency, pool.Capacity);
     }
 
     private IReadOnlyDictionary<JobKeyV1, LocalStartBinding> Freeze()

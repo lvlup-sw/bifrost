@@ -66,6 +66,8 @@ internal sealed class GroupCommitLane<TIn, TOut> : IGroupCommitLaneControl
     private long batchCount;
     private long completedCount;
 
+    internal static readonly TimeSpan DefaultMaxLinger = TimeSpan.FromMicroseconds(500);
+
     /// <summary>Initializes a new instance of the <see cref="GroupCommitLane{TIn, TOut}"/> class.</summary>
     /// <param name="executeBatchAsync">Executes one coalesced batch, populating the output memory slice in input order.</param>
     /// <param name="clock">Optional time provider for adaptive linger pacing; defaults to <see cref="TimeProvider.System"/>.</param>
@@ -80,7 +82,7 @@ internal sealed class GroupCommitLane<TIn, TOut> : IGroupCommitLaneControl
         Func<ReadOnlyMemory<TIn>, Memory<TOut>, CancellationToken, ValueTask> executeBatchAsync,
         TimeProvider? clock = null,
         int maxBatchSize = 64,
-        int maxConcurrency = 1,
+        int maxConcurrency = 2,
         TimeSpan? minLinger = null,
         TimeSpan? maxLinger = null,
         CancellationToken lifetimeToken = default,
@@ -102,12 +104,12 @@ internal sealed class GroupCommitLane<TIn, TOut> : IGroupCommitLaneControl
         this.maxBatchSize = maxBatchSize;
         this.maxConcurrency = maxConcurrency;
         this.minLinger = minLinger ?? TimeSpan.Zero;
-        this.maxLinger = maxLinger ?? TimeSpan.Zero;
         if (this.minLinger < TimeSpan.Zero)
         {
             throw new ArgumentOutOfRangeException(nameof(minLinger), "Minimum linger cannot be negative.");
         }
 
+        this.maxLinger = maxLinger ?? (this.minLinger > DefaultMaxLinger ? this.minLinger : DefaultMaxLinger);
         if (this.maxLinger < this.minLinger)
         {
             throw new ArgumentOutOfRangeException(nameof(maxLinger), "Maximum linger cannot be less than minimum linger.");
@@ -275,6 +277,7 @@ internal sealed class GroupCommitLane<TIn, TOut> : IGroupCommitLaneControl
 
         bool immediate = this.pending.Count >= this.maxBatchSize
             || this.currentLinger <= TimeSpan.Zero
+            || (this.activeFlushes == 0 && this.minLinger <= TimeSpan.Zero)
             || (this.lastBatchSize < 2 && this.minLinger <= TimeSpan.Zero);
         if (immediate)
         {

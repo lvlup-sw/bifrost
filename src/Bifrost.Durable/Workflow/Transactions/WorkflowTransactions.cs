@@ -76,9 +76,6 @@ public sealed partial class WorkflowTransactions
 
     internal ITransactionObserver? Observer => this.observer;
 
-    internal bool CanFuseWithObserver =>
-        this.recovery is null && (this.observer is null || this.EagerBridge?.Options.AllowObserverOnFusedContinuation == true);
-
     internal IPoolWakeNotifier? WakeNotifier =>
         this.services.GetService<IPoolWakeNotifier>()
         ?? this.services.GetService<PostgresWakeNotifier>();

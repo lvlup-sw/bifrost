@@ -31,6 +31,46 @@ public sealed partial class BifrostClient
     public BifrostClient(HttpClient httpClient) =>
         this.httpClient = httpClient ?? throw new ArgumentNullException(nameof(httpClient));
 
+    /// <summary>
+    /// Creates a caller-owned multiplexed HTTP/2 <see cref="HttpClient"/> configured for high-throughput
+    /// <c>Bifrost.Server</c> and job ingress (<c>EnableMultipleHttp2Connections = true</c>,
+    /// <c>MaxConnectionsPerServer = 256</c>, exact HTTP/2, redirects disabled).
+    /// </summary>
+    /// <param name="baseAddress">The absolute base URI of the Bifrost server.</param>
+    /// <param name="timeout">Optional per-request timeout; defaults to 100 seconds when omitted.</param>
+    /// <returns>A caller-owned <see cref="HttpClient"/> ready for <see cref="BifrostClient"/>.</returns>
+    public static HttpClient CreateHttp2Client(Uri baseAddress, TimeSpan? timeout = null)
+    {
+        ArgumentNullException.ThrowIfNull(baseAddress);
+        if (!baseAddress.IsAbsoluteUri)
+        {
+            throw new ArgumentException("Base address must be an absolute URI.", nameof(baseAddress));
+        }
+
+        if (timeout is { } configuredTimeout && configuredTimeout <= TimeSpan.Zero && configuredTimeout != Timeout.InfiniteTimeSpan)
+        {
+            throw new ArgumentOutOfRangeException(nameof(timeout), "Timeout must be positive or Timeout.InfiniteTimeSpan.");
+        }
+
+        using var sockets = ResourceAcquisition.Own(new SocketsHttpHandler
+        {
+            AllowAutoRedirect = false,
+            EnableMultipleHttp2Connections = true,
+            MaxConnectionsPerServer = 256,
+            PooledConnectionIdleTimeout = TimeSpan.FromMinutes(5),
+            KeepAlivePingDelay = TimeSpan.FromSeconds(30),
+            KeepAlivePingTimeout = TimeSpan.FromSeconds(15),
+            KeepAlivePingPolicy = HttpKeepAlivePingPolicy.WithActiveRequests,
+        });
+        return sockets.TransferTo(new HttpClient(sockets.Value, disposeHandler: true)
+        {
+            BaseAddress = baseAddress,
+            Timeout = timeout ?? TimeSpan.FromSeconds(100),
+            DefaultRequestVersion = HttpVersion.Version20,
+            DefaultVersionPolicy = HttpVersionPolicy.RequestVersionExact,
+        });
+    }
+
     /// <summary>Issues or replays a replacement under the original external effect identity and reviewed case revision.</summary>
     public Task<RemoteJobEffectFreeRerun> IssueExternalRerunAsync(EffectReviewTarget target, long caseRevision,
         JobEffectFreeRerunRequestV1 request, CancellationToken cancellationToken = default)

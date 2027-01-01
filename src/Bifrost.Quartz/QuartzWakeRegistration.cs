@@ -81,7 +81,8 @@ public sealed class QuartzWakeOptions
     /// </summary>
     internal string QuartzConnectionString =>
         string.IsNullOrWhiteSpace(this.ConnectionString) && this.DataSourceFactory is not null
-            ? "Host=bifrost-quartz-data-source-factory" : this.ConnectionString;
+            ? "Host=bifrost-quartz-data-source-factory"
+            : Bifrost.Postgres.BifrostNpgsqlDataSourceDefaults.Normalize(this.ConnectionString);
 
     internal string SchedulerName =>
         "bifrost-schedule-" + Utf8Sha256.HexLower(this.Service);

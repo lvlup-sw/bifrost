@@ -42,7 +42,6 @@ public sealed partial class StepExecutionLedgerBitFasterTests
     {
         var options = new StepExecutionLedgerOptions
         {
-            UseBitFasterCache = true,
             CacheCapacity = 100
         };
         var ledger = new InMemoryStepExecutionLedger(TimeProvider.System, Options.Create(options), NullLogger<InMemoryStepExecutionLedger>.Instance);
@@ -67,14 +66,9 @@ public sealed partial class StepExecutionLedgerBitFasterTests
     {
         var options = new StepExecutionLedgerOptions();
 
-        await Assert.That(options.UseBitFasterCache).IsTrue();
         await Assert.That(options.CacheCapacity).IsEqualTo(10000);
         await Assert.That(options.ExpireAfterWrite).IsEqualTo(TimeSpan.FromHours(1));
     }
-
-    // Arrange
-    //
-    // Act & Assert
 
     /// <summary>
     /// Verifies that CacheCapacity rejects zero value.
@@ -87,10 +81,6 @@ public sealed partial class StepExecutionLedgerBitFasterTests
         await Assert.That(() => options.CacheCapacity = 0).Throws<ArgumentOutOfRangeException>();
     }
 
-    // Arrange
-    //
-    // Act & Assert
-
     /// <summary>
     /// Verifies that CacheCapacity rejects negative values.
     /// </summary>
@@ -101,12 +91,6 @@ public sealed partial class StepExecutionLedgerBitFasterTests
 
         await Assert.That(() => options.CacheCapacity = -1).Throws<ArgumentOutOfRangeException>();
     }
-
-    // Arrange
-    //
-    // Act
-    //
-    // Assert
 
     /// <summary>
     /// Verifies that CacheCapacity accepts positive values.
@@ -120,12 +104,6 @@ public sealed partial class StepExecutionLedgerBitFasterTests
 
         await Assert.That(options.CacheCapacity).IsEqualTo(500);
     }
-
-    // Arrange - use existing constructor without options
-    //
-    // Act
-    //
-    // Assert - should work with default dictionary implementation
 
     /// <summary>
     /// Verifies that ledger without options constructor uses bounded BitFaster ConcurrentLfu by default.
@@ -144,29 +122,6 @@ public sealed partial class StepExecutionLedgerBitFasterTests
         await Assert.That(ledger.CachedEntryCount).IsEqualTo(1);
     }
 
-    /// <summary>
-    /// Verifies that ledger can explicitly opt out to unbounded ConcurrentDictionary.
-    /// </summary>
-    [Test]
-    public async Task InMemoryStepExecutionLedger_WithBitFasterDisabled_RetainsEntriesBeyondCapacity()
-    {
-        var options = new StepExecutionLedgerOptions
-        {
-            UseBitFasterCache = false,
-            CacheCapacity = 3,
-        };
-        var ledger = new InMemoryStepExecutionLedger(TimeProvider.System, Options.Create(options), NullLogger<InMemoryStepExecutionLedger>.Instance);
-
-        for (var i = 1; i <= 5; i++)
-        {
-            await ledger.CacheResultAsync($"step-{i}", "hash", new TestResult { Value = $"value-{i}" }, null, CancellationToken.None);
-        }
-
-        await Assert.That(ledger.CachedEntryCount).IsEqualTo(5);
-        var first = await ledger.TryGetCachedResultAsync<TestResult>("step-1", "hash", CancellationToken.None);
-        await Assert.That(first).IsNotNull();
-    }
-
     // =========================================================================
     // B. BitFaster Cache Behavior Tests
     // =========================================================================
@@ -180,7 +135,6 @@ public sealed partial class StepExecutionLedgerBitFasterTests
     {
         var options = new StepExecutionLedgerOptions
         {
-            UseBitFasterCache = true,
             CacheCapacity = 3,
         };
         var ledger = new InMemoryStepExecutionLedger(TimeProvider.System, Options.Create(options), NullLogger<InMemoryStepExecutionLedger>.Instance);
@@ -228,7 +182,6 @@ public sealed partial class StepExecutionLedgerBitFasterTests
         var timeProvider = new FakeTimeProvider();
         var options = new StepExecutionLedgerOptions
         {
-            UseBitFasterCache = true,
             CacheCapacity = 100
         };
         var ledger = new InMemoryStepExecutionLedger(timeProvider, Options.Create(options), NullLogger<InMemoryStepExecutionLedger>.Instance);
@@ -258,7 +211,6 @@ public sealed partial class StepExecutionLedgerBitFasterTests
     {
         var options = new StepExecutionLedgerOptions
         {
-            UseBitFasterCache = true,
             CacheCapacity = 100
         };
         var ledger = new InMemoryStepExecutionLedger(TimeProvider.System, Options.Create(options), NullLogger<InMemoryStepExecutionLedger>.Instance);
@@ -291,7 +243,6 @@ public sealed partial class StepExecutionLedgerBitFasterTests
     {
         var options = new StepExecutionLedgerOptions
         {
-            UseBitFasterCache = true,
             CacheCapacity = 100
         };
         var ledger = new InMemoryStepExecutionLedger(TimeProvider.System, Options.Create(options), NullLogger<InMemoryStepExecutionLedger>.Instance);
@@ -327,7 +278,6 @@ public sealed partial class StepExecutionLedgerBitFasterTests
         var timeProvider = new FakeTimeProvider();
         var options = new StepExecutionLedgerOptions
         {
-            UseBitFasterCache = true,
             CacheCapacity = 100
         };
         var ledger = new InMemoryStepExecutionLedger(timeProvider, Options.Create(options), NullLogger<InMemoryStepExecutionLedger>.Instance);
@@ -361,7 +311,6 @@ public sealed partial class StepExecutionLedgerBitFasterTests
         var timeProvider = new FakeTimeProvider();
         var options = new StepExecutionLedgerOptions
         {
-            UseBitFasterCache = true,
             CacheCapacity = 100
         };
         var ledger = new InMemoryStepExecutionLedger(timeProvider, Options.Create(options), NullLogger<InMemoryStepExecutionLedger>.Instance);
@@ -394,7 +343,6 @@ public sealed partial class StepExecutionLedgerBitFasterTests
         var timeProvider = new FakeTimeProvider();
         var options = new StepExecutionLedgerOptions
         {
-            UseBitFasterCache = true,
             CacheCapacity = 100
         };
         var ledger = new InMemoryStepExecutionLedger(timeProvider, Options.Create(options), NullLogger<InMemoryStepExecutionLedger>.Instance);
@@ -428,7 +376,6 @@ public sealed partial class StepExecutionLedgerBitFasterTests
     {
         var options = new StepExecutionLedgerOptions
         {
-            UseBitFasterCache = true,
             CacheCapacity = 3,
         };
         var ledger = new InMemoryStepExecutionLedger(TimeProvider.System, Options.Create(options), NullLogger<InMemoryStepExecutionLedger>.Instance);
@@ -460,7 +407,6 @@ public sealed partial class StepExecutionLedgerBitFasterTests
     {
         var options = new StepExecutionLedgerOptions
         {
-            UseBitFasterCache = true,
             CacheCapacity = 100,
             ExpireAfterWrite = TimeSpan.FromMilliseconds(30),
         };
@@ -492,7 +438,6 @@ public sealed partial class StepExecutionLedgerBitFasterTests
     {
         var options = new StepExecutionLedgerOptions
         {
-            UseBitFasterCache = true,
             CacheCapacity = capacity
         };
 
@@ -514,7 +459,6 @@ public sealed partial class StepExecutionLedgerBitFasterTests
     {
         var options = new StepExecutionLedgerOptions
         {
-            UseBitFasterCache = true,
             CacheCapacity = 5,
         };
         var ledger = new InMemoryStepExecutionLedger(TimeProvider.System, Options.Create(options), NullLogger<InMemoryStepExecutionLedger>.Instance);
@@ -551,7 +495,6 @@ public sealed partial class StepExecutionLedgerBitFasterTests
     {
         var options = new StepExecutionLedgerOptions
         {
-            UseBitFasterCache = true,
             CacheCapacity = 1000,
         };
         var ledger = new InMemoryStepExecutionLedger(TimeProvider.System, Options.Create(options), NullLogger<InMemoryStepExecutionLedger>.Instance);
@@ -595,7 +538,6 @@ public sealed partial class StepExecutionLedgerBitFasterTests
     {
         var options = new StepExecutionLedgerOptions
         {
-            UseBitFasterCache = true,
             CacheCapacity = 100,
         };
         var ledger = new InMemoryStepExecutionLedger(TimeProvider.System, Options.Create(options), NullLogger<InMemoryStepExecutionLedger>.Instance);
