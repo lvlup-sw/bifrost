@@ -348,8 +348,8 @@ public static class Program
             var sampleReceipt4KiB = new AllocationOutcomeReceipt(1, expectedOutcome4KiB, baseUtc);
 
             string resultKey = WorkflowResultDocument.Key(sampleWorkId, 1);
-            var resultDoc103B = new WorkflowResultDocument(resultKey, sampleAddress, activationManifest.Identity, SchemaName, digest103B, rawJson103B);
-            var resultDoc4KiB = new WorkflowResultDocument(resultKey, sampleAddress, activationManifest.Identity, SchemaName, digest4KiB, rawJson4KiB);
+            var resultDoc103B = new WorkflowResultDocument(resultKey, sampleAddress, activationManifest.Identity, SchemaName, digest103B, doc103B.RootElement);
+            var resultDoc4KiB = new WorkflowResultDocument(resultKey, sampleAddress, activationManifest.Identity, SchemaName, digest4KiB, doc4KiB.RootElement);
 
             var resultSession103B = documents.LightweightSession();
             resultSession103B.Insert(resultDoc103B);
@@ -867,7 +867,7 @@ public static class Program
             [.. RoleArtifacts.Requirements(coordinator).SchemaIds.Select(s =>
                 new ActivationComponent(s, Utf8Sha256.HexLower(s)))];
 
-        public JsonElement Invoke(BindingReference binding, ImmutableArray<JsonElement> arguments, WorkflowActivationContext context) =>
+        public JsonElement Invoke(BindingReference binding, ReadOnlySpan<JsonElement> arguments, WorkflowActivationContext context) =>
             binding.Id switch
             {
                 "fusion.req" => arguments[0],

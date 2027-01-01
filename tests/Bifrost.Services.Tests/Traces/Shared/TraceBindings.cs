@@ -80,11 +80,11 @@ public sealed class TraceBindings : IContinuationBindings
     }
 
     /// <inheritdoc />
-    public JsonElement Invoke(BindingReference binding, ImmutableArray<JsonElement> arguments) =>
+    public JsonElement Invoke(BindingReference binding, ReadOnlySpan<JsonElement> arguments) =>
         this.Evaluate(binding, arguments, this.now());
 
     /// <summary>Evaluates a binding for a given instant.</summary>
-    public JsonElement Evaluate(BindingReference binding, ImmutableArray<JsonElement> arguments, DateTimeOffset instant)
+    public JsonElement Evaluate(BindingReference binding, ReadOnlySpan<JsonElement> arguments, DateTimeOffset instant)
     {
         this.calls.Enqueue(binding.Id);
         string[] parts = binding.Id.Split('.');

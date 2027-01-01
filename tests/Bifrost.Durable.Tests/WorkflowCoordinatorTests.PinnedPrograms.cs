@@ -86,7 +86,7 @@ public sealed partial class WorkflowCoordinatorTests
                 SELECT count(*)
                 FROM bifrost_server.workflow_checkpoint AS c
                 JOIN bifrost_server.workflow_run AS wr ON wr.run_id = c.run_id
-                WHERE wr.tenant = $1 AND wr.scope = $2 AND c.node_key = 'work' AND c.state_envelope = '12'::jsonb
+                WHERE wr.tenant = $1 AND wr.scope = $2 AND c.node_key = 'work' AND c.state_envelope = '12'
                 """,
                 run.Tenant,
                 run.Scope))!).IsEqualTo(1L);

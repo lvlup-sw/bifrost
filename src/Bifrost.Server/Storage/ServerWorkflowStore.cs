@@ -767,10 +767,11 @@ internal sealed partial class ServerWorkflowStore
             """
             INSERT INTO bifrost_server.workflow_signal AS saved
                 (tenant, workflow_name, workflow_version, scope, deduplication_id, signal_name, payload, consumed, payload_sha256)
-            VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, false, $8)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, false, $8)
             ON CONFLICT (tenant, workflow_name, workflow_version, scope, deduplication_id) DO UPDATE
             SET payload = saved.payload
-            WHERE saved.payload = EXCLUDED.payload AND saved.signal_name = EXCLUDED.signal_name
+            WHERE saved.signal_name = EXCLUDED.signal_name
+              AND (saved.payload = EXCLUDED.payload OR saved.payload::jsonb = EXCLUDED.payload::jsonb)
             """,
             tx.Connection,
             tx);
@@ -929,7 +930,7 @@ internal sealed partial class ServerWorkflowStore
             WITH upserted AS (
                 INSERT INTO bifrost_server.workflow_checkpoint
                     (run_id, revision, generation, node_key, effect_scope, state_envelope, loop_iterations, staged_dispatch)
-                VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7::jsonb, $8::jsonb)
+                VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
                 ON CONFLICT (run_id, revision) DO UPDATE
                 SET generation = EXCLUDED.generation,
                     node_key = EXCLUDED.node_key,
@@ -952,7 +953,7 @@ internal sealed partial class ServerWorkflowStore
             .Text(effectScope)
             .Text(stateJson)
             .Text(loopsJson)
-            .Jsonb(stagedJson);
+            .Text(stagedJson);
         await cmd.ExecuteNonQueryAsync(cancellationToken);
     }
 

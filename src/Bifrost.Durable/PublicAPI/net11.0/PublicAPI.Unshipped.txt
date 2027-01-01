@@ -1,1 +1,7 @@
 #nullable enable
+*REMOVED*Bifrost.Durable.Workflow.WorkflowResultDocument.Json.get -> string!
+*REMOVED*Bifrost.Durable.Workflow.WorkflowResultDocument.Json.init -> void
+*REMOVED*Bifrost.Durable.Workflow.WorkflowResultDocument.Payload.get -> System.Text.Json.JsonElement?
+*REMOVED*Bifrost.Durable.Workflow.WorkflowResultDocument.WorkflowResultDocument(string! Id, Bifrost.Execution.Continuation.DispatchAddress! Address, string! ActivationId, string! Schema, string! Digest, string! Json) -> void
+Bifrost.Durable.Workflow.WorkflowResultDocument.Payload.get -> System.Text.Json.JsonElement
+Bifrost.Durable.Workflow.WorkflowResultDocument.WorkflowResultDocument(string! Id, Bifrost.Execution.Continuation.DispatchAddress! Address, string! ActivationId, string! Schema, string! Digest, System.Text.Json.JsonElement Payload) -> void

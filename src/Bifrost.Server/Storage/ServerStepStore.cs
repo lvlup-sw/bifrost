@@ -284,30 +284,55 @@ public sealed partial class ServerStepStore
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <returns>The fence status, stored JSON payload, and stored schema identifier when applied.</returns>
     [Bifrost.Conventions.HotExecutionPath]
-    public async ValueTask<(LeaseFenceStatus Status, JsonElement? StoredValue, string? StoredSchemaId)> WriteFencedMemoAsync(
+    public ValueTask<(LeaseFenceStatus Status, JsonElement? StoredValue, string? StoredSchemaId)> WriteFencedMemoAsync(
         ServerMemoWriteRequest request,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(request);
-        var check = this.VerifyTokenClaims(
-            request.LeaseToken,
-            request.Tenant,
-            request.EffectScope,
-            request.InvocationId,
-            request.WorkId,
-            out var claims, out var callback);
-        using var writer = callback;
-        if (check != LeaseFenceStatus.Applied || claims is null)
-        {
-            return (check, null, null);
-        }
-
         string rawValueJson = request.Value switch
         {
             null => "null",
             JsonElement element => element.GetRawText(),
             _ => JsonSerializer.Serialize(request.Value, ServerWireJson.Options),
         };
+        return this.WriteFencedMemoRawAsync(
+            request.LeaseToken,
+            request.Tenant,
+            request.EffectScope,
+            request.InvocationId,
+            request.WorkId,
+            request.StepKey,
+            request.SchemaId,
+            rawValueJson,
+            parseStoredValue: true,
+            cancellationToken);
+    }
+
+    [Bifrost.Conventions.HotExecutionPath]
+    internal async ValueTask<(LeaseFenceStatus Status, JsonElement? StoredValue, string? StoredSchemaId)> WriteFencedMemoRawAsync(
+        string leaseToken,
+        string tenant,
+        string effectScope,
+        Guid? invocationId,
+        Guid? workId,
+        string stepKey,
+        string? schemaId,
+        string rawValueJson,
+        bool parseStoredValue,
+        CancellationToken cancellationToken = default)
+    {
+        var check = this.VerifyTokenClaims(
+            leaseToken,
+            tenant,
+            effectScope,
+            invocationId,
+            workId,
+            out var claims, out var callback);
+        using var writer = callback;
+        if (check != LeaseFenceStatus.Applied || claims is null)
+        {
+            return (check, null, null);
+        }
 
         var item = new ServerMemoWriteLane.MemoWriteBatchItem(
             claims.Tenant,
@@ -316,11 +341,12 @@ public sealed partial class ServerStepStore
             claims.WorkId,
             claims.LeaseId,
             claims.EffectScope,
-            request.StepKey,
-            request.SchemaId,
-            rawValueJson);
+            stepKey,
+            schemaId,
+            rawValueJson,
+            parseStoredValue);
 
-        bool batchSafe = IsPostgresJsonbCompatible(rawValueJson, request.StepKey, request.SchemaId);
+        bool batchSafe = IsPostgresJsonbCompatible(rawValueJson, stepKey, schemaId);
         ServerMemoWriteLane.MemoWriteBatchOutcome outcome = batchSafe && this.memoLane is { } lane
             ? await lane.EnqueueAsync(item, cancellationToken)
             : await this.ExecuteSingleMemoWriteAsync(item, cancellationToken);
@@ -480,7 +506,7 @@ public sealed partial class ServerStepStore
             .Array(NpgsqlDbType.Text, payloads);
 
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-        await ReadMemoWriteBatchOutcomesAsync(reader, outputs, cancellationToken);
+        await ReadMemoWriteBatchOutcomesAsync(reader, inputs, outputs, cancellationToken);
     }
 
     private static void PopulateMemoWriteBatchArrays(
@@ -514,6 +540,7 @@ public sealed partial class ServerStepStore
 
     private static async ValueTask ReadMemoWriteBatchOutcomesAsync(
         NpgsqlDataReader reader,
+        ReadOnlyMemory<ServerMemoWriteLane.MemoWriteBatchItem> inputs,
         Memory<ServerMemoWriteLane.MemoWriteBatchOutcome> outputs,
         CancellationToken cancellationToken)
     {
@@ -537,17 +564,19 @@ public sealed partial class ServerStepStore
                 continue;
             }
 
-            string storedText = row.String(2);
-            string? storedSchemaId = row.StringOrNull(3);
             if (row.Boolean(4))
             {
                 outputs.Span[ord] = new ServerMemoWriteLane.MemoWriteBatchOutcome(LeaseFenceStatus.Forbidden, null, null);
                 continue;
             }
 
+            JsonElement? storedValue = inputs.Span[ord].ParseStoredValue
+                ? DetachedJson.ParseElement(row.String(2))
+                : null;
+            string? storedSchemaId = row.StringOrNull(3);
             outputs.Span[ord] = new ServerMemoWriteLane.MemoWriteBatchOutcome(
                 LeaseFenceStatus.Applied,
-                DetachedJson.ParseElement(storedText),
+                storedValue,
                 storedSchemaId);
         }
     }
@@ -580,9 +609,7 @@ public sealed partial class ServerStepStore
         if (claims.MeteredLaunch.HasValue) return (LeaseFenceStatus.Forbidden, null);
         Guid occurrenceId = ServerIdentity.DeriveGuid("effect-scope", claims.Tenant, claims.EffectScope);
         Guid caseId = ServerIdentity.DeriveGuid("effect-case", claims.Tenant, occurrenceId.ToString("N"), request.EffectKey);
-        activity?.SetTag("bifrost.invocation.id", claims.InvocationId);
-        activity?.SetTag("bifrost.work.id", claims.WorkId);
-        activity?.SetTag("bifrost.effect.case.id", caseId);
+        BifrostServerTelemetry.SetEffectTags(activity, claims.InvocationId, claims.WorkId, caseId);
 
         await using var connectionScope = await WorkflowConnectionScope.OpenAsync(this.dataSource, cancellationToken);
         var connection = connectionScope.Connection;
@@ -822,9 +849,7 @@ public sealed partial class ServerStepStore
             return (ServerAlertSignals.StaleResult(), null);
         }
 
-        activity?.SetTag("bifrost.invocation.id", claims.InvocationId);
-        activity?.SetTag("bifrost.work.id", claims.WorkId);
-        activity?.SetTag("bifrost.effect.case.id", caseId);
+        BifrostServerTelemetry.SetEffectTags(activity, claims.InvocationId, claims.WorkId, caseId);
 
         short obsCode = request.Outcome switch
         {

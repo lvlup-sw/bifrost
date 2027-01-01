@@ -655,7 +655,7 @@ public sealed class DurableAgentFrameworkTests
 
     private sealed class SupportWorkflowContinuationBindings : IContinuationBindings
     {
-        public JsonElement Invoke(BindingReference binding, ImmutableArray<JsonElement> arguments) =>
+        public JsonElement Invoke(BindingReference binding, ReadOnlySpan<JsonElement> arguments) =>
             binding.Id switch
             {
                 "support.build-first-turn" => JsonSerializer.SerializeToElement(

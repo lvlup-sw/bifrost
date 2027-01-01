@@ -4,39 +4,17 @@
 // </copyright>
 // =============================================================================
 
+using Bifrost.Buffers;
 using Bifrost.Concurrency;
 using Bifrost.Postgres;
 using Npgsql;
-using NpgsqlTypes;
 
 namespace Bifrost.Durable.Workflow.Kernel;
 
 /// <summary>
-/// The composition lane: concurrent starts of children under step leases share one transaction, as the starts, the steps
-/// and the continuations of the other lanes do.
+/// The composition lane: concurrent starts of children under step leases share one transaction and one
+/// <c>start_children_batch_v1</c> call with amortized pool-count lowering.
 /// </summary>
-/// <remarks>
-/// <para>
-/// <c>start_children_v1</c> gives back the pool place of the parent, so it updates the row of the pool and holds that row
-/// until its commit is on disk. One transaction for each parent makes all forks of a pool wait in one queue, one WAL
-/// flush each. A flush of this lane sends one call for each parent in one batch with one implicit transaction. The lane
-/// sends what waits when the flush before it ended. It never waits to fill a batch, so a fork that is alone goes out at
-/// once, as one call.
-/// </para>
-/// <para>
-/// Lock order of a shared flush: the runs in key order, then their slots in key order, then the pools in name order. The
-/// first statement of the batch takes them (<see cref="ChildrenLockSql"/>). Without it the call of the first parent holds
-/// the pool while the call of the second parent waits for its slot, and a session that deletes that slot and then lowers
-/// the count of the pool closes a circle. No call of a flush waits for a run or a generation: a held one makes the item
-/// busy, and the item goes out again alone with the wait that its caller asked for.
-/// </para>
-/// <para>
-/// When a call of a shared flush raises an error, PostgreSQL commits nothing of the flush, and each item goes out again
-/// alone, so only the item with the fault gets the fault. When the connection is lost, the commit is not known, so each
-/// item gets the error, as a call that is alone does. A waiter gets its result only after the reader reached the end of
-/// the batch, which is after the commit (U-11).
-/// </para>
-/// </remarks>
 internal abstract partial class WorkflowKernel
 {
     /// <summary>The largest number of compositions in one transaction of the lane.</summary>
@@ -48,16 +26,24 @@ internal abstract partial class WorkflowKernel
     /// </summary>
     internal const int ChildrenStartRunLimit = 512;
 
-    /// <summary>
-    /// Locks the parents of a shared flush in one order: the runs in key order with <c>SKIP LOCKED</c>, the slots of the
-    /// locked runs in key order, then the pools of those slots in name order, recording the locked ordinals in
-    /// transaction-local <c>bifrost.children_locked</c>.
-    /// </summary>
-    private const string ChildrenLockSql = "SELECT * FROM bifrost_server.lock_children_parents_v1($1, $2, $3, $4, $5, $6)";
-
     private readonly Lock childrenGate = new();
     private readonly Queue<PendingChildrenStart> childrenQueue = new();
     private bool childrenActive;
+
+    /// <summary>Gets the optional host-owned group-commit lane for coalesced child/fork starts.</summary>
+    protected virtual GroupCommitLane<ChildrenStart, ChildrenStartResult>? ChildrenStartLane => null;
+
+    /// <summary>Creates a host-owned <see cref="GroupCommitLane{TIn, TOut}"/> bound to <c>start_children_batch_v1</c>.</summary>
+    internal GroupCommitLane<ChildrenStart, ChildrenStartResult> CreateChildrenStartLane() =>
+        new(
+            this.ExecuteChildrenStartLaneBatchAsync,
+            maxBatchSize: ChildrenStartBatchLimit,
+            maxConcurrency: 1,
+            minLinger: TimeSpan.Zero,
+            maxLinger: TimeSpan.FromMicroseconds(150),
+            lifetimeToken: this.LifetimeToken,
+            isolateItemAsync: this.ExecuteIsolatedChildrenStartAsync,
+            isItemFault: IsBatchIsolatableFault);
 
     /// <summary>
     /// Gets the token that ends the life of this kernel. A busy retry that waits when it is cancelled sends nothing: its
@@ -91,7 +77,117 @@ internal abstract partial class WorkflowKernel
         && !start.Children.Any(static child => child.Carrier is not null)
         && (this.RecoveryFence is not { EnforcesNothing: false } fence || fence.Match(static _ => true, static _ => false));
 
-    private Task<ChildrenStartResult> EnqueueChildrenStartAsync(ChildrenStart start, CancellationToken cancellationToken)
+    private ValueTask<ChildrenStartResult> EnqueueChildrenStartAsync(ChildrenStart start, CancellationToken cancellationToken)
+    {
+        if (this.ChildrenLaneLocksFirst && this.ChildrenStartLane is { } lane)
+        {
+            return this.EnqueueChildrenStartWithBusyFallbackAsync(lane, start, cancellationToken);
+        }
+
+        return new ValueTask<ChildrenStartResult>(this.EnqueueFallbackChildrenStartAsync(start, cancellationToken));
+    }
+
+    private async ValueTask<ChildrenStartResult> EnqueueChildrenStartWithBusyFallbackAsync(
+        GroupCommitLane<ChildrenStart, ChildrenStartResult> lane,
+        ChildrenStart start,
+        CancellationToken cancellationToken)
+    {
+        ChildrenStartResult result = await lane.EnqueueAsync(start, cancellationToken);
+        if (result.Code != WaitInputCode.Busy || !start.WaitForLock)
+        {
+            return result;
+        }
+
+        using var stop = DeadlineScope.Link(cancellationToken, this.LifetimeToken);
+        return await this.SendChildrenStartAsync(start, stop.Token);
+    }
+
+    private ValueTask<ChildrenStartResult> ExecuteIsolatedChildrenStartAsync(
+        ChildrenStart start,
+        CancellationToken cancellationToken) =>
+        this.SendChildrenStartAsync(start with { WaitForLock = false }, cancellationToken);
+
+    private async ValueTask ExecuteChildrenStartLaneBatchAsync(
+        ReadOnlyMemory<ChildrenStart> inputs,
+        Memory<ChildrenStartResult> outputs,
+        CancellationToken cancellationToken)
+    {
+        if (inputs.IsEmpty)
+        {
+            return;
+        }
+
+        int start = 0;
+        while (start < inputs.Length)
+        {
+            int sliceLength = NextChildrenRunBoundedSlice(inputs.Span[start..]);
+            try
+            {
+                await this.SendChildrenStartBatchSliceAsync(
+                    inputs.Slice(start, sliceLength),
+                    outputs.Slice(start, sliceLength),
+                    cancellationToken);
+            }
+            catch (Exception error) when (start > 0 && error is not OutOfMemoryException)
+            {
+                throw new PartialBatchException((1UL << start) - 1, error);
+            }
+
+            start += sliceLength;
+        }
+    }
+
+    private static int NextChildrenRunBoundedSlice(ReadOnlySpan<ChildrenStart> remaining)
+    {
+        int taken = 1;
+        int runs = remaining[0].Children.Count;
+        while (taken < remaining.Length)
+        {
+            int nextRuns = runs + remaining[taken].Children.Count;
+            if (nextRuns > ChildrenStartRunLimit)
+            {
+                break;
+            }
+
+            runs = nextRuns;
+            taken++;
+        }
+
+        return taken;
+    }
+
+    private async ValueTask SendChildrenStartBatchSliceAsync(
+        ReadOnlyMemory<ChildrenStart> inputs,
+        Memory<ChildrenStartResult> outputs,
+        CancellationToken cancellationToken)
+    {
+        HashSet<string>? targetBuckets = this.CollectChildrenBatchTargetBuckets(inputs.Span);
+        await using var fence = await this.EnterFenceAsync(cancellationToken, targetBuckets);
+        await using var connScope = await WorkflowConnectionScope.OpenAsync(this.DataSource, cancellationToken);
+        using var columns = PooledUnnestBatch.Open();
+        await using var cmd = this.CreateChildrenStartBatchCommand(inputs.Span, waitForLock: false, recoveryEpoch: null, columns);
+        cmd.Connection = connScope.Connection;
+        await using var fenced = await fence.ReadEpochArgumentFunctionAsync(cmd, cancellationToken);
+        await ReadChildrenStartBatchAsync(fenced.Reader, outputs, cancellationToken);
+    }
+
+    private HashSet<string>? CollectChildrenBatchTargetBuckets(ReadOnlySpan<ChildrenStart> items)
+    {
+        if (!this.IsBucketFencingActive)
+        {
+            return null;
+        }
+
+        var targetBuckets = new HashSet<string>(StringComparer.Ordinal);
+        for (int i = 0; i < items.Length; i++)
+        {
+            this.AddTargetBuckets(items[i], targetBuckets);
+        }
+
+        return targetBuckets;
+    }
+
+    private Task<ChildrenStartResult> EnqueueFallbackChildrenStartAsync(ChildrenStart start, CancellationToken cancellationToken)
     {
         var item = new PendingChildrenStart(start, new(TaskCreationOptions.RunContinuationsAsynchronously), cancellationToken);
         bool leader;
@@ -186,7 +282,7 @@ internal abstract partial class WorkflowKernel
             {
                 results = await this.SendChildrenStartsAsync(batch);
             }
-            catch (Exception error) when (error is PostgresException { InvariantSeverity: "ERROR" } or BucketEpochFenceException)
+            catch (Exception error) when (IsBatchIsolatableFault(error))
             {
             }
         }
@@ -262,8 +358,26 @@ internal abstract partial class WorkflowKernel
         }
     }
 
-    /// <summary>Sends the calls of a shared flush as one batch with one implicit transaction, and returns after its commit.</summary>
+    /// <summary>Sends a fallback shared flush using one <c>start_children_batch_v1</c> statement, or the unlocked broken control when configured.</summary>
     private async Task<ChildrenStartResult[]> SendChildrenStartsAsync(List<PendingChildrenStart> items)
+    {
+        if (!this.ChildrenLaneLocksFirst)
+        {
+            return await this.SendUnlockedControlChildrenStartsAsync(items);
+        }
+
+        using var inputLease = PooledArrayLease<ChildrenStart>.Rent(items.Count);
+        for (int i = 0; i < items.Count; i++)
+        {
+            inputLease.Span[i] = items[i].Start;
+        }
+
+        var results = new ChildrenStartResult[items.Count];
+        await this.SendChildrenStartBatchSliceAsync(inputLease.Memory[..items.Count], results, CancellationToken.None);
+        return results;
+    }
+
+    private async Task<ChildrenStartResult[]> SendUnlockedControlChildrenStartsAsync(List<PendingChildrenStart> items)
     {
         HashSet<string>? targetBuckets = null;
         if (this.IsBucketFencingActive)
@@ -284,28 +398,15 @@ internal abstract partial class WorkflowKernel
             batch.BatchCommands.Add(FencedCall.BucketEpochCommand(buckets));
         }
 
-        bool locksFirst = this.ChildrenLaneLocksFirst;
-        if (locksFirst)
-        {
-            batch.BatchCommands.Add(ChildrenLockCommand(items, columns));
-        }
-
         int prefix = batch.BatchCommands.Count;
         RecoveryEpochClaim? carriedEpoch = null;
+        using var singleLease = PooledArrayLease<ChildrenStart>.Rent(1);
         for (int index = 0; index < items.Count; index++)
         {
-            PendingChildrenStart item = items[index];
-            await using var call = this.CreateChildrenStartCommand(item.Start with { WaitForLock = false }, columns);
+            singleLease.Span[0] = items[index].Start;
+            await using var call = this.CreateChildrenStartBatchCommand(
+                singleLease.Span[..1], waitForLock: true, recoveryEpoch: null, columns);
             carriedEpoch = fence.BindEpochArguments(call) ?? carriedEpoch;
-            if (locksFirst)
-            {
-                PgParamBuilder.For(call.Parameters).Text($",{index.ToString(System.Globalization.CultureInfo.InvariantCulture)},");
-                call.CommandText = StartChildrenCallSql +
-                    " WHERE strpos(current_setting('bifrost.children_locked', true), $58) > 0 " +
-                    "UNION ALL SELECT 7::smallint, NULL::integer, NULL::timestamptz, 0 " +
-                    "WHERE strpos(current_setting('bifrost.children_locked', true), $58) = 0";
-            }
-
             batch.BatchCommands.Add(FencedCall.MoveToBatch(call));
         }
 
@@ -320,7 +421,7 @@ internal abstract partial class WorkflowKernel
 
             for (int index = 0; index < results.Length; index++)
             {
-                results[index] = await ReadChildrenStartAsync(reader, CancellationToken.None);
+                results[index] = await ReadSingleChildrenStartAsync(reader, CancellationToken.None);
                 await reader.NextResultAsync(CancellationToken.None);
             }
         }
@@ -330,38 +431,6 @@ internal abstract partial class WorkflowKernel
         }
 
         return results;
-    }
-
-    private static NpgsqlBatchCommand ChildrenLockCommand(List<PendingChildrenStart> items, PooledUnnestBatch columns)
-    {
-        int count = items.Count;
-        using var ords = columns.Rent<int>(count);
-        using var tenants = columns.Rent<string>(count);
-        using var wfNames = columns.Rent<string>(count);
-        using var wfVers = columns.Rent<int>(count);
-        using var scopes = columns.Rent<string>(count);
-        using var workIds = columns.Rent<Guid>(count);
-        for (int index = 0; index < count; index++)
-        {
-            ChildrenStart start = items[index].Start;
-            ords[index] = index;
-            tenants[index] = start.Parent.Tenant;
-            wfNames[index] = start.Parent.WorkflowName;
-            wfVers[index] = start.Parent.WorkflowVersion;
-            scopes[index] = start.Parent.Scope;
-            var claim = start.Claim ?? throw new InvalidOperationException("Shared children start requires a kernel step claim.");
-            workIds[index] = claim.Work.Value;
-        }
-
-        var command = new NpgsqlBatchCommand(ChildrenLockSql);
-        PgParamBuilder.For(command.Parameters)
-            .Array(NpgsqlDbType.Integer, ords)
-            .Array(NpgsqlDbType.Text, tenants)
-            .Array(NpgsqlDbType.Text, wfNames)
-            .Array(NpgsqlDbType.Integer, wfVers)
-            .Array(NpgsqlDbType.Text, scopes)
-            .Array(NpgsqlDbType.Uuid, workIds);
-        return command;
     }
 
     private void AddTargetBuckets(ChildrenStart start, HashSet<string> targetBuckets)

@@ -106,10 +106,10 @@ public sealed partial class WorkflowCoordinatorTests
         CancellationToken cancellationToken)
     {
         await using var command = source.CreateCommand("""
-            SELECT c.node_key, c.recorded_at, c.staged_dispatch ->> 'u'
+            SELECT c.node_key, c.recorded_at, NULLIF(c.staged_dispatch, '')::jsonb ->> 'u'
             FROM bifrost_server.workflow_checkpoint AS c
             JOIN bifrost_server.workflow_run AS r ON r.run_id = c.run_id
-            WHERE r.tenant = $1 AND r.scope = $2 AND c.staged_dispatch ? 'u'
+            WHERE r.tenant = $1 AND r.scope = $2 AND NULLIF(c.staged_dispatch, '')::jsonb ? 'u'
             ORDER BY c.revision
             """);
         PgParamBuilder.For(command.Parameters)

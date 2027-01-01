@@ -662,7 +662,7 @@ public sealed partial class WorkflowCoordinatorTests
             await Assert.That(assembly.AsSpan().IndexOf(System.Text.Encoding.Unicode.GetBytes(removed))).IsEqualTo(-1);
         }
 
-        await Assert.That(assembly.AsSpan().IndexOf(System.Text.Encoding.Unicode.GetBytes("register_wait_v1"))).IsGreaterThanOrEqualTo(0);
+        await Assert.That(assembly.AsSpan().IndexOf(System.Text.Encoding.Unicode.GetBytes("register_waits_batch_v1"))).IsGreaterThanOrEqualTo(0);
     }
 
     /// <summary>

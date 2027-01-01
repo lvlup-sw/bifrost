@@ -1301,6 +1301,68 @@ public sealed class ZeroArrowPrimitivesTests
         await Assert.That(retry.ShouldRetry(conflict)).IsFalse();
     }
 
+    private enum SampleEnum
+    {
+        Alpha = 0,
+        Beta = 1,
+        Gamma = 2,
+        Delta = 3,
+    }
+
+    [Test]
+    public async Task EnumMap_SupportsZeroHashIndexedLookupsAndCopyOnWriteMutation()
+    {
+        var empty = EnumMap<SampleEnum, string>.Empty;
+        await Assert.That(empty.Count).IsEqualTo(0);
+        await Assert.That(empty.ContainsKey(SampleEnum.Alpha)).IsFalse();
+        await Assert.That(empty.TryGetValue(SampleEnum.Alpha, out _)).IsFalse();
+
+        var initial = EnumMap<SampleEnum, string>.Create(
+            [
+                (SampleEnum.Alpha, "a"),
+                (SampleEnum.Gamma, "g"),
+            ]);
+        await Assert.That(initial.Count).IsEqualTo(2);
+        await Assert.That(initial[SampleEnum.Alpha]).IsEqualTo("a");
+        await Assert.That(initial[SampleEnum.Gamma]).IsEqualTo("g");
+        await Assert.That(initial.ContainsKey(SampleEnum.Beta)).IsFalse();
+
+        var updated = initial.SetItem(SampleEnum.Beta, "b").SetItem(SampleEnum.Alpha, "a2");
+        await Assert.That(initial[SampleEnum.Alpha]).IsEqualTo("a");
+        await Assert.That(initial.ContainsKey(SampleEnum.Beta)).IsFalse();
+        await Assert.That(updated.Count).IsEqualTo(3);
+        await Assert.That(updated[SampleEnum.Alpha]).IsEqualTo("a2");
+        await Assert.That(updated[SampleEnum.Beta]).IsEqualTo("b");
+
+        var fromDict = EnumMap<SampleEnum, string>.From(new Dictionary<SampleEnum, string> { [SampleEnum.Delta] = "d" });
+        await Assert.That(ReferenceEquals(EnumMap<SampleEnum, string>.From(fromDict), fromDict)).IsTrue();
+        await Assert.That(fromDict[SampleEnum.Delta]).IsEqualTo("d");
+
+        var removed = updated.Remove(SampleEnum.Beta);
+        await Assert.That(removed.Count).IsEqualTo(2);
+        await Assert.That(removed.ContainsKey(SampleEnum.Beta)).IsFalse();
+        await Assert.That(ReferenceEquals(removed.Remove(SampleEnum.Delta), removed)).IsTrue();
+
+        var values = new List<string>();
+        foreach (var value in updated.EnumerateValues())
+        {
+            values.Add(value);
+        }
+
+        StrictSequenceAssert.Equal(["a2", "b", "g"], values);
+    }
+
+    [Test]
+    public async Task DetachedJson_ParsesUtf8MemoryAndTryParseSpanWithoutIntermediateString()
+    {
+        ReadOnlyMemory<byte> utf8 = "{\"k\":42}"u8.ToArray();
+        var parsed = DetachedJson.ParseElement(utf8);
+        await Assert.That(parsed.GetProperty("k").GetInt32()).IsEqualTo(42);
+        await Assert.That(DetachedJson.TryParseElement(utf8.Span, out var tried)).IsTrue();
+        await Assert.That(tried.GetProperty("k").GetInt32()).IsEqualTo(42);
+        await Assert.That(DetachedJson.TryParseElement("{bad"u8, out _)).IsFalse();
+    }
+
     private sealed class ManualClock : TimeProvider
     {
         private readonly List<(TimerCallback Callback, object? State)> callbacks = [];

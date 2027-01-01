@@ -217,7 +217,7 @@ internal static class PortableDifferential
                 Exception? adapterError = null;
                 try
                 {
-                    expected = adapter.Invoke(was, arguments);
+                    expected = adapter.Invoke(was, arguments.AsSpan());
                 }
                 catch (Exception error)
                 {
@@ -228,7 +228,7 @@ internal static class PortableDifferential
                 Exception? portableError = null;
                 try
                 {
-                    actual = Decoded(result, functions.Invoke(now!, arguments), portable: true);
+                    actual = Decoded(result, functions.Invoke(now!, arguments.AsSpan()), portable: true);
                 }
                 catch (PortableEvaluationException error)
                 {

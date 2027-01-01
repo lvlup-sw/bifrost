@@ -172,7 +172,7 @@ public sealed partial class ServerDeploymentRegistryTests
         long maxStagedBytes = await MaxStagedDispatchBytesAsync(db.ConnectionString);
         long rowsWithExplicitQ = await CountAsync(
             db.ConnectionString,
-            "SELECT count(*) FROM bifrost_server.workflow_checkpoint cp JOIN bifrost_server.workflow_run r ON r.run_id = cp.run_id WHERE r.tenant = $1 AND cp.staged_dispatch ? 'q'",
+            "SELECT count(*) FROM bifrost_server.workflow_checkpoint cp JOIN bifrost_server.workflow_run r ON r.run_id = cp.run_id WHERE r.tenant = $1 AND NULLIF(cp.staged_dispatch, '')::jsonb ? 'q'",
             PortableTenant);
         await Assert.That(maxStagedBytes).IsLessThan(512L);
         await Assert.That(rowsWithExplicitQ).IsEqualTo(0L);

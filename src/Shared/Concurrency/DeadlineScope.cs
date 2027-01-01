@@ -254,6 +254,16 @@ internal readonly struct DeadlineScope : IDisposable
         return new TimeoutException(timeoutMessage, exception);
     }
 
+    /// <summary>Registers a non-throwing callback invoked when either the caller cancels or the deadline elapses.</summary>
+    /// <param name="callback">The callback to invoke on cancellation or expiration.</param>
+    /// <param name="state">The state object passed to <paramref name="callback"/>.</param>
+    /// <returns>A registration that synchronously detaches the callback on disposal.</returns>
+    internal CancellationTokenRegistration RegisterCallback(Action<object?> callback, object? state)
+    {
+        ArgumentNullException.ThrowIfNull(callback);
+        return this.Token.UnsafeRegister(callback, state);
+    }
+
     /// <summary>
     /// Executes <paramref name="action"/> under a deadline scope and translates deadline expiration via
     /// <paramref name="onTimeout"/> while rethrowing caller cancellation untouched.

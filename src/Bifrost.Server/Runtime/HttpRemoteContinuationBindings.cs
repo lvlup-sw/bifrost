@@ -340,9 +340,7 @@ public sealed class HttpRemoteContinuationBindings : IAsyncDisposable
         Uri targetUri = this.bindingUris.GetOrAdd(baseUri, static b => new Uri(b, "/bifrost/v1/bindings:evaluate"));
 
         using var activity = BifrostServerTelemetry.StartOutboundActivity("bifrost.server.bindings.evaluate");
-        activity?.SetTag("bifrost.tenant", tenant);
-        activity?.SetTag("bifrost.deployment.id", request.DeploymentId);
-        activity?.SetTag("bifrost.batch.size", request.Items.Count);
+        BifrostServerTelemetry.SetBatchTags(activity, tenant, request.DeploymentId, request.Items.Count);
 
         using var httpRequest = Http2RelayClient.CreateRequest(HttpMethod.Post, targetUri);
         BifrostServerTelemetry.InjectTraceContext(httpRequest, activity, out _, out _);

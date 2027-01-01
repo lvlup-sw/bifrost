@@ -145,7 +145,7 @@ public sealed partial class ServiceDeclarationTests
             {
                 using var document = JsonDocument.Parse(sample);
                 var arguments = inputs.Length == 1 ? [document.RootElement] : ImmutableArray.Create(document.RootElement, second);
-                var expected = adapter.Invoke(bindings[id], arguments);
+                var expected = adapter.Invoke(bindings[id], arguments.AsSpan());
                 var frame = PortableFrame.Rent(new PortableCounters(), arguments[0], inputs.Length > 1 ? arguments[1] : default);
                 string actual;
                 ProcessSample(result, program, frame, out actual);

@@ -167,6 +167,8 @@ internal sealed class PortableFrame
     private PortableCounters? counters;
     private JsonElement first;
     private JsonElement second;
+    private Execution.Continuation.JoinArmOutcome[]? joinArms;
+    private int joinArmCount = -1;
     private PortableValue root;
     private PortableShape? rootShape;
     private bool replaced;
@@ -191,7 +193,40 @@ internal sealed class PortableFrame
         frame.counters = counters;
         frame.first = first;
         frame.second = second;
+        frame.joinArmCount = -1;
         frame.root = PortableValue.Json(first);
+        frame.budget = PortableBudget.Current;
+        frame.cap = frame.budget?.RemainingBytes ?? PortableLimits.MaximumBytes;
+        return frame;
+    }
+
+    /// <summary>Gives a frame for a join merge directly over completed arm outcomes without JSON serialization.</summary>
+    /// <param name="counters">The counters of the plan.</param>
+    /// <param name="seed">The workflow state entering the fork.</param>
+    /// <param name="arms">Completed arm outcomes in declared order.</param>
+    /// <returns>The frame.</returns>
+    public static PortableFrame RentForJoin(
+        PortableCounters counters,
+        JsonElement seed,
+        ReadOnlySpan<Execution.Continuation.JoinArmOutcome> arms)
+    {
+        var frame = spare ?? new PortableFrame();
+        spare = null;
+        frame.counters = counters;
+        frame.first = seed;
+        frame.second = default;
+        if (arms.Length > 0)
+        {
+            if (frame.joinArms is null || frame.joinArms.Length < arms.Length)
+            {
+                frame.joinArms = new Execution.Continuation.JoinArmOutcome[Math.Max(arms.Length, 8)];
+            }
+
+            arms.CopyTo(frame.joinArms);
+        }
+
+        frame.joinArmCount = arms.Length;
+        frame.root = PortableValue.Json(seed);
         frame.budget = PortableBudget.Current;
         frame.cap = frame.budget?.RemainingBytes ?? PortableLimits.MaximumBytes;
         return frame;
@@ -203,6 +238,11 @@ internal sealed class PortableFrame
         Array.Clear(this.entries, 0, this.count);
         Array.Clear(this.stack, 0, Math.Min(this.deepest, this.stack.Length));
         Array.Clear(this.trail);
+        if (this.joinArmCount > 0 && this.joinArms is not null)
+        {
+            Array.Clear(this.joinArms, 0, this.joinArmCount);
+        }
+
         if (this.buffer.Length > RetainedBuffer)
         {
             this.buffer = new byte[1024];
@@ -215,6 +255,7 @@ internal sealed class PortableFrame
         this.counters = null;
         this.first = default;
         this.second = default;
+        this.joinArmCount = -1;
         this.root = default;
         this.rootShape = null;
         this.replaced = false;
@@ -761,7 +802,10 @@ internal sealed class PortableFrame
     {
         if (field.Input != 0)
         {
-            return this.Walk(PortableValue.Json(this.second), field.Segments, 0, field.Segments.Length, field.Required, field.Format);
+            var secondValue = this.joinArmCount >= 0
+                ? PortableValue.JoinArms(this.joinArmCount)
+                : PortableValue.Json(this.second);
+            return this.Walk(secondValue, field.Segments, 0, field.Segments.Length, field.Required, field.Format);
         }
 
         return this.ReadState(field.Segments, field.Segments.Length, field.Required, field.Format);
@@ -809,16 +853,19 @@ internal sealed class PortableFrame
     {
         if (value.Kind == PortableValueKind.Json)
         {
-            var element = value.Element;
-            for (int index = from; index < to; index++)
-            {
-                if (element.ValueKind != JsonValueKind.Object || !element.TryGetProperty(path[index], out element))
-                {
-                    return Absent(element.ValueKind is JsonValueKind.Object or JsonValueKind.Null or JsonValueKind.Undefined, required, index);
-                }
-            }
+            return WalkJson(value.Element, path, from, to, required, format);
+        }
 
-            return Decode(element, format);
+        if (value.Kind == PortableValueKind.JoinArms)
+        {
+            return from == to
+                ? value
+                : throw Fault(PortableFaultKind.Type, "A field path reads a member of a value that is not an object.");
+        }
+
+        if (value.Kind == PortableValueKind.JoinArm)
+        {
+            return this.WalkJoinArm(value, path, from, to, required, format);
         }
 
         for (int index = from; index < to; index++)
@@ -836,6 +883,52 @@ internal sealed class PortableFrame
         }
 
         return value.Kind == PortableValueKind.Text && format != PortableStringFormat.None ? Formatted(in value, format) : value;
+    }
+
+    private static PortableValue WalkJson(JsonElement element, byte[][] path, int from, int to, bool[]? required, PortableStringFormat format)
+    {
+        for (int index = from; index < to; index++)
+        {
+            if (element.ValueKind != JsonValueKind.Object || !element.TryGetProperty(path[index], out element))
+            {
+                return Absent(element.ValueKind is JsonValueKind.Object or JsonValueKind.Null or JsonValueKind.Undefined, required, index);
+            }
+        }
+
+        return Decode(element, format);
+    }
+
+    private PortableValue WalkJoinArm(PortableValue value, byte[][] path, int from, int to, bool[]? required, PortableStringFormat format)
+    {
+        if (from == to)
+        {
+            return value;
+        }
+
+        ref readonly var arm = ref this.joinArms![value.ArmIndex];
+        ReadOnlySpan<byte> segment = path[from];
+        if (segment.SequenceEqual("state"u8))
+        {
+            return WalkJson(arm.State, path, from + 1, to, required, format);
+        }
+
+        if (segment.SequenceEqual("arm"u8))
+        {
+            var text = PortableValue.Text(arm.Arm);
+            return from + 1 == to
+                ? (format != PortableStringFormat.None ? Formatted(in text, format) : text)
+                : throw Fault(PortableFaultKind.Type, "A field path reads a member of a value that is not an object.");
+        }
+
+        if (segment.SequenceEqual("outcome"u8))
+        {
+            var text = PortableValue.Text(PortableInputs.ArmOutcome(arm.Outcome));
+            return from + 1 == to
+                ? (format != PortableStringFormat.None ? Formatted(in text, format) : text)
+                : throw Fault(PortableFaultKind.Type, "A field path reads a member of a value that is not an object.");
+        }
+
+        return Absent(true, required, from);
     }
 
     private static PortableValue Absent(bool readable, bool[]? required, int index)
@@ -860,7 +953,6 @@ internal sealed class PortableFrame
             throw Fault(PortableFaultKind.Type, "A field path reads a member of a value that is not an object.");
         }
 
-        bool found = false;
         while (reader.Read() && reader.TokenType == JsonTokenType.PropertyName)
         {
             bool match = reader.ValueTextEquals(name);
@@ -868,15 +960,13 @@ internal sealed class PortableFrame
             if (match)
             {
                 member = this.DecodeMade(ref reader, made.Offset);
-                found = true;
+                return true;
             }
-            else
-            {
-                reader.Skip();
-            }
+
+            reader.Skip();
         }
 
-        return found;
+        return false;
     }
 
     /// <summary>Decodes the value at the reader, which reads a part of the work buffer that starts at <paramref name="origin"/>.</summary>
@@ -906,11 +996,27 @@ internal sealed class PortableFrame
 
     /// <summary>
     /// Reads an array. With a position that is not negative it gives the element there.
-    /// It always gives the number of elements.
+    /// It always gives the number of elements unless <paramref name="stopAtPosition"/> is true,
+    /// in which case it returns <c>position + 1</c> as soon as the requested element is decoded.
     /// </summary>
-    private long Element(in PortableValue array, long position, out PortableValue element, PortableStringFormat format = PortableStringFormat.None)
+    private long Element(
+        in PortableValue array,
+        long position,
+        out PortableValue element,
+        PortableStringFormat format = PortableStringFormat.None,
+        bool stopAtPosition = false)
     {
         element = default;
+        if (array.Kind == PortableValueKind.JoinArms)
+        {
+            if (position >= 0 && position < this.joinArmCount)
+            {
+                element = PortableValue.JoinArm((int)position);
+            }
+
+            return this.joinArmCount;
+        }
+
         if (array.Kind == PortableValueKind.Json && array.Element.ValueKind == JsonValueKind.Array)
         {
             int length = array.Element.GetArrayLength();
@@ -936,16 +1042,19 @@ internal sealed class PortableFrame
         long count = 0;
         while (reader.Read() && reader.TokenType != JsonTokenType.EndArray)
         {
-            if (count == position)
-            {
-                element = this.DecodeMade(ref reader, array.Offset, format);
-            }
-            else
+            if (count != position)
             {
                 reader.Skip();
+                count++;
+                continue;
             }
 
+            element = this.DecodeMade(ref reader, array.Offset, format);
             count++;
+            if (stopAtPosition)
+            {
+                return count;
+            }
         }
 
         return count;
@@ -959,7 +1068,7 @@ internal sealed class PortableFrame
         }
 
         long at = position.IsBig || position.Small < 0 || position.Small > int.MaxValue ? long.MaxValue : (long)position.Small;
-        return at < this.Element(in array, at, out var element, format)
+        return at < this.Element(in array, at, out var element, format, stopAtPosition: true)
             ? element
             : throw Fault(PortableFaultKind.Missing, "The array has no element at the position.");
     }
@@ -1029,7 +1138,15 @@ internal sealed class PortableFrame
     /// <summary>Copies a value and sets members of the copy, in order. A later member wins over an earlier one.</summary>
     private PortableValue MakeUpdate(in PortableValue target, PortableAssignments assignments, ReadOnlySpan<PortableValue> values)
     {
-        if (!this.IsObject(in target))
+        var current = target;
+        if (target.Kind == PortableValueKind.JoinArm)
+        {
+            int start = this.used;
+            this.WriteJoinArm(in this.joinArms![target.ArmIndex]);
+            current = PortableValue.Composite(start, this.used - start);
+        }
+
+        if (!this.IsObject(in current))
         {
             throw Fault(PortableFaultKind.Type, "An update sets a member of an object.");
         }
@@ -1039,7 +1156,6 @@ internal sealed class PortableFrame
             this.Check(in values[index], assignments.Shapes[index]);
         }
 
-        var current = target;
         int held = 0;
         using var clearLocal = new LocalClearScope(this.local, ref held);
         for (int index = 0; index < values.Length; index++)
@@ -1463,6 +1579,20 @@ internal sealed class PortableFrame
                 }
 
                 return;
+            case PortableValueKind.JoinArm:
+                if (write)
+                {
+                    this.WriteJoinArm(in this.joinArms![value.ArmIndex]);
+                }
+
+                return;
+            case PortableValueKind.JoinArms:
+                if (write)
+                {
+                    this.WriteJoinArms();
+                }
+
+                return;
             default:
                 if (write)
                 {
@@ -1480,20 +1610,38 @@ internal sealed class PortableFrame
         }
     }
 
-    private static void RequireIdentifier(string value)
+    private void WriteJoinArms()
     {
-        if (value.Length is < 1 or > 128 || !char.IsAsciiLetterOrDigit(value[0]))
+        this.Append((byte)'[');
+        for (int index = 0; index < this.joinArmCount; index++)
         {
-            throw Fault(PortableFaultKind.Type, "An identifier must start with an ASCII letter or digit and contain at most 128 characters.");
+            if (index > 0)
+            {
+                this.Append((byte)',');
+            }
+
+            this.WriteJoinArm(in this.joinArms![index]);
         }
 
-        for (int index = 0; index < value.Length; index++)
+        this.Append((byte)']');
+    }
+
+    private void WriteJoinArm(in Execution.Continuation.JoinArmOutcome arm)
+    {
+        this.Append("{\"arm\":"u8);
+        this.Write(PortableValue.Text(arm.Arm), null);
+        this.Append(",\"outcome\":"u8);
+        this.Write(PortableValue.Text(PortableInputs.ArmOutcome(arm.Outcome)), null);
+        this.Append(",\"state\":"u8);
+        this.Append(JsonMarshal.GetRawUtf8Value(arm.State));
+        this.Append((byte)'}');
+    }
+
+    private static void RequireIdentifier(string value)
+    {
+        if (!Bifrost.Services.PortableIdentity.IsValidIdentifier(value))
         {
-            char character = value[index];
-            if (!char.IsAsciiLetterOrDigit(character) && character is not ('.' or '_' or ':' or '-'))
-            {
-                throw Fault(PortableFaultKind.Type, "An identifier permits ASCII letters, digits, periods, underscores, colons, and hyphens.");
-            }
+            throw Fault(PortableFaultKind.Type, "An identifier must start with an ASCII letter or digit and permit only ASCII letters, digits, periods, underscores, colons, and hyphens.");
         }
     }
 

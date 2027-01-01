@@ -205,15 +205,25 @@ public sealed partial class ServerWorkflowRuntime
         private readonly GroupCommitLane<RetryLeaseRotationRequest, AllocationLease?> retryRotationLane;
         private readonly GroupCommitLane<SignalIngressBatchItem, WaitInputResult> signalIngressLane;
         private readonly GroupCommitLane<WaitInputProposalBatchItem, WaitInputResult> waitInputProposalLane;
+        private readonly GroupCommitLane<WaitRegistration, WaitRegistrationResult> waitRegistrationLane;
+        private readonly GroupCommitLane<ChildrenStart, ChildrenStartResult> childrenStartLane;
+        private readonly GroupCommitLane<FusedSignalClaimRequest, FusedWaitClaimResult> fusedSignalClaimLane;
+        private readonly GroupCommitLane<FusedApprovalClaimRequest, FusedWaitClaimResult> fusedApprovalClaimLane;
+        private readonly GroupCommitLane<FinishParallelArmRequest, FoldedParallelArmResult> parallelArmFoldLane;
 
         internal ServerKernel(ServerWorkflowRuntime runtime, ServerPoolLane lane)
         {
             this.runtime = runtime;
             this.lane = lane;
             this.workerPool = new DispatcherKernelWorkerPool(lane.Dispatcher);
-            runtime.resources.AttachRetryRotationLane(this.CreateRetryRotationLane(), out this.retryRotationLane);
-            runtime.resources.AttachSignalIngressLane(this.CreateSignalIngressLane(), out this.signalIngressLane);
-            runtime.resources.AttachWaitInputProposalLane(this.CreateWaitInputProposalLane(), out this.waitInputProposalLane);
+            runtime.resources.AttachLane(this.CreateRetryRotationLane(), out this.retryRotationLane);
+            runtime.resources.AttachLane(this.CreateSignalIngressLane(), out this.signalIngressLane);
+            runtime.resources.AttachLane(this.CreateWaitInputProposalLane(), out this.waitInputProposalLane);
+            runtime.resources.AttachLane(this.CreateWaitRegistrationLane(), out this.waitRegistrationLane);
+            runtime.resources.AttachLane(this.CreateChildrenStartLane(), out this.childrenStartLane);
+            runtime.resources.AttachLane(this.CreateFusedSignalClaimLane(), out this.fusedSignalClaimLane);
+            runtime.resources.AttachLane(this.CreateFusedApprovalClaimLane(), out this.fusedApprovalClaimLane);
+            runtime.resources.AttachLane(this.CreateParallelArmFoldLane(), out this.parallelArmFoldLane);
         }
 
         protected override GroupCommitLane<RetryLeaseRotationRequest, AllocationLease?> RetryRotationLane => this.retryRotationLane;
@@ -221,6 +231,16 @@ public sealed partial class ServerWorkflowRuntime
         protected override GroupCommitLane<SignalIngressBatchItem, WaitInputResult> SignalIngressLane => this.signalIngressLane;
 
         protected override GroupCommitLane<WaitInputProposalBatchItem, WaitInputResult> WaitInputProposalLane => this.waitInputProposalLane;
+
+        protected override GroupCommitLane<WaitRegistration, WaitRegistrationResult> WaitRegistrationLane => this.waitRegistrationLane;
+
+        protected override GroupCommitLane<ChildrenStart, ChildrenStartResult> ChildrenStartLane => this.childrenStartLane;
+
+        protected override GroupCommitLane<FusedSignalClaimRequest, FusedWaitClaimResult> FusedSignalClaimLane => this.fusedSignalClaimLane;
+
+        protected override GroupCommitLane<FusedApprovalClaimRequest, FusedWaitClaimResult> FusedApprovalClaimLane => this.fusedApprovalClaimLane;
+
+        protected override GroupCommitLane<FinishParallelArmRequest, FoldedParallelArmResult> ParallelArmFoldLane => this.parallelArmFoldLane;
 
         protected override CancellationToken LifetimeToken => this.runtime.Detached.Token;
 

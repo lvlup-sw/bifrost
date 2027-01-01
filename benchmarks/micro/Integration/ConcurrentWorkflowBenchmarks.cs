@@ -136,7 +136,7 @@ public partial class ConcurrentWorkflowBenchmarks
 
     private sealed class ConcurrentContinuationBindings : IContinuationBindings
     {
-        public JsonElement Invoke(BindingReference binding, ImmutableArray<JsonElement> arguments)
+        public JsonElement Invoke(BindingReference binding, ReadOnlySpan<JsonElement> arguments)
         {
             var state = arguments[0].Deserialize(ConcurrentBenchJsonContext.Default.ConcurrentWorkflowState)!;
             var updated = state with { ProcessedSteps = state.ProcessedSteps + 1 };

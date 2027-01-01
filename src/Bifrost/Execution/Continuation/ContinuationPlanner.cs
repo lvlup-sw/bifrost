@@ -113,7 +113,7 @@ public sealed class ContinuationPlanner : IWorkflowIdentitySource
 
     private void ValidateVisit(WorkflowRunIdentity run, Guid cursorId, JsonElement state)
     {
-        _ = new OperationKey(run.Tenant);
+        _ = PortableIdentity.RequireIdentifier(run.Tenant);
         ArgumentException.ThrowIfNullOrWhiteSpace(run.Scope);
         if (!this.Matches(run) || run.Generation is < 1 or > MaxWireInteger
             || (run.Scope.Length > 128 && Encoding.UTF8.GetByteCount(run.Scope) > 512)

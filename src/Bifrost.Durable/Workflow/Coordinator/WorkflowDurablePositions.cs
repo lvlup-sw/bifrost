@@ -254,7 +254,7 @@ internal static class WorkflowPositionBindings
     /// <summary>The due-wait claim consumes the timer once.</summary>
     /// <returns>The duty.</returns>
     public static DurableDuty RecoverSleeping() =>
-        new(typeof(WorkflowKernel), nameof(WorkflowKernel.ClaimDueWaitsAsync), "bifrost_server.claim_due_waits_v1");
+        new(typeof(WorkflowKernel), nameof(WorkflowKernel.ClaimDueWaitsAsync), "bifrost_server.claim_due_waits_v2");
 
     /// <summary>An input reads the snapshot of the run with no lock, which holds the bound cursor.</summary>
     /// <returns>The duty.</returns>

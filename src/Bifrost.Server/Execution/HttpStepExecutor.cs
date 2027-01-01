@@ -533,7 +533,9 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
             }
         }
 
-        string leaseToken = this.tokenCodec.Mint(
+        using var leaseTokenBuffer = new PooledByteBufferWriter(512);
+        this.tokenCodec.WriteUtf8Token(
+            leaseTokenBuffer,
             request.Address.Tenant,
             request.Address.Scope,
             effectScope,
@@ -541,25 +543,25 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
             request.WorkId,
             request.LeaseId,
             request.Address.Generation,
-            request.ExecutionDeadline, operationPolicy is null ? null : request.AttemptId,
+            request.ExecutionDeadline,
+            operationPolicy is null ? null : request.AttemptId,
             fetch is null ? null : string.Concat(fetch.Digest, ".", Guid.NewGuid().ToString("N")));
+        ReadOnlyMemory<byte> leaseTokenUtf8 = leaseTokenBuffer.WrittenMemory;
 
         using var activity = BifrostServerTelemetry.StartOutboundActivity("bifrost.server.step.execute");
-        activity?.SetTag("bifrost.invocation.id", request.Address.InvocationId);
-        activity?.SetTag("bifrost.work.id", request.WorkId);
-        activity?.SetTag("bifrost.job", jobKey);
-        activity?.SetTag("bifrost.attempt", attemptNumber);
+        BifrostServerTelemetry.SetStepTags(activity, request.Address.InvocationId, request.WorkId, jobKey, attemptNumber);
 
         using var httpRequest = Http2RelayClient.CreateRequest(HttpMethod.Post, executeUri);
         _ = httpRequest.Headers.TryAddWithoutValidation("Accept", "application/x-ndjson");
         BifrostServerTelemetry.InjectTraceContext(httpRequest, activity, out string? traceparent, out string? tracestate);
 
         using var pooledBody = new PooledByteBufferWriter(4096);
+        string? leaseTokenText = null;
         if (operationPolicy is not null || !TryWriteFastStepExecuteRequest(
             pooledBody,
             request,
             effectScope,
-            leaseToken,
+            leaseTokenUtf8.Span,
             attemptNumber,
             traceparent,
             tracestate,
@@ -577,6 +579,7 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
                 inputJson = DetachedJson.ParseElement(request.InputUtf8.Span);
             }
 
+            leaseTokenText = Encoding.UTF8.GetString(leaseTokenUtf8.Span);
             var payload = new StepExecuteRequestV1
             {
                 ProtocolVersion = "1.0",
@@ -586,7 +589,7 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
                 InvocationId = request.Address.InvocationId.ToString("N"),
                 WorkId = request.WorkId.ToString("D"),
                 EffectScope = effectScope,
-                LeaseToken = leaseToken,
+                LeaseToken = leaseTokenText,
                 Generation = (int)Math.Clamp(request.Address.Generation, 1, int.MaxValue),
                 Attempt = attemptNumber,
                 JobName = request.Executable.Job.Name,
@@ -603,7 +606,9 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
         }
 
         fetch?.Bind(httpRequest, request.LeaseId);
-        await using var callbackScope = fetch is { Callbacks: true } ? this.stepStore.TrackFetch(leaseToken, fetch) : null;
+        await using var callbackScope = fetch is { Callbacks: true }
+            ? this.stepStore.TrackFetch(leaseTokenText ?? Encoding.UTF8.GetString(leaseTokenUtf8.Span), fetch)
+            : null;
         if (fetch is not null && pooledBody.WrittenMemory.Length > FetchHandlerBinding.MaxBytes)
         {
             throw new InvalidOperationException("Fetch handler request exceeds the byte limit.");
@@ -653,7 +658,7 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
                 requireTrailingNewline: fetch is not null,
                 maxTotalBytes: fetch is null ? long.MaxValue : FetchHandlerBinding.MaxBytes);
             using var cancellationRegistration = streamToken.UnsafeRegister(AbortResponse, frames);
-            var step = new FrameContext(request, effectScope, leaseToken, checkSuccessInBatch, continuationContext is not null, deploymentId, attempt);
+            var step = new FrameContext(request, effectScope, leaseTokenUtf8, checkSuccessInBatch, continuationContext is not null, deploymentId, attempt);
             var result = await this.ReadStepFramesAsync(step, frames, streamHandle, cancellationToken, fetch is not null, callbackScope);
             return result.Outcome;
         }
@@ -699,7 +704,7 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
     private readonly record struct FrameContext(
         StepExecutionRequest Request,
         string EffectScope,
-        string LeaseToken,
+        ReadOnlyMemory<byte> LeaseTokenUtf8,
         bool CheckSuccessInBatch,
         bool AllowContinuation,
         string? DeploymentId,
@@ -802,17 +807,22 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
         ServerStepStore.ActiveFetchAttempt? callbacks,
         CancellationToken cancellationToken)
     {
-        JsonElement memoElement = ToJsonElement(memo.Value);
-        var (fenceStatus, _, _) = await this.stepStore.WriteFencedMemoAsync(
-            new ServerMemoWriteRequest
-            {
-                LeaseToken = step.LeaseToken,
-                Tenant = step.Request.Address.Tenant,
-                EffectScope = step.EffectScope,
-                StepKey = memo.StepKey,
-                SchemaId = memo.SchemaId,
-                Value = memoElement,
-            },
+        string rawValueJson = memo.Value switch
+        {
+            null => "null",
+            JsonElement element => element.GetRawText(),
+            _ => JsonSerializer.Serialize(memo.Value, WireOptions),
+        };
+        var (fenceStatus, _, _) = await this.stepStore.WriteFencedMemoRawAsync(
+            Encoding.UTF8.GetString(step.LeaseTokenUtf8.Span),
+            step.Request.Address.Tenant,
+            step.EffectScope,
+            step.Request.Address.InvocationId,
+            step.Request.WorkId,
+            memo.StepKey,
+            memo.SchemaId,
+            rawValueJson,
+            parseStoredValue: false,
             cancellationToken);
         if (fenceStatus == LeaseFenceStatus.Applied)
         {
@@ -847,7 +857,8 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
         }
 
         bool succeeded = frame is StepCompletedFrameV1 { Outcome: StepAttemptOutcomeKindV1.Succeeded };
-        if ((!step.CheckSuccessInBatch || !succeeded) && await this.stepStore.HasUnconfirmedExternalEffectsAsync(
+        bool needsPermitCheck = !step.CheckSuccessInBatch || !succeeded;
+        if (needsPermitCheck && await this.stepStore.HasUnconfirmedExternalEffectsAsync(
             request.Address.Tenant, request.Address.InvocationId, request.WorkId, cancellationToken))
         {
             var review = new StepExecutionOutcome
@@ -996,7 +1007,9 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
             }
         }
 
-        string leaseToken = this.tokenCodec.Mint(
+        using var leaseTokenBuffer = new PooledByteBufferWriter(512);
+        this.tokenCodec.WriteUtf8Token(
+            leaseTokenBuffer,
             request.Address.Tenant,
             request.Address.Scope,
             effectScope,
@@ -1005,12 +1018,10 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
             request.LeaseId,
             request.Address.Generation,
             request.ExecutionDeadline);
+        ReadOnlyMemory<byte> leaseTokenUtf8 = leaseTokenBuffer.WrittenMemory;
 
         using var activity = BifrostServerTelemetry.StartOutboundActivity("bifrost.server.step.session");
-        activity?.SetTag("bifrost.invocation.id", request.Address.InvocationId);
-        activity?.SetTag("bifrost.work.id", request.WorkId);
-        activity?.SetTag("bifrost.job", jobKey);
-        activity?.SetTag("bifrost.attempt", attemptNumber);
+        BifrostServerTelemetry.SetStepTags(activity, request.Address.InvocationId, request.WorkId, jobKey, attemptNumber);
 
         EndpointSessionPool? pool = reusableSession
             ? this.sessionPools.GetOrAdd(baseUri, static _ => new EndpointSessionPool())
@@ -1039,7 +1050,7 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
                 attemptNumber,
                 deploymentId,
                 effectScope,
-                leaseToken,
+                leaseTokenUtf8,
                 pooledTraceparent,
                 pooledTracestate,
                 continuationContext,
@@ -1071,7 +1082,7 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
             requestPipe.Writer,
             request,
             effectScope,
-            leaseToken,
+            leaseTokenUtf8.Span,
             attemptNumber,
             traceparent,
             tracestate,
@@ -1109,7 +1120,7 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
             Interlocked.Increment(ref this.openedSessionCount);
 
             var (_, outcome, keepOpen) = await session.Value.ReadCurrentStepFramesAsync(
-                request, effectScope, leaseToken, checkSuccessInBatch, continuationContext is not null,
+                request, effectScope, leaseTokenUtf8, checkSuccessInBatch, continuationContext is not null,
                 attempt, cancellationToken);
             return await FinishSessionAsync(session, outcome, keepOpen, holdForRun);
         }
@@ -1204,7 +1215,7 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
         IBufferWriter<byte> bufferWriter,
         StepExecutionRequest request,
         string effectScope,
-        string leaseToken,
+        ReadOnlySpan<byte> leaseTokenUtf8,
         int attemptNumber,
         string? traceparent,
         string? tracestate,
@@ -1216,7 +1227,7 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
             bufferWriter,
             request,
             effectScope,
-            leaseToken,
+            leaseTokenUtf8,
             attemptNumber,
             traceparent,
             tracestate,
@@ -1245,7 +1256,7 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
                 InvocationId = request.Address.InvocationId.ToString("N"),
                 WorkId = request.WorkId.ToString("D"),
                 EffectScope = effectScope,
-                LeaseToken = leaseToken,
+                LeaseToken = Encoding.UTF8.GetString(leaseTokenUtf8),
                 Generation = (int)Math.Clamp(request.Address.Generation, 1, int.MaxValue),
                 Attempt = attemptNumber,
                 JobName = request.Executable.Job.Name,
@@ -1270,7 +1281,7 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
         IBufferWriter<byte> bufferWriter,
         StepExecutionRequest request,
         string effectScope,
-        string leaseToken,
+        ReadOnlySpan<byte> leaseTokenUtf8,
         int attemptNumber,
         StepContinuationContextV1 continuationContext,
         JsonElement? preParsedInput,
@@ -1282,7 +1293,7 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
                 bufferWriter,
                 request,
                 effectScope,
-                leaseToken,
+                leaseTokenUtf8,
                 attemptNumber,
                 continuationContext,
                 preParsedInput,
@@ -1314,7 +1325,7 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
             InvocationId = request.Address.InvocationId.ToString("N"),
             WorkId = request.WorkId.ToString("D"),
             EffectScope = effectScope,
-            LeaseToken = leaseToken,
+            LeaseToken = Encoding.UTF8.GetString(leaseTokenUtf8),
             Generation = (int)Math.Clamp(request.Address.Generation, 1, int.MaxValue),
             Attempt = attemptNumber,
             JobName = request.Executable.Job.Name,
@@ -1338,14 +1349,14 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
         IBufferWriter<byte> bufferWriter,
         StepExecutionRequest request,
         string effectScope,
-        string leaseToken,
+        ReadOnlySpan<byte> leaseTokenUtf8,
         int attemptNumber,
         StepContinuationContextV1 continuationContext,
         JsonElement? preParsedInput,
         bool omitSpeculativeEcho)
     {
         if (string.IsNullOrWhiteSpace(effectScope) ||
-            string.IsNullOrWhiteSpace(leaseToken) ||
+            leaseTokenUtf8.IsEmpty ||
             string.IsNullOrWhiteSpace(request.Executable.Job.Name) ||
             string.IsNullOrWhiteSpace(request.OperationKey) ||
             string.IsNullOrWhiteSpace(continuationContext.CurrentNode))
@@ -1379,7 +1390,7 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
         writer.WriteString("invocationId"u8, invBytes);
         writer.WriteString("workId"u8, workBytes);
         writer.WriteString("effectScope"u8, effectScope);
-        writer.WriteString("leaseToken"u8, leaseToken);
+        writer.WriteString("leaseToken"u8, leaseTokenUtf8);
         writer.WriteNumber("generation"u8, (int)Math.Clamp(request.Address.Generation, 1, int.MaxValue));
         writer.WriteNumber("attempt"u8, attemptNumber);
         writer.WriteString("jobName"u8, request.Executable.Job.Name);
@@ -1565,7 +1576,7 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
             int attemptNumber,
             string? targetDeploymentId,
             string effectScope,
-            string leaseToken,
+            ReadOnlyMemory<byte> leaseTokenUtf8,
             string? traceparent,
             string? tracestate,
             StepContinuationContextV1? continuationContext,
@@ -1599,7 +1610,7 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
                     this.requestPipe.Writer,
                     request,
                     effectScope,
-                    leaseToken,
+                    leaseTokenUtf8.Span,
                     attemptNumber,
                     traceparent,
                     tracestate,
@@ -1650,7 +1661,7 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
             return await this.ReadCurrentStepFramesAsync(
                 request,
                 effectScope,
-                leaseToken,
+                leaseTokenUtf8,
                 checkSuccessInBatch,
                 allowContinuation: continuationContext is not null,
                 attempt,
@@ -1698,7 +1709,9 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
                 }
             }
 
-            string leaseToken = this.owner.tokenCodec.Mint(
+            using var leaseTokenBuffer = new PooledByteBufferWriter(512);
+            this.owner.tokenCodec.WriteUtf8Token(
+                leaseTokenBuffer,
                 request.Address.Tenant,
                 request.Address.Scope,
                 effectScope,
@@ -1707,6 +1720,7 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
                 request.LeaseId,
                 request.Address.Generation,
                 request.ExecutionDeadline);
+            ReadOnlyMemory<byte> leaseTokenUtf8 = leaseTokenBuffer.WrittenMemory;
 
             try
             {
@@ -1718,7 +1732,7 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
                     this.requestPipe.Writer,
                     request,
                     effectScope,
-                    leaseToken,
+                    leaseTokenUtf8.Span,
                     attemptNumber,
                     continuationContext,
                     preParsedInput,
@@ -1765,7 +1779,7 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
             var (_, outcome, keepOpen) = await this.ReadCurrentStepFramesAsync(
                 request,
                 effectScope,
-                leaseToken,
+                leaseTokenUtf8,
                 checkSuccessInBatch,
                 allowContinuation: true,
                 attempt,
@@ -1776,7 +1790,7 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
         public async ValueTask<(bool StaleIdleStream, StepExecutionOutcome Outcome, bool KeepOpen)> ReadCurrentStepFramesAsync(
             StepExecutionRequest request,
             string effectScope,
-            string leaseToken,
+            ReadOnlyMemory<byte> leaseTokenUtf8,
             bool checkSuccessInBatch,
             bool allowContinuation,
             AttemptArtifacts? attempt,
@@ -1790,7 +1804,7 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
 
             try
             {
-                var step = new FrameContext(request, effectScope, leaseToken, checkSuccessInBatch, allowContinuation, this.deploymentId, attempt);
+                var step = new FrameContext(request, effectScope, leaseTokenUtf8, checkSuccessInBatch, allowContinuation, this.deploymentId, attempt);
                 var result = await this.owner.ReadStepFramesAsync(step, this.frames, this.streamHandle, cancellationToken);
                 this.atCleanCommandBoundary = result.Succeeded && !this.frames.EndOfStream && !this.frames.HasBufferedBytes;
                 return (false, result.Outcome, result.KeepOpen);
@@ -3285,7 +3299,7 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
         IBufferWriter<byte> bufferWriter,
         StepExecutionRequest request,
         string effectScope,
-        string leaseToken,
+        ReadOnlySpan<byte> leaseTokenUtf8,
         int attemptNumber,
         string? traceparent,
         string? tracestate,
@@ -3297,7 +3311,7 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
             (traceparent is { Length: 0 }) ||
             string.IsNullOrWhiteSpace(request.Address.Tenant) ||
             string.IsNullOrWhiteSpace(effectScope) ||
-            string.IsNullOrWhiteSpace(leaseToken) ||
+            leaseTokenUtf8.IsEmpty ||
             string.IsNullOrWhiteSpace(request.Executable.Job.Name) ||
             string.IsNullOrWhiteSpace(request.OperationKey))
         {
@@ -3334,7 +3348,7 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
         _ = Utf8Formatter.TryFormat(request.WorkId, scratch, out _, 'D');
         writer.WriteString("workId"u8, scratch[..36]);
         writer.WriteString("effectScope"u8, effectScope);
-        writer.WriteString("leaseToken"u8, leaseToken);
+        writer.WriteString("leaseToken"u8, leaseTokenUtf8);
         writer.WriteNumber("generation"u8, (int)Math.Clamp(request.Address.Generation, 1, int.MaxValue));
         writer.WriteNumber("attempt"u8, attemptNumber);
         writer.WriteString("jobName"u8, request.Executable.Job.Name);

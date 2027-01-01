@@ -130,16 +130,19 @@ public static partial class HostPreflight
         var regLen = registeredBindings.Length;
         var bucketCount = (int)BitOperations.RoundUpToPowerOf2((uint)Math.Max(16, regLen * 2));
         var mask = bucketCount - 1;
-        using var lease = Bifrost.Buffers.PooledArrayLease<int>.Rent(bucketCount + regLen);
+        using var lease = Bifrost.Buffers.PooledArrayLease<int>.Rent(bucketCount + (regLen * 2));
         var bufSpan = lease.Span;
         var buckets = bufSpan.Slice(0, bucketCount);
         buckets.Clear();
         var next = bufSpan.Slice(bucketCount, regLen);
+        var hashes = bufSpan.Slice(bucketCount + regLen, regLen);
 
         for (var i = 0; i < regLen; i++)
         {
             var id = registeredBindings[i].Id;
-            var b = (id is null ? 0 : StringComparer.Ordinal.GetHashCode(id)) & mask;
+            var hash = id is null ? 0 : StringComparer.Ordinal.GetHashCode(id);
+            hashes[i] = hash;
+            var b = hash & mask;
             next[i] = buckets[b];
             buckets[b] = i + 1;
         }
@@ -147,7 +150,7 @@ public static partial class HostPreflight
         for (var i = 0; i < requiredBindings.Length; i++)
         {
             var required = requiredBindings[i];
-            var matchCount = CountBindingMatches(registeredBindings, buckets, next, mask, required.Id, out var firstMatch);
+            var matchCount = CountBindingMatches(registeredBindings, buckets, next, hashes, mask, required.Id, out var firstMatch);
             if (matchCount == 0)
             {
                 (diagnostics ??= []).Add(new("BF201", $"bindings/{required.Id}", "The required binding is missing."));
@@ -192,16 +195,24 @@ public static partial class HostPreflight
         ImmutableArray<BindingReference> registeredBindings,
         ReadOnlySpan<int> buckets,
         ReadOnlySpan<int> next,
+        ReadOnlySpan<int> hashes,
         int mask,
         string? requiredId,
         out BindingReference? firstMatch)
     {
-        var b = (requiredId is null ? 0 : StringComparer.Ordinal.GetHashCode(requiredId)) & mask;
+        var requiredHash = requiredId is null ? 0 : StringComparer.Ordinal.GetHashCode(requiredId);
+        var b = requiredHash & mask;
         var matchCount = 0;
         firstMatch = null;
         for (var cur = buckets[b]; cur != 0; cur = next[cur - 1])
         {
-            var candidate = registeredBindings[cur - 1];
+            var idx = cur - 1;
+            if (hashes[idx] != requiredHash)
+            {
+                continue;
+            }
+
+            var candidate = registeredBindings[idx];
             if (!StringComparer.Ordinal.Equals(candidate.Id, requiredId))
             {
                 continue;

@@ -71,6 +71,12 @@ internal enum PortableValueKind : byte
 
     /// <summary>An object or an array that the expression made. Its JSON text is a part of the work buffer.</summary>
     Composite,
+
+    /// <summary>A virtual array of completed fork arms held directly on the frame without JSON serialization.</summary>
+    JoinArms,
+
+    /// <summary>A virtual completed fork arm element indexed into the frame's join arms array.</summary>
+    JoinArm,
 }
 
 /// <summary>
@@ -183,12 +189,25 @@ internal readonly struct PortableValue
     /// <returns>The value.</returns>
     public static PortableValue Json(JsonElement value) => new(PortableValueKind.Json, 0, 0, null, value);
 
+    /// <summary>Gets the 0-based arm index of a <see cref="PortableValueKind.JoinArm"/> value.</summary>
+    public int ArmIndex => (int)this.bits;
+
     /// <summary>Makes a value that names JSON text in the work buffer.</summary>
     /// <param name="offset">The start of the text.</param>
     /// <param name="length">The length of the text.</param>
     /// <returns>The value.</returns>
     public static PortableValue Composite(int offset, int length) =>
         new(PortableValueKind.Composite, ((Int128)offset << 32) | (uint)length, 0, null, default);
+
+    /// <summary>Makes a virtual array value representing the frame's join arm outcomes.</summary>
+    /// <param name="count">The number of completed arms.</param>
+    /// <returns>The virtual array value.</returns>
+    public static PortableValue JoinArms(int count) => new(PortableValueKind.JoinArms, count, 0, null, default);
+
+    /// <summary>Makes a virtual object value representing a single join arm outcome at <paramref name="index"/>.</summary>
+    /// <param name="index">The 0-based arm index.</param>
+    /// <returns>The virtual arm value.</returns>
+    public static PortableValue JoinArm(int index) => new(PortableValueKind.JoinArm, index, 0, null, default);
 }
 
 /// <summary>

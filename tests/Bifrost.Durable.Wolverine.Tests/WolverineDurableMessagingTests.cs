@@ -594,7 +594,7 @@ public sealed class WolverineDurableMessagingTests
         public ImmutableArray<ActivationComponent> Readers { get; } =
             [.. RoleArtifacts.Requirements(service.Coordinator).SchemaIds.Select(s => new ActivationComponent(s, Digest(s)))];
 
-        public JsonElement Invoke(BindingReference binding, ImmutableArray<JsonElement> args, WorkflowActivationContext context) =>
+        public JsonElement Invoke(BindingReference binding, ReadOnlySpan<JsonElement> args, WorkflowActivationContext context) =>
             binding.Id switch
             {
                 "req.id" => args[0],

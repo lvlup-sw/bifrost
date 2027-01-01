@@ -313,7 +313,7 @@ public sealed class DurableDataSourceFactoryDatabaseTests
                     "act",
                     "test.v1",
                     "digest",
-                    "{}"));
+                    Bifrost.Buffers.DetachedJson.ParseElement("{}"u8)));
                 await session.SaveChangesAsync(shutdown);
             }
 

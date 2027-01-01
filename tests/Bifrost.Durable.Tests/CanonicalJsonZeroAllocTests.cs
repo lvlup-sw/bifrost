@@ -13,10 +13,10 @@ using Bifrost.Durable.Workflow;
 namespace Bifrost.Durable.Tests;
 
 /// <summary>
-/// Differential fuzz and zero-allocation guards for PR 2.1 (#770 Rank 4):
+/// Differential fuzz and zero-allocation guards for <see cref="CanonicalJsonDigest"/>:
 /// proves <see cref="CanonicalJsonDigest.ContainsJsonNullEscapeUtf8"/> matches UTF-16 unescaping
 /// across backslash runs and surrogate pairs, proves <c>0 B</c> managed allocation on 32 KiB escaped JSON
-/// in <see cref="CanonicalJsonDigest.MatchesHex"/> and <see cref="CanonicalJsonDigest.JsonbPreserves"/>,
+/// in <see cref="CanonicalJsonDigest.MatchesHex(ReadOnlySpan{byte}, JsonElement, string)"/>,
 /// and verifies <see cref="BifrostJsonOptions"/> preserves relaxed UTF-8 escaping.
 /// </summary>
 public sealed class CanonicalJsonZeroAllocTests
@@ -46,29 +46,11 @@ public sealed class CanonicalJsonZeroAllocTests
             bool actualNull = CanonicalJsonDigest.ContainsJsonNullEscapeUtf8(Encoding.UTF8.GetBytes(rawJson), stripQuotes: true);
             await Assert.That(actualNull).IsEqualTo(expectedNull)
                 .Because($"UTF-8 scan must match UTF-16 unescape for {rawJson}.");
-            await Assert.That(CanonicalJsonDigest.JsonbPreserves(doc.RootElement)).IsEqualTo(!expectedNull);
-        }
-
-        string[] unpairedSurrogates =
-        [
-            "\"\\uD800\"",
-            "\"\\uDC00\"",
-            "\"\\uD800\\u0041\"",
-            "\"prefix\\uD83D\"",
-        ];
-        foreach (string badJson in unpairedSurrogates)
-        {
-            using var doc = JsonDocument.Parse(badJson);
-            await Assert.ThrowsAsync<ArgumentException>(() =>
-            {
-                _ = CanonicalJsonDigest.JsonbPreserves(doc.RootElement);
-                return Task.CompletedTask;
-            });
         }
     }
 
     [Test]
-    public async Task MatchesHexAndJsonbPreservesAllocateZeroBytesOn32KiBEscapedPayload()
+    public async Task MatchesHexAllocatesZeroBytesOn32KiBEscapedPayload()
     {
         var sb = new StringBuilder(34_000);
         sb.Append("{\"payload\":\"");
@@ -83,18 +65,18 @@ public sealed class CanonicalJsonZeroAllocTests
         JsonElement root = doc.RootElement;
         string rawHex = CanonicalJsonDigest.ComputeRawUtf8Hex(payloadUtf8);
 
+        await Assert.That(CanonicalJsonDigest.MatchesHex(payloadUtf8, root, rawHex)).IsTrue();
         await Assert.That(CanonicalJsonDigest.MatchesHex(root, rawHex)).IsTrue();
-        await Assert.That(CanonicalJsonDigest.JsonbPreserves(root)).IsTrue();
 
         long before = GC.GetAllocatedBytesForCurrentThread();
-        bool matched = CanonicalJsonDigest.MatchesHex(root, rawHex);
-        bool preserved = CanonicalJsonDigest.JsonbPreserves(root);
+        bool matchedRaw = CanonicalJsonDigest.MatchesHex(payloadUtf8, root, rawHex);
+        bool matchedElement = CanonicalJsonDigest.MatchesHex(root, rawHex);
         long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
 
-        await Assert.That(matched).IsTrue();
-        await Assert.That(preserved).IsTrue();
+        await Assert.That(matchedRaw).IsTrue();
+        await Assert.That(matchedElement).IsTrue();
         await Assert.That(allocated).IsEqualTo(0L)
-            .Because($"MatchesHex + JsonbPreserves on 32 KiB escaped JSON must allocate 0 bytes (allocated {allocated} B).");
+            .Because($"MatchesHex on 32 KiB escaped JSON must allocate 0 bytes (allocated {allocated} B).");
     }
 
     [Test]

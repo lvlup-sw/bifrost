@@ -1053,7 +1053,7 @@ public sealed partial class WorkflowCoordinatorTests
     private const string ReadTimeNumberingHistorySql = """
         WITH r AS (
             SELECT wr.run_id, wr.service_schema, wr.tenant, wr.workflow_name, wr.workflow_version, wr.scope,
-                   wr.started_at, wr.run_origin->>'d' AS delivery
+                   wr.started_at, NULLIF(wr.run_origin, '')::jsonb->>'d' AS delivery
             FROM bifrost_server.workflow_run AS wr
             WHERE wr.run_id = $1),
         events AS (
@@ -1080,7 +1080,7 @@ public sealed partial class WorkflowCoordinatorTests
                    CASE WHEN wc.node_key IS NOT NULL
                          AND ap.approval_id IS NULL AND sc.cursor_id IS NULL AND cw.wait_id IS NULL
                          AND cl.call_id IS NULL AND jb.barrier_id IS NULL AND tm.timer_id IS NULL THEN 1 END AS attempt,
-                   CASE WHEN wc.node_key IS NULL THEN wc.staged_dispatch->>'ts'
+                   CASE WHEN wc.node_key IS NULL THEN NULLIF(wc.staged_dispatch, '')::jsonb->>'ts'
                         WHEN ap.approval_id IS NULL AND sc.cursor_id IS NULL AND cw.wait_id IS NULL
                          AND cl.call_id IS NULL AND jb.barrier_id IS NULL AND tm.timer_id IS NULL THEN wc.effect_scope
                         WHEN sc.cursor_id IS NOT NULL THEN sc.signal_name END AS detail

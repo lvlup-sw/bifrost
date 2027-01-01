@@ -39,13 +39,19 @@ internal sealed class PostgresWorkerDemandSource(NpgsqlDataSource source, string
             SELECT tenant, invocation_id FROM bifrost_allocation.workflow_pending WHERE pool = $1
         ), eligible AS MATERIALIZED (
             SELECT i.tenant, i.fairness_key, coalesce(i.lease_expires_at > statement_timestamp(), false) AS active,
-                CASE WHEN l.work_id IS NOT NULL AND (l.key IS NULL OR (l.held AND
-                    (l.wake_until IS NULL OR l.wake_until > statement_timestamp()))) THEN NULL
-                    ELSE v.payload->'Route'->>'Dependency' END AS key, v.payload->'Route'->'DependencyQuota' AS declared
+                visit.route->>'Dependency' AS key, visit.route->'DependencyQuota' AS declared
             FROM candidates AS cand
             JOIN bifrost_allocation.intent i ON i.tenant = cand.tenant AND i.invocation_id = cand.invocation_id
             JOIN bifrost_allocation.visit_record v ON v.service_schema = $4 AND v.invocation_id = i.invocation_id
             LEFT JOIN launched l ON l.work_id=i.work_id
+            CROSS JOIN LATERAL (
+                SELECT CASE
+                    WHEN NOT $3 AND i.lease_expires_at > statement_timestamp() THEN NULL
+                    WHEN l.work_id IS NOT NULL AND (l.key IS NULL OR (l.held AND
+                        (l.wake_until IS NULL OR l.wake_until > statement_timestamp()))) THEN NULL
+                    ELSE convert_from(v.payload, 'UTF8')::jsonb->'Route'
+                END AS route OFFSET 0
+            ) AS visit
             WHERE i.pool=$1 AND i.outcome_kind IS NULL
                 -- Check the unique generation for this intent. With stale statistics a join can
                 -- pair every candidate with every scope of its tenant before reading the intent.

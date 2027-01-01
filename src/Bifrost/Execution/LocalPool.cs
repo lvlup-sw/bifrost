@@ -1,6 +1,7 @@
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Text;
+using System.Threading.Tasks.Sources;
 
 using Bifrost.Buffers;
 using Bifrost.Collections;
@@ -19,6 +20,8 @@ namespace Bifrost.Execution;
 internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimits limits, TimeProvider clock, RelaxedDispatchTopology? topology, PoolOrdering ordering,
     Lock sharedGate, IReadOnlyDictionary<VersionedKey, LocalDependency> dependencies, IAttemptStepMemoizer? stepMemoizer = null) : IAsyncDisposable
 {
+    private const int MaxRecycledWaiters = 256;
+
     private readonly LocalWorkHistory? history = limits.TerminalHistoryCapacity > 0 ? new(limits.TerminalHistoryCapacity) : null;
     private readonly Dictionary<Guid, Action>? queuedStops = limits.TerminalHistoryCapacity > 0 ? [] : null;
     private readonly Lock gate = sharedGate;
@@ -30,6 +33,8 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
     private TaskCompletionSource? idle;
     private CapacityWaiter? waiterHead;
     private CapacityWaiter? waiterTail;
+    private CapacityWaiter? recycledWaiters;
+    private int recycledWaiterCount;
     private long capacityEpoch;
     private int waitingProducers;
     private long admissionSequence;
@@ -194,14 +199,13 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
 
     private async ValueTask<LocalValueAdmission<TResult>> AdmitValueSlowAsync<TRequest, TResult>(VersionedKey job, LocalDispatchRequest<TRequest> request,
         string fairnessKey, Func<JobAttemptContext, TRequest, CancellationToken, ValueTask<TResult>> handler,
-        ValueAttemptSlab<TRequest, TResult> slab, CancellationToken cancellationToken, CapacityWaiter currentWaiter, TimeSpan remaining)
+        ValueAttemptSlab<TRequest, TResult> slab, CancellationToken cancellationToken, CapacityWaiter waiter, TimeSpan remaining)
     {
-        using var waiterLease = CapacityWaiterLease.Attach(this, currentWaiter);
+        using var waiterLease = CapacityWaiterLease.Attach(this, waiter);
         while (true)
         {
-            var activeWaiter = waiterLease.Current ?? throw new InvalidOperationException("Capacity waiter must be enqueued before waiting for capacity.");
-            await this.WaitForCapacityWaiterAsync(activeWaiter, remaining, request.Deadline, cancellationToken);
-            if (this.TryCompleteValueWaitTurn(job, request, fairnessKey, handler, slab, cancellationToken, waiterLease, out var admission, out remaining))
+            await this.WaitForCapacityWaiterAsync(waiter, waiter.Token, remaining, request.Deadline, cancellationToken);
+            if (this.TryCompleteValueWaitTurn(job, request, fairnessKey, handler, slab, cancellationToken, waiter, out var admission, out remaining))
             {
                 return admission;
             }
@@ -215,15 +219,14 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
         Func<JobAttemptContext, TRequest, CancellationToken, ValueTask<TResult>> handler,
         ValueAttemptSlab<TRequest, TResult> slab,
         CancellationToken cancellationToken,
-        CapacityWaiterLease waiterLease,
+        CapacityWaiter activeWaiter,
         out LocalValueAdmission<TResult> admission,
         out TimeSpan remaining)
     {
         using var poolScope = this.EnterPool();
-        var activeWaiter = waiterLease.Current ?? throw new InvalidOperationException("Capacity waiter must be enqueued before re-entering the pool.");
         bool wasWoken = activeWaiter.Woken;
         this.RemoveCapacityWaiter(activeWaiter);
-        activeWaiter.Completion.TrySetResult();
+        activeWaiter.TrySignal();
         admission = this.GetFast() is { } fastUnderGate
             ? fastUnderGate.AdmitValue(request, handler, slab, cancellationToken)
             : this.AdmitValueLocked(job, request, fairnessKey, handler, slab, cancellationToken);
@@ -235,7 +238,7 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
             }
 
             --this.waitingProducers;
-            waiterLease.Current = null;
+            activeWaiter.CompletedWait = true;
             remaining = TimeSpan.Zero;
             return true;
         }
@@ -246,21 +249,20 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
         }
 
         bool stolePoolSlot = wasWoken && admission.Outcome == LocalAdmissionOutcome.PoolFull;
-        waiterLease.Current = this.EnqueueCapacityWaiter(this.capacityEpoch, head: stolePoolSlot);
+        this.ReenqueueCapacityWaiter(activeWaiter, this.capacityEpoch, head: stolePoolSlot);
         remaining = request.Deadline - clock.GetUtcNow();
         return false;
     }
 
     private async ValueTask<LocalAdmission<TResult>> AdmitSlowAsync<TRequest, TResult>(VersionedKey job, LocalDispatchRequest<TRequest> request,
         string fairnessKey, Func<JobAttemptContext, TRequest, CancellationToken, ValueTask<TResult>> handler, CancellationToken cancellationToken,
-        LocalObservedPayload payload, CapacityWaiter currentWaiter, TimeSpan remaining)
+        LocalObservedPayload payload, CapacityWaiter waiter, TimeSpan remaining)
     {
-        using var waiterLease = CapacityWaiterLease.Attach(this, currentWaiter);
+        using var waiterLease = CapacityWaiterLease.Attach(this, waiter);
         while (true)
         {
-            var activeWaiter = waiterLease.Current ?? throw new InvalidOperationException("Capacity waiter must be enqueued before waiting for capacity.");
-            await this.WaitForCapacityWaiterAsync(activeWaiter, remaining, request.Deadline, cancellationToken);
-            if (this.TryCompleteAdmissionWaitTurn(job, request, fairnessKey, handler, cancellationToken, payload, waiterLease, out var admission, out remaining))
+            await this.WaitForCapacityWaiterAsync(waiter, waiter.Token, remaining, request.Deadline, cancellationToken);
+            if (this.TryCompleteAdmissionWaitTurn(job, request, fairnessKey, handler, cancellationToken, payload, waiter, out var admission, out remaining))
             {
                 return admission;
             }
@@ -274,15 +276,14 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
         Func<JobAttemptContext, TRequest, CancellationToken, ValueTask<TResult>> handler,
         CancellationToken cancellationToken,
         LocalObservedPayload payload,
-        CapacityWaiterLease waiterLease,
+        CapacityWaiter activeWaiter,
         out LocalAdmission<TResult> admission,
         out TimeSpan remaining)
     {
         using var poolScope = this.EnterPool();
-        var activeWaiter = waiterLease.Current ?? throw new InvalidOperationException("Capacity waiter must be enqueued before re-entering the pool.");
         bool wasWoken = activeWaiter.Woken;
         this.RemoveCapacityWaiter(activeWaiter);
-        activeWaiter.Completion.TrySetResult();
+        activeWaiter.TrySignal();
         admission = this.GetFast() is { } fastUnderGate
             ? fastUnderGate.Admit(request, handler, cancellationToken)
             : this.AdmitLocked(job, request, fairnessKey, handler, cancellationToken, null, null, payload, waitOnFull: true);
@@ -294,7 +295,7 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
             }
 
             --this.waitingProducers;
-            waiterLease.Current = null;
+            activeWaiter.CompletedWait = true;
             remaining = TimeSpan.Zero;
             return true;
         }
@@ -305,54 +306,52 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
         }
 
         bool stolePoolSlot = wasWoken && admission.Outcome == LocalAdmissionOutcome.PoolFull;
-        waiterLease.Current = this.EnqueueCapacityWaiter(this.capacityEpoch, head: stolePoolSlot);
+        this.ReenqueueCapacityWaiter(activeWaiter, this.capacityEpoch, head: stolePoolSlot);
         remaining = request.Deadline - clock.GetUtcNow();
         return false;
     }
 
     private async ValueTask WaitForCapacityWaiterAsync(
         CapacityWaiter waiter,
+        short token,
         TimeSpan remaining,
         DateTimeOffset deadline,
         CancellationToken cancellationToken)
     {
-        if (remaining <= TimeSpan.Zero)
+        if (remaining <= TimeSpan.Zero || cancellationToken.IsCancellationRequested)
         {
             return;
         }
 
         var maximum = TimeSpan.FromMilliseconds(uint.MaxValue - 1);
         var delay = TimeSpan.FromMilliseconds(Math.Clamp(Math.Ceiling(remaining.TotalMilliseconds), 1, maximum.TotalMilliseconds));
-        var signal = waiter.Completion.Task.WaitAsync(delay, clock, cancellationToken);
+        using var deadlineScope = DeadlineScope.Start(cancellationToken, delay, clock, reuseSource: true);
+        using var registration = deadlineScope.RegisterCallback(static state => ((CapacityWaiter)state!).TrySignal(), waiter);
         if (clock.GetUtcNow() >= deadline)
         {
             return;
         }
 
-        try
-        {
-            await signal;
-        }
-        catch (TimeoutException)
-        {
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-        }
+        await waiter.WaitAsync(token);
     }
 
-    private void AbortCapacityWaiter(CapacityWaiter waiter)
+    private void ReleaseCapacityWaiter(CapacityWaiter waiter)
     {
         using var poolScope = this.EnterPool();
-        bool wasWoken = waiter.Woken;
-        this.RemoveCapacityWaiter(waiter);
-        waiter.Completion.TrySetResult();
-        if (wasWoken && !this.stopped && this.TotalPending < limits.Pending)
+        if (!waiter.CompletedWait)
         {
-            this.WakeNextForEpoch(this.capacityEpoch);
+            bool wasWoken = waiter.Woken;
+            this.RemoveCapacityWaiter(waiter);
+            waiter.TrySignal();
+            if (wasWoken && !this.stopped && this.TotalPending < limits.Pending)
+            {
+                this.WakeNextForEpoch(this.capacityEpoch);
+            }
+
+            --this.waitingProducers;
         }
 
-        --this.waitingProducers;
+        this.RecycleCapacityWaiterLocked(waiter);
     }
 
     [MustScopeResource]
@@ -360,36 +359,17 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
     private readonly struct CapacityWaiterLease : IDisposable
     {
         private readonly LocalPool pool;
-        private readonly CapacityWaiter anchor;
+        private readonly CapacityWaiter waiter;
 
-        private CapacityWaiterLease(LocalPool pool, CapacityWaiter anchor)
+        private CapacityWaiterLease(LocalPool pool, CapacityWaiter waiter)
         {
             this.pool = pool;
-            this.anchor = anchor;
+            this.waiter = waiter;
         }
 
-        public CapacityWaiter? Current
-        {
-            get => this.anchor.ActiveWaiter;
-            set => this.anchor.ActiveWaiter = value;
-        }
+        public static CapacityWaiterLease Attach(LocalPool pool, CapacityWaiter waiter) => new(pool, waiter);
 
-        public static CapacityWaiterLease Attach(LocalPool pool, CapacityWaiter initial)
-        {
-            initial.ActiveWaiter = initial;
-            return new CapacityWaiterLease(pool, initial);
-        }
-
-        public void Dispose()
-        {
-            if (this.anchor.ActiveWaiter is not { } remaining)
-            {
-                return;
-            }
-
-            this.anchor.ActiveWaiter = null;
-            this.pool.AbortCapacityWaiter(remaining);
-        }
+        public void Dispose() => this.pool.ReleaseCapacityWaiter(this.waiter);
     }
 
     private static bool IsFull(LocalAdmissionOutcome outcome) =>
@@ -1990,25 +1970,63 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
 
     private CapacityWaiter EnqueueCapacityWaiter(long epoch, bool head)
     {
-        var waiter = new CapacityWaiter(epoch) { InList = true };
+        CapacityWaiter waiter;
+        if (this.recycledWaiters is { } pooled)
+        {
+            this.recycledWaiters = pooled.Next;
+            pooled.Next = null;
+            --this.recycledWaiterCount;
+            waiter = pooled;
+        }
+        else
+        {
+            waiter = new CapacityWaiter();
+        }
+
+        waiter.Arm(epoch);
+        this.LinkCapacityWaiter(waiter, head);
+        return waiter;
+    }
+
+    private void ReenqueueCapacityWaiter(CapacityWaiter waiter, long epoch, bool head)
+    {
+        waiter.Arm(epoch);
+        this.LinkCapacityWaiter(waiter, head);
+    }
+
+    private void LinkCapacityWaiter(CapacityWaiter waiter, bool head)
+    {
+        waiter.InList = true;
         if (this.waiterHead is null)
         {
             this.waiterHead = this.waiterTail = waiter;
+            return;
         }
-        else if (head)
+
+        if (head)
         {
             waiter.Next = this.waiterHead;
             this.waiterHead.Prev = waiter;
             this.waiterHead = waiter;
-        }
-        else
-        {
-            waiter.Prev = this.waiterTail;
-            this.waiterTail!.Next = waiter;
-            this.waiterTail = waiter;
+            return;
         }
 
-        return waiter;
+        waiter.Prev = this.waiterTail;
+        this.waiterTail!.Next = waiter;
+        this.waiterTail = waiter;
+    }
+
+    private void RecycleCapacityWaiterLocked(CapacityWaiter waiter)
+    {
+        if (this.stopped || this.recycledWaiterCount >= MaxRecycledWaiters)
+        {
+            return;
+        }
+
+        waiter.ResetForPool();
+        waiter.Next = this.recycledWaiters;
+        this.recycledWaiters = waiter;
+        ++this.recycledWaiterCount;
     }
 
     private void RemoveCapacityWaiter(CapacityWaiter waiter)
@@ -2050,7 +2068,7 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
 
         this.RemoveCapacityWaiter(head);
         head.Woken = true;
-        head.Completion.TrySetResult();
+        head.TrySignal();
     }
 
     private void WakeNextForEpoch(long epoch)
@@ -2070,15 +2088,61 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
         }
     }
 
-    private sealed class CapacityWaiter(long enqueuedEpoch)
+    [ResourcePrimitive]
+    private sealed class CapacityWaiter : IValueTaskSource
     {
-        internal readonly TaskCompletionSource Completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        internal long EnqueuedEpoch = enqueuedEpoch;
+        private ManualResetValueTaskSourceCore<bool> core = new() { RunContinuationsAsynchronously = true };
+        private int signaled;
+
+        internal long EnqueuedEpoch;
         internal bool InList;
         internal bool Woken;
+        internal bool CompletedWait;
+        internal short Token;
         internal CapacityWaiter? Prev;
         internal CapacityWaiter? Next;
-        internal CapacityWaiter? ActiveWaiter;
+
+        internal void Arm(long epoch)
+        {
+            this.core.Reset();
+            Volatile.Write(ref this.signaled, 0);
+            this.EnqueuedEpoch = epoch;
+            this.InList = false;
+            this.Woken = false;
+            this.CompletedWait = false;
+            this.Prev = null;
+            this.Next = null;
+            this.Token = this.core.Version;
+        }
+
+        internal void ResetForPool()
+        {
+            this.core.Reset();
+            Volatile.Write(ref this.signaled, 1);
+            this.EnqueuedEpoch = 0;
+            this.InList = false;
+            this.Woken = false;
+            this.CompletedWait = false;
+            this.Prev = null;
+            this.Next = null;
+        }
+
+        internal void TrySignal()
+        {
+            if (Interlocked.Exchange(ref this.signaled, 1) == 0)
+            {
+                this.core.SetResult(true);
+            }
+        }
+
+        internal ValueTask WaitAsync(short token) => new(this, token);
+
+        void IValueTaskSource.GetResult(short token) => this.core.GetResult(token);
+
+        ValueTaskSourceStatus IValueTaskSource.GetStatus(short token) => this.core.GetStatus(token);
+
+        void IValueTaskSource.OnCompleted(Action<object?> continuation, object? state, short token, ValueTaskSourceOnCompletedFlags flags) =>
+            this.core.OnCompleted(continuation, state, token, flags);
     }
 
     private void SignalDrained()
@@ -2098,6 +2162,8 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
             return;
         }
 
+        this.recycledWaiters = null;
+        this.recycledWaiterCount = 0;
         this.recycledTenant?.ReleaseRecycledKeyLanes(this);
         this.recycledTenant = null;
         this.ClearRecycledNullLanes();

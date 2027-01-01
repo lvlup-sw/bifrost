@@ -58,7 +58,7 @@ public sealed partial class WorkflowKernelWaitInputTests
             ConnectionString = bench.ConnectionString,
             HolderSql = "SELECT 1 FROM bifrost_server.workflow_run WHERE scope = 'lw' FOR NO KEY UPDATE",
             LeaseExpirySql = "SELECT lease_expires_at FROM bifrost_server.workflow_run WHERE scope = 'lw'",
-            BlockedStatement = "register_wait_v1",
+            BlockedStatement = "register_waits_batch_v1",
             Write = async token => (await bench.Kernel.RegisterWaitAsync(registration, token)).Code,
         });
 

@@ -1369,6 +1369,8 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
 
         public string[]? OriginJsons { get; init; }
 
+        public DateTimeOffset?[]? WakeAts { get; set; }
+
         public int DirectCandidateCount { get; set; }
 
         public object? PreReservedRunToken { get; set; }
@@ -1834,6 +1836,12 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
             state.OriginJsons[i] = entry.Continuation.RunOriginJson ?? string.Empty;
         }
 
+        if (entry.Continuation.WakeAtUtc is { } wakeAtUtc)
+        {
+            state.WakeAts ??= new DateTimeOffset?[state.StartCount];
+            state.WakeAts[i] = wakeAtUtc.ToUniversalTime();
+        }
+
         Guid invId = entry.Continuation.PreparedInvocationId ?? FastUuidV7.Create();
         state.Step1InvIds[i] = invId;
         Guid effectId = FastUuidV7.CreateWithHex(out string effectScope);
@@ -2044,9 +2052,16 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
             state.Step1LeaseIds,
             state.MaxDirectLeaseCount,
             state.OriginJsons);
-        cmd.CommandText = state.SideRecords is not null && state.SideRecords.TryAddParameters(cmd.Parameters, columns, kernelTerminals)
-            ? AdvanceLeasesWithSideRecordsCallSql
-            : AdvanceLeasesCallSql;
+        bool hasSides = state.SideRecords is not null && state.SideRecords.TryAddParameters(cmd.Parameters, columns, kernelTerminals);
+        bool hasWakeAt = state.WakeAts is not null;
+        if (state.WakeAts is { } wakeAts)
+        {
+            PgParamBuilder.For(cmd.Parameters).Array(
+                NpgsqlDbType.TimestampTz,
+                PooledUnnestColumn<DateTimeOffset?>.WrapBorrowed(wakeAts));
+        }
+
+        cmd.CommandText = AdvanceLeasesCallSqlFor(hasSides, hasWakeAt);
         return setup.Transfer();
     }
 

@@ -90,7 +90,7 @@ public sealed partial class WorkflowKernelWaitInputTests
         await Assert.That(await bench.TextAsync(
             """
             SELECT (SELECT status || '/' || revision || '/' || current_node FROM bifrost_server.workflow_run WHERE scope = 'x')
-                || ' state=' || (SELECT state_envelope->>'s' FROM bifrost_server.workflow_checkpoint AS c
+                || ' state=' || (SELECT NULLIF(state_envelope, '')::jsonb->>'s' FROM bifrost_server.workflow_checkpoint AS c
                                  JOIN bifrost_server.workflow_run AS r ON r.run_id = c.run_id WHERE r.scope = 'x' AND c.revision = 3)
                 || ' old=' || (SELECT (winner_call_id = $2)::text || '/' || (successor_cursor_id = $3)::text || '/' || (resolved_at IS NOT NULL)::text
                                FROM bifrost_server.workflow_child_wait WHERE wait_id = $1)

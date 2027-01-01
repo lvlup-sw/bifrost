@@ -1020,8 +1020,11 @@ public sealed partial class WorkflowCoordinatorTests
             """;
 
         private const string EnterApproval = """
-            SELECT o_code FROM bifrost_server.register_wait_v1('svc', 't', 'flow', 1, 'a', 1, 1, kt.u(102), kt.u(103),
-                5::smallint, kt.u(105), 'approve', '{"s":2}', '{}', '', 'p1')
+            SELECT o_code FROM bifrost_server.register_waits_batch_v1('svc', ARRAY[0], ARRAY['t'], ARRAY['flow'], ARRAY[1], ARRAY['a'],
+                ARRAY[1]::bigint[], ARRAY[1], ARRAY[kt.u(102)], ARRAY[kt.u(103)], ARRAY[5::smallint], ARRAY[kt.u(105)],
+                ARRAY['approve'], ARRAY['{"s":2}'], ARRAY['{}'], ARRAY[''], ARRAY['p1'],
+                ARRAY[NULL::interval], ARRAY[NULL::timestamptz], ARRAY[NULL::uuid], ARRAY[NULL::text], ARRAY[NULL::text],
+                ARRAY[NULL::text], ARRAY[NULL::text], ARRAY[NULL::uuid], true, true)
             """;
 
         private const string DecideWithReservedSlot = """
@@ -1203,7 +1206,7 @@ public sealed partial class WorkflowCoordinatorTests
                 using var count = observer.CreateCommand(OpenKernelTransactionSql);
                 PgParamBuilder.For(count.Parameters).Text(application);
                 seen.TryAdd((long)count.ExecuteScalar()! == 0 ? binding.Id : binding.Id + " (open)", 0);
-                return plain.Invoke(binding, args, context);
+                return plain.Invoke(binding, args.AsSpan(), context);
             }
 
             var catalog = StopCatalog(graph, Observed);
@@ -2225,7 +2228,7 @@ public sealed partial class WorkflowCoordinatorTests
             const string RouteSql = """
                 SELECT (SELECT count(*) FROM bifrost_server.workflow_run WHERE tenant = $1)::text || '/' ||
                        (SELECT count(*) FROM bifrost_allocation.intent WHERE tenant = $1 AND pool = ANY($2) AND starts_with(payload, $3))::text || '/' ||
-                       (SELECT count(*) FROM bifrost_allocation.visit_record WHERE service_schema = $4 AND strpos(payload::text, $1) > 0)::text
+                       (SELECT count(*) FROM bifrost_allocation.visit_record WHERE service_schema = $4 AND strpos(convert_from(payload, 'UTF8'), $1) > 0)::text
                 """;
             string route;
 
@@ -2495,7 +2498,7 @@ public sealed partial class WorkflowCoordinatorTests
             const string RouteSql = """
                 SELECT (SELECT count(*) FROM bifrost_server.workflow_run WHERE tenant = $1)::text || '/' ||
                        (SELECT count(*) FROM bifrost_allocation.intent WHERE tenant = $1 AND pool = $2 AND starts_with(payload, $3))::text || '/' ||
-                       (SELECT count(*) FROM bifrost_allocation.visit_record WHERE service_schema = $4 AND strpos(payload::text, $1) > 0)::text
+                       (SELECT count(*) FROM bifrost_allocation.visit_record WHERE service_schema = $4 AND strpos(convert_from(payload, 'UTF8'), $1) > 0)::text
                 """;
             if (kind == "caller")
             {

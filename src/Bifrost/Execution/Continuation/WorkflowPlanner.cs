@@ -47,11 +47,24 @@ internal interface IWorkflowIdentitySource
 /// <param name="iterations">The completed iterations of each loop, by loop slot. The planner writes to this array.</param>
 internal struct PlanCursor(int node, JsonElement state, int[] iterations)
 {
+    private WorkflowStateValue stateValue = WorkflowStateValue.FromJson(state);
+
     /// <summary>Gets or sets the index of the node to visit next. A negative number means that no node follows.</summary>
     public int Node { get; set; } = node;
 
-    /// <summary>Gets or sets the state at <see cref="Node"/>.</summary>
-    public JsonElement State { get; set; } = state;
+    /// <summary>Gets or sets the materialized JSON state at <see cref="Node"/>.</summary>
+    public JsonElement State
+    {
+        readonly get => this.stateValue.Json;
+        set => this.stateValue = WorkflowStateValue.FromJson(value);
+    }
+
+    /// <summary>Gets or sets the live state value (JSON or typed CLR state) carried across pure transitions.</summary>
+    internal WorkflowStateValue StateValue
+    {
+        readonly get => this.stateValue;
+        set => this.stateValue = value;
+    }
 
     /// <summary>Gets the completed iterations of each loop, by loop slot.</summary>
     public int[] Iterations { get; } = iterations;
@@ -101,14 +114,13 @@ internal readonly struct WorkflowDispatchOutcome(EdgeKind kind, JsonElement resu
 
 /// <summary>
 /// The functions of one call of the walk. They evaluate each step and each guard for the state of the cursor.
-/// A legacy catalog and a format 4 program differ only here: the first calls the delegates of the host with a
-/// shared argument array, and the second runs the flat plan in one frame, which holds the state until the walk stops.
+/// A legacy catalog keeps live typed CLR state in <see cref="WorkflowStateValue"/> across pure transitions,
+/// and a format 4 program runs the flat plan in one frame, which holds the state until the walk stops.
 /// </summary>
 /// <param name="bindings">The functions of the host.</param>
 /// <param name="plan">The flat plan of a format 4 program, or null for a legacy catalog.</param>
 internal struct WalkFunctions(IContinuationBindings bindings, PortableWorkflowPlan? plan)
 {
-    private ImmutableArray<JsonElement> argument;
     private PortableFrame? frame;
 
     /// <summary>Gets the first workflow-code failure recorded during this walk, or null when none occurred.</summary>
@@ -120,7 +132,7 @@ internal struct WalkFunctions(IContinuationBindings bindings, PortableWorkflowPl
     /// <param name="index">The position of the guard in the routes of the node, or a negative number when it is not known.</param>
     /// <param name="state">The state at the node. A format 4 walk reads the state of its frame instead.</param>
     /// <returns>The result of the guard, or false if evaluation failed (with <see cref="Failure"/> populated).</returns>
-    public bool Guard(BindingReference function, int node, int index, in JsonElement state)
+    public bool Guard(BindingReference function, int node, int index, in WorkflowStateValue state)
     {
         if (this.Failure is not null)
         {
@@ -129,35 +141,21 @@ internal struct WalkFunctions(IContinuationBindings bindings, PortableWorkflowPl
 
         if (plan is null)
         {
-            if (this.argument.IsDefault)
-            {
-                this.argument = [state];
-            }
-
-            return this.UnwrapBool(EvaluateLegacyGuard(bindings, function, this.argument));
+            return this.UnwrapBool(WorkflowCodeGateway.InvokeGuard(bindings, function, in state, "guard"));
         }
 
         var program = plan.Guard(node, index, function);
         var portableOutcome = WorkflowCodeGateway.TestPortableGuard(
-            this.frame ??= PortableFrame.Rent(plan.Counters, state),
+            this.frame ??= PortableFrame.Rent(plan.Counters, state.Json),
             program,
             function.Id);
         return this.UnwrapBool(portableOutcome);
     }
 
-    private static WorkflowCodeOutcome<bool> EvaluateLegacyGuard(
-        IContinuationBindings bindings,
-        BindingReference function,
-        ImmutableArray<JsonElement> argument) =>
-        WorkflowCodeGateway.Invoke(bindings, function, argument, "guard").Match(
-            function.Id,
-            static (bindingId, value) => WorkflowCodeGateway.Run(value, static v => v.GetBoolean(), "guard", bindingId),
-            static (_, failure) => WorkflowCodeOutcome<bool>.Failed(failure));
-
     /// <summary>Applies the function of a step to the state of the cursor.</summary>
     /// <param name="function">The step function.</param>
     /// <param name="node">The slot index of the step.</param>
-    /// <param name="cursor">The cursor. A legacy step sets its state. A format 4 step changes the state of the frame.</param>
+    /// <param name="cursor">The cursor. A legacy step updates its live typed state. A format 4 step changes the state of the frame.</param>
     public void Step(BindingReference function, int node, ref PlanCursor cursor)
     {
         if (this.Failure is not null)
@@ -167,23 +165,17 @@ internal struct WalkFunctions(IContinuationBindings bindings, PortableWorkflowPl
 
         if (plan is null)
         {
-            if (this.argument.IsDefault)
-            {
-                this.argument = [cursor.State];
-            }
-
-            var stepOutcome = WorkflowCodeGateway.InvokeCloned(bindings, function, this.argument, "step");
+            var stepOutcome = WorkflowCodeGateway.InvokeStateStep(bindings, function, cursor.StateValue, "step");
             var (ok, nextState, failure) = stepOutcome.Match(
                 static value => (true, value, (WorkflowCodeFailure?)null),
-                static err => (false, default(JsonElement), (WorkflowCodeFailure?)err));
+                static err => (false, default(WorkflowStateValue), (WorkflowCodeFailure?)err));
             if (!ok)
             {
                 this.Failure = failure;
                 return;
             }
 
-            cursor.State = nextState;
-            this.argument = default;
+            cursor.StateValue = nextState;
             return;
         }
 
@@ -196,10 +188,40 @@ internal struct WalkFunctions(IContinuationBindings bindings, PortableWorkflowPl
     }
 
     /// <summary>
-    /// Ends the call of the walk. A format 4 walk writes the state of its frame to the cursor, once, and gives the frame back.
+    /// Ends the call of the walk. A format 4 walk writes the state of its frame to the cursor once,
+    /// and a typed catalog walk materializes live CLR state to JSON once on exit.
     /// </summary>
     /// <param name="cursor">The cursor.</param>
-    public void Complete(ref PlanCursor cursor)
+    public WorkflowCodeFailure? Complete(ref PlanCursor cursor)
+    {
+        if (this.frame is { } open)
+        {
+            this.frame = null;
+            using var returnScope = new FrameReturnScope(open);
+            cursor.State = open.State();
+            return this.Failure;
+        }
+
+        if (!cursor.StateValue.HasJson && cursor.StateValue.HasTyped)
+        {
+            var materialized = WorkflowCodeGateway.MaterializeState(bindings, cursor.StateValue, "step");
+            var (ok, json, failure) = materialized.Match(
+                static value => (true, value, (WorkflowCodeFailure?)null),
+                static err => (false, default(JsonElement), (WorkflowCodeFailure?)err));
+            if (!ok)
+            {
+                this.Failure ??= failure;
+                return this.Failure;
+            }
+
+            cursor.State = json;
+        }
+
+        return this.Failure;
+    }
+
+    /// <summary>Returns any open portable frame if the walk aborted early.</summary>
+    public void ReleaseFrame()
     {
         if (this.frame is not { } open)
         {
@@ -207,8 +229,7 @@ internal struct WalkFunctions(IContinuationBindings bindings, PortableWorkflowPl
         }
 
         this.frame = null;
-        using var returnScope = new FrameReturnScope(open);
-        cursor.State = open.State();
+        open.Return();
     }
 
     private bool UnwrapBool(WorkflowCodeOutcome<bool> outcome)
@@ -223,12 +244,6 @@ internal struct WalkFunctions(IContinuationBindings bindings, PortableWorkflowPl
         }
 
         return value;
-    }
-
-    private static T Rethrow<T>(WorkflowCodeFailure failure)
-    {
-        failure.Throw();
-        throw failure.Exception;
     }
 
     [Bifrost.Conventions.MustScopeResource]
@@ -348,15 +363,34 @@ internal sealed class WorkflowPlanner(WorkflowTransitionTable table, IContinuati
     public WorkflowCodeOutcome<bool> TryWalk(ref PlanCursor cursor, int stopAt = -1)
     {
         var functions = new WalkFunctions(bindings, this.plan);
-        using var completion = new WalkCompletionScope(ref functions, ref cursor);
+        using var completion = new WalkCompletionScope(ref functions);
+        var entrance = cursor.State;
+        try
+        {
+            return this.WalkSegment(ref cursor, stopAt, ref functions);
+        }
+        catch (OperationCanceledException) when (cursor.StateValue is { HasTyped: true, HasJson: false })
+        {
+            if (functions.Complete(ref cursor) is not null)
+            {
+                cursor.State = entrance;
+            }
+
+            throw;
+        }
+    }
+
+    private WorkflowCodeOutcome<bool> WalkSegment(ref PlanCursor cursor, int stopAt, ref WalkFunctions functions)
+    {
         int visited = 0;
         while (visited < SegmentLimit && cursor.Node >= 0 && cursor.Node != stopAt)
         {
             ref readonly var slot = ref table.SlotAt(cursor.Node);
             if (!this.TryAdvanceWalkNode(in slot, ref functions, ref cursor, out var failure))
             {
-                return failure is not null
-                    ? WorkflowCodeOutcome<bool>.Failed(failure)
+                var finishFailure = functions.Complete(ref cursor) ?? failure;
+                return finishFailure is not null
+                    ? WorkflowCodeOutcome<bool>.Failed(finishFailure)
                     : WorkflowCodeOutcome<bool>.Succeeded(visited != 0);
             }
 
@@ -367,7 +401,10 @@ internal sealed class WorkflowPlanner(WorkflowTransitionTable table, IContinuati
             }
         }
 
-        return WorkflowCodeOutcome<bool>.Succeeded(visited != 0);
+        var completeFailure = functions.Complete(ref cursor);
+        return completeFailure is not null
+            ? WorkflowCodeOutcome<bool>.Failed(completeFailure)
+            : WorkflowCodeOutcome<bool>.Succeeded(visited != 0);
     }
 
     /// <summary>
@@ -439,7 +476,7 @@ internal sealed class WorkflowPlanner(WorkflowTransitionTable table, IContinuati
     /// <returns>The closed reducer outcome.</returns>
     public WorkflowCodeOutcome<JsonElement> TryReduce(EdgeDefinition edge, JsonElement state) =>
         edge.Function is { } reducer
-            ? WorkflowCodeGateway.InvokeCloned(bindings, reducer, [state], "reducer")
+            ? WorkflowCodeGateway.InvokeCloned(bindings, reducer, System.Runtime.InteropServices.MemoryMarshal.CreateReadOnlySpan(ref state, 1), "reducer")
             : WorkflowCodeOutcome<JsonElement>.Succeeded(state);
 
     /// <summary>Applies the reducer of an outcome edge that reads only the state, such as the edge of a signal timeout.</summary>
@@ -475,10 +512,16 @@ internal sealed class WorkflowPlanner(WorkflowTransitionTable table, IContinuati
     /// <param name="state">The state before the edge.</param>
     /// <param name="outcome">How the visit ended.</param>
     /// <returns>The closed reducer outcome.</returns>
-    public WorkflowCodeOutcome<JsonElement> TryReduce(EdgeDefinition edge, JsonElement state, in WorkflowDispatchOutcome outcome) =>
-        edge.Function is { } reducer
-            ? WorkflowCodeGateway.InvokeCloned(bindings, reducer, [state, outcome.ReducerArgument(this.IsPortable)], "reducer")
-            : WorkflowCodeOutcome<JsonElement>.Succeeded(state);
+    public WorkflowCodeOutcome<JsonElement> TryReduce(EdgeDefinition edge, JsonElement state, in WorkflowDispatchOutcome outcome)
+    {
+        if (edge.Function is not { } reducer)
+        {
+            return WorkflowCodeOutcome<JsonElement>.Succeeded(state);
+        }
+
+        ReadOnlySpan<JsonElement> args = [state, outcome.ReducerArgument(this.IsPortable)];
+        return WorkflowCodeGateway.InvokeCloned(bindings, reducer, args, "reducer");
+    }
 
     /// <summary>Applies the reducer of a dispatch outcome edge.</summary>
     /// <param name="edge">The selected edge.</param>
@@ -520,12 +563,20 @@ internal sealed class WorkflowPlanner(WorkflowTransitionTable table, IContinuati
     /// <returns>The same name for a legacy catalog. For a format 4 program, the name of the route kind that ended the arm.</returns>
     public string ArmOutcome(string outcome) => this.IsPortable ? PortableInputs.ArmOutcome(outcome) : outcome;
 
+    /// <summary>Evaluates a join merge binding directly over completed arm outcomes without JSON array re-parsing.</summary>
+    public WorkflowCodeOutcome<JsonElement> TryJoin(BindingReference merge, JsonElement seed, ReadOnlySpan<JoinArmOutcome> arms) =>
+        WorkflowCodeGateway.TryInvokeJoin(bindings, merge, WorkflowStateValue.FromJson(seed), arms, "join-merge");
+
+    /// <summary>Evaluates a join merge binding directly over completed arm outcomes without JSON array re-parsing.</summary>
+    public JsonElement Join(BindingReference merge, JsonElement seed, ReadOnlySpan<JoinArmOutcome> arms) =>
+        this.TryJoin(merge, seed, arms).Match(static value => value, static failure => Rethrow<JsonElement>(failure));
+
     /// <summary>Evaluates a function that reads only the state, returning a closed outcome.</summary>
     /// <param name="function">The function to evaluate.</param>
     /// <param name="state">The state.</param>
     /// <returns>The closed outcome holding the cloned value.</returns>
     public WorkflowCodeOutcome<JsonElement> TryEvaluate(BindingReference function, JsonElement state) =>
-        WorkflowCodeGateway.InvokeCloned(bindings, function, [state], "evaluate");
+        WorkflowCodeGateway.InvokeCloned(bindings, function, System.Runtime.InteropServices.MemoryMarshal.CreateReadOnlySpan(ref state, 1), "evaluate");
 
     /// <summary>Evaluates a function that reads only the state, such as the input of a child workflow.</summary>
     /// <param name="function">The function to evaluate.</param>
@@ -539,8 +590,11 @@ internal sealed class WorkflowPlanner(WorkflowTransitionTable table, IContinuati
     /// <param name="state">The state.</param>
     /// <param name="argument">The second value.</param>
     /// <returns>The closed outcome holding the cloned value.</returns>
-    public WorkflowCodeOutcome<JsonElement> TryEvaluate(BindingReference function, JsonElement state, JsonElement argument) =>
-        WorkflowCodeGateway.InvokeCloned(bindings, function, [state, argument], "evaluate");
+    public WorkflowCodeOutcome<JsonElement> TryEvaluate(BindingReference function, JsonElement state, JsonElement argument)
+    {
+        ReadOnlySpan<JsonElement> args = [state, argument];
+        return WorkflowCodeGateway.InvokeCloned(bindings, function, args, "evaluate");
+    }
 
     /// <summary>
     /// Evaluates a function that reads the state and one more value: the fold of a child result, the reducer of a signal,
@@ -590,7 +644,7 @@ internal sealed class WorkflowPlanner(WorkflowTransitionTable table, IContinuati
         }
 
         var function = definition.Function!;
-        return WorkflowCodeGateway.Invoke(bindings, function, [state], "sleep-duration").Match(
+        return WorkflowCodeGateway.Invoke(bindings, function, System.Runtime.InteropServices.MemoryMarshal.CreateReadOnlySpan(ref state, 1), "sleep-duration").Match(
             (Node: node, Id: function.Id),
             static (ctx, value) => ParseAndValidateSleepDuration(ctx.Node, value, ctx.Id),
             static (_, failure) => WorkflowCodeOutcome<TimeSpan>.Failed(failure));
@@ -619,7 +673,6 @@ internal sealed class WorkflowPlanner(WorkflowTransitionTable table, IContinuati
         JsonElement state,
         IWorkflowIdentitySource identities)
     {
-        ImmutableArray<JsonElement> argument = [state];
         if (dispatch.Request is not { } requestBinding)
         {
             return WorkflowCodeOutcome<PreparedDispatch>.Failed(new WorkflowCodeFailure(
@@ -627,9 +680,9 @@ internal sealed class WorkflowPlanner(WorkflowTransitionTable table, IContinuati
                 "dispatch-request"));
         }
 
-        return WorkflowCodeGateway.Invoke(bindings, requestBinding, argument, "dispatch-request").Match(
-            (Planner: this, Dispatch: dispatch, Node: node, Argument: argument, Identities: identities, RequestId: requestBinding.Id),
-            static (ctx, request) => ctx.Planner.FinishPrepareDispatch(ctx.Dispatch, ctx.Node, request, ctx.Argument, ctx.Identities, ctx.RequestId),
+        return WorkflowCodeGateway.Invoke(bindings, requestBinding, System.Runtime.InteropServices.MemoryMarshal.CreateReadOnlySpan(ref state, 1), "dispatch-request").Match(
+            (Planner: this, Dispatch: dispatch, Node: node, State: state, Identities: identities, RequestId: requestBinding.Id),
+            static (ctx, request) => ctx.Planner.FinishPrepareDispatch(ctx.Dispatch, ctx.Node, request, ctx.State, ctx.Identities, ctx.RequestId),
             static (_, failure) => WorkflowCodeOutcome<PreparedDispatch>.Failed(failure));
     }
 
@@ -666,7 +719,6 @@ internal sealed class WorkflowPlanner(WorkflowTransitionTable table, IContinuati
         DateTimeOffset defaultDeadline,
         IWorkflowIdentitySource identities)
     {
-        ImmutableArray<JsonElement> arguments = [state, context];
         if (dispatch.Request is not { } requestBinding)
         {
             return WorkflowCodeOutcome<PreparedDispatch>.Failed(new WorkflowCodeFailure(
@@ -674,10 +726,11 @@ internal sealed class WorkflowPlanner(WorkflowTransitionTable table, IContinuati
                 "compensation-request"));
         }
 
+        ReadOnlySpan<JsonElement> arguments = [state, context];
         return WorkflowCodeGateway.Invoke(bindings, requestBinding, arguments, "compensation-request").Match(
-            (Planner: this, Dispatch: dispatch, Node: node, Arguments: arguments, Attempt: attempt, DefaultDeadline: defaultDeadline, Identities: identities, RequestId: requestBinding.Id),
+            (Planner: this, Dispatch: dispatch, Node: node, State: state, Context: context, Attempt: attempt, DefaultDeadline: defaultDeadline, Identities: identities, RequestId: requestBinding.Id),
             static (ctx, request) => ctx.Planner.FinishPrepareCompensation(
-                ctx.Dispatch, ctx.Node, request, ctx.Arguments, ctx.Attempt, ctx.DefaultDeadline, ctx.Identities, ctx.RequestId),
+                ctx.Dispatch, ctx.Node, request, ctx.State, ctx.Context, ctx.Attempt, ctx.DefaultDeadline, ctx.Identities, ctx.RequestId),
             static (_, failure) => WorkflowCodeOutcome<PreparedDispatch>.Failed(failure));
     }
 
@@ -711,7 +764,7 @@ internal sealed class WorkflowPlanner(WorkflowTransitionTable table, IContinuati
         DispatchDefinition dispatch,
         string node,
         JsonElement request,
-        ImmutableArray<JsonElement> argument,
+        JsonElement state,
         IWorkflowIdentitySource identities,
         string? requestId)
     {
@@ -731,19 +784,19 @@ internal sealed class WorkflowPlanner(WorkflowTransitionTable table, IContinuati
         }
 
         Guid invocationId = identities.Next(WorkflowIdentityRole.Invocation, table.Key, node);
-        return this.ResolveOperationKey(dispatch.Operation, argument, invocationId, "dispatch-operation").Match(
-            (Planner: this, Deadline: deadlineBinding, Argument: argument, InvocationId: invocationId, Request: request),
-            static (ctx, operation) => ctx.Planner.FinishDispatchDeadline(ctx.Deadline, ctx.Argument, ctx.InvocationId, ctx.Request, operation),
+        return this.ResolveDispatchOperationKey(dispatch.Operation, state, invocationId, "dispatch-operation").Match(
+            (Planner: this, Deadline: deadlineBinding, State: state, InvocationId: invocationId, Request: request),
+            static (ctx, operation) => ctx.Planner.FinishDispatchDeadline(ctx.Deadline, ctx.State, ctx.InvocationId, ctx.Request, operation),
             static (_, failure) => WorkflowCodeOutcome<PreparedDispatch>.Failed(failure));
     }
 
     private WorkflowCodeOutcome<PreparedDispatch> FinishDispatchDeadline(
         BindingReference deadlineBinding,
-        ImmutableArray<JsonElement> argument,
+        JsonElement state,
         Guid invocationId,
         JsonElement request,
         string operation) =>
-        this.ResolveDeadline(deadlineBinding, argument, "dispatch-deadline").Match(
+        WorkflowCodeGateway.InvokeInstant(bindings, deadlineBinding, WorkflowStateValue.FromJson(state), "dispatch-deadline").Match(
             (InvocationId: invocationId, Request: request, Operation: operation),
             static (d, deadline) => WorkflowCodeOutcome<PreparedDispatch>.Succeeded(new PreparedDispatch(d.InvocationId, d.Request, d.Operation, deadline)),
             static (_, failure) => WorkflowCodeOutcome<PreparedDispatch>.Failed(failure));
@@ -752,7 +805,8 @@ internal sealed class WorkflowPlanner(WorkflowTransitionTable table, IContinuati
         CompensationDispatchDefinition dispatch,
         string node,
         JsonElement request,
-        ImmutableArray<JsonElement> arguments,
+        JsonElement state,
+        JsonElement context,
         int attempt,
         DateTimeOffset defaultDeadline,
         IWorkflowIdentitySource identities,
@@ -767,47 +821,63 @@ internal sealed class WorkflowPlanner(WorkflowTransitionTable table, IContinuati
         }
 
         Guid invocationId = identities.Next(WorkflowIdentityRole.CompensationInvocation, table.Key, node);
-        return this.ResolveOperationKey(dispatch.Operation, arguments, invocationId, "compensation-operation").Match(
-            (Planner: this, Dispatch: dispatch, Arguments: arguments, Attempt: attempt, DefaultDeadline: defaultDeadline, InvocationId: invocationId, Request: request),
+        return this.ResolveTwoArgOperationKey(dispatch.Operation, state, context, invocationId, "compensation-operation").Match(
+            (Planner: this, Dispatch: dispatch, State: state, Context: context, Attempt: attempt, DefaultDeadline: defaultDeadline, InvocationId: invocationId, Request: request),
             static (ctx, baseKey) => ctx.Planner.FinishCompensationOperation(
-                ctx.Dispatch, ctx.Arguments, ctx.Attempt, ctx.DefaultDeadline, ctx.InvocationId, ctx.Request, baseKey),
+                ctx.Dispatch, ctx.State, ctx.Context, ctx.Attempt, ctx.DefaultDeadline, ctx.InvocationId, ctx.Request, baseKey),
             static (_, failure) => WorkflowCodeOutcome<PreparedDispatch>.Failed(failure));
     }
 
     private WorkflowCodeOutcome<PreparedDispatch> FinishCompensationOperation(
         CompensationDispatchDefinition dispatch,
-        ImmutableArray<JsonElement> arguments,
+        JsonElement state,
+        JsonElement context,
         int attempt,
         DateTimeOffset defaultDeadline,
         Guid invocationId,
         JsonElement request,
         string baseKey) =>
         FormatCompensationOperationKey(baseKey, attempt, dispatch.Operation?.Id).Match(
-            (Planner: this, Dispatch: dispatch, Arguments: arguments, DefaultDeadline: defaultDeadline, InvocationId: invocationId, Request: request),
+            (Planner: this, Dispatch: dispatch, State: state, Context: context, DefaultDeadline: defaultDeadline, InvocationId: invocationId, Request: request),
             static (ctx, operation) => ctx.Planner.FinishCompensationDeadline(
-                ctx.Dispatch.Deadline, ctx.Arguments, ctx.DefaultDeadline, ctx.InvocationId, ctx.Request, operation),
+                ctx.Dispatch.Deadline, ctx.State, ctx.Context, ctx.DefaultDeadline, ctx.InvocationId, ctx.Request, operation),
             static (_, failure) => WorkflowCodeOutcome<PreparedDispatch>.Failed(failure));
 
     private WorkflowCodeOutcome<PreparedDispatch> FinishCompensationDeadline(
         BindingReference? deadlineBinding,
-        ImmutableArray<JsonElement> arguments,
+        JsonElement state,
+        JsonElement context,
         DateTimeOffset defaultDeadline,
         Guid invocationId,
         JsonElement request,
         string operation) =>
-        this.ResolveOptionalDeadline(deadlineBinding, arguments, defaultDeadline, "compensation-deadline").Match(
+        this.ResolveOptionalTwoArgDeadline(deadlineBinding, state, context, defaultDeadline, "compensation-deadline").Match(
             (InvocationId: invocationId, Request: request, Operation: operation),
             static (d, deadline) => WorkflowCodeOutcome<PreparedDispatch>.Succeeded(new PreparedDispatch(d.InvocationId, d.Request, d.Operation, deadline)),
             static (_, failure) => WorkflowCodeOutcome<PreparedDispatch>.Failed(failure));
 
-    private WorkflowCodeOutcome<DateTimeOffset> ResolveOptionalDeadline(
+    private WorkflowCodeOutcome<DateTimeOffset> ResolveOptionalTwoArgDeadline(
         BindingReference? deadlineFunction,
-        ImmutableArray<JsonElement> arguments,
+        JsonElement state,
+        JsonElement context,
         DateTimeOffset defaultDeadline,
-        string operation) =>
-        deadlineFunction is { } binding
-            ? this.ResolveDeadline(binding, arguments, operation)
-            : WorkflowCodeOutcome<DateTimeOffset>.Succeeded(defaultDeadline.ToUniversalTime());
+        string operation)
+    {
+        if (deadlineFunction is not { } binding)
+        {
+            return WorkflowCodeOutcome<DateTimeOffset>.Succeeded(defaultDeadline.ToUniversalTime());
+        }
+
+        ReadOnlySpan<JsonElement> arguments = [state, context];
+        return WorkflowCodeGateway.Invoke(bindings, binding, arguments, operation).Match(
+            (Operation: operation, Id: binding.Id),
+            static (ctx, value) => WorkflowCodeGateway.Run(
+                value,
+                static elem => elem.GetDateTimeOffset().ToUniversalTime(),
+                ctx.Operation,
+                ctx.Id),
+            static (_, failure) => WorkflowCodeOutcome<DateTimeOffset>.Failed(failure));
+    }
 
     private bool TryAdvanceWalkNode(
         in WorkflowTransitionTable.NodeSlot slot,
@@ -832,7 +902,7 @@ internal sealed class WorkflowPlanner(WorkflowTransitionTable table, IContinuati
                 return true;
 
             case NodeKind.Branch:
-                var branch = table.SelectBranchSlot(in slot, cursor.Node, ref functions, cursor.State, out int branchTarget);
+                var branch = table.SelectBranchSlot(in slot, cursor.Node, ref functions, cursor.StateValue, out int branchTarget);
                 if (functions.Failure is { } branchFailure)
                 {
                     failure = branchFailure;
@@ -845,7 +915,7 @@ internal sealed class WorkflowPlanner(WorkflowTransitionTable table, IContinuati
             case NodeKind.Loop:
                 int loop = slot.LoopSlotIndex;
                 int count = cursor.Iterations[loop];
-                var selected = table.SelectLoopSlot(in slot, cursor.Node, count, ref functions, cursor.State, out int loopTarget);
+                var selected = table.SelectLoopSlot(in slot, cursor.Node, count, ref functions, cursor.StateValue, out int loopTarget);
                 if (functions.Failure is { } loopFailure)
                 {
                     failure = loopFailure;
@@ -861,9 +931,9 @@ internal sealed class WorkflowPlanner(WorkflowTransitionTable table, IContinuati
         }
     }
 
-    private WorkflowCodeOutcome<string> ResolveOperationKey(
+    private WorkflowCodeOutcome<string> ResolveDispatchOperationKey(
         BindingReference? operationFunction,
-        ImmutableArray<JsonElement> arguments,
+        JsonElement state,
         Guid invocationId,
         string operation)
     {
@@ -872,6 +942,24 @@ internal sealed class WorkflowPlanner(WorkflowTransitionTable table, IContinuati
             return WorkflowCodeOutcome<string>.Succeeded(invocationId.ToString("N"));
         }
 
+        return WorkflowCodeGateway.InvokeOperationKey(bindings, operationFunction, WorkflowStateValue.FromJson(state), operation).Match(
+            static key => WorkflowCodeOutcome<string>.Succeeded(key.Value),
+            static failure => WorkflowCodeOutcome<string>.Failed(failure));
+    }
+
+    private WorkflowCodeOutcome<string> ResolveTwoArgOperationKey(
+        BindingReference? operationFunction,
+        JsonElement state,
+        JsonElement context,
+        Guid invocationId,
+        string operation)
+    {
+        if (operationFunction is null)
+        {
+            return WorkflowCodeOutcome<string>.Succeeded(invocationId.ToString("N"));
+        }
+
+        ReadOnlySpan<JsonElement> arguments = [state, context];
         return WorkflowCodeGateway.Invoke(bindings, operationFunction, arguments, operation).Match(
             (Operation: operation, Id: operationFunction.Id),
             static (ctx, value) => WorkflowCodeGateway.Run(
@@ -881,19 +969,6 @@ internal sealed class WorkflowPlanner(WorkflowTransitionTable table, IContinuati
                 ctx.Id),
             static (_, failure) => WorkflowCodeOutcome<string>.Failed(failure));
     }
-
-    private WorkflowCodeOutcome<DateTimeOffset> ResolveDeadline(
-        BindingReference deadlineFunction,
-        ImmutableArray<JsonElement> arguments,
-        string operation) =>
-        WorkflowCodeGateway.Invoke(bindings, deadlineFunction, arguments, operation).Match(
-            (Operation: operation, Id: deadlineFunction.Id),
-            static (ctx, value) => WorkflowCodeGateway.Run(
-                value,
-                static elem => elem.GetDateTimeOffset().ToUniversalTime(),
-                ctx.Operation,
-                ctx.Id),
-            static (_, failure) => WorkflowCodeOutcome<DateTimeOffset>.Failed(failure));
 
     private static WorkflowCodeOutcome<string> FormatCompensationOperationKey(string baseKey, int attempt, string? bindingName)
     {
@@ -940,11 +1015,10 @@ internal sealed class WorkflowPlanner(WorkflowTransitionTable table, IContinuati
 
     [Bifrost.Conventions.MustScopeResource]
     [Bifrost.Conventions.ResourcePrimitive]
-    private readonly ref struct WalkCompletionScope(ref WalkFunctions functions, ref PlanCursor cursor) : IDisposable
+    private readonly ref struct WalkCompletionScope(ref WalkFunctions functions) : IDisposable
     {
         private readonly ref WalkFunctions functions = ref functions;
-        private readonly ref PlanCursor cursor = ref cursor;
 
-        public void Dispose() => this.functions.Complete(ref this.cursor);
+        public void Dispose() => this.functions.ReleaseFrame();
     }
 }

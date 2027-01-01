@@ -548,7 +548,7 @@ public sealed class LocalWorkflowHostTests
             return JsonSerializer.SerializeToElement(state - 1);
         }
 
-        public JsonElement Invoke(BindingReference binding, ImmutableArray<JsonElement> arguments) => binding.Id switch
+        public JsonElement Invoke(BindingReference binding, ReadOnlySpan<JsonElement> arguments) => binding.Id switch
         {
             "request" => arguments[0],
             "deadline" => JsonSerializer.SerializeToElement(Deadline(0)),

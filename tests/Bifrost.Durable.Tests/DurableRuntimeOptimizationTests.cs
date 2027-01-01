@@ -91,61 +91,53 @@ public sealed class DurableRuntimeOptimizationTests
             .IsEquivalentTo(["An original effect lacks exact destination proof, identity or horizon."]);
     }
 
-    /// <summary>Verifies <c>RecoveryPostgresSnapshot.ReadMember</c> across ASCII bitwise boundaries, JSON escapes, Unicode case-folding, and duplicate detection.</summary>
-    /// <returns>The asynchronous test.</returns>
+    /// <summary>Null is an allowed value for an optional object but still consumes its one field.</summary>
     [Test]
-    public async Task SnapshotPropertyMatchingHandlesAsciiCaseFoldingEscapesUnicodeAndDuplicates()
+    public async Task SupervisorSnapshotRequiresUniqueFieldsAndOneDocument()
     {
-        var readMember = typeof(RecoveryInventory).Assembly
-            .GetType("Bifrost.Durable.Workflow.Recovery.RecoveryPostgresSnapshot", throwOnError: true)!
-            .GetMethod("ReadMember", BindingFlags.NonPublic | BindingFlags.Static)!;
-
-        using (var boundaryDoc = JsonDocument.Parse("""{"`":1,"{":2,"tenant":"ok"}"""))
-        {
-            var atSign = (JsonElement)readMember.Invoke(null, [boundaryDoc.RootElement, "@", "diag", true])!;
-            var openBracket = (JsonElement)readMember.Invoke(null, [boundaryDoc.RootElement, "[", "diag", true])!;
-            var tenantUpper = (JsonElement)readMember.Invoke(null, [boundaryDoc.RootElement, "TENANT", "diag", true])!;
-            var tenantCaseSensitive = (JsonElement)readMember.Invoke(null, [boundaryDoc.RootElement, "TENANT", "diag", false])!;
-            await Assert.That(atSign.ValueKind).IsEqualTo(JsonValueKind.Undefined);
-            await Assert.That(openBracket.ValueKind).IsEqualTo(JsonValueKind.Undefined);
-            await Assert.That(tenantUpper.GetString()).IsEqualTo("ok");
-            await Assert.That(tenantCaseSensitive.ValueKind).IsEqualTo(JsonValueKind.Undefined);
-        }
-
-        using (var escapedDoc = JsonDocument.Parse("""{"\u0074enant":"from-escape"}"""))
-        {
-            var matched = (JsonElement)readMember.Invoke(null, [escapedDoc.RootElement, "Tenant", "diag", true])!;
-            await Assert.That(matched.GetString()).IsEqualTo("from-escape");
-        }
-
-        using (var unicodeDoc = JsonDocument.Parse("{\"Δέλτα\":\"greek-match\",\"café\":\"accent\",\"\u212Aelvin\":\"kelvin-sign\"}"))
-        {
-            var greek = (JsonElement)readMember.Invoke(null, [unicodeDoc.RootElement, "δέλτα", "diag", true])!;
-            var cafe = (JsonElement)readMember.Invoke(null, [unicodeDoc.RootElement, "CAFÉ", "diag", true])!;
-            var kelvinAscii = (JsonElement)readMember.Invoke(null, [unicodeDoc.RootElement, "kelvin", "diag", true])!;
-            var kelvinExact = (JsonElement)readMember.Invoke(null, [unicodeDoc.RootElement, "\u212AELVIN", "diag", true])!;
-            await Assert.That(greek.GetString()).IsEqualTo("greek-match");
-            await Assert.That(cafe.GetString()).IsEqualTo("accent");
-            await Assert.That(kelvinAscii.ValueKind).IsEqualTo(JsonValueKind.Undefined);
-            await Assert.That(kelvinExact.GetString()).IsEqualTo("kelvin-sign");
-        }
-
-        using (var dupDoc = JsonDocument.Parse("""{"\u0074enant":"a","Tenant":"b"}"""))
-        {
-            await Assert.That(() => readMember.Invoke(null, [dupDoc.RootElement, "tenant", "dup-code", true]))
-                .Throws<TargetInvocationException>();
-        }
+        const string diagnostic = "invalid-launch";
+        await Assert.That(RecoveryPostgresSnapshot.TryParseSupervisorArtifactRegistrationUtf8(
+            """{"Artifact":null,"artifactRegistration":null}"""u8, diagnostic, out _)).IsFalse();
+        await Assert.That(() => RecoveryPostgresSnapshot.TryParseSupervisorArtifactRegistrationUtf8(
+            """{"Artifact":null,"artifact":null}"""u8, diagnostic, out _)).Throws<RecoveryAssemblyFailure>();
+        await Assert.That(() => RecoveryPostgresSnapshot.TryParseSupervisorArtifactRegistrationUtf8(
+            """{"artifactRegistration":null,"ArtifactRegistration":null}"""u8, diagnostic, out _)).Throws<RecoveryAssemblyFailure>();
+        await Assert.That(() => RecoveryPostgresSnapshot.TryParseSupervisorArtifactRegistrationUtf8(
+            "{} {}"u8, diagnostic, out _)).Throws<RecoveryAssemblyFailure>();
     }
 
-    /// <summary>Verifies <c>RecoveryPostgresSnapshot.ReadActivation</c> caches valid manifests and rejects tampered rows sharing a cached activation ID.</summary>
+    /// <summary>Snapshot addresses recognize escaped camel or Pascal names and reject duplicate fields.</summary>
+    /// <returns>The asynchronous test.</returns>
+    [Test]
+    public async Task SnapshotAddressMatchesDeclaredNamesAndRejectsEscapedDuplicates()
+    {
+        static DispatchAddress Read(ReadOnlySpan<byte> json)
+        {
+            var reader = new Utf8JsonReader(json);
+            return RecoveryPostgresSnapshot.ReadDispatchAddressUtf8(ref reader, "invalid-address");
+        }
+
+        var escaped = Read("""
+            {"TENANT":0,"Ténant":1,"Δέλτα":{},"\u0074enant":"ok","Scope":"s","generation":1,"InvocationId":"11223344-5566-7788-99aa-bbccddeeff00"}
+            """u8);
+        await Assert.That(escaped.Tenant).IsEqualTo("ok");
+        var pascal = Read("""
+            {"Tenant":"κόσμος","scope":"s","Generation":1,"invocationId":"11223344-5566-7788-99aa-bbccddeeff00"}
+            """u8);
+        await Assert.That(pascal.Tenant).IsEqualTo("κόσμος");
+        await Assert.That(() => Read("""
+            {"TENANT":"bad","scope":"s","Generation":1,"invocationId":"11223344-5566-7788-99aa-bbccddeeff00"}
+            """u8)).Throws<RecoveryAssemblyFailure>();
+        await Assert.That(() => Read("""
+            {"\u0074enant":"a","Tenant":"b","scope":"s","generation":1,"invocationId":"11223344-5566-7788-99aa-bbccddeeff00"}
+            """u8)).Throws<RecoveryAssemblyFailure>();
+    }
+
+    /// <summary>A cached activation still requires an exact match to the manifest stored under its digest.</summary>
     /// <returns>The asynchronous test.</returns>
     [Test]
     public async Task SnapshotActivationCacheVerifiesCanonicalJsonAndRejectsTamperedManifests()
     {
-        var readActivation = typeof(RecoveryInventory).Assembly
-            .GetType("Bifrost.Durable.Workflow.Recovery.RecoveryPostgresSnapshot", throwOnError: true)!
-            .GetMethod("ReadActivation", BindingFlags.NonPublic | BindingFlags.Static)!;
-
         string graphDigest = new('d', 64);
         string manifestJson = JsonSerializer.Serialize(new
         {
@@ -158,31 +150,20 @@ public sealed class DurableRuntimeOptimizationTests
             settings = new { path = "a/b", env = "prod" },
         });
         string identity = Utf8Sha256.HexLower(manifestJson);
-        string rowStandard = JsonSerializer.Serialize(new
-        {
-            run = new { tenant = "tenant-cache", graphDigest, activationId = identity },
-            activationManifest = manifestJson,
-        });
-        string rowAlternateRawEscape = rowStandard.Replace("a/b", @"a\/b");
+        var manifests = new Dictionary<string, string>(StringComparer.Ordinal) { [identity] = manifestJson };
+        RecoveryComponentRequirement[] Read() =>
+            RecoveryPostgresSnapshot.ReadActivationByIdentity("tenant-cache", identity, graphDigest, manifests);
 
-        using var doc1 = JsonDocument.Parse(rowStandard);
-        using var doc2 = JsonDocument.Parse(rowStandard);
-        using var doc3 = JsonDocument.Parse(rowAlternateRawEscape);
+        var first = Read();
+        await Assert.That(first.Single(item => item.Kind == RecoveryReferenceKind.ActivationManifest).Sha256).IsEqualTo(identity);
+        string escaped = JsonSerializer.Serialize(manifestJson).Replace("a/b", @"a\/b", StringComparison.Ordinal);
+        manifests[identity] = JsonSerializer.Deserialize<string>(escaped)!;
+        await Assert.That(Read()).IsSameReferenceAs(first);
 
-        var first = ((IEnumerable<RecoveryComponentRequirement>)readActivation.Invoke(null, [doc1.RootElement])!).ToArray();
-        var second = ((IEnumerable<RecoveryComponentRequirement>)readActivation.Invoke(null, [doc2.RootElement])!).ToArray();
-        var third = ((IEnumerable<RecoveryComponentRequirement>)readActivation.Invoke(null, [doc3.RootElement])!).ToArray();
-        await Assert.That(second.SequenceEqual(first)).IsTrue();
-        await Assert.That(third.SequenceEqual(first)).IsTrue();
-
-        string tamperedRow = JsonSerializer.Serialize(new
-        {
-            run = new { tenant = "tenant-cache", graphDigest, activationId = identity },
-            activationManifest = manifestJson.Replace("prod", "stag"),
-        });
-        using var badDoc = JsonDocument.Parse(tamperedRow);
-        await Assert.That(() => ((IEnumerable<RecoveryComponentRequirement>)readActivation.Invoke(null, [badDoc.RootElement])!).ToArray())
-            .Throws<TargetInvocationException>();
+        manifests[identity] = manifestJson.Replace("prod", "stag", StringComparison.Ordinal);
+        await Assert.That(() => Read()).Throws<RecoveryAssemblyFailure>();
+        manifests.Clear();
+        await Assert.That(() => Read()).Throws<RecoveryAssemblyFailure>();
     }
 
     /// <summary>Verifies <c>WorkflowEffectJournal.Identity</c> and <c>DurableCoordinator.CompensationIdentity</c> across 7-bit varint and buffer-pool boundaries.</summary>
@@ -360,7 +341,7 @@ public sealed class DurableRuntimeOptimizationTests
 
     private sealed class CaptureMergeArgumentBindings : IContinuationBindings
     {
-        public JsonElement Invoke(BindingReference binding, ImmutableArray<JsonElement> arguments) => arguments[1];
+        public JsonElement Invoke(BindingReference binding, ReadOnlySpan<JsonElement> arguments) => arguments[1];
     }
 
     private sealed class FaultyArtifactReader(Dictionary<string, Func<Stream>> factories) : IRecoveryArtifactReader

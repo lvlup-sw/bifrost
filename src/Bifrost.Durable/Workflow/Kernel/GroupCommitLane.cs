@@ -12,6 +12,26 @@ using Bifrost.Conventions;
 
 namespace Bifrost.Durable.Workflow.Kernel;
 
+/// <summary>Lifecycle control contract implemented by <see cref="GroupCommitLane{TIn, TOut}"/> instances owned by workflow hosts.</summary>
+internal interface IGroupCommitLaneControl : IAsyncDisposable
+{
+    /// <summary>Stops accepting new items, fails unstarted entries, and disposes the pacing timer without blocking.</summary>
+    void StopAccepting();
+}
+
+/// <summary>
+/// A later statement failed after earlier statements in a split flush committed.
+/// The mask names the original output slots whose results are final, even for noncontiguous groups.
+/// Split flushes contain at most 64 inputs.
+/// </summary>
+internal sealed class PartialBatchException(ulong committed, Exception cause)
+    : Exception("A later statement in a split flush failed.", cause)
+{
+    internal ulong Committed { get; } = committed;
+
+    internal Exception Cause { get; } = cause;
+}
+
 /// <summary>
 /// Canonical group-commit coalescer (U-21, BFI028) that amortizes per-item persistence across concurrent
 /// callers into <c>O(1/B)</c> batched commits using pooled <see cref="ManualResetValueTaskSourceCore{TResult}"/>
@@ -19,7 +39,7 @@ namespace Bifrost.Durable.Workflow.Kernel;
 /// </summary>
 /// <typeparam name="TIn">The per-caller input item type.</typeparam>
 /// <typeparam name="TOut">The per-caller result type.</typeparam>
-internal sealed class GroupCommitLane<TIn, TOut> : IAsyncDisposable
+internal sealed class GroupCommitLane<TIn, TOut> : IGroupCommitLaneControl
 {
     private readonly Func<ReadOnlyMemory<TIn>, Memory<TOut>, CancellationToken, ValueTask> executeBatchAsync;
     private readonly Func<TIn, CancellationToken, ValueTask<TOut>>? isolateItemAsync;
@@ -108,6 +128,18 @@ internal sealed class GroupCommitLane<TIn, TOut> : IAsyncDisposable
     /// <summary>Gets the total number of items completed across all batches.</summary>
     internal long CompletedCount => Volatile.Read(ref this.completedCount);
 
+    /// <summary>Gets a value indicating whether no batches are currently running and no items are queued.</summary>
+    internal bool IsIdle
+    {
+        get
+        {
+            lock (this.gate)
+            {
+                return this.activeFlushes == 0 && this.pending.Count == 0;
+            }
+        }
+    }
+
     /// <summary>Enqueues an item into the next coalesced batch and returns a pooled <see cref="ValueTask{TResult}"/>.</summary>
     /// <param name="item">The item to commit.</param>
     /// <param name="cancellationToken">Optional cancellation token for pre-dispatch cancellation.</param>
@@ -155,7 +187,7 @@ internal sealed class GroupCommitLane<TIn, TOut> : IAsyncDisposable
     }
 
     /// <summary>Stops accepting new items, fails unstarted entries, and disposes the pacing timer without blocking.</summary>
-    internal void StopAccepting()
+    public void StopAccepting()
     {
         List<CompletionSlot>? aborted = null;
         lock (this.gate)
@@ -357,27 +389,41 @@ internal sealed class GroupCommitLane<TIn, TOut> : IAsyncDisposable
             failure = ex;
         }
 
-        if (failure is not null
-            && this.isolateItemAsync is { } isolate
-            && this.isItemFault is { } isFault
-            && isFault(failure))
+        if (failure is null)
         {
-            await this.CompleteIsolatedAsync(isolate, inputs.Memory[..count], slots.Memory[..count]);
-            Interlocked.Add(ref this.completedCount, count);
-            return;
+            CompleteBatchSlots(slots.Span[..count], outputs.Span[..count]);
+        }
+        else
+        {
+            await this.CompleteFailedBatchAsync(failure, inputs.Memory[..count], outputs.Memory[..count], slots.Memory[..count]);
         }
 
-        CompleteBatchSlots(slots.Span[..count], outputs.Span[..count], failure);
         Interlocked.Add(ref this.completedCount, count);
     }
 
-    private async ValueTask CompleteIsolatedAsync(
-        Func<TIn, CancellationToken, ValueTask<TOut>> isolate,
+    private async ValueTask CompleteFailedBatchAsync(
+        Exception failure,
         ReadOnlyMemory<TIn> inputs,
+        ReadOnlyMemory<TOut> outputs,
         ReadOnlyMemory<CompletionSlot> slots)
     {
+        var partial = failure as PartialBatchException;
+        var cause = partial?.Cause ?? failure;
+        var isolate = this.isItemFault?.Invoke(cause) == true ? this.isolateItemAsync : null;
         for (int i = 0; i < inputs.Length; i++)
         {
+            if (partial is not null && i < 64 && (partial.Committed & (1UL << i)) != 0)
+            {
+                slots.Span[i].CompleteResult(outputs.Span[i]);
+                continue;
+            }
+
+            if (isolate is null)
+            {
+                slots.Span[i].CompleteException(cause);
+                continue;
+            }
+
             await CompleteSingleIsolatedAsync(isolate, inputs.Span[i], slots.Span[i], this.lifetimeToken);
         }
     }
@@ -399,18 +445,11 @@ internal sealed class GroupCommitLane<TIn, TOut> : IAsyncDisposable
         }
     }
 
-    private static void CompleteBatchSlots(Span<CompletionSlot> slots, Span<TOut> outputs, Exception? failure)
+    private static void CompleteBatchSlots(Span<CompletionSlot> slots, Span<TOut> outputs)
     {
         for (int i = 0; i < slots.Length; i++)
         {
-            if (failure is not null)
-            {
-                slots[i].CompleteException(failure);
-            }
-            else
-            {
-                slots[i].CompleteResult(outputs[i]);
-            }
+            slots[i].CompleteResult(outputs[i]);
         }
     }
 
