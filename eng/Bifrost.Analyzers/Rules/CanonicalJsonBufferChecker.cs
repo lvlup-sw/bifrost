@@ -141,12 +141,12 @@ internal sealed partial class CanonicalJsonBufferChecker
             return;
         }
 
-        if (method.Name is "RentRelaxed" or "RentValidatedRelaxed"
+        if (method.Name is "RentRelaxed" or "RentValidatedRelaxed" or "RentRelaxedEscaping"
             && method.ContainingType is { Name: "PooledJsonWriterScope" }
             && TypeNames.EnclosingIn(context.ContainingSymbol, this.sortOwners) is null
             && TypeNames.EnclosingIn(context.ContainingSymbol, this.writerOwners) is null
             && TypeNames.EnclosingIn(context.ContainingSymbol, this.zeroAllocTargets) is null
-            && BodyCallsSha256(Root(invocation)))
+            && FeedsCanonicalDigestOrAuthenticatedEnvelope(context.ContainingSymbol, invocation))
         {
             this.ReportTarget(context, "PooledJsonWriterScope." + method.Name + "()", "PooledJsonWriterScope.RentDefaultEscaping()");
             return;
@@ -430,12 +430,19 @@ internal sealed partial class CanonicalJsonBufferChecker
         return false;
     }
 
-    private static bool BodyCallsSha256(IOperation root)
+    private static bool FeedsCanonicalDigestOrAuthenticatedEnvelope(ISymbol? containingSymbol, IInvocationOperation rentCall)
     {
-        foreach (var op in root.Descendants())
+        if (IsCanonicalOrAuthenticatedPayloadProducer(containingSymbol))
+        {
+            return true;
+        }
+
+        int rentStart = rentCall.Syntax.SpanStart;
+        foreach (var op in Root(rentCall).Descendants())
         {
             if (op is IInvocationOperation call
-                && call.TargetMethod.ContainingType is { Name: "Utf8Sha256" or "SHA256" })
+                && call.Syntax.SpanStart >= rentStart
+                && IsDigestOrAuthenticatedCryptoCall(call.TargetMethod))
             {
                 return true;
             }
@@ -443,6 +450,54 @@ internal sealed partial class CanonicalJsonBufferChecker
 
         return false;
     }
+
+    private static bool IsDigestOrAuthenticatedCryptoCall(IMethodSymbol target)
+    {
+        string? typeName = target.ContainingType?.Name;
+        if (typeName is "Utf8Sha256" or "SHA256" or "HMACSHA256" or "AesGcm" or "IncrementalHash")
+        {
+            return true;
+        }
+
+        return target.Name is "HashData"
+            or "TryHashData"
+            or "ComputeHash"
+            or "ComputeHmac"
+            or "WriteFingerprint"
+            or "Encrypt"
+            or "Decrypt";
+    }
+
+    private static bool IsCanonicalOrAuthenticatedPayloadProducer(ISymbol? symbol)
+    {
+        if (symbol is null)
+        {
+            return false;
+        }
+
+        if (HasCanonicalOrAuthenticatedToken(symbol.Name))
+        {
+            return true;
+        }
+
+        for (var current = symbol.ContainingType; current is not null; current = current.ContainingType)
+        {
+            if (HasCanonicalOrAuthenticatedToken(current.Name)
+                || current.Name is "ScopedQueryCursor" or "PinnedSelection"
+                || (current.Name == "CarrierIntent" && symbol.Name == "KernelPayload"))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool HasCanonicalOrAuthenticatedToken(string name) =>
+        name.IndexOf("Digest", StringComparison.OrdinalIgnoreCase) >= 0
+        || name.IndexOf("Fingerprint", StringComparison.OrdinalIgnoreCase) >= 0
+        || name.IndexOf("AuthenticatedData", StringComparison.OrdinalIgnoreCase) >= 0
+        || name.IndexOf("SignaturePayload", StringComparison.OrdinalIgnoreCase) >= 0;
 
     private void ReportTarget(OperationAnalysisContext context, string call, string entryPoint) =>
         this.reporter.Report(

@@ -283,14 +283,11 @@ public sealed partial class ServerDeploymentRegistryTests
     private static readonly string[] PortableLaneFunctions =
     [
         "advance_leases_v2(",
-        "commit_lane_batch_v1(",
         "hand_off_lease_compact_v1(",
-        "hand_off_lease_v1(",
         "hand_off_lease_v2(",
-        "hand_off_v1(",
         "hand_off_v2(",
-        "finish_carriers_v1(",
         "finish_carriers_v2(",
+        "finish_parallel_arms_and_fold_joins_batch_v1(",
         "claim_queued_leases_v2(",
         "hand_off_cross_pool_v1(",
     ];

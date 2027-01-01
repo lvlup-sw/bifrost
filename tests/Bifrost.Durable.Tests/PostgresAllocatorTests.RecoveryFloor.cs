@@ -165,7 +165,6 @@ public sealed class PostgresAllocatorRecoveryFloorTests
             const string pool = "mixed-floor-pool";
             const int batchCap = 8;
             const int recoveryFloor = 3;
-            var allocator = new PostgresAllocator();
 
             var expectedRecoveryOrder = new List<Guid>(7);
             var seededOrdinaryOrder = new List<Guid>(40);
@@ -188,12 +187,21 @@ public sealed class PostgresAllocatorRecoveryFloorTests
             {
                 await using var connScope = await WorkflowConnectionScope.OpenAsync(ds, ct);
                 var conn = connScope.Connection;
-                await using var tx = await conn.BeginTransactionAsync(ct);
-                var batch = await allocator.ClaimMixedFloorBatchAsync(tx, pool, batchCap, recoveryFloor, TimeSpan.FromMinutes(5), ct);
-                await FencedCommit.CommitOnceAsync(tx, ct);
+                var batch = new List<AllocatedWorkGrant>(batchCap);
+                await WorkflowKernel.ClaimMixedFloorGrantsCoreAsync(
+                    conn,
+                    pool,
+                    batchCap,
+                    recoveryFloor,
+                    int.MaxValue,
+                    int.MaxValue,
+                    TimeSpan.FromMinutes(5),
+                    batch,
+                    excludedRecoveryScopePrefix: null,
+                    ct);
 
-                var rec = batch.Where(c => c.WorkClass == LaneWorkClass.Recovery).ToList();
-                var ord = batch.Where(c => c.WorkClass == LaneWorkClass.Ordinary).ToList();
+                var rec = batch.Where(static c => c.RecoveredAttempt > 0).ToList();
+                var ord = batch.Where(static c => c.RecoveredAttempt is null or 0).ToList();
                 await Assert.That(batch.Count).IsEqualTo(batchCap);
                 capturedFrames.Add([batchCap, recoveryFloor, remainingOrdinary, remainingRecovery, ord.Count, rec.Count, 1]);
                 remainingOrdinary -= ord.Count;
@@ -207,7 +215,8 @@ public sealed class PostgresAllocatorRecoveryFloorTests
                 foreach (var item in rec)
                 {
                     reclaimedOrder.Add(item.WorkId);
-                    reclaimedLeases.Add((item.Tenant, item.WorkId, item.LeaseId));
+                    var itemLease = item.Lease ?? throw new InvalidOperationException("Claimed recovery grant must carry an active lease.");
+                    reclaimedLeases.Add((item.Tenant, item.WorkId, itemLease.LeaseId));
                     drainObserved[item.WorkId] = drain;
                 }
             }
@@ -247,7 +256,7 @@ public sealed class PostgresAllocatorRecoveryFloorTests
             await using (var tx = await connScope.Connection.BeginTransactionAsync(ct))
             {
                 var conn = connScope.Connection;
-                cursorBefore = await allocator.ReadOrdinaryCursorAsync(tx, pool, ct);
+                cursorBefore = await ReadOrdinaryCursorInTestAsync(conn, tx, pool, ct);
                 await Assert.That(cursorBefore).IsNotNull();
                 await using (var clearPending = new NpgsqlCommand("DELETE FROM bifrost_allocation.workflow_pending WHERE pool = $1", conn, tx))
                 {
@@ -269,14 +278,26 @@ public sealed class PostgresAllocatorRecoveryFloorTests
             }
 
             await using (var connScope = await WorkflowConnectionScope.OpenAsync(ds, ct))
-            await using (var tx = await connScope.Connection.BeginTransactionAsync(ct))
             {
-                var recoveryOnly = await allocator.ClaimMixedFloorBatchAsync(tx, pool, batchCap, recoveryFloor, TimeSpan.FromMinutes(5), ct);
-                string? cursorAfter = await allocator.ReadOrdinaryCursorAsync(tx, pool, ct);
+                var conn = connScope.Connection;
+                var recoveryOnly = new List<AllocatedWorkGrant>(batchCap);
+                await WorkflowKernel.ClaimMixedFloorGrantsCoreAsync(
+                    conn,
+                    pool,
+                    batchCap,
+                    recoveryFloor,
+                    int.MaxValue,
+                    int.MaxValue,
+                    TimeSpan.FromMinutes(5),
+                    recoveryOnly,
+                    excludedRecoveryScopePrefix: null,
+                    ct);
+                await using var tx = await conn.BeginTransactionAsync(ct);
+                string? cursorAfter = await ReadOrdinaryCursorInTestAsync(conn, tx, pool, ct);
                 await FencedCommit.CommitOnceAsync(tx, ct);
 
                 await Assert.That(recoveryOnly.Count).IsEqualTo(4);
-                await Assert.That(recoveryOnly.All(c => c.WorkClass == LaneWorkClass.Recovery)).IsTrue();
+                await Assert.That(recoveryOnly.All(static c => c.RecoveredAttempt > 0)).IsTrue();
                 await Assert.That(cursorAfter).IsEqualTo(cursorBefore);
                 capturedFrames.Add([batchCap, recoveryFloor, 0, 4, 0, recoveryOnly.Count, string.Equals(cursorBefore, cursorAfter, StringComparison.Ordinal) ? 1 : 0]);
             }
@@ -743,6 +764,21 @@ public sealed class PostgresAllocatorRecoveryFloorTests
         await SchemaMigrator.ApplyAsync("allocator", SchemaMigrator.CurrentTarget("allocator"), tx, ct);
         await SchemaMigrator.ApplyAsync("workflow", SchemaMigrator.CurrentTarget("workflow"), tx, ct);
         await FencedCommit.CommitOnceAsync(tx, ct);
+    }
+
+    private static async Task<string?> ReadOrdinaryCursorInTestAsync(
+        NpgsqlConnection conn,
+        NpgsqlTransaction tx,
+        string pool,
+        CancellationToken ct)
+    {
+        await using var cmd = new NpgsqlCommand(
+            "SELECT last_tenant FROM bifrost_allocation.pool_ordinary_cursor WHERE pool = $1",
+            conn,
+            tx);
+        PgParamBuilder.For(cmd.Parameters).Text(pool);
+        var result = await cmd.ExecuteScalarAsync(ct);
+        return result is string s ? s : null;
     }
 
     private static async Task DropRecoveryFloorDatabaseAsync(string adminConnection, string dbName)

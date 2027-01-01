@@ -48,6 +48,7 @@ public sealed partial class ServerWorkflowRuntime
     private long scannedNonFusedCheckpointEpoch;
     private long lastUnadmittedScanTicks = Stopwatch.GetTimestamp();
 
+    [Bifrost.Conventions.TestSeam(Reason = "Read-only inspection of in-memory place-wake epoch counter for wake verification tests.")]
     internal long ReadPlaceWakeEpoch()
     {
         var notifier = PostgresWakeNotifier.Shared(this.dataSource).Notifier;
@@ -60,6 +61,7 @@ public sealed partial class ServerWorkflowRuntime
         return total;
     }
 
+    [Bifrost.Conventions.TestSeam(Reason = "Read-only completion counter wait probe for deterministic server integration tests.")]
     internal static Task<long> WaitForDispatcherCompletedCountAsync(
         PostgresWorkDispatcher dispatcher,
         long targetCount,
@@ -68,9 +70,6 @@ public sealed partial class ServerWorkflowRuntime
         ArgumentNullException.ThrowIfNull(dispatcher);
         return dispatcher.WaitForCompletedCountAsync(targetCount, cancellationToken);
     }
-
-    internal void RecordNonFusedCheckpointWrite() =>
-        Interlocked.Increment(ref this.nonFusedCheckpointWriteEpoch);
 
     internal async Task WaitForRecoveredTasksAsync(CancellationToken cancellationToken)
     {
@@ -518,12 +517,6 @@ public sealed partial class ServerWorkflowRuntime
 
     private async ValueTask<bool> SweepDueWaitsAsync(CancellationToken cancellationToken, bool refreshHorizon)
     {
-        if (!this.resources.Sweep.TryAcquire(out var acquired))
-        {
-            return true;
-        }
-
-        using var lease = acquired;
         using var sweep = this.Drain is null ? null : await this.Drain.BeginSweepAsync(cancellationToken);
         if (Volatile.Read(ref this.resources.TimersDisposed) ||
             cancellationToken.IsCancellationRequested ||
@@ -534,27 +527,20 @@ public sealed partial class ServerWorkflowRuntime
         }
 
         Exception? unserved = null;
+        bool anyAcquired = false;
         do
         {
             Interlocked.Exchange(ref this.pendingTimedResweep, 0);
-            foreach (var lane in this.lanes)
+            var (roundAcquired, roundFailure) = await this.SweepAllLanesOnceAsync(refreshHorizon, cancellationToken);
+            anyAcquired |= roundAcquired;
+            unserved ??= roundFailure;
+            if (refreshHorizon && roundAcquired && !Volatile.Read(ref this.resources.TimersDisposed))
             {
-                Exception? failure = await this.DrainDueSleepsCoreAsync(lane, cancellationToken);
-                unserved ??= failure;
-                if (!lane.Kernel.HasPotentialQueuedWaiters && !lane.RetryDue)
-                {
-                    continue;
-                }
-
-                await this.DrainQueuedKernelRunsAsync(lane, cancellationToken);
-            }
-
-            if (refreshHorizon && !Volatile.Read(ref this.resources.TimersDisposed))
-            {
-                await this.RefreshServerTimedWakeHorizonAsync(cancellationToken);
+                this.ArmAggregatedWakeHorizon();
             }
         }
-        while (Volatile.Read(ref this.pendingTimedResweep) != 0 &&
+        while (anyAcquired &&
+               Volatile.Read(ref this.pendingTimedResweep) != 0 &&
                !Volatile.Read(ref this.resources.TimersDisposed) &&
                !cancellationToken.IsCancellationRequested);
 
@@ -563,7 +549,61 @@ public sealed partial class ServerWorkflowRuntime
             throw new DueWaitNotServedException(unserved);
         }
 
-        return false;
+        return !anyAcquired;
+    }
+
+    private async ValueTask<(bool AnyAcquired, Exception? Failure)> SweepAllLanesOnceAsync(
+        bool refreshHorizon,
+        CancellationToken cancellationToken)
+    {
+        if (this.lanes.Length == 1)
+        {
+            return await this.SweepSingleLaneDueWaitsAsync(this.lanes[0], refreshHorizon, cancellationToken);
+        }
+
+        var tasks = new Task<(bool Acquired, Exception? Failure)>[this.lanes.Length];
+        for (int i = 0; i < this.lanes.Length; i++)
+        {
+            tasks[i] = this.SweepSingleLaneDueWaitsAsync(this.lanes[i], refreshHorizon, cancellationToken).AsTask();
+        }
+
+        var results = await Task.WhenAll(tasks);
+        bool anyAcquired = false;
+        Exception? unserved = null;
+        for (int i = 0; i < results.Length; i++)
+        {
+            anyAcquired |= results[i].Acquired;
+            unserved ??= results[i].Failure;
+        }
+
+        return (anyAcquired, unserved);
+    }
+
+    private async ValueTask<(bool Acquired, Exception? Failure)> SweepSingleLaneDueWaitsAsync(
+        ServerPoolLane lane,
+        bool refreshHorizon,
+        CancellationToken cancellationToken)
+    {
+        if (!this.resources.PoolSweeps.TryAcquire(lane.Name, out var acquired))
+        {
+            return (false, null);
+        }
+
+        using var lease = acquired;
+        var (failure, horizon) = await this.DrainDueSleepsCoreAsync(lane, cancellationToken);
+        bool drainedQueue = false;
+        if (lane.Kernel.HasPotentialQueuedWaiters || lane.RetryDue)
+        {
+            await this.DrainQueuedKernelRunsAsync(lane, cancellationToken);
+            drainedQueue = true;
+        }
+
+        if (refreshHorizon && !Volatile.Read(ref this.resources.TimersDisposed))
+        {
+            await this.UpdateLaneWakeHorizonAsync(lane, horizon, drainedQueue, cancellationToken);
+        }
+
+        return (true, failure);
     }
 
     /// <summary>
@@ -576,16 +616,20 @@ public sealed partial class ServerWorkflowRuntime
     /// <summary>
     /// Claims the due wakes of one served pool and serves each page. A claim is its own commit, so no lock is held
     /// while a worker evaluates, and each timer input commits with the successor of its run. Each pool claims only its
-    /// own timed waits (DR-12).
+    /// own timed waits (DR-12) and returns the trailing horizon reported by <c>claim_due_waits_v2</c>.
     /// </summary>
-    /// <returns>The first failure of an item that stays for a later sweep, or null. A failure never stops the other items.</returns>
-    private async Task<Exception?> DrainDueSleepsCoreAsync(ServerPoolLane lane, CancellationToken cancellationToken)
+    /// <returns>The first failure of an item that stays for a later sweep, and the last observed pool wake horizon.</returns>
+    private async Task<(Exception? Unserved, WorkflowKernel.TimedHorizon? Horizon)> DrainDueSleepsCoreAsync(
+        ServerPoolLane lane,
+        CancellationToken cancellationToken)
     {
         const int PageSize = 256;
         Exception? unserved = null;
+        WorkflowKernel.TimedHorizon? lastHorizon = null;
         while (!cancellationToken.IsCancellationRequested)
         {
             var page = await lane.Kernel.ClaimDueWaitsWithHorizonAsync(lane.Name, PageSize, [], [], cancellationToken);
+            lastHorizon = page.Horizon;
             if (page.Items.Count == 0)
             {
                 break;
@@ -600,37 +644,60 @@ public sealed partial class ServerWorkflowRuntime
             }
         }
 
-        return unserved;
+        return (unserved, lastHorizon);
+    }
+
+    private async ValueTask UpdateLaneWakeHorizonAsync(
+        ServerPoolLane lane,
+        WorkflowKernel.TimedHorizon? claimedHorizon,
+        bool drainedQueue,
+        CancellationToken cancellationToken)
+    {
+        DateTimeOffset now = this.clock.GetUtcNow();
+        DateTimeOffset? candidate = claimedHorizon?.DueAt;
+        if (claimedHorizon is null || (drainedQueue && candidate is { } priorDue && priorDue <= now))
+        {
+            candidate = await lane.Kernel.ReadEarliestDueWakeAsync(lane.Name, cancellationToken);
+        }
+
+        if (candidate is not { } laneDue)
+        {
+            lane.Kernel.ClearPotentialTimedWaits();
+            lane.RetryDue = false;
+            lane.KnownWakeHorizon = null;
+            return;
+        }
+
+        lane.Kernel.RecordTimedWaitParked();
+        bool due = laneDue <= now;
+        if (due && !lane.RetryDue)
+        {
+            Interlocked.Exchange(ref this.pendingTimedResweep, 1);
+        }
+
+        lane.RetryDue = due;
+        lane.KnownWakeHorizon = laneDue;
     }
 
     /// <summary>
-    /// Arms the one wake timer of the host at the earliest due wake of the served pools. A wake that is due after the
-    /// sleeps of its pool were claimed is a delayed retry, so the sweep runs once more and claims from the queue of that
-    /// pool too. A retry that finds no free place stays due, and the host then looks again less often.
+    /// Arms the one wake timer of the host at the earliest due wake of the served pools from their in-memory horizons.
+    /// A wake that is due after the sleeps of its pool were claimed is a delayed retry, so the sweep runs once more and
+    /// claims from the queue of that pool too. A retry that finds no free place stays due, and the host then looks again less often.
     /// </summary>
-    private async Task RefreshServerTimedWakeHorizonAsync(CancellationToken cancellationToken)
+    private void ArmAggregatedWakeHorizon()
     {
         DateTimeOffset now = this.clock.GetUtcNow();
         bool retryWaits = false;
         DateTimeOffset? earliest = null;
-        foreach (var lane in this.lanes)
+        for (int i = 0; i < this.lanes.Length; i++)
         {
-            if (await lane.Kernel.ReadEarliestDueWakeAsync(lane.Name, cancellationToken) is not { } laneDue)
+            var lane = this.lanes[i];
+            if (lane.KnownWakeHorizon is not { } laneDue)
             {
-                lane.Kernel.ClearPotentialTimedWaits();
-                lane.RetryDue = false;
                 continue;
             }
 
-            lane.Kernel.RecordTimedWaitParked();
-            bool due = laneDue <= now;
-            retryWaits |= due && lane.RetryDue;
-            if (due && !lane.RetryDue)
-            {
-                Interlocked.Exchange(ref this.pendingTimedResweep, 1);
-            }
-
-            lane.RetryDue = due;
+            retryWaits |= laneDue <= now && lane.RetryDue;
             earliest = earliest is { } known && known <= laneDue ? known : laneDue;
         }
 

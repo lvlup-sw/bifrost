@@ -31,10 +31,64 @@ public static class PostgresAttemptStepMemoizationRegistration
     {
         ArgumentNullException.ThrowIfNull(services);
         ArgumentNullException.ThrowIfNull(dataSource);
-        services.TryAddSingleton<PostgresAttemptStepMemoizer>(ServiceFactory.Bind(dataSource, static (_, dataSource) => new PostgresAttemptStepMemoizer(dataSource)));
+        services.TryAddSingleton(ServiceFactory.Bind(dataSource, static (provider, dataSource) =>
+            new PostgresMemoWriteLane(dataSource, provider.GetService<TimeProvider>())));
+        services.TryAddSingleton<PostgresAttemptStepMemoizer>(ServiceFactory.Bind(dataSource, static (provider, dataSource) =>
+            new PostgresAttemptStepMemoizer(dataSource, provider.GetRequiredService<PostgresMemoWriteLane>())));
         services.TryAddSingleton<IAttemptStepMemoizer>(provider => provider.GetRequiredService<PostgresAttemptStepMemoizer>());
         return services;
     }
+}
+
+/// <summary>
+/// Host-owned <see cref="Durable.Workflow.Kernel.GroupCommitLane{TIn, TOut}"/> that coalesces concurrent
+/// <see cref="PostgresAttemptStepMemoizer.StoreIfAbsentAsync"/> calls into <c>O(1/B)</c> batched commits.
+/// </summary>
+internal sealed class PostgresMemoWriteLane : IAsyncDisposable
+{
+    private readonly NpgsqlDataSource dataSource;
+    private readonly Kernel.GroupCommitLane<MemoWriteItem, MemoWriteOutcome> lane;
+
+    internal PostgresMemoWriteLane(NpgsqlDataSource dataSource, TimeProvider? clock = null)
+    {
+        ArgumentNullException.ThrowIfNull(dataSource);
+        this.dataSource = dataSource;
+        this.lane = new Kernel.GroupCommitLane<MemoWriteItem, MemoWriteOutcome>(
+            this.ExecuteBatchAsync,
+            clock: clock,
+            maxBatchSize: 64,
+            maxConcurrency: 2,
+            minLinger: TimeSpan.Zero,
+            maxLinger: TimeSpan.FromMicroseconds(500),
+            isolateItemAsync: this.ExecuteSingleAsync,
+            isItemFault: static ex => ex is PostgresException { InvariantSeverity: "ERROR" });
+    }
+
+    internal ValueTask<MemoWriteOutcome> EnqueueAsync(MemoWriteItem item, CancellationToken cancellationToken) =>
+        this.lane.EnqueueAsync(item, cancellationToken);
+
+    public ValueTask DisposeAsync() => this.lane.DisposeAsync();
+
+    private ValueTask ExecuteBatchAsync(
+        ReadOnlyMemory<MemoWriteItem> inputs,
+        Memory<MemoWriteOutcome> outputs,
+        CancellationToken cancellationToken) =>
+        PostgresAttemptStepMemoizer.ExecuteMemoWriteBatchAsync(this.dataSource, inputs, outputs, cancellationToken);
+
+    private ValueTask<MemoWriteOutcome> ExecuteSingleAsync(MemoWriteItem item, CancellationToken cancellationToken) =>
+        PostgresAttemptStepMemoizer.ExecuteSingleMemoWriteAsync(this.dataSource, item, cancellationToken);
+
+    internal readonly record struct MemoWriteItem(
+        string Tenant,
+        string EffectScope,
+        string StepKey,
+        string? SchemaId,
+        string RawJson);
+
+    internal readonly record struct MemoWriteOutcome(
+        string? Json,
+        string? SchemaId,
+        bool Metered);
 }
 
 /// <summary>Persists and replays serialized job sub-step outcomes in PostgreSQL across retry launches and authorized reruns.</summary>
@@ -63,13 +117,61 @@ public sealed class PostgresAttemptStepMemoizer : IAttemptStepMemoizer
         RETURNING payload::text, schema_id, false
         """;
 
+    private const string BatchStoreIfAbsentSql = """
+        WITH req AS MATERIALIZED (
+            SELECT u.ord, u.tenant, u.effect_scope, u.step_key, u.schema_id, u.payload::jsonb AS payload
+            FROM unnest($1::integer[], $2::text[], $3::text[], $4::text[], $5::text[], $6::text[])
+                 AS u(ord, tenant, effect_scope, step_key, schema_id, payload)
+            ORDER BY u.tenant COLLATE "C", u.effect_scope COLLATE "C", u.step_key COLLATE "C", u.ord
+        ),
+        dedup AS MATERIALIZED (
+            SELECT DISTINCT ON (r.tenant, r.effect_scope, r.step_key)
+                   r.tenant, r.effect_scope, r.step_key, r.schema_id, r.payload
+            FROM req AS r
+            ORDER BY r.tenant, r.effect_scope, r.step_key, r.ord
+        ),
+        inserted AS MATERIALIZED (
+            INSERT INTO bifrost_effects.attempt_step_memo (tenant, effect_scope, step_key, schema_id, payload)
+            SELECT d.tenant, d.effect_scope, d.step_key, d.schema_id, d.payload
+            FROM dedup AS d
+            ON CONFLICT (tenant, effect_scope, step_key) DO NOTHING
+            RETURNING tenant, effect_scope, step_key, payload::text AS json_text, schema_id
+        )
+        SELECT r.ord,
+               COALESCE(i.json_text, m.payload::text),
+               CASE WHEN i.tenant IS NOT NULL THEN i.schema_id ELSE m.schema_id END,
+               CASE WHEN i.tenant IS NULL AND m.schema_id = 'bifrost:operation-quota.v1' AND length(r.effect_scope) = 32 THEN EXISTS (
+                   SELECT 1 FROM bifrost_effects.attempt_step_memo AS b
+                   WHERE b.tenant = r.tenant AND b.effect_scope = '' AND b.step_key = 'bind:' || r.effect_scope || ':' || r.step_key
+               ) ELSE false END
+        FROM req AS r
+        LEFT JOIN inserted AS i
+          ON i.tenant = r.tenant AND i.effect_scope = r.effect_scope AND i.step_key = r.step_key
+        LEFT JOIN LATERAL (
+            SELECT existing.payload, existing.schema_id
+            FROM bifrost_effects.attempt_step_memo AS existing
+            WHERE i.tenant IS NULL
+              AND existing.tenant = r.tenant
+              AND existing.effect_scope = r.effect_scope
+              AND existing.step_key = r.step_key
+            LIMIT 1
+        ) AS m ON TRUE
+        """;
+
     private readonly NpgsqlDataSource dataSource;
+    private readonly PostgresMemoWriteLane? memoLane;
 
     /// <summary>Creates a PostgreSQL step memoizer over the workload database reached by <paramref name="dataSource"/>.</summary>
     public PostgresAttemptStepMemoizer(NpgsqlDataSource dataSource)
+        : this(dataSource, memoLane: null)
+    {
+    }
+
+    internal PostgresAttemptStepMemoizer(NpgsqlDataSource dataSource, PostgresMemoWriteLane? memoLane)
     {
         ArgumentNullException.ThrowIfNull(dataSource);
         this.dataSource = dataSource;
+        this.memoLane = memoLane;
     }
 
     internal NpgsqlDataSource DataSource => this.dataSource;
@@ -113,7 +215,10 @@ public sealed class PostgresAttemptStepMemoizer : IAttemptStepMemoizer
         }
 
         if (reader.GetBoolean(2))
+        {
             throw new InvalidOperationException("Metered step keys cannot be replayed as ordinary steps.");
+        }
+
         string json = reader.GetString(0);
         string? storedSchema = PgRowReader.Over(reader).StringOrNull(1);
         ValidateSchema(key, storedSchema, expectedSchemaId);
@@ -121,6 +226,7 @@ public sealed class PostgresAttemptStepMemoizer : IAttemptStepMemoizer
     }
 
     /// <inheritdoc />
+    [Bifrost.Conventions.HotExecutionPath]
     public async ValueTask<JsonElement> StoreIfAbsentAsync(
         AttemptStepKey key,
         JsonElement value,
@@ -134,49 +240,88 @@ public sealed class PostgresAttemptStepMemoizer : IAttemptStepMemoizer
             throw new ArgumentException("A memoized step outcome must be a defined JSON value.", nameof(value));
         }
 
-        string rawJson = value.GetRawText();
-        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(this.dataSource, cancellationToken);
-        var connection = connectionScope.Connection;
-        var inserted = await ReadRowAsync(connection, InsertSql, key, cancellationToken, schemaId, rawJson);
+        var item = new PostgresMemoWriteLane.MemoWriteItem(
+            key.Tenant,
+            key.EffectScope,
+            key.StepKey,
+            schemaId,
+            value.GetRawText());
+        var outcome = this.memoLane is { } lane
+            ? await lane.EnqueueAsync(item, cancellationToken)
+            : await ExecuteSingleMemoWriteAsync(this.dataSource, item, cancellationToken);
+        if (outcome.Metered)
+        {
+            throw new InvalidOperationException("Metered step keys cannot be replayed as ordinary steps.");
+        }
 
-        var winner = inserted
-            ?? await ReadRowAsync(connection, SelectSql, key, cancellationToken)
-            ?? throw new InvalidOperationException("Failed to persist or read the memoized step row.");
-        ValidateSchema(key, winner.SchemaId, schemaId);
-        return DurableCoordinator.ParseSingleJsonValue(Encoding.UTF8.GetBytes(winner.Json));
+        string winnerJson = outcome.Json ?? throw new InvalidOperationException("Failed to persist or read the memoized step row.");
+        ValidateSchema(key, outcome.SchemaId, schemaId);
+        return DurableCoordinator.ParseSingleJsonValue(Encoding.UTF8.GetBytes(winnerJson));
     }
 
-    private static async Task<(string Json, string? SchemaId)?> ReadRowAsync(
-        NpgsqlConnection connection,
-        string sql,
-        AttemptStepKey key,
-        CancellationToken cancellationToken,
-        string? schemaId = null,
-        string? rawJson = null)
+    internal static async ValueTask<PostgresMemoWriteLane.MemoWriteOutcome> ExecuteSingleMemoWriteAsync(
+        NpgsqlDataSource dataSource,
+        PostgresMemoWriteLane.MemoWriteItem item,
+        CancellationToken cancellationToken)
     {
-        await using var command = new NpgsqlCommand(sql, connection);
-        PgParamBuilder.For(command.Parameters)
-            .Text(key.Tenant)
-            .Text(key.EffectScope)
-            .Text(key.StepKey);
-        if (rawJson is not null)
+        using var singleIn = Buffers.PooledArrayLease<PostgresMemoWriteLane.MemoWriteItem>.Rent(1);
+        using var singleOut = Buffers.PooledArrayLease<PostgresMemoWriteLane.MemoWriteOutcome>.Rent(1);
+        singleIn.Span[0] = item;
+        await ExecuteMemoWriteBatchAsync(dataSource, singleIn.Memory[..1], singleOut.Memory[..1], cancellationToken);
+        return singleOut.Span[0];
+    }
+
+    internal static async ValueTask ExecuteMemoWriteBatchAsync(
+        NpgsqlDataSource dataSource,
+        ReadOnlyMemory<PostgresMemoWriteLane.MemoWriteItem> inputs,
+        Memory<PostgresMemoWriteLane.MemoWriteOutcome> outputs,
+        CancellationToken cancellationToken)
+    {
+        outputs.Span.Clear();
+        int count = inputs.Length;
+        if (count == 0)
         {
-            PgParamBuilder.For(command.Parameters)
-                .Text(schemaId)
-                .Text(rawJson);
+            return;
         }
+
+        using var columns = PooledUnnestBatch.Open();
+        using var ords = columns.Rent<int>(count);
+        using var tenants = columns.Rent<string>(count);
+        using var scopes = columns.Rent<string>(count);
+        using var keys = columns.Rent<string>(count);
+        using var schemas = columns.Rent<string?>(count);
+        using var payloads = columns.Rent<string>(count);
+        for (int i = 0; i < count; i++)
+        {
+            var item = inputs.Span[i];
+            ords[i] = i;
+            tenants[i] = item.Tenant;
+            scopes[i] = item.EffectScope;
+            keys[i] = item.StepKey;
+            schemas[i] = item.SchemaId;
+            payloads[i] = item.RawJson;
+        }
+
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(dataSource, cancellationToken);
+        await using var command = new NpgsqlCommand(BatchStoreIfAbsentSql, connectionScope.Connection);
+        PgParamBuilder.For(command.Parameters)
+            .Array(NpgsqlTypes.NpgsqlDbType.Integer, ords)
+            .Array(NpgsqlTypes.NpgsqlDbType.Text, tenants)
+            .Array(NpgsqlTypes.NpgsqlDbType.Text, scopes)
+            .Array(NpgsqlTypes.NpgsqlDbType.Text, keys)
+            .Array(NpgsqlTypes.NpgsqlDbType.Text, schemas)
+            .Array(NpgsqlTypes.NpgsqlDbType.Text, payloads);
 
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-        if (!await reader.ReadAsync(cancellationToken))
+        while (await reader.ReadAsync(cancellationToken))
         {
-            return null;
+            var row = PgRowReader.Over(reader);
+            int ord = row.Int32(0);
+            outputs.Span[ord] = new PostgresMemoWriteLane.MemoWriteOutcome(
+                row.StringOrNull(1),
+                row.StringOrNull(2),
+                row.Boolean(3));
         }
-
-        if (reader.GetBoolean(2))
-            throw new InvalidOperationException("Metered step keys cannot be replayed as ordinary steps.");
-        string json = reader.GetString(0);
-        string? storedSchema = PgRowReader.Over(reader).StringOrNull(1);
-        return (json, storedSchema);
     }
 
     // Only ordinary keys with a nonempty scope are public. The ownership row distinguishes
@@ -207,10 +352,10 @@ public sealed class PostgresAttemptStepMemoizer : IAttemptStepMemoizer
         var resultKey = new AttemptStepKey(key.Tenant, "", $"result:{key.EffectScope}:{key.StepKey}");
         var connection = transaction.Connection!;
         var row = value is { } outcome
-            ? await ReadRowAsync(connection, InsertSql, resultKey, token, schema, outcome.GetRawText())
+            ? await ReadRowAsync(connection, transaction, InsertSql, resultKey, token, schema, outcome.GetRawText())
             : null;
         var inserted = row is not null;
-        row ??= await ReadRowAsync(connection, SelectSql, resultKey, token);
+        row ??= await ReadRowAsync(connection, transaction, SelectSql, resultKey, token);
         if (row is not { } stored) return null;
         var result = DurableCoordinator.ParseSingleJsonValue(Encoding.UTF8.GetBytes(stored.Json));
         if (stored.SchemaId != schema) throw new InvalidOperationException("Conflicting operation schema.");
@@ -225,6 +370,41 @@ public sealed class PostgresAttemptStepMemoizer : IAttemptStepMemoizer
         }
 
         return result;
+    }
+
+    private static async Task<(string Json, string? SchemaId)?> ReadRowAsync(
+        NpgsqlConnection connection,
+        NpgsqlTransaction? transaction,
+        string sql,
+        AttemptStepKey key,
+        CancellationToken cancellationToken,
+        string? schemaId = null,
+        string? rawJson = null)
+    {
+        await using var command = new NpgsqlCommand(sql, connection, transaction);
+        var builder = PgParamBuilder.For(command.Parameters)
+            .Text(key.Tenant)
+            .Text(key.EffectScope)
+            .Text(key.StepKey);
+        if (rawJson is not null)
+        {
+            builder.Text(schemaId).Text(rawJson);
+        }
+
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        if (!await reader.ReadAsync(cancellationToken))
+        {
+            return null;
+        }
+
+        if (reader.GetBoolean(2))
+        {
+            throw new InvalidOperationException("Metered step keys cannot be replayed as ordinary steps.");
+        }
+
+        string json = reader.GetString(0);
+        string? storedSchema = PgRowReader.Over(reader).StringOrNull(1);
+        return (json, storedSchema);
     }
 
     private static void ValidateKey(AttemptStepKey key)

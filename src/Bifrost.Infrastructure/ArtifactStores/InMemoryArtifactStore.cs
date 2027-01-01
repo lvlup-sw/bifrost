@@ -163,6 +163,7 @@ public sealed class InMemoryArtifactStore : IArtifactStore
         return JsonSerializer.Deserialize<T>(VersionedBlobCodec.DecodeToSpan(storedBytes, scratch, compression));
     }
 
+    [Bifrost.Conventions.TestSeam(Reason = "Read-only inspection of stored encoded bytes for compression envelope verification.")]
     internal bool TryGetStoredBytes(Uri reference, out byte[] storedBytes)
     {
         ArgumentNullException.ThrowIfNull(reference, nameof(reference));
@@ -173,16 +174,6 @@ public sealed class InMemoryArtifactStore : IArtifactStore
         }
 
         return _artifacts.TryGet(key, out storedBytes!);
-    }
-
-    internal Uri StorePreEncodedBlob(string category, byte[] encodedBlob)
-    {
-        ArtifactCategory.ThrowIfInvalid(category, nameof(category));
-        ArgumentNullException.ThrowIfNull(encodedBlob, nameof(encodedBlob));
-
-        var id = Interlocked.Increment(ref _counter);
-        _artifacts.AddOrUpdate((category, id), encodedBlob);
-        return new Uri(string.Create(CultureInfo.InvariantCulture, $"memory://artifacts/{category}/{id}"));
     }
 
     /// <inheritdoc/>

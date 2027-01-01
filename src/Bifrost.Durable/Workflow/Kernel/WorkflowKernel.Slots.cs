@@ -35,6 +35,8 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
 
     private int maxObservedDirectSlots;
 
+    internal string? OrdinaryTenantCursor { get; set; }
+
     private int ObserveDirectSlotCapacity(int availableDirectSlots)
     {
         int observed = Volatile.Read(ref this.maxObservedDirectSlots);

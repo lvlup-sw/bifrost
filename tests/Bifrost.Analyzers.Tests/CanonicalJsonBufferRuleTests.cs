@@ -786,17 +786,6 @@ public sealed class CanonicalJsonBufferRuleTests
                 }
             }
 
-            namespace Bifrost.Generators.Helpers
-            {
-                internal struct PooledJsonWriterScope
-                {
-                    [ThreadStatic]
-                    private static Utf8JsonWriter? cachedWriter;
-
-                    public static Utf8JsonWriter Rent(MemoryStream stream) => cachedWriter ??= new Utf8JsonWriter(stream);
-                }
-            }
-
             namespace Bifrost.Buffers
             {
                 internal static class CanonicalJson
@@ -851,7 +840,6 @@ public sealed class CanonicalJsonBufferRuleTests
         [
             "Bifrost.Buffers.PooledJsonWriterScope",
             "Bifrost.Contracts.Buffers.PooledJsonWriterScope",
-            "Bifrost.Generators.Helpers.PooledJsonWriterScope",
         ]);
         await Assert.That(Strings(lists["sortOwners"])).IsEquivalentTo(["Bifrost.Buffers.CanonicalJson"]);
         await Assert.That(Strings(lists["detachOwners"])).IsEquivalentTo(["Bifrost.Buffers.DetachedJson"]);

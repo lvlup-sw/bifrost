@@ -9,6 +9,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Bifrost.Analyzers.Shared;
+using Bifrost.Buffers;
 using Bifrost.Collections;
 using Bifrost.Generators.Helpers;
 using Bifrost.Generators.ServiceModel.Compilation;

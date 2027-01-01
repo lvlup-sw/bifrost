@@ -286,7 +286,8 @@ public sealed partial class ServerWorkflowRuntime
                 stateJson,
                 loopsJson,
                 nextDispatch,
-                cancellationToken);
+                cancellationToken,
+                stagedJson);
 
             if (nextStatus == ServerWorkflowRunStatus.Waiting && !string.IsNullOrWhiteSpace(nextNode))
             {
@@ -573,7 +574,8 @@ public sealed partial class ServerWorkflowRuntime
                 stateJson,
                 loopsJson,
                 restoredDispatch,
-                cancellationToken);
+                cancellationToken,
+                restoredStagedJson);
 
             if (nextStatus == ServerWorkflowRunStatus.Waiting)
             {

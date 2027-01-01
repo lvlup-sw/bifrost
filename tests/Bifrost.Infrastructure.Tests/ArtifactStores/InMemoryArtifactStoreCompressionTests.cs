@@ -127,19 +127,27 @@ public sealed class InMemoryArtifactStoreCompressionTests
         byte[] peerBrotliBlob = Convert.FromBase64String(GoldenNet11BrotliEnvelopeBase64);
         await Assert.That(peerBrotliBlob[0]).IsEqualTo((byte)BlobCompressionCodecKind.Brotli);
 
-        var brotliUri = store.StorePreEncodedBlob("rolling-deploy", peerBrotliBlob);
-        var brotliResult = await store.RetrieveAsync<TestArtifact>(brotliUri, CancellationToken.None);
+        byte[] decodedPeerBrotli = VersionedBlobCodec.Decode(peerBrotliBlob);
+        var brotliResult = JsonSerializer.Deserialize<TestArtifact>(decodedPeerBrotli)!;
         var expectedPayload = JsonSerializer.Deserialize<TestArtifact>(GoldenJsonPayload)!;
         await Assert.That(brotliResult.Data).IsEqualTo(expectedPayload.Data);
+
+        var storedBrotliUri = await store.StoreAsync(expectedPayload, "rolling-deploy", CancellationToken.None);
+        var roundTripBrotli = await store.RetrieveAsync<TestArtifact>(storedBrotliUri, CancellationToken.None);
+        await Assert.That(roundTripBrotli.Data).IsEqualTo(expectedPayload.Data);
 
         byte[] rawJsonBytes = Encoding.UTF8.GetBytes("""{"Data":"raw-from-peer-node"}""");
         byte[] peerRawBlob = new byte[1 + rawJsonBytes.Length];
         peerRawBlob[0] = (byte)BlobCompressionCodecKind.Raw;
         rawJsonBytes.CopyTo(peerRawBlob.AsSpan(1));
 
-        var rawUri = store.StorePreEncodedBlob("rolling-deploy", peerRawBlob);
-        var rawResult = await store.RetrieveAsync<TestArtifact>(rawUri, CancellationToken.None);
+        byte[] decodedPeerRaw = VersionedBlobCodec.Decode(peerRawBlob);
+        var rawResult = JsonSerializer.Deserialize<TestArtifact>(decodedPeerRaw)!;
         await Assert.That(rawResult.Data).IsEqualTo("raw-from-peer-node");
+
+        var rawUri = await store.StoreAsync(new TestArtifact { Data = "raw-from-peer-node" }, "rolling-deploy", CancellationToken.None);
+        var roundTripRaw = await store.RetrieveAsync<TestArtifact>(rawUri, CancellationToken.None);
+        await Assert.That(roundTripRaw.Data).IsEqualTo("raw-from-peer-node");
     }
 
 #if !NET11_0_OR_GREATER

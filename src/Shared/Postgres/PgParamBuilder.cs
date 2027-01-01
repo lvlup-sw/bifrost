@@ -55,12 +55,6 @@ internal readonly ref struct PgParamBuilder
     /// <summary>Appends a named <see cref="NpgsqlDbType.Jsonb"/> string parameter.</summary>
     public PgParamBuilder Jsonb(string name, string? json) => this.AddNullableRef(name, NpgsqlDbType.Jsonb, json);
 
-    /// <summary>Appends a positional <see cref="NpgsqlDbType.Jsonb"/> UTF-8 byte array parameter.</summary>
-    public PgParamBuilder JsonbBytes(byte[]? utf8Json) => this.AddNullableRef(null, NpgsqlDbType.Jsonb, utf8Json);
-
-    /// <summary>Appends a named <see cref="NpgsqlDbType.Jsonb"/> UTF-8 byte array parameter.</summary>
-    public PgParamBuilder JsonbBytes(string name, byte[]? utf8Json) => this.AddNullableRef(name, NpgsqlDbType.Jsonb, utf8Json);
-
     /// <summary>Appends a positional <see cref="NpgsqlDbType.Smallint"/> parameter.</summary>
     public PgParamBuilder SmallInt(short value) => this.AddStruct(null, NpgsqlDbType.Smallint, value);
 

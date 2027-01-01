@@ -67,10 +67,7 @@ internal static class UnbatchedHotPathPersistenceRule
         var hotRoots = new HashSet<string>(scope.List(HotRoots), StringComparer.Ordinal);
         var state = new CallGraphState(start.Compilation.Assembly, owners, hotRoots, scope.EntryPoint, reporter);
         start.RegisterOperationAction(state.ObserveInvocation, OperationKind.Invocation);
-        if (hotRoots.Count > 0)
-        {
-            start.RegisterCompilationEndAction(state.AnalyzeReachability);
-        }
+        start.RegisterCompilationEndAction(state.AnalyzeReachability);
     }
 
     private sealed class CallGraphState
@@ -119,7 +116,7 @@ internal static class UnbatchedHotPathPersistenceRule
                 return;
             }
 
-            bool isDirectSingleRow = IsForbiddenSingleRowPersistence(target, invocation, includeReads: true);
+            bool isDirectSingleRow = IsForbiddenSingleRowPersistence(caller, target, invocation, includeReads: true, checkSingleElementBatch: true);
             if (isDirectSingleRow && IsHotExecutionPath(caller, invocation))
             {
                 this.reporter.Report(
@@ -132,13 +129,8 @@ internal static class UnbatchedHotPathPersistenceRule
                 return;
             }
 
-            if (this.hotRoots.Count == 0)
-            {
-                return;
-            }
-
             var normalizedCaller = caller.OriginalDefinition;
-            if (IsForbiddenSingleRowPersistence(target, invocation, includeReads: false))
+            if (IsForbiddenSingleRowPersistence(caller, target, invocation, includeReads: false, checkSingleElementBatch: false))
             {
                 this.singleRowSites.Add(new SingleRowSite(normalizedCaller, target, invocation.Syntax.GetLocation()));
                 return;
@@ -284,12 +276,22 @@ internal static class UnbatchedHotPathPersistenceRule
 
     private static bool MatchesHotRoot(IMethodSymbol method, HashSet<string> hotRoots)
     {
-        if (hotRoots.Contains(method.Name) || hotRoots.Contains(FormatMember(method)))
+        if (hotRoots.Contains(method.Name)
+            || hotRoots.Contains(FormatMember(method))
+            || TypeNames.Attribute(method, HotExecutionPathAttribute) is not null)
         {
             return true;
         }
 
-        return TypeNames.Attribute(method, HotExecutionPathAttribute) is not null;
+        for (var current = method.ContainingType; current is not null; current = current.ContainingType)
+        {
+            if (TypeNames.Attribute(current, HotExecutionPathAttribute) is not null)
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private static bool IsUnscopedBatchFenceCall(IMethodSymbol caller, IMethodSymbol target) =>
@@ -357,9 +359,19 @@ internal static class UnbatchedHotPathPersistenceRule
         return false;
     }
 
-    private static bool IsForbiddenSingleRowPersistence(IMethodSymbol target, IInvocationOperation invocation, bool includeReads)
+    private static bool IsForbiddenSingleRowPersistence(
+        IMethodSymbol caller,
+        IMethodSymbol target,
+        IInvocationOperation invocation,
+        bool includeReads,
+        bool checkSingleElementBatch)
     {
         if (TypeNames.Attribute(target, SingleRowStoreCommandAttribute) is not null)
+        {
+            return true;
+        }
+
+        if (checkSingleElementBatch && IsSingleElementBatchPersistenceCall(caller, target, invocation))
         {
             return true;
         }
@@ -378,6 +390,43 @@ internal static class UnbatchedHotPathPersistenceRule
 
         return !BodyUsesArrayBatchParameter(invocation);
     }
+
+    private static bool IsSingleElementBatchPersistenceCall(
+        IMethodSymbol caller,
+        IMethodSymbol target,
+        IInvocationOperation invocation)
+    {
+        if (caller.Name.StartsWith("ExecuteSingle", StringComparison.Ordinal)
+            || caller.Name.StartsWith("Isolate", StringComparison.Ordinal)
+            || (!IsBatchPersistenceName(target.Name)))
+        {
+            return false;
+        }
+
+        foreach (var argument in invocation.Arguments)
+        {
+            if (IsSingleElementCollectionLiteral(RoslynUnwrap.AllConversions(argument.Value)))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool IsBatchPersistenceName(string methodName) =>
+        methodName == "ApplyWaitInputsAsync"
+        || (methodName.EndsWith("Async", StringComparison.Ordinal)
+            && methodName.IndexOf("Batch", StringComparison.Ordinal) >= 0);
+
+    private static bool IsSingleElementCollectionLiteral(IOperation? value) =>
+        value switch
+        {
+            ICollectionExpressionOperation { Elements.Length: 1 } col =>
+                col.Elements[0].Syntax is not Microsoft.CodeAnalysis.CSharp.Syntax.SpreadElementSyntax,
+            IArrayCreationOperation { Initializer.ElementValues.Length: 1 } => true,
+            _ => false,
+        };
 
     private static bool BodyUsesArrayBatchParameter(IInvocationOperation invocation)
     {

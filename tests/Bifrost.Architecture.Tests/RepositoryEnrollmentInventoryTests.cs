@@ -276,7 +276,7 @@ public sealed class RepositoryEnrollmentInventoryTests
         await Assert.That(Names(cleanBreakProducts)).IsEquivalentTo(products).Because("the BFI032 clean-break naming and V1/V2 ban covers every Ring 1 assembly");
         await Assert.That(Projects(rules, "BFI025")).IsEquivalentTo(["Bifrost.Generators", "Bifrost.Ontology.Generators", "Bifrost.Analyzers"]);
 
-        foreach (var id in new[] { "BFI011", "BFI022", "BFI023", "BFI024", "BFI026" })
+        foreach (var id in new[] { "BFI011", "BFI022", "BFI023", "BFI024", "BFI026", "BFI033" })
         {
             await Assert.That(Projects(rules, id)).IsEquivalentTo(products).Because(id + " covers every Ring 1 assembly");
         }

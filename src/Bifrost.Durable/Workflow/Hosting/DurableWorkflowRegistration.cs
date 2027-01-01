@@ -414,7 +414,10 @@ public static class DurableWorkflowRegistration
         services.TryAddSingleton<IDurableInboxTransaction>(provider => provider.GetRequiredService<PostgresDurableMessageTransport>());
         services.TryAddEnumerable(ServiceDescriptor.Singleton<IHostedService, ActiveInternalTransportHostedService>());
         services.TryAddSingleton<DurableTerminalMessages>();
-        services.TryAddSingleton<PostgresAttemptStepMemoizer>(provider => new PostgresAttemptStepMemoizer(DataSource(provider)));
+        services.TryAddSingleton(provider => new PostgresMemoWriteLane(DataSource(provider), provider.GetService<TimeProvider>()));
+        services.TryAddSingleton<PostgresAttemptStepMemoizer>(provider => new PostgresAttemptStepMemoizer(
+            DataSource(provider),
+            provider.GetRequiredService<PostgresMemoWriteLane>()));
         services.TryAddSingleton<IAttemptStepMemoizer>(provider => provider.GetRequiredService<PostgresAttemptStepMemoizer>());
         services.TryAddSingleton<IWorkflowInspectionSource>(provider => new PostgresWorkflowInspectionSource(
             provider.GetRequiredService<VisitAndResultStore>(),

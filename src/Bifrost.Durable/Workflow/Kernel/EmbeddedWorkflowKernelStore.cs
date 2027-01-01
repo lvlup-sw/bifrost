@@ -1177,20 +1177,6 @@ internal static partial class EmbeddedWorkflowKernelStore
         return await hasDocCmd.ExecuteScalarAsync(cancellationToken) is true;
     }
 
-    private static bool IsSafeSqlIdentifier(string identifier)
-    {
-        for (int i = 0; i < identifier.Length; i++)
-        {
-            char c = identifier[i];
-            if (!char.IsLetterOrDigit(c) && c != '_')
-            {
-                return false;
-            }
-        }
-
-        return identifier.Length > 0 && !char.IsDigit(identifier[0]);
-    }
-
     internal static async Task<IReadOnlyList<StoredKernelCheckpointRow>> ReadKernelCheckpointsAsync(
         NpgsqlConnection connection,
         NpgsqlTransaction? transaction,

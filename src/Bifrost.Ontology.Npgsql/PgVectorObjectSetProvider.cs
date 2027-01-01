@@ -972,28 +972,9 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
     }
 
     /// <summary>
-    /// Self-loop policy (DR-8 parity, t14): throws
-    /// <see cref="SelfLoopNotAllowedException"/> when the relate connects an
-    /// instance to ITSELF — same (descriptor, id) on both endpoints — along a link
-    /// whose <see cref="Descriptors.LinkDescriptor.AllowsSelfLoop"/> is
-    /// <c>false</c>. Mirrors the in-memory provider's
-    /// <c>WriteRelationRow</c> self-loop guard so a disallowed self-loop surfaces
-    /// the SAME typed error across backends rather than a silent junction row.
-    /// </summary>
-    private void ThrowIfDisallowedSelfLoop(
-        string srcDescriptor, string srcId, string linkName, string tgtDescriptor, string tgtId)
-    {
-        if (IsDisallowedSelfLoop(srcDescriptor, srcId, linkName, tgtDescriptor, tgtId))
-        {
-            throw new SelfLoopNotAllowedException(srcDescriptor, srcId, linkName);
-        }
-    }
-
-    /// <summary>
     /// Whether a relate connects an instance to ITSELF — same (descriptor, id) on
     /// both endpoints — along a link whose
-    /// <see cref="Descriptors.LinkDescriptor.AllowsSelfLoop"/> is <c>false</c>. The
-    /// boolean form of <see cref="ThrowIfDisallowedSelfLoop"/>, used by the DR-13/R4
+    /// <see cref="Descriptors.LinkDescriptor.AllowsSelfLoop"/> is <c>false</c>. Used by the DR-13/R4
     /// plain relate to route a disallowed self-loop down the probe-only (no-insert)
     /// path so it never writes a row before the policy is enforced.
     /// </summary>

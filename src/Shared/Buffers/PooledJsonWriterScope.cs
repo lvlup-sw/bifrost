@@ -16,6 +16,10 @@ using System.Text.Json;
 using Bifrost.Contracts.Conventions;
 
 namespace Bifrost.Contracts.Buffers;
+#elif BIFROST_ANALYZER
+using Bifrost.Generators.Conventions;
+
+namespace Bifrost.Buffers;
 #else
 using Bifrost.Conventions;
 
@@ -23,14 +27,123 @@ namespace Bifrost.Buffers;
 #endif
 
 /// <summary>
-/// Reentrancy-safe <c>[ThreadStatic]</c> rent-and-detach <see cref="Utf8JsonWriter"/> and
-/// <see cref="ArrayBufferWriter{T}"/> scope (BFI011, BFI022, BFI026). Supports both in-memory buffered
-/// serialization and zero-buffer streaming directly to a <see cref="Stream"/> or <see cref="IBufferWriter{T}"/>.
+/// Reentrancy-safe <c>[ThreadStatic]</c> rent-and-detach <see cref="Utf8JsonWriter"/> buffer scope (BFI011, BFI022, BFI026).
 /// </summary>
 [MustScopeResource]
 [ResourcePrimitive]
 internal struct PooledJsonWriterScope : IDisposable
 {
+#if BIFROST_ANALYZER
+    private const int InitialBufferCapacity = 512;
+    private const int MaxRetainedBufferCapacity = 16_384;
+
+    [ThreadStatic]
+    private static MemoryStream? cachedStream;
+
+    [ThreadStatic]
+    private static Utf8JsonWriter? cachedWriter;
+
+    private MemoryStream? stream;
+    private readonly PooledLeaseToken lease;
+    private Utf8JsonWriter? writer;
+
+    private PooledJsonWriterScope(MemoryStream stream, Utf8JsonWriter writer)
+    {
+        this.stream = stream;
+        this.lease = PooledLeaseToken.Acquire();
+        this.writer = writer;
+    }
+
+    /// <summary>Gets the active <see cref="Utf8JsonWriter"/>.</summary>
+    public readonly Utf8JsonWriter Writer =>
+        this.lease.IsActive && this.writer is { } active
+            ? active
+            : throw new InvalidOperationException("PooledJsonWriterScope is not active.");
+
+    /// <summary>Flushes the writer and returns the written UTF-8 bytes.</summary>
+    public readonly ReadOnlySpan<byte> WrittenSpan
+    {
+        get
+        {
+            var activeWriter = this.Writer;
+            var activeStream = this.stream ?? throw new InvalidOperationException("PooledJsonWriterScope is not active.");
+            activeWriter.Flush();
+            return activeStream.TryGetBuffer(out ArraySegment<byte> segment) && segment.Array is not null
+                ? new ReadOnlySpan<byte>(segment.Array, segment.Offset, (int)activeStream.Length)
+                : new ReadOnlySpan<byte>(activeStream.ToArray());
+        }
+    }
+
+    /// <summary>Rents an in-memory buffered <see cref="PooledJsonWriterScope"/> using default validated escaping options.</summary>
+    /// <returns>A scoped writer handle.</returns>
+    public static PooledJsonWriterScope RentDefaultEscaping()
+    {
+        var rentedStream = cachedStream;
+        cachedStream = null;
+        if (rentedStream is null)
+        {
+            rentedStream = new MemoryStream(InitialBufferCapacity);
+        }
+        else
+        {
+            rentedStream.Position = 0;
+            rentedStream.SetLength(0);
+        }
+
+        var rentedWriter = cachedWriter;
+        cachedWriter = null;
+        if (rentedWriter is null)
+        {
+            rentedWriter = new Utf8JsonWriter(rentedStream);
+        }
+        else
+        {
+            rentedWriter.Reset(rentedStream);
+        }
+
+        return new PooledJsonWriterScope(rentedStream, rentedWriter);
+    }
+
+    /// <summary>Resets and reattaches the writer and stream to the thread-local cache when within retention bounds.</summary>
+    public void Dispose()
+    {
+        if (!this.lease.TryRelease())
+        {
+            return;
+        }
+
+        var activeWriter = this.writer;
+        var activeStream = this.stream;
+        this.writer = null;
+        this.stream = null;
+
+        if (activeWriter is not null)
+        {
+            ReturnWriter(activeWriter);
+        }
+
+        if (activeStream is null || activeStream.Capacity > MaxRetainedBufferCapacity || cachedStream is not null)
+        {
+            return;
+        }
+
+        activeStream.Position = 0;
+        activeStream.SetLength(0);
+        cachedStream = activeStream;
+    }
+
+    private static void ReturnWriter(Utf8JsonWriter activeWriter)
+    {
+        if (cachedWriter is not null)
+        {
+            activeWriter.Dispose();
+            return;
+        }
+
+        activeWriter.Reset(Stream.Null);
+        cachedWriter = activeWriter;
+    }
+#else
     /// <summary>Canonical compact unvalidated UTF-8 JSON writer options with relaxed escaping.</summary>
     public static readonly JsonWriterOptions CanonicalRelaxedOptions = new()
     {
@@ -206,27 +319,6 @@ internal struct PooledJsonWriterScope : IDisposable
         return new PooledJsonWriterScope(buffer: null, RentWriter(target, options, slot), slot);
     }
 
-    /// <summary>Rents a pooled <see cref="Utf8JsonWriter"/> bound directly to <paramref name="stream"/> without intermediate RAM buffering.</summary>
-    /// <param name="stream">The destination stream.</param>
-    /// <param name="options">The JSON writer options.</param>
-    /// <returns>A scoped writer handle.</returns>
-    public static PooledJsonWriterScope RentForStream(Stream stream, JsonWriterOptions options = default)
-    {
-        ArgumentNullException.ThrowIfNull(stream);
-        byte slot = ResolveWriterSlot(options);
-        Utf8JsonWriter? rentedWriter = DetachWriter(slot);
-        if (rentedWriter is null)
-        {
-            rentedWriter = new Utf8JsonWriter(stream, options);
-        }
-        else
-        {
-            rentedWriter.Reset(stream);
-        }
-
-        return new PooledJsonWriterScope(buffer: null, rentedWriter, slot);
-    }
-
     /// <summary>Resets and reattaches the writer and buffer to the thread-local cache when within retention bounds.</summary>
     public void Dispose()
     {
@@ -385,4 +477,5 @@ internal struct PooledJsonWriterScope : IDisposable
 
         activeWriter.Dispose();
     }
+#endif
 }

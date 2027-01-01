@@ -98,6 +98,16 @@ internal sealed record EscrowResizeHttpRequest(
     string TargetCellForDelta,
     IReadOnlyList<string> UnitsToAdd);
 
+internal sealed record EscrowLocalGrantHttpRequest(
+    string Pool,
+    string Tenant,
+    Guid HolderId,
+    int Count);
+
+internal sealed record EscrowLocalReleaseHttpRequest(
+    string Pool,
+    Guid HolderId);
+
 internal sealed record BucketMoveHttpRequest(
     string SourceCell,
     string TargetCell,
@@ -111,6 +121,16 @@ internal sealed record BucketRecoverHttpRequest(
 internal sealed record BucketReconcileHttpRequest(
     string CellId,
     int ReconciledCount);
+
+internal sealed record BucketInitializeHttpRequest(
+    string OwnerCell);
+
+internal sealed record EscrowSeedPoolHttpRequest(
+    string Pool,
+    int TotalBudget,
+    string? ProtectedTenant,
+    int ProtectedFloor,
+    IReadOnlyList<string> LocalUnits);
 
 /// <summary>
 /// Maps Revision 14 Item 2 cross-domain HTTP/2 invocation and reply endpoints, Item 1
@@ -147,10 +167,17 @@ internal static class CrossDomainRelayAndEpochRouting
             throw new ArgumentNullException(nameof(escrowCoordinator));
         }
 
-        var handlers = new DistributedRoutes(new PathString(normalizedPrefix), options, dataSource, directoryCache, escrowCoordinator, services);
+        var prefixPath = new PathString(normalizedPrefix);
+        var handlers = new DistributedRoutes(options, dataSource, directoryCache, escrowCoordinator, services);
         if (appBuilder is not null)
         {
-            appBuilder.Use(handlers.FenceRequestAsync);
+            var peerEndpoints = new Dictionary<string, string>(StringComparer.Ordinal);
+            foreach (var pair in options.PeerCellEndpoints)
+            {
+                peerEndpoints[pair.Key] = pair.Value.ToString();
+            }
+
+            appBuilder.UseBucketEpochRouting(dataSource, options.CellId, peerEndpoints, directoryCache, prefixPath);
         }
         else
         {
@@ -159,18 +186,22 @@ internal static class CrossDomainRelayAndEpochRouting
 
         group.MapPeerAuthenticatedPost("/domains/invocations", handlers.InvokeAsync);
         group.MapPeerAuthenticatedPost("/domains/replies", handlers.ReplyAsync);
+        group.MapPeerAuthenticatedPost("/escrow/seed", handlers.SeedPoolAsync);
         group.MapPeerAuthenticatedPost("/escrow/borrow", handlers.BorrowAsync);
         group.MapPeerAuthenticatedPost("/escrow/credit", handlers.CreditAsync);
         group.MapPeerAuthenticatedPost("/escrow/resize", handlers.ResizeAsync);
+        group.MapPeerAuthenticatedPost("/escrow/resize/{pool}:recover", handlers.RecoverResizeAsync);
+        group.MapPeerAuthenticatedPost("/escrow/grant-local", handlers.GrantLocalAsync);
+        group.MapPeerAuthenticatedPost("/escrow/release-local", handlers.ReleaseLocalAsync);
         group.MapPeerAuthenticatedGet("/escrow/audit/{pool}", handlers.AuditAsync);
         group.MapPeerAuthenticatedGet("/buckets/{bucketId}/directory", handlers.ReadDirectoryAsync);
+        group.MapPeerAuthenticatedPost("/buckets/{bucketId}/initialize", handlers.InitializeBucketRouteAsync);
         group.MapPeerAuthenticatedPost("/buckets/{bucketId}/move", handlers.MoveAsync);
         group.MapPeerAuthenticatedPost("/buckets/{bucketId}/recover", handlers.RecoverAsync);
         group.MapPeerAuthenticatedPost("/buckets/{bucketId}/reconcile", handlers.ReconcileAsync);
     }
 
     private sealed class DistributedRoutes(
-        PathString prefixPath,
         BifrostServerOptions options,
         NpgsqlDataSource dataSource,
         BucketEpochDirectoryCache directoryCache,
@@ -182,30 +213,8 @@ internal static class CrossDomainRelayAndEpochRouting
         private CapacityEscrowCoordinator ResolveEscrow(HttpContext http) =>
             this.cachedEscrow ??= (services ?? http.RequestServices).GetRequiredService<CapacityEscrowCoordinator>();
 
-        internal Task FenceRequestAsync(HttpContext context, RequestDelegate next)
-        {
-            IHeaderDictionary headers = context.Request.Headers;
-            if (!headers.TryGetValue(BucketIdHeader, out var bucketValues) ||
-                !context.Request.Path.StartsWithSegments(prefixPath, StringComparison.OrdinalIgnoreCase))
-            {
-                return next(context);
-            }
-
-            if (!headers.TryGetValue(BucketEpochHeader, out var epochValues) ||
-                !long.TryParse(epochValues.ToString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out long requestedEpoch))
-            {
-                return RejectInvalidBucketEpochMiddlewareAsync(context);
-            }
-
-            return EvaluateBucketEpochMiddlewareAsync(
-                context,
-                next,
-                bucketValues.ToString(),
-                requestedEpoch,
-                options,
-                dataSource,
-                directoryCache);
-        }
+        private void NotifyEscrow(HttpContext http) =>
+            (services ?? http.RequestServices).GetService<CapacityEscrowOutboxHostedService>()?.NotifyEscrowActivity();
 
         internal ValueTask<object?> FilterRequestAsync(EndpointFilterInvocationContext context, EndpointFilterDelegate next)
         {
@@ -418,6 +427,11 @@ internal static class CrossDomainRelayAndEpochRouting
                     req.RequestingCell,
                     localReserveFloor: 0,
                     ct);
+            if (status == EscrowDebitStatus.Debited)
+            {
+                this.NotifyEscrow(http);
+            }
+
             EscrowCreditHttpRequest? dto = cert is null
                 ? null
                 : new EscrowCreditHttpRequest(
@@ -474,6 +488,11 @@ internal static class CrossDomainRelayAndEpochRouting
             }
 
             EscrowCreditStatus status = await escrow.CreditAsync(dataSource, cert, ct);
+            if (status == EscrowCreditStatus.Credited)
+            {
+                this.NotifyEscrow(http);
+            }
+
             var payload = new EscrowCreditHttpResponse((short)status);
             return status == EscrowCreditStatus.Conflict
                 ? Results.Json(payload, statusCode: StatusCodes.Status409Conflict)
@@ -510,9 +529,109 @@ internal static class CrossDomainRelayAndEpochRouting
                 string.IsNullOrWhiteSpace(req.TargetCellForDelta) ? options.CellId : req.TargetCellForDelta,
                 req.UnitsToAdd ?? [],
                 ct);
+            if (outcome.Applied)
+            {
+                this.NotifyEscrow(http);
+            }
+
             return outcome.Applied
                 ? Results.Ok(outcome)
                 : Results.Json(outcome, statusCode: StatusCodes.Status409Conflict);
+        }
+
+        internal async Task<IResult> RecoverResizeAsync(string pool, HttpContext http, CancellationToken ct)
+        {
+            if (await AuthorizeR14OperatorRouteAsync(http, options) is { } authFailure)
+            {
+                return authFailure;
+            }
+
+            if (string.IsNullOrWhiteSpace(pool))
+            {
+                return Results.BadRequest();
+            }
+
+            var cells = new Dictionary<string, NpgsqlDataSource>(StringComparer.Ordinal)
+            {
+                [options.CellId] = dataSource,
+            };
+            bool recovered = await this.ResolveEscrow(http).RecoverPendingResizeAsync(cells, pool, ct);
+            if (recovered)
+            {
+                this.NotifyEscrow(http);
+            }
+
+            return Results.Ok(new { cellId = options.CellId, pool, recovered });
+        }
+
+        internal async Task<IResult> GrantLocalAsync(HttpContext http, CancellationToken ct)
+        {
+            if (await AuthorizeR14OperatorRouteAsync(http, options) is { } authFailure)
+            {
+                return authFailure;
+            }
+
+            (EscrowLocalGrantHttpRequest? req, IResult? bodyFailure) = await TryReadJsonBodyAsync<EscrowLocalGrantHttpRequest>(http.Request, ct);
+            if (bodyFailure is not null)
+            {
+                return bodyFailure;
+            }
+
+            if (req is null ||
+                string.IsNullOrWhiteSpace(req.Pool) ||
+                string.IsNullOrWhiteSpace(req.Tenant) ||
+                req.HolderId == Guid.Empty ||
+                req.Count <= 0)
+            {
+                return Results.BadRequest();
+            }
+
+            await using var connScope = await WorkflowConnectionScope.OpenAsync(dataSource, ct);
+            await using var tx = await connScope.Connection.BeginTransactionAsync(ct);
+            IReadOnlyList<string> unitIds = await WorkflowKernel.EscrowGrantLocalAsync(
+                tx,
+                req.Pool,
+                req.Tenant,
+                req.HolderId,
+                req.Count,
+                ct);
+            await FencedCommit.CommitOnceAsync(tx, ct);
+            if (unitIds.Count > 0)
+            {
+                this.NotifyEscrow(http);
+            }
+
+            return Results.Ok(new { cellId = options.CellId, pool = req.Pool, grantedUnitIds = unitIds });
+        }
+
+        internal async Task<IResult> ReleaseLocalAsync(HttpContext http, CancellationToken ct)
+        {
+            if (await AuthorizeR14OperatorRouteAsync(http, options) is { } authFailure)
+            {
+                return authFailure;
+            }
+
+            (EscrowLocalReleaseHttpRequest? req, IResult? bodyFailure) = await TryReadJsonBodyAsync<EscrowLocalReleaseHttpRequest>(http.Request, ct);
+            if (bodyFailure is not null)
+            {
+                return bodyFailure;
+            }
+
+            if (req is null || string.IsNullOrWhiteSpace(req.Pool) || req.HolderId == Guid.Empty)
+            {
+                return Results.BadRequest();
+            }
+
+            await using var connScope = await WorkflowConnectionScope.OpenAsync(dataSource, ct);
+            await using var tx = await connScope.Connection.BeginTransactionAsync(ct);
+            int released = await WorkflowKernel.EscrowReleaseLocalAsync(tx, req.Pool, req.HolderId, ct);
+            await FencedCommit.CommitOnceAsync(tx, ct);
+            if (released > 0)
+            {
+                this.NotifyEscrow(http);
+            }
+
+            return Results.Ok(new { cellId = options.CellId, pool = req.Pool, released });
         }
 
         internal async Task<IResult> AuditAsync(string pool, HttpContext http, CancellationToken ct)
@@ -666,6 +785,47 @@ internal static class CrossDomainRelayAndEpochRouting
             await FencedCommit.CommitOnceAsync(tx, ct);
             return Results.Ok(new { bucketId, cellId, uncertainWorkChargesRemaining = remaining });
         }
+
+        internal async Task<IResult> SeedPoolAsync(HttpContext http, CancellationToken ct)
+        {
+            if (await AuthorizeR14OperatorRouteAsync(http, options) is { } authFailure)
+            {
+                return authFailure;
+            }
+
+            (EscrowSeedPoolHttpRequest? req, IResult? bodyFailure) = await TryReadJsonBodyAsync<EscrowSeedPoolHttpRequest>(http.Request, ct);
+            if (bodyFailure is not null)
+            {
+                return bodyFailure;
+            }
+
+            if (req is null || string.IsNullOrWhiteSpace(req.Pool) || req.TotalBudget < 0 || req.ProtectedFloor < 0)
+            {
+                return Results.BadRequest();
+            }
+
+            await SeedEscrowPoolAsync(dataSource, req.Pool, req.TotalBudget, req.ProtectedTenant, req.ProtectedFloor, req.LocalUnits ?? [], ct);
+            this.NotifyEscrow(http);
+            return Results.Ok(new { req.Pool, req.TotalBudget });
+        }
+
+        internal async Task<IResult> InitializeBucketRouteAsync(string bucketId, HttpContext http, CancellationToken ct)
+        {
+            if (await AuthorizeR14OperatorRouteAsync(http, options) is { } authFailure)
+            {
+                return authFailure;
+            }
+
+            (BucketInitializeHttpRequest? req, IResult? bodyFailure) = await TryReadJsonBodyAsync<BucketInitializeHttpRequest>(http.Request, ct);
+            if (bodyFailure is not null)
+            {
+                return bodyFailure;
+            }
+
+            string ownerCell = string.IsNullOrWhiteSpace(req?.OwnerCell) ? options.CellId : req.OwnerCell;
+            await InitializeBucketAsync(dataSource, bucketId, ownerCell, ct);
+            return Results.Ok(new { bucketId, ownerCell });
+        }
     }
 
     private static async ValueTask<IResult?> AuthorizeR14OperatorRouteAsync(
@@ -712,9 +872,6 @@ internal static class CrossDomainRelayAndEpochRouting
 
         return null;
     }
-
-    private static Task RejectInvalidBucketEpochMiddlewareAsync(HttpContext http)
-        => Results.BadRequest(new { error = "invalid_bucket_epoch" }).ExecuteAsync(http);
 
     private static async ValueTask<(T? Body, IResult? Failure)> TryReadJsonBodyAsync<T>(HttpRequest request, CancellationToken ct)
         where T : class
@@ -809,31 +966,6 @@ internal static class CrossDomainRelayAndEpochRouting
         return true;
     }
 
-    private static async Task EvaluateBucketEpochMiddlewareAsync(
-        HttpContext http,
-        RequestDelegate next,
-        string bucketId,
-        long requestedEpoch,
-        BifrostServerOptions options,
-        NpgsqlDataSource dataSource,
-        BucketEpochDirectoryCache directoryCache)
-    {
-        IResult? fenced = await TryFenceBucketEpochRequestAsync(
-            http,
-            bucketId,
-            requestedEpoch,
-            options,
-            dataSource,
-            directoryCache);
-        if (fenced is not null)
-        {
-            await fenced.ExecuteAsync(http);
-            return;
-        }
-
-        await next(http);
-    }
-
     private static async ValueTask<object?> EvaluateBucketEpochFilterAsync(
         EndpointFilterInvocationContext context,
         EndpointFilterDelegate next,
@@ -920,16 +1052,7 @@ internal static class CrossDomainRelayAndEpochRouting
             statusCode: statusCode);
     }
 
-    internal static IEndpointRouteBuilder MapCrossDomainRelayEndpoints(
-        this IEndpointRouteBuilder endpoints,
-        NpgsqlDataSource workflowDataSource,
-        byte[] authSigningKey,
-        BifrostServerOptions? serverOptions = null) =>
-        endpoints.MapCrossDomainRelayEndpoints(
-            workflowDataSource,
-            new CapacityEscrowCoordinator(authSigningKey),
-            serverOptions);
-
+    [Bifrost.Conventions.TestSeam(Reason = "Pure HMAC certificate projection used by cross-cell escrow verification tests.")]
     internal static string SignEscrowCertificateBase64(
         byte[] authSigningKey,
         Guid transferId,
@@ -942,132 +1065,19 @@ internal static class CrossDomainRelayAndEpochRouting
             new CapacityEscrowCoordinator(authSigningKey)
                 .SignCertificate(transferId, pool, unitId, sourceCell, targetCell, policyRevision));
 
-    internal static IEndpointRouteBuilder MapCrossDomainRelayEndpoints(
-        this IEndpointRouteBuilder endpoints,
-        NpgsqlDataSource workflowDataSource,
-        CapacityEscrowCoordinator? escrowCoordinator = null,
-        BifrostServerOptions? serverOptions = null)
-    {
-        ArgumentNullException.ThrowIfNull(endpoints);
-        ArgumentNullException.ThrowIfNull(workflowDataSource);
-
-        var handlers = new RelayRoutes(workflowDataSource, escrowCoordinator, serverOptions);
-        endpoints.MapPeerAuthenticatedPost(InvocationsRoute, handlers.InvokeAsync);
-        endpoints.MapPeerAuthenticatedPost(RepliesRoute, handlers.ReplyAsync);
-        return endpoints;
-    }
-
-    private sealed class RelayRoutes(
-        NpgsqlDataSource workflowDataSource,
-        CapacityEscrowCoordinator? escrowCoordinator,
-        BifrostServerOptions? serverOptions)
-    {
-        internal async Task<IResult> InvokeAsync(HttpContext http, CancellationToken ct)
-        {
-            (CrossDomainInvocationHttpRequest? req, IResult? bodyFailure) = await TryReadJsonBodyAsync<CrossDomainInvocationHttpRequest>(http.Request, ct);
-            if (bodyFailure is not null)
-            {
-                return bodyFailure;
-            }
-
-            if (!TryCreateInvocationEnvelope(req, out CrossDomainInvocationEnvelope? envelope) || req is null || envelope is null)
-            {
-                return Results.BadRequest();
-            }
-
-            CapacityEscrowCoordinator? effectiveEscrow = escrowCoordinator ?? http.RequestServices.GetService<CapacityEscrowCoordinator>();
-            if (effectiveEscrow is not null && (string.IsNullOrWhiteSpace(req.AuthMacBase64) ||
-                    !TryDecodeBase64(req.AuthMacBase64, out byte[] authMac) ||
-                    !effectiveEscrow.VerifyCrossDomainInvocation(
-                        envelope.InvocationId,
-                        envelope.SourceDomain,
-                        envelope.TargetDomain,
-                        envelope.SourceRunId,
-                        envelope.SourceVisitId,
-                        envelope.SourceEpoch,
-                        envelope.ContractDigest,
-                        envelope.RequestFingerprint,
-                        authMac)))
-            {
-                return Results.Unauthorized();
-            }
-
-            BifrostServerOptions? effectiveOptions = serverOptions ?? http.RequestServices.GetService<BifrostServerOptions>();
-            if (effectiveOptions is not null &&
-                !string.IsNullOrWhiteSpace(effectiveOptions.SingleTenant) &&
-                TryParseWorkflowStartPayload(req.RequestPayloadJson, out CrossDomainWorkflowStartPayload? wfStart) &&
-                wfStart is not null &&
-                !string.Equals(wfStart.Tenant, effectiveOptions.SingleTenant, StringComparison.Ordinal))
-            {
-                return Results.StatusCode(StatusCodes.Status403Forbidden);
-            }
-
-            await using var connScope = await WorkflowConnectionScope.OpenAsync(workflowDataSource, ct);
-            var conn = connScope.Connection;
-            await using var tx = await conn.BeginTransactionAsync(ct);
-            CrossDomainAcceptResult result = await WorkflowKernel.AcceptCrossDomainInvocationAsync(tx, envelope, ct);
-            await FencedCommit.CommitOnceAsync(tx, ct);
-
-            var payload = new CrossDomainInvocationHttpResponse(
-                (short)result.Status,
-                result.TargetRunId,
-                result.Completed,
-                result.StoredReplyPayloadJson);
-
-            return result.Status == CrossDomainAcceptStatus.Conflict
-                ? Results.Json(payload, statusCode: StatusCodes.Status409Conflict)
-                : Results.Ok(payload);
-        }
-
-        internal async Task<IResult> ReplyAsync(HttpContext http, CancellationToken ct)
-        {
-            (CrossDomainReplyHttpRequest? req, IResult? bodyFailure) = await TryReadJsonBodyAsync<CrossDomainReplyHttpRequest>(http.Request, ct);
-            if (bodyFailure is not null)
-            {
-                return bodyFailure;
-            }
-
-            if (!TryCreateReplyEnvelope(req, out CrossDomainReplyEnvelope? envelope) || req is null || envelope is null)
-            {
-                return Results.BadRequest();
-            }
-
-            CapacityEscrowCoordinator? effectiveEscrow = escrowCoordinator ?? http.RequestServices.GetService<CapacityEscrowCoordinator>();
-            if (effectiveEscrow is not null && (string.IsNullOrWhiteSpace(req.AuthMacBase64) ||
-                    !TryDecodeBase64(req.AuthMacBase64, out byte[] replyMac) ||
-                    !effectiveEscrow.VerifyCrossDomainReply(envelope, replyMac)))
-            {
-                return Results.Unauthorized();
-            }
-
-            await using var connScope = await WorkflowConnectionScope.OpenAsync(workflowDataSource, ct);
-            var conn = connScope.Connection;
-            await using var tx = await conn.BeginTransactionAsync(ct);
-            CrossDomainReplyStatus status = await WorkflowKernel.ApplyCrossDomainReplyAsync(tx, envelope, ct);
-            await FencedCommit.CommitOnceAsync(tx, ct);
-
-            var payload = new CrossDomainReplyHttpResponse((short)status);
-            return status switch
-            {
-                CrossDomainReplyStatus.Conflict => Results.Json(payload, statusCode: StatusCodes.Status409Conflict),
-                CrossDomainReplyStatus.SupersededOrUnknown => Results.Json(payload, statusCode: StatusCodes.Status410Gone),
-                _ => Results.Ok(payload),
-            };
-        }
-    }
-
     internal static IApplicationBuilder UseBucketEpochRouting(
         this IApplicationBuilder app,
         NpgsqlDataSource controlDataSource,
         string localCellId,
         IReadOnlyDictionary<string, string>? cellEndpoints = null,
-        BucketEpochDirectoryCache? directoryCache = null)
+        BucketEpochDirectoryCache? directoryCache = null,
+        PathString? prefixPath = null)
     {
         ArgumentNullException.ThrowIfNull(app);
         ArgumentNullException.ThrowIfNull(controlDataSource);
         ArgumentException.ThrowIfNullOrWhiteSpace(localCellId);
 
-        var router = new BucketEpochRouter(controlDataSource, localCellId, cellEndpoints, directoryCache);
+        var router = new BucketEpochRouter(controlDataSource, localCellId, cellEndpoints, directoryCache, prefixPath);
         return app.Use(router.InvokeAsync);
     }
 
@@ -1075,12 +1085,18 @@ internal static class CrossDomainRelayAndEpochRouting
         NpgsqlDataSource controlDataSource,
         string localCellId,
         IReadOnlyDictionary<string, string>? cellEndpoints,
-        BucketEpochDirectoryCache? directoryCache)
+        BucketEpochDirectoryCache? directoryCache,
+        PathString? prefixPath)
     {
         internal async Task InvokeAsync(HttpContext context, RequestDelegate next)
         {
-            if (context.Request.Headers.TryGetValue(BucketIdHeader, out var values) &&
-                await this.TryFenceAsync(context, values)) return;
+            if ((prefixPath is not { } prefix || context.Request.Path.StartsWithSegments(prefix)) &&
+                context.Request.Headers.TryGetValue(BucketIdHeader, out var values) &&
+                await this.TryFenceAsync(context, values))
+            {
+                return;
+            }
+
             await next(context);
         }
 
@@ -1099,15 +1115,7 @@ internal static class CrossDomainRelayAndEpochRouting
             BucketDirectoryEntry? entry = null;
             if (effectiveCache is null || !effectiveCache.TryGet(bucketId, out entry))
             {
-                await using var connScope = await WorkflowConnectionScope.OpenAsync(controlDataSource, context.RequestAborted);
-                var conn = connScope.Connection;
-                await using var tx = await conn.BeginTransactionAsync(context.RequestAborted);
-                entry = await WorkflowKernel.ReadBucketDirectoryAsync(tx, bucketId, context.RequestAborted);
-                await FencedCommit.CommitOnceAsync(tx, context.RequestAborted);
-                if (entry is not null)
-                {
-                    effectiveCache?.Upsert(entry);
-                }
+                entry = await this.TryReadUncachedBucketEntryAsync(bucketId, effectiveCache, context.RequestAborted);
             }
 
             if (entry is null)
@@ -1149,6 +1157,30 @@ internal static class CrossDomainRelayAndEpochRouting
                 },
                 context.RequestAborted);
             return true;
+        }
+
+        private async ValueTask<BucketDirectoryEntry?> TryReadUncachedBucketEntryAsync(
+            string bucketId,
+            BucketEpochDirectoryCache? effectiveCache,
+            CancellationToken cancellationToken)
+        {
+            try
+            {
+                await using var connScope = await WorkflowConnectionScope.OpenAsync(controlDataSource, cancellationToken);
+                await using var tx = await connScope.Connection.BeginTransactionAsync(cancellationToken);
+                BucketDirectoryEntry? entry = await WorkflowKernel.ReadBucketDirectoryAsync(tx, bucketId, cancellationToken);
+                await FencedCommit.CommitOnceAsync(tx, cancellationToken);
+                if (entry is not null)
+                {
+                    effectiveCache?.Upsert(entry);
+                }
+
+                return entry;
+            }
+            catch (PostgresException ex) when (ex.SqlState is PostgresErrorCodes.UndefinedTable or PostgresErrorCodes.InvalidSchemaName)
+            {
+                return null;
+            }
         }
     }
 
@@ -1350,6 +1382,7 @@ internal static class CrossDomainRelayAndEpochRouting
             rep.ReplyPayloadJson);
     }
 
+    [Bifrost.Conventions.TestSeam(Reason = "Pure cross-domain payload fingerprint projection verified by tamper-rejection tests.")]
     internal static string ComputeFingerprintBase64(string payloadJson)
         => Convert.ToBase64String(WorkflowKernel.ComputeCrossDomainFingerprint(payloadJson));
 
@@ -1939,6 +1972,7 @@ internal sealed class CapacityEscrowOutboxHostedService(
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
+        await this.RecoverPendingResizeOnStartupAsync(stoppingToken);
         while (!stoppingToken.IsCancellationRequested && !this.wakeSignal.IsCompleted)
         {
             long observed = this.wakeSignal.Observe();
@@ -1952,6 +1986,45 @@ internal sealed class CapacityEscrowOutboxHostedService(
             {
                 break;
             }
+        }
+    }
+
+    private async Task RecoverPendingResizeOnStartupAsync(CancellationToken stoppingToken)
+    {
+        if (escrowCoordinator is null || options.PeerCellEndpoints.Count == 0)
+        {
+            return;
+        }
+
+        var cells = new Dictionary<string, NpgsqlDataSource>(StringComparer.Ordinal)
+        {
+            [options.CellId] = dataSource,
+        };
+        await this.TryRecoverPoolResizeAsync(cells, options.DefaultPool, stoppingToken);
+        foreach (string pool in options.AdditionalPools.Keys)
+        {
+            await this.TryRecoverPoolResizeAsync(cells, pool, stoppingToken);
+        }
+    }
+
+    private async Task TryRecoverPoolResizeAsync(
+        IReadOnlyDictionary<string, NpgsqlDataSource> cells,
+        string pool,
+        CancellationToken stoppingToken)
+    {
+        try
+        {
+            await escrowCoordinator!.RecoverPendingResizeAsync(cells, pool, stoppingToken);
+        }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+        {
+        }
+        catch (PostgresException ex) when (ex.SqlState is PostgresErrorCodes.UndefinedTable or PostgresErrorCodes.InvalidSchemaName)
+        {
+        }
+        catch (Exception ex)
+        {
+            logger?.LogWarning(ex, "Startup capacity escrow resize recovery failed for pool {Pool} on cell {CellId}.", pool, options.CellId);
         }
     }
 

@@ -7,6 +7,7 @@
 using System.Globalization;
 using System.Text.Json;
 using Bifrost.Analyzers.Shared;
+using Bifrost.Buffers;
 using Bifrost.Generators.Helpers;
 using Bifrost.Generators.ServiceModel.Compilation;
 using Microsoft.CodeAnalysis.Operations;

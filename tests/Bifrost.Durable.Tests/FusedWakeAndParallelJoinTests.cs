@@ -37,127 +37,140 @@ public sealed class FusedWakeAndParallelJoinTests
         await using var counted = ExchangeCounter.Open(baseConn);
         await EnsureStoresAsync(source, ct);
 
-        var kernel = new TestFusedKernel(counted.DataSource, pool);
+        await using var kernel = new TestFusedKernel(counted.DataSource, pool);
+        string okFingerprint = new('a', 64);
+        var options = new WorkflowKernel.WaitInputBatchOptions
+        {
+            Pool = pool,
+            AllocationLimits = new AllocationLimits { Pool = 64, PerTenant = 16 },
+            PendingLimits = new WorkflowPendingLimits { Pool = 64, PerTenant = 16 },
+        };
         try
         {
+            await EnsurePoolAsync(source, pool, ct);
             var sigRun = await SeedWaitingSignalRunAsync(source, tenant, pool, "sig-late-1", ct);
             long exchangesBefore = counted.Exchanges;
 
-            Guid nextInv = Guid.CreateVersion7();
-            Guid nextWork = Guid.CreateVersion7();
-            Guid nextLease = Guid.CreateVersion7();
-            var sigResult = await kernel.DeliverSignalAndClaimAsync(
-                new WorkflowKernel.FusedSignalClaimRequest(
-                    pool,
-                    sigRun.Key,
-                    ExpectedGeneration: 1,
-                    ExpectedRevision: 1,
-                    sigRun.CursorId,
-                    DeduplicationId: "dedup-late-1",
-                    SignalName: "approved",
-                    PayloadSchema: "sig.v1",
-                    PayloadSha256: "sha-late-1",
-                    PayloadJson: "{\"ok\":true}",
-                    Actor: "tester",
-                    NextStatus: "Running",
-                    NextNode: "post_signal_step",
-                    NextEffectScope: nextInv.ToString("N"),
-                    StateJson: "{\"approved\":true}",
-                    LoopsJson: "{}",
-                    StagedJson: null,
-                    NextInvocationId: nextInv,
-                    NextWorkId: nextWork,
-                    NextLeaseId: nextLease,
-                    GrantLease: true),
-                ct);
+            var nextInv = WorkflowKernel.InvocationId.From(Guid.CreateVersion7());
+            var nextWork = WorkflowKernel.WorkId.From(Guid.CreateVersion7());
+            var nextLease = WorkflowKernel.LeaseId.From(Guid.CreateVersion7());
+            var sigProposal = new WorkflowKernel.WaitProposal(
+                WorkflowKernel.RunRevision.From(1),
+                WorkflowKernel.WaitSuccessor.Dispatch(
+                    "post_signal_step",
+                    nextInv,
+                    new WorkflowKernel.StepLeaseClaim(nextWork, nextLease),
+                    effectScope: nextInv.Value.ToString("N")),
+                "{\"approved\":true}");
+            var sigInput = WorkflowKernel.WaitInput.Signal(
+                sigRun.Key,
+                WorkflowKernel.SignalDeliveryId.From("dedup-late-1"),
+                "approved",
+                "{\"ok\":true}",
+                WorkflowKernel.SignalFingerprint.From(okFingerprint),
+                WorkflowKernel.RunGeneration.From(1),
+                payloadSchema: "sig.v1",
+                actor: "tester").WithProposal(sigProposal);
+
+            var sigResults = await kernel.ApplyWaitInputsAsync([sigInput], options, ct);
+            var sigResult = sigResults[0];
+            var sigApplied = AppliedOf(sigResult) ?? throw new InvalidOperationException("Expected applied signal result.");
+            var sigLease = sigApplied.Lease ?? throw new InvalidOperationException("Expected granted post-signal lease.");
 
             long exchangesAfterSignal = counted.Exchanges - exchangesBefore;
             await Assert.That(sigResult.Code).IsEqualTo(WorkflowKernel.WaitInputCode.Applied);
-            await Assert.That(sigResult.Admitted).IsTrue();
-            await Assert.That(sigResult.Revision).IsEqualTo(2);
-            await Assert.That(sigResult.LeaseExpiresAt).IsNotNull();
+            await Assert.That(sigApplied.Revision.Value).IsEqualTo(2);
+            await Assert.That(sigLease.ExpiresAt).IsGreaterThan(DateTimeOffset.MinValue);
             await Assert.That(exchangesAfterSignal).IsGreaterThanOrEqualTo(1L);
             await Assert.That(exchangesAfterSignal).IsLessThanOrEqualTo(2L).Because(
-                $"deliver_signal_and_claim_v1 must fuse delivery + post-wait claim into <= 2 exchanges/commits (observed {exchangesAfterSignal})");
+                $"WaitInputProposalLane (apply_wait_inputs_v1) must fuse delivery + post-wait claim into <= 2 exchanges/commits (observed {exchangesAfterSignal})");
 
-            var dupResult = await kernel.DeliverSignalAndClaimAsync(
-                new WorkflowKernel.FusedSignalClaimRequest(
-                    pool, sigRun.Key, 1, 1, sigRun.CursorId, "dedup-late-1", "approved",
-                    "sig.v1", "sha-late-1", "{\"ok\":true}", "tester", "Running", "post_signal_step",
-                    nextInv.ToString("N"), "{\"approved\":true}", "{}", null, nextInv, nextWork, nextLease, true),
-                ct);
-            await Assert.That(dupResult.Code).IsEqualTo(WorkflowKernel.WaitInputCode.Duplicate);
+            var dupResults = await kernel.ApplyWaitInputsAsync([sigInput], options, ct);
+            await Assert.That(dupResults[0].Code).IsEqualTo(WorkflowKernel.WaitInputCode.Duplicate);
 
-            var conflictNameResult = await kernel.DeliverSignalAndClaimAsync(
-                new WorkflowKernel.FusedSignalClaimRequest(
-                    pool, sigRun.Key, 1, 1, sigRun.CursorId, "dedup-late-1", "different-signal-name",
-                    "sig.v1", "sha-late-1", "{\"ok\":true}", "tester", "Running", "post_signal_step",
-                    nextInv.ToString("N"), "{\"approved\":true}", "{}", null, nextInv, nextWork, nextLease, true),
-                ct);
-            await Assert.That(conflictNameResult.Code).IsEqualTo(WorkflowKernel.WaitInputCode.Conflict);
+            var conflictInput = WorkflowKernel.WaitInput.Signal(
+                sigRun.Key,
+                WorkflowKernel.SignalDeliveryId.From("dedup-late-1"),
+                "different-signal-name",
+                "{\"ok\":true}",
+                WorkflowKernel.SignalFingerprint.From(okFingerprint),
+                WorkflowKernel.RunGeneration.From(1),
+                payloadSchema: "sig.v1",
+                actor: "tester").WithProposal(sigProposal);
+            var conflictResults = await kernel.ApplyWaitInputsAsync([conflictInput], options, ct);
+            await Assert.That(conflictResults[0].Code).IsEqualTo(WorkflowKernel.WaitInputCode.Conflict);
 
             var appRun = await SeedWaitingApprovalRunAsync(source, tenant, pool, "app-late-1", ct);
-            Guid appDecisionId = Guid.CreateVersion7();
-            Guid appInv = Guid.CreateVersion7();
-            Guid appWork = Guid.CreateVersion7();
-            Guid appLease = Guid.CreateVersion7();
+            var appDecisionId = WorkflowKernel.DecisionId.From(Guid.CreateVersion7());
+            var appInv = WorkflowKernel.InvocationId.From(Guid.CreateVersion7());
+            var appWork = WorkflowKernel.WorkId.From(Guid.CreateVersion7());
+            var appLease = WorkflowKernel.LeaseId.From(Guid.CreateVersion7());
+            var appProposal = new WorkflowKernel.WaitProposal(
+                WorkflowKernel.RunRevision.From(1),
+                WorkflowKernel.WaitSuccessor.Dispatch(
+                    "post_approval_step",
+                    appInv,
+                    new WorkflowKernel.StepLeaseClaim(appWork, appLease),
+                    effectScope: appInv.Value.ToString("N")),
+                "{\"ok\":true}");
+            var appInput = WorkflowKernel.WaitInput.Approval(
+                appRun.Key,
+                WorkflowKernel.VisitId.From(appRun.ApprovalId),
+                appDecisionId,
+                WorkflowKernel.ApprovalOutcome.Approved,
+                "reviewer",
+                WorkflowKernel.RunGeneration.From(1),
+                grants: ["ops"],
+                proposal: appProposal);
             long appExchangesBefore = counted.Exchanges;
 
-            var appResult = await kernel.RecordApprovalAndClaimAsync(
-                new WorkflowKernel.FusedApprovalClaimRequest(
-                    pool,
-                    appRun.Key,
-                    ExpectedGeneration: 1,
-                    ExpectedRevision: 1,
-                    appRun.ApprovalId,
-                    DecisionId: appDecisionId,
-                    DecisionStatus: "Approved",
-                    Actor: "reviewer",
-                    Reason: "ok",
-                    NextStatus: "Running",
-                    NextNode: "post_approval_step",
-                    NextEffectScope: appInv.ToString("N"),
-                    StateJson: "{\"ok\":true}",
-                    LoopsJson: "{}",
-                    StagedJson: null,
-                    NextInvocationId: appInv,
-                    NextWorkId: appWork,
-                    NextLeaseId: appLease,
-                    GrantLease: true),
-                ct);
+            var appResults = await kernel.ApplyWaitInputsAsync([appInput], options, ct);
+            var appResult = appResults[0];
+            var appApplied = AppliedOf(appResult);
 
             long appExchangesDelta = counted.Exchanges - appExchangesBefore;
             await Assert.That(appResult.Code).IsEqualTo(WorkflowKernel.WaitInputCode.Applied);
-            await Assert.That(appResult.Admitted).IsTrue();
+            await Assert.That(appApplied?.Lease).IsNotNull();
             await Assert.That(appExchangesDelta).IsGreaterThanOrEqualTo(1L);
             await Assert.That(appExchangesDelta).IsLessThanOrEqualTo(2L);
 
-            var appDup = await kernel.RecordApprovalAndClaimAsync(
-                new WorkflowKernel.FusedApprovalClaimRequest(
-                    pool, appRun.Key, 1, 1, appRun.ApprovalId, appDecisionId, "Approved",
-                    "reviewer", "ok", "Running", "post_approval_step", appInv.ToString("N"),
-                    "{\"ok\":true}", "{}", null, appInv, appWork, appLease, true),
-                ct);
-            await Assert.That(appDup.Code).IsEqualTo(WorkflowKernel.WaitInputCode.Duplicate);
+            var appDup = await kernel.ApplyWaitInputsAsync([appInput], options, ct);
+            await Assert.That(appDup[0].Code).IsEqualTo(WorkflowKernel.WaitInputCode.Duplicate);
 
-            var appConflict = await kernel.RecordApprovalAndClaimAsync(
-                new WorkflowKernel.FusedApprovalClaimRequest(
-                    pool, appRun.Key, 1, 1, appRun.ApprovalId, Guid.CreateVersion7(), "Rejected",
-                    "reviewer", "no", "Running", "post_approval_step", appInv.ToString("N"),
-                    "{\"ok\":false}", "{}", null, appInv, appWork, appLease, true),
-                ct);
-            await Assert.That(appConflict.Code).IsEqualTo(WorkflowKernel.WaitInputCode.Conflict);
+            var appConflictInput = WorkflowKernel.WaitInput.Approval(
+                appRun.Key,
+                WorkflowKernel.VisitId.From(appRun.ApprovalId),
+                WorkflowKernel.DecisionId.From(Guid.CreateVersion7()),
+                WorkflowKernel.ApprovalOutcome.Rejected,
+                "reviewer",
+                WorkflowKernel.RunGeneration.From(1),
+                grants: ["ops"],
+                proposal: appProposal);
+            var appConflict = await kernel.ApplyWaitInputsAsync([appConflictInput], options, ct);
+            await Assert.That(appConflict[0].Code).IsEqualTo(WorkflowKernel.WaitInputCode.Conflict);
 
             var deniedRun = await SeedWaitingSignalRunAsync(source, tenant, pool, "sig-denied-1", ct);
-            Guid deniedInv = Guid.CreateVersion7();
-            var deniedResult = await kernel.DeliverSignalAndClaimAsync(
-                new WorkflowKernel.FusedSignalClaimRequest(
-                    pool, deniedRun.Key, 1, 1, deniedRun.CursorId, "dedup-denied-1", "approved",
-                    "sig.v1", "sha-denied-1", "{\"ok\":true}", "tester", "Running", "post_signal_step",
-                    deniedInv.ToString("N"), "{\"approved\":true}", "{}", null, deniedInv, Guid.CreateVersion7(), Guid.CreateVersion7(), GrantLease: false),
-                ct);
-            await Assert.That(deniedResult.Code).IsEqualTo(WorkflowKernel.WaitInputCode.Applied);
-            await Assert.That(deniedResult.Admitted).IsFalse();
+            var deniedInv = WorkflowKernel.InvocationId.From(Guid.CreateVersion7());
+            var deniedProposal = new WorkflowKernel.WaitProposal(
+                WorkflowKernel.RunRevision.From(1),
+                WorkflowKernel.WaitSuccessor.Dispatch(
+                    "post_signal_step",
+                    deniedInv,
+                    reservedSlot: null,
+                    effectScope: deniedInv.Value.ToString("N")),
+                "{\"approved\":true}");
+            var deniedInput = WorkflowKernel.WaitInput.Signal(
+                deniedRun.Key,
+                WorkflowKernel.SignalDeliveryId.From("dedup-denied-1"),
+                "approved",
+                "{\"ok\":true}",
+                WorkflowKernel.SignalFingerprint.From(okFingerprint),
+                WorkflowKernel.RunGeneration.From(1),
+                payloadSchema: "sig.v1",
+                actor: "tester").WithProposal(deniedProposal);
+            var deniedResults = await kernel.ApplyWaitInputsAsync([deniedInput], options, ct);
+            await Assert.That(deniedResults[0].Code).IsEqualTo(WorkflowKernel.WaitInputCode.Applied);
+            await Assert.That(AppliedOf(deniedResults[0])?.Lease).IsNull();
 
             long kind3Rows = await CountScalarAsync(
                 source,
@@ -243,7 +256,7 @@ public sealed class FusedWakeAndParallelJoinTests
         await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(baseConn);
         await EnsureStoresAsync(source, ct);
 
-        var kernel = new TestFusedKernel(source, pool);
+        await using var kernel = new TestFusedKernel(source, pool);
         try
         {
             var fork = await SeedFork4Async(source, tenant, pool, ct);
@@ -329,6 +342,21 @@ public sealed class FusedWakeAndParallelJoinTests
         await using var wfTx = await connScope.BeginRepeatableAttemptAsync(IsolationLevel.ReadCommitted, ct);
         await SchemaMigrator.ApplyAsync("workflow", SchemaMigrator.CurrentTarget("workflow"), wfTx.Transaction, ct);
         await FencedCommit.CommitAsync(wfTx, ct);
+    }
+
+    private static async Task EnsurePoolAsync(NpgsqlDataSource source, string pool, CancellationToken ct)
+    {
+        await using var connScope = await WorkflowConnectionScope.OpenAsync(source, ct);
+        await using var cmd = new NpgsqlCommand(
+            """
+            INSERT INTO bifrost_allocation.pool (pool, active_count, workflow_capacity, workflow_tenant_capacity, virtual_policy)
+            VALUES ($1, 0, 64, 16, 'fifo:1')
+            ON CONFLICT (pool) DO UPDATE
+            SET workflow_capacity = 64, workflow_tenant_capacity = 16, virtual_policy = 'fifo:1'
+            """,
+            connScope.Connection);
+        PgParamBuilder.For(cmd.Parameters).Text(pool);
+        await cmd.ExecuteNonQueryAsync(ct);
     }
 
     private static async Task<(WorkflowKernel.RunKey Key, Guid CursorId)> SeedWaitingSignalRunAsync(
@@ -485,6 +513,19 @@ public sealed class FusedWakeAndParallelJoinTests
         Guid? leaseId,
         CancellationToken ct)
     {
+        await using (var gen = new NpgsqlCommand(
+            """
+            INSERT INTO bifrost_allocation.generation (tenant, scope, generation)
+            VALUES ($1, $2, 1)
+            ON CONFLICT (tenant, scope) DO NOTHING
+            """,
+            conn,
+            tx))
+        {
+            PgParamBuilder.For(gen.Parameters).Text(tenant).Text($"wf:{wfName}@1:{scopeName}");
+            await gen.ExecuteNonQueryAsync(ct);
+        }
+
         await using (var cmd = new NpgsqlCommand(
             """
             INSERT INTO bifrost_server.workflow_run (
@@ -548,6 +589,7 @@ public sealed class FusedWakeAndParallelJoinTests
         await ExecDeleteAsync(scope.Connection, tx.Transaction, "DELETE FROM bifrost_server.workflow_checkpoint WHERE run_id IN (SELECT run_id FROM bifrost_server.workflow_run WHERE tenant = $1)", tenant, ct);
         await ExecDeleteAsync(scope.Connection, tx.Transaction, "DELETE FROM bifrost_server.workflow_run WHERE tenant = $1", tenant, ct);
         await ExecDeleteAsync(scope.Connection, tx.Transaction, "DELETE FROM bifrost_server.workflow_queue WHERE tenant = $1", tenant, ct);
+        await ExecDeleteAsync(scope.Connection, tx.Transaction, "DELETE FROM bifrost_allocation.generation WHERE tenant = $1", tenant, ct);
         await ExecDeleteAsync(scope.Connection, tx.Transaction, "DELETE FROM bifrost_allocation.pool_tenant_active WHERE tenant = $1", tenant, ct);
         await ExecDeleteAsync(scope.Connection, tx.Transaction, "DELETE FROM bifrost_allocation.pool WHERE pool = 'p-' || $1", tenant, ct);
         await FencedCommit.CommitAsync(tx, ct);
@@ -560,15 +602,46 @@ public sealed class FusedWakeAndParallelJoinTests
         await cmd.ExecuteNonQueryAsync(ct);
     }
 
+    private static WorkflowKernel.WaitApplied? AppliedOf(WorkflowKernel.WaitInputResult result) =>
+        result.Match<WorkflowKernel.WaitApplied?>(
+            applied: static applied => applied,
+            duplicate: static _ => null,
+            decidedNotAdvanced: static _ => null,
+            buffered: static _ => null,
+            waitingForDecision: static _ => null,
+            stale: static _ => null,
+            busy: static _ => null,
+            conflict: static _ => null,
+            forbidden: static _ => null,
+            notFound: static _ => null,
+            superseded: static _ => null,
+            terminal: static _ => null,
+            expired: static _ => null,
+            notDue: static _ => null,
+            invalid: static _ => null);
+
     private sealed record SeededArm(WorkflowKernel.RunKey Key, Guid WorkId, Guid LeaseId);
 
     private sealed record SeededFork4(Guid ParentRunId, Guid BarrierId, SeededArm[] Arms);
 
-    private sealed class TestFusedKernel(NpgsqlDataSource dataSource, string pool) : WorkflowKernel
+    private sealed class TestFusedKernel : WorkflowKernel, IAsyncDisposable
     {
-        protected override NpgsqlDataSource DataSource => dataSource;
+        private readonly NpgsqlDataSource dataSource;
+        private readonly string pool;
+        private readonly GroupCommitLane<WaitInputProposalBatchItem, WaitInputResult> waitInputProposalLane;
+        private readonly GroupCommitLane<FinishParallelArmRequest, FoldedParallelArmResult> parallelArmFoldLane;
 
-        protected override string DefaultPool => pool;
+        public TestFusedKernel(NpgsqlDataSource dataSource, string pool)
+        {
+            this.dataSource = dataSource;
+            this.pool = pool;
+            this.waitInputProposalLane = this.CreateWaitInputProposalLane();
+            this.parallelArmFoldLane = this.CreateParallelArmFoldLane();
+        }
+
+        protected override NpgsqlDataSource DataSource => this.dataSource;
+
+        protected override string DefaultPool => this.pool;
 
         protected override string ServiceSchema => string.Empty;
 
@@ -576,6 +649,16 @@ public sealed class FusedWakeAndParallelJoinTests
 
         protected override TimeSpan StepLeaseDuration => TimeSpan.FromMinutes(5);
 
+        protected override GroupCommitLane<WaitInputProposalBatchItem, WaitInputResult> WaitInputProposalLane => this.waitInputProposalLane;
+
+        protected override GroupCommitLane<FinishParallelArmRequest, FoldedParallelArmResult> ParallelArmFoldLane => this.parallelArmFoldLane;
+
         protected override string SerializeCarrierStubPayload(string workflowName, int workflowVersion) => "{}";
+
+        public async ValueTask DisposeAsync()
+        {
+            await this.waitInputProposalLane.DisposeAsync();
+            await this.parallelArmFoldLane.DisposeAsync();
+        }
     }
 }

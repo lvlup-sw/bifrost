@@ -900,6 +900,31 @@ internal abstract partial class WorkflowKernel
         return new TimedHorizon(row.DateTimeOffsetOrNull(0), row.DateTimeOffsetOrNull(1));
     }
 
+    internal readonly record struct ParkRetryBackoffRequest(
+        string Tenant,
+        Guid WorkId,
+        Guid InvocationId,
+        Guid LeaseId,
+        Run Run,
+        int ExpectedRevision,
+        string TargetPool,
+        TimeSpan Delay);
+
+    /// <summary>Gets the optional host-owned group-commit lane for coalesced retry backoff parks (<c>park_timed_wait_v1</c>).</summary>
+    protected virtual GroupCommitLane<ParkRetryBackoffRequest, DateTimeOffset?>? RetryBackoffParkLane => null;
+
+    /// <summary>Creates a host-owned <see cref="GroupCommitLane{TIn, TOut}"/> bound to <c>park_timed_wait_v1</c>.</summary>
+    internal GroupCommitLane<ParkRetryBackoffRequest, DateTimeOffset?> CreateRetryBackoffParkLane() =>
+        new(
+            this.ExecuteParkRetryBackoffBatchAsync,
+            maxBatchSize: 64,
+            maxConcurrency: 2,
+            minLinger: TimeSpan.Zero,
+            maxLinger: TimeSpan.FromMicroseconds(500),
+            lifetimeToken: this.LifetimeToken,
+            isolateItemAsync: this.ExecuteSingleParkRetryBackoffAsync,
+            isItemFault: static ex => ex is PostgresException { InvariantSeverity: "ERROR" } or BucketEpochFenceException);
+
     /// <summary>
     /// Parks a timed retry backoff. The delay goes to <c>park_timed_wait_v1</c> as a duration, and the function adds it to
     /// its own clock sample after its lock (DR-4), so no clock of the host decides the due time. The host arms its local
@@ -915,43 +940,157 @@ internal abstract partial class WorkflowKernel
         CancellationToken cancellationToken)
     {
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(delay, TimeSpan.Zero);
-        await using var connScope = await WorkflowConnectionScope.OpenAsync(this.DataSource, cancellationToken);
-        using var columns = PooledUnnestBatch.Open();
-        await using var cmd = new NpgsqlCommand(ParkTimedWaitCallSql, connScope.Connection);
-        PgParamBuilder.For(cmd.Parameters)
-            .Single<int>(NpgsqlDbType.Integer, columns, 0)
-            .Single<string>(NpgsqlDbType.Text, columns, targetPool)
-            .Single<short>(NpgsqlDbType.Smallint, columns, QueueKindRetryBackoff)
-            .Single<string>(NpgsqlDbType.Text, columns, grant.Tenant)
-            .Single<string>(NpgsqlDbType.Text, columns, run.WorkflowName)
-            .Single<int>(NpgsqlDbType.Integer, columns, run.WorkflowVersion)
-            .Single<string>(NpgsqlDbType.Text, columns, run.Scope)
-            .Single<long>(NpgsqlDbType.Bigint, columns, run.Generation)
-            .Single<int>(NpgsqlDbType.Integer, columns, expectedRevision)
-            .Single<Guid?>(NpgsqlDbType.Uuid, columns, grant.WorkId)
-            .Single<Guid?>(NpgsqlDbType.Uuid, columns, lease.LeaseId)
-            .Single<Guid>(NpgsqlDbType.Uuid, columns, grant.InvocationId)
-            .Single<DateTimeOffset?>(NpgsqlDbType.TimestampTz, columns, null)
-            .Single<string>(NpgsqlDbType.Text, columns, string.Empty)
-            .Single<string>(NpgsqlDbType.Text, columns, string.Empty)
-            .Single<string>(NpgsqlDbType.Text, columns, "{}")
-            .Single<string>(NpgsqlDbType.Text, columns, "{}")
-            .Single<string>(NpgsqlDbType.Text, columns, string.Empty)
-            .Bool(!this.PrefixGenerationScope)
-            .Single<TimeSpan>(NpgsqlDbType.Interval, columns, delay);
-
-        await using var call = await this.EnterFenceAsync(cancellationToken, grant.Tenant, run.Scope);
-        await using var fenced = await call.ReadFunctionAsync(cmd, cancellationToken);
-        if (!await fenced.Reader.ReadAsync(cancellationToken))
+        var request = new ParkRetryBackoffRequest(
+            grant.Tenant,
+            grant.WorkId,
+            grant.InvocationId,
+            lease.LeaseId,
+            run,
+            expectedRevision,
+            targetPool,
+            delay);
+        DateTimeOffset? parkedAt = this.RetryBackoffParkLane is { } lane
+            ? await lane.EnqueueAsync(request, cancellationToken)
+            : await this.ExecuteSingleParkRetryBackoffAsync(request, cancellationToken);
+        if (parkedAt is not { } instant)
         {
             return false;
         }
 
-        DateTimeOffset parkedAt = PgRowReader.Over(fenced.Reader).DateTimeOffset(1);
-        this.ObserveDatabaseTime(parkedAt);
         this.RecordTimedWaitParked();
-        this.OnTimedWaitScheduled(targetPool, delay < DateTimeOffset.MaxValue - parkedAt ? parkedAt + delay : DateTimeOffset.MaxValue);
+        this.OnTimedWaitScheduled(targetPool, delay < DateTimeOffset.MaxValue - instant ? instant + delay : DateTimeOffset.MaxValue);
         return true;
+    }
+
+    private async ValueTask<DateTimeOffset?> ExecuteSingleParkRetryBackoffAsync(
+        ParkRetryBackoffRequest request,
+        CancellationToken cancellationToken)
+    {
+        using var input = PooledArrayLease<ParkRetryBackoffRequest>.Rent(1);
+        using var output = PooledArrayLease<DateTimeOffset?>.Rent(1);
+        input.Span[0] = request;
+        await this.ExecuteParkRetryBackoffBatchAsync(input.Memory[..1], output.Memory[..1], cancellationToken);
+        return output.Span[0];
+    }
+
+    private async ValueTask ExecuteParkRetryBackoffBatchAsync(
+        ReadOnlyMemory<ParkRetryBackoffRequest> inputs,
+        Memory<DateTimeOffset?> outputs,
+        CancellationToken cancellationToken)
+    {
+        outputs.Span.Clear();
+        int count = inputs.Length;
+        if (count == 0)
+        {
+            return;
+        }
+
+        using var columns = PooledUnnestBatch.Open();
+        using var ords = columns.Rent<int>(count);
+        using var pools = columns.Rent<string>(count);
+        using var kinds = columns.Rent<short>(count);
+        using var tenants = columns.Rent<string>(count);
+        using var wfNames = columns.Rent<string>(count);
+        using var wfVers = columns.Rent<int>(count);
+        using var scopes = columns.Rent<string>(count);
+        using var gens = columns.Rent<long>(count);
+        using var revs = columns.Rent<int>(count);
+        using var workIds = columns.Rent<Guid?>(count);
+        using var leaseIds = columns.Rent<Guid?>(count);
+        using var invIds = columns.Rent<Guid>(count);
+        using var dueAts = columns.Rent<DateTimeOffset?>(count);
+        using var nextNodes = columns.Rent<string>(count);
+        using var effectScopes = columns.Rent<string>(count);
+        using var states = columns.Rent<string>(count);
+        using var loops = columns.Rent<string>(count);
+        using var staged = columns.Rent<string>(count);
+        using var delays = columns.Rent<TimeSpan>(count);
+        PopulateParkRetryBackoffColumns(
+            inputs.Span, ords.Span, pools.Span, kinds.Span, tenants.Span, wfNames.Span, wfVers.Span, scopes.Span,
+            gens.Span, revs.Span, workIds.Span, leaseIds.Span, invIds.Span, dueAts.Span, nextNodes.Span,
+            effectScopes.Span, states.Span, loops.Span, staged.Span, delays.Span);
+
+        await using var connScope = await WorkflowConnectionScope.OpenAsync(this.DataSource, cancellationToken);
+        await using var cmd = new NpgsqlCommand(ParkTimedWaitCallSql, connScope.Connection);
+        PgParamBuilder.For(cmd.Parameters)
+            .Array(NpgsqlDbType.Integer, ords)
+            .Array(NpgsqlDbType.Text, pools)
+            .Array(NpgsqlDbType.Smallint, kinds)
+            .Array(NpgsqlDbType.Text, tenants)
+            .Array(NpgsqlDbType.Text, wfNames)
+            .Array(NpgsqlDbType.Integer, wfVers)
+            .Array(NpgsqlDbType.Text, scopes)
+            .Array(NpgsqlDbType.Bigint, gens)
+            .Array(NpgsqlDbType.Integer, revs)
+            .Array(NpgsqlDbType.Uuid, workIds)
+            .Array(NpgsqlDbType.Uuid, leaseIds)
+            .Array(NpgsqlDbType.Uuid, invIds)
+            .Array(NpgsqlDbType.TimestampTz, dueAts)
+            .Array(NpgsqlDbType.Text, nextNodes)
+            .Array(NpgsqlDbType.Text, effectScopes)
+            .Array(NpgsqlDbType.Text, states)
+            .Array(NpgsqlDbType.Text, loops)
+            .Array(NpgsqlDbType.Text, staged)
+            .Bool(!this.PrefixGenerationScope)
+            .Array(NpgsqlDbType.Interval, delays);
+
+        await using var call = await this.EnterFenceAsync(cancellationToken, tenants.Segment, scopes.Segment);
+        await using var fenced = await call.ReadFunctionAsync(cmd, cancellationToken);
+        while (await fenced.Reader.ReadAsync(cancellationToken))
+        {
+            var row = PgRowReader.Over(fenced.Reader);
+            int ord = row.Int32(0);
+            DateTimeOffset parkedAt = row.DateTimeOffset(1);
+            this.ObserveDatabaseTime(parkedAt);
+            outputs.Span[ord] = parkedAt;
+        }
+    }
+
+    private static void PopulateParkRetryBackoffColumns(
+        ReadOnlySpan<ParkRetryBackoffRequest> items,
+        Span<int> ords,
+        Span<string> pools,
+        Span<short> kinds,
+        Span<string> tenants,
+        Span<string> wfNames,
+        Span<int> wfVers,
+        Span<string> scopes,
+        Span<long> gens,
+        Span<int> revs,
+        Span<Guid?> workIds,
+        Span<Guid?> leaseIds,
+        Span<Guid> invIds,
+        Span<DateTimeOffset?> dueAts,
+        Span<string> nextNodes,
+        Span<string> effectScopes,
+        Span<string> states,
+        Span<string> loops,
+        Span<string> staged,
+        Span<TimeSpan> delays)
+    {
+        for (int i = 0; i < items.Length; i++)
+        {
+            var r = items[i];
+            ords[i] = i;
+            pools[i] = r.TargetPool;
+            kinds[i] = QueueKindRetryBackoff;
+            tenants[i] = r.Tenant;
+            wfNames[i] = r.Run.WorkflowName;
+            wfVers[i] = r.Run.WorkflowVersion;
+            scopes[i] = r.Run.Scope;
+            gens[i] = r.Run.Generation;
+            revs[i] = r.ExpectedRevision;
+            workIds[i] = r.WorkId;
+            leaseIds[i] = r.LeaseId;
+            invIds[i] = r.InvocationId;
+            dueAts[i] = null;
+            nextNodes[i] = string.Empty;
+            effectScopes[i] = string.Empty;
+            states[i] = "{}";
+            loops[i] = "{}";
+            staged[i] = string.Empty;
+            delays[i] = r.Delay;
+        }
     }
 
     /// <summary>The due wait cursors and trailing remaining pool horizon returned by <c>claim_due_waits_v2</c>.</summary>

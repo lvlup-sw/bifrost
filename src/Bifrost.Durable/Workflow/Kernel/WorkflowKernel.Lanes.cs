@@ -201,7 +201,7 @@ internal sealed class CarrierIntent
     internal static string KernelPayload(WorkflowKernel.Run run, PinnedSelection selection)
     {
         ArgumentNullException.ThrowIfNull(selection);
-        using var writerScope = PooledJsonWriterScope.RentValidatedRelaxed();
+        using var writerScope = PooledJsonWriterScope.RentDefaultEscaping();
         var writer = writerScope.Writer;
         writer.WriteStartObject();
         writer.WriteStartObject("bifrost.kernel.run");
@@ -367,7 +367,7 @@ internal sealed record PinnedSelection
     /// <returns>The JSON text.</returns>
     internal string Describe()
     {
-        using var writerScope = PooledJsonWriterScope.RentValidatedRelaxed();
+        using var writerScope = PooledJsonWriterScope.RentDefaultEscaping();
         var writer = writerScope.Writer;
         this.Write(writer);
         writer.Flush();
@@ -571,8 +571,6 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
     protected abstract WorkflowPendingLimits PendingLimits { get; }
 
     protected abstract AllocationLimits AllocationLimits { get; }
-
-    protected override AllocationLimits? DefaultAllocationLimits => this.AllocationLimits;
 
     protected abstract ValueTask<(NpgsqlConnection Connection, bool Rented)> OpenWorkflowBatchConnectionAsync();
 

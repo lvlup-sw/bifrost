@@ -398,14 +398,14 @@ public sealed partial class ServerWorkflowRuntime
             if (this.attempt.Retryable && ended && outcome.Outcome.Kind == AllocationOutcomeKind.Failed && this.attemptNumber < (retry?.MaxAttempts ?? 4))
             {
                 await this.ReleaseSessionAsync();
-                if (retry is { Delay.Ticks: > 0 } &&
-                    await owner.TryParkRetryAsync(lane, this.currentGrant, this.currentLease, this.currentPayload, this.attemptNumber, retry.Delay, cancellationToken))
+                TimeSpan? backoff = retry is { Delay.Ticks: > 0 } ? retry.Delay : retry is null ? TimeSpan.FromMilliseconds(25) : null;
+                if (backoff is { } delay && await this.TryParkForRetryDelayAsync(step.WorkflowStep, delay))
                 {
                     await owner.LeaveLanesAsync(lane, grant, this.currentGrant, this.currentLease, fromDispatcherWorker);
                     return new AllocationOutcome(AllocationOutcomeKind.None, Reason: "RetryDelayed");
                 }
 
-                if (await this.TryRotateLeaseAsync(step.WorkflowStep, retry is null))
+                if (await this.TryRotateLeaseAsync(step.WorkflowStep))
                 {
                     return null;
                 }
@@ -422,6 +422,14 @@ public sealed partial class ServerWorkflowRuntime
             }
 
             return step.WorkflowStep ? await this.CommitWorkflowAsync(outcome) : await this.CommitJobAsync(outcome);
+        }
+
+        private ValueTask<bool> TryParkForRetryDelayAsync(bool workflowStep, TimeSpan delay)
+        {
+            owner.StoreAttemptCount(this.currentGrant.Tenant, this.currentGrant.InvocationId, this.attemptNumber);
+            return workflowStep && this.currentPayload.ContinuationContext is not null
+                ? owner.TryParkRetryAsync(lane, this.currentGrant, this.currentLease, this.currentPayload, this.attemptNumber, delay, cancellationToken)
+                : ServerWorkflowStore.TryParkIntentRetryAsync(owner.dataSource, this.currentGrant.Tenant, this.currentGrant.WorkId, this.currentLease.LeaseId, delay, cancellationToken);
         }
 
         private async ValueTask<(StepExecutionOutcome Outcome, bool Ended)> EndLostAttemptAsync(bool workflowStep, StepExecutionOutcome outcome)
@@ -447,7 +455,7 @@ public sealed partial class ServerWorkflowRuntime
             new() { Outcome = new AllocationOutcome(AllocationOutcomeKind.ReviewRequired, Reason: "UnconfirmedExternalEffectPermit") };
 
         [Bifrost.Conventions.HotExecutionPath]
-        private async ValueTask<bool> TryRotateLeaseAsync(bool workflowStep, bool defaultDelay)
+        private async ValueTask<bool> TryRotateLeaseAsync(bool workflowStep)
         {
             AllocationLease? rotated = this.currentGrant.KernelLease
                 ? await lane.Kernel.TryRotateKernelLeaseForRetryAsync(this.currentGrant, this.currentLease, DescribeRun(this.currentPayload), cancellationToken)
@@ -464,11 +472,6 @@ public sealed partial class ServerWorkflowRuntime
             this.currentLease = rotated;
             this.currentPayload = this.currentPayload with { HydratePriorMemos = true };
             this.attemptNumber++;
-            if (defaultDelay)
-            {
-                await Task.Delay(TimeSpan.FromMilliseconds(25), cancellationToken);
-            }
-
             return true;
         }
 

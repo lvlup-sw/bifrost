@@ -378,8 +378,92 @@ public sealed partial class ServerWorkflowRuntime
             return (begun, null);
         }
 
+        var run = DescribeRun(currentPayload);
+        planned = await this.TryFoldPortableBufferedSignalAsync(
+            lane, program, currentGrant.Tenant, run, currentPayload, planned, cancellationToken);
         return await this.CommitPortableTransitionAsync(
-            lane, grant, currentGrant, currentLease, DescribeRun(currentPayload), planned, outcome, fromDispatcherWorker, cancellationToken);
+            lane, grant, currentGrant, currentLease, run, planned, outcome, fromDispatcherWorker, cancellationToken);
+    }
+
+    private async ValueTask<ServerTransition> TryFoldPortableBufferedSignalAsync(
+        ServerPoolLane lane,
+        ServerProgram program,
+        string tenant,
+        WorkflowKernel.Run run,
+        DispatchedGrantPayload currentPayload,
+        ServerTransition planned,
+        CancellationToken cancellationToken)
+    {
+        if (planned.RunStatus != ServerWorkflowRunStatus.Waiting
+            || planned.Continuation.NextNode is not { } waitNode
+            || program.Table(run.WorkflowName, run.WorkflowVersion) is not { } table
+            || !table.Nodes.TryGetValue(waitNode, out var nodeDef)
+            || nodeDef.Kind != NodeKind.Signal
+            || nodeDef.Signal is not { } signalDef
+            || string.IsNullOrEmpty(signalDef.SignalName))
+        {
+            return planned;
+        }
+
+        var key = WorkflowKernel.RunKey.From(tenant, run.WorkflowName, run.WorkflowVersion, run.Scope);
+        WorkflowKernel.BufferedSignal? buffered = await lane.Kernel.TryReadNextBufferedSignalAsync(
+            key,
+            run.Generation,
+            signalDef.SignalName,
+            signalDef.PayloadSchema,
+            cancellationToken);
+        if (buffered is null)
+        {
+            return planned;
+        }
+
+        JsonElement rawPayload = DetachedJson.ParseElement(buffered.PayloadJson);
+        if (!program.TryAdmitSignal(run.WorkflowName, run.WorkflowVersion, waitNode, rawPayload, out var admitted))
+        {
+            return planned;
+        }
+
+        var identity = program.Run(run.Scope, run.Generation, run.WorkflowName, run.WorkflowVersion);
+        var waitState = UnwrapOrSerializeJsonElement(planned.Continuation.NextState.Payload);
+        var waitLoops = LoopsOf(planned.Continuation.LoopIterations);
+        var folded = program.PlanSignal(
+            identity,
+            planned.ExpectedRunRevision,
+            waitNode,
+            waitState,
+            waitLoops,
+            admitted,
+            buffered.Delivery.Value,
+            this.clock.GetUtcNow());
+        if (folded is null
+            || folded.Failure is not null
+            || (!folded.HasDispatch && !folded.IsSettled)
+            || EmbeddedWorkflowKernelStore.EntersComposition(folded))
+        {
+            return planned;
+        }
+
+        if (planned.SideRecords is { Count: > 0 } priorRecords)
+        {
+            folded.Carry(priorRecords);
+        }
+
+        string waitStateJson = SerializeStoredStateEnvelope(planned.Continuation.NextState);
+        string waitLoopsJson = planned.Continuation.LoopIterations.Count == 0
+            ? "{}"
+            : JsonSerializer.Serialize(planned.Continuation.LoopIterations, WireOptions);
+        folded.Carry([WorkflowKernel.KernelSideRecord.ConsumedBufferedSignal(
+            signalDef.SignalName,
+            buffered.Delivery.Value,
+            waitNode,
+            waitStateJson,
+            waitLoopsJson)]);
+        return this.ToServerTransition(
+            program,
+            currentPayload.DeploymentId!,
+            folded,
+            planned.Continuation.NextState,
+            planned.ExpectedRunRevision);
     }
 
     /// <summary>
@@ -425,6 +509,20 @@ public sealed partial class ServerWorkflowRuntime
             }
 
             if (planned.IsSettled &&
+                currentGrant.KernelLease &&
+                planned.Failure is null &&
+                HasOnlyArmSettlement(planned.SideRecords) &&
+                EmbeddedWorkflowKernelStore.TryParseForkArmScope(run.Scope, out _, out Guid barrierId, out int armIndex))
+            {
+                var (armApplied, armFoldedResult) = await this.TryFoldPortableForkArmAsync(
+                    lane, grant, currentGrant, currentLease, run, planned, outcome, barrierId, armIndex, fromDispatcherWorker, cancellationToken);
+                if (armApplied)
+                {
+                    return armFoldedResult;
+                }
+            }
+
+            if (planned.IsSettled &&
                 (planned.SideRecords is { Count: > 0 } || !fromDispatcherWorker || grant.DirectSingleSlotRunToken is not null || lane.Dispatcher.AvailableDirectSlots >= 0) &&
                 await lane.Kernel.EnqueueFusedTerminalStepAsync(grant, currentGrant, currentLease, run, outcome.ResultReference ?? string.Empty, planned, fromDispatcherWorker, cancellationToken))
             {
@@ -463,6 +561,161 @@ public sealed partial class ServerWorkflowRuntime
             await this.LeaveSettledStepAsync(lane, grant, currentGrant, currentLease, settled, fromDispatcherWorker);
             return (settled, null);
         }
+    }
+
+    private static bool HasOnlyArmSettlement(IReadOnlyList<WorkflowKernel.KernelSideRecord>? records) =>
+        records is null || records.Count == 0 || (records.Count == 1 && records[0].IsSettlement);
+
+    private async ValueTask<(bool Applied, (AllocationOutcome Outcome, ServerKernel.FusedNextStepGrant? Next) Result)> TryFoldPortableForkArmAsync(
+        ServerPoolLane lane,
+        AllocatedWorkGrant grant,
+        AllocatedWorkGrant currentGrant,
+        AllocationLease currentLease,
+        WorkflowKernel.Run run,
+        ServerTransition planned,
+        AllocationOutcome outcome,
+        Guid barrierId,
+        int armIndex,
+        bool fromDispatcherWorker,
+        CancellationToken cancellationToken)
+    {
+        Guid parentWorkId = Guid.CreateVersion7();
+        Guid parentLeaseId = Guid.CreateVersion7();
+        var folded = await lane.Kernel.FinishParallelArmAndFoldJoinAsync(
+            new WorkflowKernel.FinishParallelArmRequest(
+                lane.Name,
+                WorkflowKernel.RunKey.From(currentGrant.Tenant, run.WorkflowName, run.WorkflowVersion, run.Scope),
+                run.Generation,
+                planned.ExpectedRunRevision,
+                currentGrant.WorkId,
+                currentLease.LeaseId,
+                planned.Status,
+                planned.StateJson,
+                planned.LoopsJson,
+                barrierId,
+                armIndex,
+                parentWorkId,
+                parentLeaseId),
+            cancellationToken);
+        if (!folded.ArmApplied)
+        {
+            return (false, default);
+        }
+
+        if (!folded.JoinFolded)
+        {
+            grant.CompletedInline = true;
+            lane.Dispatcher.RecordInlineDispatcherCompletion(grant.DirectSingleSlotRunToken, fromDispatcherWorker);
+            this.HintParentOf(run.Scope);
+            return (true, (outcome, null));
+        }
+
+        var continued = await this.ContinueFoldedServerParentJoinAsync(
+            lane, grant, currentGrant, run, outcome, barrierId, parentWorkId, parentLeaseId, folded, fromDispatcherWorker, cancellationToken);
+        return (true, continued);
+    }
+
+    private async ValueTask<(AllocationOutcome Outcome, ServerKernel.FusedNextStepGrant? Next)> ContinueFoldedServerParentJoinAsync(
+        ServerPoolLane lane,
+        AllocatedWorkGrant grant,
+        AllocatedWorkGrant armGrant,
+        WorkflowKernel.Run armRun,
+        AllocationOutcome outcome,
+        Guid barrierId,
+        Guid parentWorkId,
+        Guid parentLeaseId,
+        WorkflowKernel.FoldedParallelArmResult folded,
+        bool fromDispatcherWorker,
+        CancellationToken cancellationToken)
+    {
+        string tenant = folded.ParentTenant ?? armGrant.Tenant;
+        string wfName = folded.ParentWorkflowName ?? armRun.WorkflowName;
+        int wfVer = folded.ParentWorkflowVersion ?? armRun.WorkflowVersion;
+        string parentScope = folded.ParentScope!;
+        long parentGen = folded.ParentGeneration ?? armRun.Generation;
+        int parentRev = folded.ParentRevision ?? 1;
+
+        var program = await this.ResolveProgramAsync(tenant, armRun.DeploymentId, armRun.GraphDigest, cancellationToken);
+        var parentEnvelope = folded.ParentStateJson is { } parentStateJson ? DeserializeStoredStateEnvelope(parentStateJson) : null;
+        if (program is not null && parentEnvelope is not null && folded.ParentNode is not null)
+        {
+            var parentRun = new WorkflowKernel.Run(wfName, wfVer, parentScope, armRun.DeploymentId, armRun.GraphDigest, parentGen);
+            var parentIdentity = program.Run(parentScope, parentGen, wfName, wfVer);
+            var syntheticSnapshot = BuildFoldedJoinSnapshot(parentRun, parentRev, folded.ParentNode, folded.ParentStateJson!, folded.ParentLoopsJson, barrierId, folded.ArmOutcomes, this.clock.GetUtcNow());
+            var (_, postJoin, _, _) = this.PlanParentWake(program, parentRun, parentIdentity, syntheticSnapshot, parentEnvelope);
+            if (postJoin is not null && postJoin.Children is null)
+            {
+                var closedBarrierTransition = postJoin.WithSideRecord(
+                    WorkflowKernel.KernelSideRecord.FoldedJoinBarrier(WorkflowKernel.VisitId.From(barrierId)));
+                var now = this.clock.GetUtcNow();
+                var parentLease = new AllocationLease(
+                    parentWorkId,
+                    parentLeaseId,
+                    folded.ParentLeaseExpiresAt ?? now.AddMinutes(5),
+                    string.Empty);
+                var parentGrant = new AllocatedWorkGrant(tenant, barrierId, parentWorkId, now, parentLease)
+                {
+                    KernelLease = true,
+                    DirectSingleSlotRunToken = grant.DirectSingleSlotRunToken,
+                };
+                grant.ActiveLeaseOverride = (parentWorkId, parentLeaseId);
+                return await this.CommitPortableTransitionAsync(
+                    lane, grant, parentGrant, parentLease, parentRun, closedBarrierTransition, outcome, fromDispatcherWorker, cancellationToken);
+            }
+        }
+
+        await EmbeddedWorkflowKernelStore.ReleaseUnfoldedParentJoinLeaseAsync(
+            this.dataSource, lane.Name, tenant, wfName, wfVer, parentScope, barrierId, parentWorkId, parentLeaseId, cancellationToken);
+        grant.CompletedInline = true;
+        lane.Dispatcher.RecordInlineDispatcherCompletion(grant.DirectSingleSlotRunToken, fromDispatcherWorker);
+        this.HintParentOf(armRun.Scope);
+        return (outcome, null);
+    }
+
+    private static WorkflowKernel.RunSnapshot BuildFoldedJoinSnapshot(
+        WorkflowKernel.Run parentRun,
+        int parentRevision,
+        string forkNode,
+        string parentStateJson,
+        string? parentLoopsJson,
+        Guid barrierId,
+        IReadOnlyList<WorkflowKernel.FoldedParallelArmOutcome>? armOutcomes,
+        DateTimeOffset now)
+    {
+        int count = armOutcomes?.Count ?? 0;
+        var arms = new List<WorkflowKernel.SettledArm>(count);
+        var visitId = WorkflowKernel.VisitId.From(barrierId);
+        for (int i = 0; i < count; i++)
+        {
+            var arm = armOutcomes![i];
+            arms.Add(new WorkflowKernel.SettledArm(visitId, arm.ArmIndex, Guid.Empty, arm.Outcome, arm.StateJson));
+        }
+
+        return new WorkflowKernel.RunSnapshot(
+            WorkflowKernel.RunGeneration.From(parentRun.Generation),
+            parentRevision,
+            "Waiting",
+            forkNode,
+            OriginJson: null,
+            parentRun.DeploymentId,
+            parentRun.GraphDigest,
+            Format: 4,
+            parentStateJson,
+            parentLoopsJson ?? "{}",
+            StagedJson: null,
+            WorkflowKernel.WaitKindFork,
+            barrierId,
+            VisitStatus: "Ready",
+            VisitDeadline: null,
+            VisitWakeToken: null,
+            VisitName: forkNode,
+            NextSignal: null,
+            SavedDecision: null,
+            now,
+            now)
+        {
+            Arms = arms,
+        };
     }
 
     /// <summary>
@@ -673,7 +926,8 @@ public sealed partial class ServerWorkflowRuntime
             admissionDeadline: null,
             children: null,
             endsFailed: planned.Status == "Failed",
-            isPortableProgram: true);
+            isPortableProgram: true,
+            sleepUntil: planned.WaitKind == KernelWaitKind.Sleep ? planned.WaitUntil : null);
     }
 
     /// <summary>Turns a planned dispatch into the staged dispatch that the server stores and sends.</summary>

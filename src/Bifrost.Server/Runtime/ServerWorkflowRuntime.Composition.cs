@@ -175,7 +175,8 @@ public sealed partial class ServerWorkflowRuntime
             admissionDeadline: null,
             children: children,
             endsFailed: false,
-            isPortableProgram: true);
+            isPortableProgram: true,
+            sleepUntil: null);
     }
 
     /// <summary>Sends one start of children or arms: the state and the wait of the parent, its links or its barrier, and the new runs.</summary>

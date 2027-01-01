@@ -951,7 +951,13 @@ public sealed class CrossDomainRelayAndEpochRoutingTests
         try
         {
             app.UseBucketEpochRouting(controlDb, localCellId, cellEndpoints);
-            app.MapCrossDomainRelayEndpoints(workflowDb, authSigningKey);
+            app.MapGroup("/bifrost/v1").MapDefaultDistributedR14Routes(
+                appBuilder: null,
+                "/bifrost/v1",
+                new BifrostServerOptions { CellId = localCellId },
+                workflowDb,
+                new Bifrost.Durable.Workflow.Kernel.BucketEpochDirectoryCache(),
+                new Bifrost.Durable.Workflow.Kernel.CapacityEscrowCoordinator(authSigningKey));
             app.MapGet("/bucket-probe", () => Results.Ok(new { cell = localCellId }));
             await Bifrost.Tests.Shared.AsyncResourceStack.StartWebApplicationAsync(app, ct);
             return app;

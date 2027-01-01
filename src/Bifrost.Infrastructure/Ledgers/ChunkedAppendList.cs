@@ -152,40 +152,6 @@ internal sealed class ChunkedAppendList<T> : IReadOnlyList<T>, IList<T>
     }
 
     /// <summary>
-    /// Converts an <see cref="IEnumerable{T}"/> into a <see cref="ChunkedAppendList{T}"/>.
-    /// </summary>
-    /// <param name="source">The source sequence.</param>
-    /// <returns>A persistent chunked list containing the elements of <paramref name="source"/>.</returns>
-    internal static ChunkedAppendList<T> FromEnumerable(IEnumerable<T> source)
-    {
-        if (source is IReadOnlyList<T> readOnlyList)
-        {
-            return FromReadOnlyList(readOnlyList);
-        }
-
-        if (source is ICollection<T> collection)
-        {
-            var count = collection.Count;
-            if (count == 0)
-            {
-                return Empty;
-            }
-
-            var array = new T[count];
-            collection.CopyTo(array, 0);
-            return FromReadOnlyList(array);
-        }
-
-        var current = Empty;
-        foreach (var item in source)
-        {
-            current = current.AppendOne(item);
-        }
-
-        return current;
-    }
-
-    /// <summary>
     /// Returns a new persistent list with <paramref name="item"/> appended in O(1) time and space.
     /// </summary>
     /// <param name="item">The item to append.</param>
@@ -235,30 +201,6 @@ internal sealed class ChunkedAppendList<T> : IReadOnlyList<T>, IList<T>
         }
 
         return current;
-    }
-
-    /// <summary>
-    /// Returns a new persistent list replacing every element matching <paramref name="predicate"/> with <paramref name="replacement"/>.
-    /// </summary>
-    /// <typeparam name="TState">The state type passed to the predicate.</typeparam>
-    /// <param name="state">The state value for the predicate.</param>
-    /// <param name="predicate">Predicate identifying elements to replace.</param>
-    /// <param name="replacement">The replacement element.</param>
-    /// <param name="replacedAny">Set to <c>true</c> if at least one element matched.</param>
-    /// <returns>A new persistent list with matching elements replaced.</returns>
-    internal ChunkedAppendList<T> ReplaceMatching<TState>(
-        TState state,
-        Func<T, TState, bool> predicate,
-        T replacement,
-        out bool replacedAny)
-    {
-        return ReplaceMatching(
-            state,
-            predicate,
-            replacement,
-            preservesInvariant: null,
-            out replacedAny,
-            out _);
     }
 
     internal ChunkedAppendList<T> ReplaceMatching<TState>(

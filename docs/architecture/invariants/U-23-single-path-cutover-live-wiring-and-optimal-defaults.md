@@ -45,12 +45,13 @@ Retaining legacy fallback branches, unreferenced SQL functions, single-item forw
 
 ## Repo-grounded checks
 
-- `eng/Bifrost.Analyzers/BfiCatalog.cs`: `BFI032` (and `BFI033`–`BFI034` in Layers 2–3) bound to `U-23`
-- `eng/Bifrost.Analyzers/scopes.json`: active enrollment across Rings 1–3
+- `eng/Bifrost.Analyzers/BfiCatalog.cs`: `BFI032` and `BFI033` (plus `BFI034` in Layer 3) bound to `U-23`
+- `eng/Bifrost.Analyzers/scopes.json`: active enrollment across Rings 1–3 (`BFI032`) and Ring 1 (`BFI033`)
 - `tools/conventions/bifrost-ts-rules/`: `BFT009` clean-break TypeScript AST rule
-- `tests/Bifrost.Architecture.Tests/PlPgSqlProtocolChecksTests.ConservationGates.cs`: `PG018` (and `PG017` in Layer 2) with broken controls
-- `tests/Bifrost.Architecture.Tests/DeterministicChecksTests.cs`: Checks `23.1`–`23.3`
-- [`deterministic-checks.md`](deterministic-checks.md): Checks 23.1 to 23.3
+- `tests/Bifrost.Architecture.Tests/PlPgSqlProtocolChecksTests.ConservationGates.cs`: `PG017` and `PG018` with broken controls
+- `tests/Bifrost.Architecture.Tests/WorkflowCapabilityMatrixTests.cs`: per-type `BFI010` uniqueness and dual-host `[WorkflowVerb]` parity
+- `tests/Bifrost.Architecture.Tests/DeterministicChecksTests.cs`: Checks `23.1`–`23.4`
+- [`deterministic-checks.md`](deterministic-checks.md): Checks 23.1 to 23.4
 
 ## Severity guide
 

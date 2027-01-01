@@ -70,6 +70,10 @@ internal sealed record KernelGraphEligibility(
 /// Hosts the shared PostgreSQL <see cref="WorkflowKernel"/> inside an embedded <see cref="DurableCoordinator"/> process
 /// (#533 DR-2, DR-3, DR-8, DR-9, DR-10).
 /// </summary>
+[Bifrost.Conventions.WorkflowVerb(
+    "recover-in-flight",
+    RequiredMember = nameof(SweepPoolAsync),
+    TestBinding = "Bifrost.Durable.Tests.WorkflowCoordinatorTests")]
 internal sealed partial class EmbeddedWorkflowKernelService(
     IServiceProvider rootServices,
     IEnumerable<HostActivationCheck> registrations,
@@ -647,7 +651,6 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                 carrierCeiling));
             var poolKernel = acquisition.Value;
             poolKernel.RegisterPool(pool, pendingLimits, allocLimits);
-            await poolKernel.TryHydrateLaneStateAsync(conn, cancellationToken);
             started.Register(poolKernel);
             acquisition.CommitTo(started);
         }
@@ -860,7 +863,6 @@ internal sealed partial class EmbeddedWorkflowKernelService(
             ctrlTracker));
         var ctrlKernel = acquisition.Value;
         ctrlKernel.RegisterPool(ctrlPool, ctrlPending, ctrlLimits);
-        await ctrlKernel.TryHydrateLaneStateAsync(conn, cancellationToken);
         started.Register(ctrlKernel);
         acquisition.CommitTo(started);
         this.controlPoolName = ctrlPool;
@@ -3777,7 +3779,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
             transition = adjustedTransition;
         }
 
-        await this.FinishKernelLeaseTerminalStepAsync(
+        return await this.FinishKernelLeaseTerminalStepAsync(
             state,
             payload,
             kernelRun,
@@ -3786,7 +3788,6 @@ internal sealed partial class EmbeddedWorkflowKernelService(
             transition,
             executedAttempts,
             stoppingToken);
-        return false;
     }
 
     private async Task CompleteKernelLeaseCompensationAsync(
@@ -4132,7 +4133,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
         return (false, transition);
     }
 
-    private async Task FinishKernelLeaseTerminalStepAsync(
+    private async Task<bool> FinishKernelLeaseTerminalStepAsync(
         GrantExecutionState state,
         EmbeddedKernelStepPayload payload,
         WorkflowKernel.Run kernelRun,
@@ -4148,6 +4149,24 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                 payload.RunIdentity.Workflow.Name,
                 payload.RunIdentity.Workflow.Version,
                 transition.TerminalEndNode);
+        if (state.CurrentGrant.KernelLease &&
+            !emitsTerminal &&
+            transition.Failure is null &&
+            HasOnlyArmSettlement(transition.SideRecords) &&
+            EmbeddedWorkflowKernelStore.TryParseForkArmScope(kernelRun.Scope, out _, out Guid barrierId, out int armIndex))
+        {
+            return await this.TryFoldEmbeddedForkArmAsync(
+                state,
+                payload,
+                kernelRun,
+                trackedLease,
+                currentRunEligibility,
+                transition,
+                barrierId,
+                armIndex,
+                stoppingToken);
+        }
+
         (transition, var terminalMessage) = emitsTerminal
             ? await this.StageKernelTerminalMessageAsync(
                 transition,
@@ -4171,7 +4190,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
         {
             trackedLease.InTransition = false;
             await this.HandleFencedKernelTransitionAsync(state.PoolKernel, state.CurrentGrant, state.CurrentLease, kernelRun, stoppingToken);
-            return;
+            return false;
         }
 
         state.LocalSlotOwned = false;
@@ -4184,6 +4203,304 @@ internal sealed partial class EmbeddedWorkflowKernelService(
         {
             this.HintParentWake();
         }
+
+        return false;
+    }
+
+    private static bool HasOnlyArmSettlement(IReadOnlyList<WorkflowKernel.KernelSideRecord>? records) =>
+        records is null || records.Count == 0 || (records.Count == 1 && records[0].IsSettlement);
+
+    private async Task<bool> TryFoldEmbeddedForkArmAsync(
+        GrantExecutionState state,
+        EmbeddedKernelStepPayload payload,
+        WorkflowKernel.Run kernelRun,
+        ActiveKernelLease trackedLease,
+        KernelGraphEligibility? currentRunEligibility,
+        DurableCoordinator.EmbeddedKernelTransition transition,
+        Guid barrierId,
+        int armIndex,
+        CancellationToken stoppingToken)
+    {
+        Guid parentWorkId = Guid.CreateVersion7();
+        Guid parentLeaseId = Guid.CreateVersion7();
+        trackedLease.InTransition = true;
+        var folded = await state.PoolKernel.FinishParallelArmAndFoldJoinAsync(
+            new WorkflowKernel.FinishParallelArmRequest(
+                state.PoolKernel.PoolName,
+                WorkflowKernel.RunKey.From(state.CurrentGrant.Tenant, kernelRun.WorkflowName, kernelRun.WorkflowVersion, kernelRun.Scope),
+                kernelRun.Generation,
+                transition.ExpectedRunRevision,
+                state.CurrentGrant.WorkId,
+                state.CurrentLease.LeaseId,
+                transition.Status,
+                transition.StateJson,
+                transition.LoopsJson,
+                barrierId,
+                armIndex,
+                parentWorkId,
+                parentLeaseId),
+            CancellationToken.None);
+        if (!folded.ArmApplied)
+        {
+            trackedLease.InTransition = false;
+            await this.HandleFencedKernelTransitionAsync(state.PoolKernel, state.CurrentGrant, state.CurrentLease, kernelRun, stoppingToken);
+            return false;
+        }
+
+        if (!folded.JoinFolded)
+        {
+            state.LocalSlotOwned = false;
+            state.PoolKernel.SlotTracker.Release(1);
+            this.TriggerTimedPoolSweep(state.PoolKernel.PoolName);
+            this.HintParentWake();
+            return false;
+        }
+
+        return await this.ContinueFoldedEmbeddedParentJoinAsync(
+            state,
+            payload,
+            kernelRun,
+            currentRunEligibility,
+            barrierId,
+            parentWorkId,
+            parentLeaseId,
+            folded,
+            stoppingToken);
+    }
+
+    private async Task<bool> ContinueFoldedEmbeddedParentJoinAsync(
+        GrantExecutionState state,
+        EmbeddedKernelStepPayload armPayload,
+        WorkflowKernel.Run armRun,
+        KernelGraphEligibility? currentRunEligibility,
+        Guid barrierId,
+        Guid parentWorkId,
+        Guid parentLeaseId,
+        WorkflowKernel.FoldedParallelArmResult folded,
+        CancellationToken stoppingToken)
+    {
+        string tenant = folded.ParentTenant ?? state.CurrentGrant.Tenant;
+        string wfName = folded.ParentWorkflowName ?? armRun.WorkflowName;
+        int wfVer = folded.ParentWorkflowVersion ?? armRun.WorkflowVersion;
+        string parentScope = folded.ParentScope!;
+        long parentGen = folded.ParentGeneration ?? armRun.Generation;
+        int parentRev = folded.ParentRevision ?? 1;
+        if (folded.ParentNode is not { } forkNode || folded.ParentStateJson is not { } parentStateJson || this.activations is null)
+        {
+            return await this.ReleaseFoldedEmbeddedJoinFallbackAsync(
+                state, tenant, wfName, wfVer, parentScope, barrierId, parentWorkId, parentLeaseId);
+        }
+
+        var parentRun = new WorkflowKernel.Run(wfName, wfVer, parentScope, armRun.DeploymentId, armRun.GraphDigest, parentGen);
+        var parentIdentity = armPayload.RunIdentity with
+        {
+            Tenant = tenant,
+            Workflow = new VersionedKey(wfName, wfVer),
+            Scope = parentScope,
+            Generation = parentGen,
+        };
+        var syntheticView = BuildFoldedEmbeddedJoinSnapshot(
+            parentRun,
+            parentRev,
+            forkNode,
+            parentStateJson,
+            folded.ParentLoopsJson,
+            SerializePayloadOriginJson(armPayload),
+            barrierId,
+            folded.ArmOutcomes,
+            this.DatabaseNow);
+        var wake = EmbeddedWorkflowKernelStore.PlanKernelParentWakeOrReview(
+            this.CreateWaitHost(state.PoolKernel),
+            parentIdentity,
+            syntheticView);
+        bool runHasCompensations = currentRunEligibility is { HasCompensations: true };
+        if (wake is not EmbeddedWorkflowKernelStore.KernelParentWake.Input input ||
+            EmbeddedWorkflowKernelStore.EntersComposition(input.Transition) ||
+            (input.Transition.IsSettled && input.Transition.Status == "Failed" && runHasCompensations))
+        {
+            return await this.ReleaseFoldedEmbeddedJoinFallbackAsync(
+                state, tenant, wfName, wfVer, parentScope, barrierId, parentWorkId, parentLeaseId);
+        }
+
+        return await this.CommitFoldedEmbeddedJoinTransitionAsync(
+            state,
+            armPayload,
+            parentRun,
+            parentIdentity,
+            currentRunEligibility,
+            input.Transition,
+            tenant,
+            parentGen,
+            parentRev,
+            barrierId,
+            parentWorkId,
+            parentLeaseId,
+            folded.ParentLeaseExpiresAt,
+            stoppingToken);
+    }
+
+    private async Task<bool> CommitFoldedEmbeddedJoinTransitionAsync(
+        GrantExecutionState state,
+        EmbeddedKernelStepPayload armPayload,
+        WorkflowKernel.Run parentRun,
+        WorkflowRunIdentity parentIdentity,
+        KernelGraphEligibility? currentRunEligibility,
+        DurableCoordinator.EmbeddedKernelTransition postJoin,
+        string tenant,
+        long parentGen,
+        int parentRev,
+        Guid barrierId,
+        Guid parentWorkId,
+        Guid parentLeaseId,
+        DateTimeOffset? parentLeaseExpiresAt,
+        CancellationToken stoppingToken)
+    {
+        postJoin.Carry([WorkflowKernel.KernelSideRecord.FoldedJoinBarrier(WorkflowKernel.VisitId.From(barrierId))]);
+        var parentPayload = armPayload with { RunIdentity = parentIdentity, ExpectedRunRevision = parentRev };
+        if (!postJoin.HasDispatch &&
+            postJoin.WaitKind == KernelWaitKind.Signal &&
+            postJoin.NextNode is { } earlySignalWaitNode)
+        {
+            postJoin = await this.TryFoldBufferedSignalTransitionAsync(
+                state.PoolKernel,
+                tenant,
+                parentRun,
+                parentPayload,
+                postJoin,
+                earlySignalWaitNode,
+                stoppingToken);
+        }
+
+        var now = this.DatabaseNow;
+        var parentLease = new AllocationLease(
+            parentWorkId,
+            parentLeaseId,
+            parentLeaseExpiresAt ?? now.Add(this.leaseDuration),
+            string.Empty);
+        var parentGrant = new AllocatedWorkGrant(tenant, barrierId, parentWorkId, now, parentLease)
+        {
+            KernelLease = true,
+            DirectSingleSlotRunToken = state.RootGrant.DirectSingleSlotRunToken,
+        };
+        state.CachedKernelRun = parentRun;
+        state.RootGrant = parentGrant;
+        state.CurrentGrant = parentGrant;
+        state.CurrentLease = parentLease;
+        var parentTrackedLease = this.BindActiveGrantLease(state, parentRun);
+        if (postJoin.HasDispatch && postJoin.NextNode is not null)
+        {
+            return await this.DispatchKernelLeaseSuccessorAsync(
+                state,
+                parentRun,
+                parentTrackedLease,
+                postJoin,
+                executedAttempts: 1,
+                stoppingToken);
+        }
+
+        if (!postJoin.HasDispatch &&
+            postJoin.WaitKind is KernelWaitKind.Sleep or KernelWaitKind.Signal or KernelWaitKind.Approval &&
+            postJoin.NextNode is { } waitNode)
+        {
+            await this.RegisterKernelLeaseWaitAsync(
+                state,
+                parentPayload,
+                parentRun,
+                parentTrackedLease,
+                postJoin,
+                waitNode,
+                stoppingToken);
+            return false;
+        }
+
+        return await this.FinishKernelLeaseTerminalStepAsync(
+            state,
+            parentPayload,
+            parentRun,
+            parentTrackedLease,
+            currentRunEligibility,
+            postJoin,
+            executedAttempts: 1,
+            stoppingToken);
+    }
+
+    private async Task<bool> ReleaseFoldedEmbeddedJoinFallbackAsync(
+        GrantExecutionState state,
+        string tenant,
+        string wfName,
+        int wfVer,
+        string parentScope,
+        Guid barrierId,
+        Guid parentWorkId,
+        Guid parentLeaseId)
+    {
+        if (this.dataSource is { } source)
+        {
+            await EmbeddedWorkflowKernelStore.ReleaseUnfoldedParentJoinLeaseAsync(
+                source,
+                state.PoolKernel.PoolName,
+                tenant,
+                wfName,
+                wfVer,
+                parentScope,
+                barrierId,
+                parentWorkId,
+                parentLeaseId,
+                CancellationToken.None);
+        }
+
+        state.LocalSlotOwned = false;
+        state.PoolKernel.SlotTracker.Release(1);
+        this.TriggerTimedPoolSweep(state.PoolKernel.PoolName);
+        this.HintParentWake();
+        return false;
+    }
+
+    private static WorkflowKernel.RunSnapshot BuildFoldedEmbeddedJoinSnapshot(
+        WorkflowKernel.Run parentRun,
+        int parentRevision,
+        string forkNode,
+        string parentStateJson,
+        string? parentLoopsJson,
+        string? originJson,
+        Guid barrierId,
+        IReadOnlyList<WorkflowKernel.FoldedParallelArmOutcome>? armOutcomes,
+        DateTimeOffset now)
+    {
+        int count = armOutcomes?.Count ?? 0;
+        var arms = new List<WorkflowKernel.SettledArm>(count);
+        var visitId = WorkflowKernel.VisitId.From(barrierId);
+        for (int i = 0; i < count; i++)
+        {
+            var arm = armOutcomes![i];
+            arms.Add(new WorkflowKernel.SettledArm(visitId, arm.ArmIndex, Guid.Empty, arm.Outcome, arm.StateJson));
+        }
+
+        return new WorkflowKernel.RunSnapshot(
+            WorkflowKernel.RunGeneration.From(parentRun.Generation),
+            parentRevision,
+            "Waiting",
+            forkNode,
+            originJson,
+            parentRun.DeploymentId,
+            parentRun.GraphDigest,
+            Format: 4,
+            parentStateJson,
+            parentLoopsJson ?? "{}",
+            StagedJson: null,
+            WorkflowKernel.WaitKindFork,
+            barrierId,
+            VisitStatus: "Ready",
+            VisitDeadline: null,
+            VisitWakeToken: null,
+            VisitName: forkNode,
+            NextSignal: null,
+            SavedDecision: null,
+            now,
+            now)
+        {
+            Arms = arms,
+        };
     }
 
     private sealed class GrantExecutionState(
@@ -5914,12 +6231,11 @@ internal sealed partial class EmbeddedWorkflowKernelService(
         private readonly AllocationLimits allocationLimits;
         private readonly EmbeddedPoolWorkerBridge workerPool;
         private readonly GroupCommitLane<RetryLeaseRotationRequest, AllocationLease?> retryRotationLane;
+        private readonly GroupCommitLane<ParkRetryBackoffRequest, DateTimeOffset?> retryBackoffParkLane;
         private readonly GroupCommitLane<SignalIngressBatchItem, WaitInputResult> signalIngressLane;
         private readonly GroupCommitLane<WaitInputProposalBatchItem, WaitInputResult> waitInputProposalLane;
         private readonly GroupCommitLane<WaitRegistration, WaitRegistrationResult> waitRegistrationLane;
         private readonly GroupCommitLane<ChildrenStart, ChildrenStartResult> childrenStartLane;
-        private readonly GroupCommitLane<FusedSignalClaimRequest, FusedWaitClaimResult> fusedSignalClaimLane;
-        private readonly GroupCommitLane<FusedApprovalClaimRequest, FusedWaitClaimResult> fusedApprovalClaimLane;
         private readonly GroupCommitLane<FinishParallelArmRequest, FoldedParallelArmResult> parallelArmFoldLane;
         private readonly Lock wakeTimerGate = new();
         private ITimer? wakeTimer;
@@ -5958,12 +6274,11 @@ internal sealed partial class EmbeddedWorkflowKernelService(
             this.SlotTracker = slotTracker;
             this.workerPool = new EmbeddedPoolWorkerBridge(this, host, slotTracker, LocalSlotToken);
             this.retryRotationLane = this.CreateRetryRotationLane();
+            this.retryBackoffParkLane = this.CreateRetryBackoffParkLane();
             this.signalIngressLane = this.CreateSignalIngressLane();
             this.waitInputProposalLane = this.CreateWaitInputProposalLane();
             this.waitRegistrationLane = this.CreateWaitRegistrationLane();
             this.childrenStartLane = this.CreateChildrenStartLane();
-            this.fusedSignalClaimLane = this.CreateFusedSignalClaimLane();
-            this.fusedApprovalClaimLane = this.CreateFusedApprovalClaimLane();
             this.parallelArmFoldLane = this.CreateParallelArmFoldLane();
             this.QueueDeniedStarts = true;
             this.CarrierPoolCeiling = poolCeiling;
@@ -5978,6 +6293,8 @@ internal sealed partial class EmbeddedWorkflowKernelService(
 
         protected override GroupCommitLane<RetryLeaseRotationRequest, AllocationLease?> RetryRotationLane => this.retryRotationLane;
 
+        protected override GroupCommitLane<ParkRetryBackoffRequest, DateTimeOffset?> RetryBackoffParkLane => this.retryBackoffParkLane;
+
         protected override GroupCommitLane<SignalIngressBatchItem, WaitInputResult> SignalIngressLane => this.signalIngressLane;
 
         protected override GroupCommitLane<WaitInputProposalBatchItem, WaitInputResult> WaitInputProposalLane => this.waitInputProposalLane;
@@ -5985,10 +6302,6 @@ internal sealed partial class EmbeddedWorkflowKernelService(
         protected override GroupCommitLane<WaitRegistration, WaitRegistrationResult> WaitRegistrationLane => this.waitRegistrationLane;
 
         protected override GroupCommitLane<ChildrenStart, ChildrenStartResult> ChildrenStartLane => this.childrenStartLane;
-
-        protected override GroupCommitLane<FusedSignalClaimRequest, FusedWaitClaimResult> FusedSignalClaimLane => this.fusedSignalClaimLane;
-
-        protected override GroupCommitLane<FusedApprovalClaimRequest, FusedWaitClaimResult> FusedApprovalClaimLane => this.fusedApprovalClaimLane;
 
         protected override GroupCommitLane<FinishParallelArmRequest, FoldedParallelArmResult> ParallelArmFoldLane => this.parallelArmFoldLane;
 
@@ -6257,12 +6570,11 @@ internal sealed partial class EmbeddedWorkflowKernelService(
             }
 
             await this.retryRotationLane.DisposeAsync();
+            await this.retryBackoffParkLane.DisposeAsync();
             await this.signalIngressLane.DisposeAsync();
             await this.waitInputProposalLane.DisposeAsync();
             await this.waitRegistrationLane.DisposeAsync();
             await this.childrenStartLane.DisposeAsync();
-            await this.fusedSignalClaimLane.DisposeAsync();
-            await this.fusedApprovalClaimLane.DisposeAsync();
             await this.parallelArmFoldLane.DisposeAsync();
         }
 

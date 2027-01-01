@@ -219,4 +219,46 @@ public sealed class UnbatchedHotPathPersistenceRuleTests
         await Assert.That(result.CompilerErrors).IsEmpty();
         await Assert.That(result.Ids).IsEquivalentTo([BfiCatalog.Bfi028]);
     }
+
+    [Test]
+    public async Task RejectsTransitiveSingleRowStoreCommandAndDirectSingleElementBatchCall()
+    {
+        var scope = AnalyzerHarness.Scope(BfiCatalog.Bfi028, """
+            "owners": ["Fixture.GroupCommitLane`2"]
+            """);
+        const string source = """
+            using System.Threading.Tasks;
+            using Bifrost.Conventions;
+            namespace Fixture;
+
+            public sealed class GroupCommitLane<TIn, TOut>
+            {
+            }
+
+            public sealed class Store
+            {
+                [SingleRowStoreCommand]
+                public Task WriteSingleRowAsync() => Task.CompletedTask;
+
+                public Task WriteBatchAsync(int[] items) => Task.CompletedTask;
+            }
+
+            public sealed class Coordinator
+            {
+                [HotExecutionPath]
+                public async Task StartAsync(Store store)
+                {
+                    await IntermediateHelperAsync(store);
+                    await store.WriteBatchAsync([1]);
+                }
+
+                private static Task IntermediateHelperAsync(Store store) => store.WriteSingleRowAsync();
+            }
+            """;
+
+        var result = await AnalyzerHarness.RunAsync(source, scope, markers: true);
+
+        await Assert.That(result.CompilerErrors).IsEmpty();
+        await Assert.That(result.Ids).IsEquivalentTo([BfiCatalog.Bfi028, BfiCatalog.Bfi028]);
+    }
 }
