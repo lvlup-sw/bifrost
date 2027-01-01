@@ -475,24 +475,8 @@ public sealed partial class DurableStandaloneJobStore(
         return DurableRemoteJobAdmission.Receipt(key.Job, visit.Visit.Intent, receipt) with { OperationKey = key.DeliveryKey };
     }
 
-    private static bool IsValidWireIdentifier(string? value)
-    {
-        if (value is null || (uint)(value.Length - 1) >= 128u || !char.IsAsciiLetterOrDigit(value[0]))
-        {
-            return false;
-        }
-
-        for (int i = 1; i < value.Length; i++)
-        {
-            char c = value[i];
-            if (!char.IsAsciiLetterOrDigit(c) && c is not ('.' or '_' or ':' or '-'))
-            {
-                return false;
-            }
-        }
-
-        return true;
-    }
+    private static bool IsValidWireIdentifier(string? value) =>
+        !string.IsNullOrEmpty(value) && PortableIdentity.IsValidIdentifier(value);
 
     private static int CountPositiveAsciiDigits(long value)
     {

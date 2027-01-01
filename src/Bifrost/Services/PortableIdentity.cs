@@ -63,15 +63,18 @@ internal static class PortableIdentity
         System.Buffers.SearchValues.Create("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz._:-");
 #endif
 
-    internal static bool IsValidIdentifier(string? value)
+    internal static bool IsValidIdentifier(string? value) =>
+        value is not null && IsValidIdentifier(value.AsSpan());
+
+    internal static bool IsValidIdentifier(ReadOnlySpan<char> value)
     {
-        if (value is null || value.Length is < 1 or > 128 || !IsFirstIdentifierChar(value[0]))
+        if (value.Length is < 1 or > 128 || !IsFirstIdentifierChar(value[0]))
         {
             return false;
         }
 
 #if !BIFROST_ANALYZER
-        return value.AsSpan(1).IndexOfAnyExcept(PortableIdentifierChars) < 0;
+        return value.Slice(1).IndexOfAnyExcept(PortableIdentifierChars) < 0;
 #else
         for (var i = 1; i < value.Length; i++)
         {

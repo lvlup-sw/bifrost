@@ -581,14 +581,16 @@ public sealed class CanonicalJsonBufferRuleTests
         var result = await AnalyzerHarness.RunAsync(source, RepositoryBlock(), sourcePath: "src/Bifrost.Durable/Workflow/Kernel/WorkflowKernel.CrossDomain.cs");
 
         await Assert.That(result.CompilerErrors).IsEmpty();
-        await Assert.That(result.Ids).IsEquivalentTo([BfiCatalog.Bfi022, BfiCatalog.Bfi022]);
+        await Assert.That(result.Ids).IsEquivalentTo([BfiCatalog.Bfi022, BfiCatalog.Bfi022, BfiCatalog.Bfi022]);
         var reported = Read(result).OrderBy(found => found.Line).ToList();
-        await Assert.That(reported[0].Line).IsEqualTo(LineOf(source, "using (var writer = new System.Text.Json.Utf8JsonWriter("));
-        await Assert.That(reported[0].Message).Contains("'new Utf8JsonWriter(...)' is raw JSON buffer plumbing in Bifrost.Durable.Workflow.Kernel.WorkflowKernel.ComputeCrossDomainFingerprint");
-        await Assert.That(reported[0].Message).Contains("PooledJsonWriterScope");
-        await Assert.That(reported[1].Line).IsEqualTo(LineOf(source, "props.Sort("));
-        await Assert.That(reported[1].Message).Contains("'Sort over JsonElement.EnumerateObject() properties' is raw JSON buffer plumbing in Bifrost.Durable.Workflow.Kernel.WorkflowKernel.WriteCanonicalJsonElement");
-        await Assert.That(reported[1].Message).Contains("CanonicalJsonDigest");
+        await Assert.That(reported[0].Line).IsEqualTo(LineOf(source, "System.Text.Json.JsonDocument.Parse(payloadJson)"));
+        await Assert.That(reported[0].Message).Contains("'JsonDocument.Parse(UTF-16)' is raw JSON buffer plumbing in Bifrost.Durable.Workflow.Kernel.WorkflowKernel.ComputeCrossDomainFingerprint");
+        await Assert.That(reported[1].Line).IsEqualTo(LineOf(source, "using (var writer = new System.Text.Json.Utf8JsonWriter("));
+        await Assert.That(reported[1].Message).Contains("'new Utf8JsonWriter(...)' is raw JSON buffer plumbing in Bifrost.Durable.Workflow.Kernel.WorkflowKernel.ComputeCrossDomainFingerprint");
+        await Assert.That(reported[1].Message).Contains("PooledJsonWriterScope");
+        await Assert.That(reported[2].Line).IsEqualTo(LineOf(source, "props.Sort("));
+        await Assert.That(reported[2].Message).Contains("'Sort over JsonElement.EnumerateObject() properties' is raw JSON buffer plumbing in Bifrost.Durable.Workflow.Kernel.WorkflowKernel.WriteCanonicalJsonElement");
+        await Assert.That(reported[2].Message).Contains("CanonicalJsonDigest");
     }
 
     /// <summary>
@@ -737,9 +739,11 @@ public sealed class CanonicalJsonBufferRuleTests
         var result = await AnalyzerHarness.RunAsync(source, RepositoryBlock(), sourcePath: "src/Bifrost.Durable/Workflow/Coordinator/DurableWorkflowDocuments.cs");
 
         await Assert.That(result.CompilerErrors).IsEmpty();
-        await Assert.That(Read(result).Select(found => (found.Line, found.Text)).OrderBy(found => found.Line).ToList()).IsEquivalentTo(
+        await Assert.That(Read(result).Select(found => (found.Line, found.Text)).OrderBy(found => found.Line).ThenBy(found => found.Text, StringComparer.Ordinal).ToList()).IsEquivalentTo(
         [
+            (LineOf(source, ": JsonDocument.Parse("), """JsonDocument.Parse("null")"""),
             (LineOf(source, ": JsonDocument.Parse("), """JsonDocument.Parse("null").RootElement.Clone()"""),
+            (LineOf(source, "using var document = JsonDocument.Parse(this.Json);"), "JsonDocument.Parse(this.Json)"),
             (LineOf(source, "return document.RootElement.Clone();"), "document.RootElement.Clone()"),
             (LineOf(source, "t_countingBuffer;"), "t_countingBuffer"),
             (LineOf(source, "t_countingWriter;"), "t_countingWriter"),

@@ -111,6 +111,15 @@ internal static class BfiCatalog
     /// <summary>The id of the rule against unbatched single-row persistence inside hot execution paths.</summary>
     public const string Bfi028 = "BFI028";
 
+    /// <summary>The id of the rule against ad-hoc identifier loops, ImmutableDictionary compilation tables, and enum-dictionary cloning in record With* transitions.</summary>
+    public const string Bfi029 = "BFI029";
+
+    /// <summary>The id of the rule against unguarded yields, private async Task&lt;T&gt; helpers on hot types, and unguarded Activity.SetTag value-type boxing.</summary>
+    public const string Bfi030 = "BFI030";
+
+    /// <summary>The id of the rule against string-comparing computed digest hex strings and re-validating members of validated identity types.</summary>
+    public const string Bfi031 = "BFI031";
+
     /// <summary>The diagnostic category of every BFI rule.</summary>
     public const string Category = "Bifrost.Conventions";
 
@@ -119,6 +128,11 @@ internal static class BfiCatalog
     /// canonical owner, and control flow stays on the left margin.
     /// </summary>
     public const string SubstrateInvariant = "U-21";
+
+    /// <summary>
+    /// The invariant of BFI029 to BFI031: U-22, <c>representation-conservation-and-amortized-execution</c>.
+    /// </summary>
+    public const string ConservationInvariant = "U-22";
 
     /// <summary>Gets the configuration entry, which reports an invalid scope file or exception list.</summary>
     public static BfiRule Configuration { get; } = new(
@@ -381,6 +395,33 @@ internal static class BfiCatalog
         "GroupCommitLane<TIn, TOut>",
         implemented: true);
 
+    /// <summary>Gets BFI029, the lookup and identifier substrate rule for U-22.</summary>
+    public static BfiRule LookupAndIdentifierSubstrate { get; } = new(
+        Bfi029,
+        ConservationInvariant,
+        "Ad-hoc identifier validation loop, ImmutableDictionary compilation lookup, or enum-dictionary clone in record With* transition",
+        "'{0}' violates lookup or identifier substrate conservation in {1}; use {2} instead",
+        "PortableIdentity, FrozenDictionary<TKey, TValue>, or EnumMap<TEnum, TValue>",
+        implemented: true);
+
+    /// <summary>Gets BFI030, the hot-path async and telemetry rule for U-22.</summary>
+    public static BfiRule HotPathAsyncAndTelemetry { get; } = new(
+        Bfi030,
+        ConservationInvariant,
+        "Unconditional scheduler yield, private async Task<T> helper in a hot runner/kernel type, or unguarded value-type boxing in Activity.SetTag",
+        "'{0}' adds avoidable async or telemetry overhead in {1}; use {2} instead",
+        "ValueTask<T>, a private static sync helper, or an IsAllDataRequested guard",
+        implemented: true);
+
+    /// <summary>Gets BFI031, the digest match and validated identity rule for U-22.</summary>
+    public static BfiRule DigestMatchAndValidatedIdentity { get; } = new(
+        Bfi031,
+        ConservationInvariant,
+        "String equality over computed digest hex strings or redundant re-validation of already-validated identity members",
+        "'{0}' duplicates digest or identity work in {1}; use {2} instead",
+        "CanonicalJsonDigest.MatchesHex, Manifest.HasContractScopedDigest, or the validated identity member directly",
+        implemented: true);
+
     /// <summary>Gets every entry, in id order.</summary>
     public static ImmutableArray<BfiRule> All { get; } = ImmutableArray.Create(
         Configuration,
@@ -411,7 +452,10 @@ internal static class BfiCatalog
         RoslynHelperHygiene,
         UniversalLifecycleAndRetryCeremony,
         WorkflowCodeGateway,
-        UnbatchedHotPathPersistence);
+        UnbatchedHotPathPersistence,
+        LookupAndIdentifierSubstrate,
+        HotPathAsyncAndTelemetry,
+        DigestMatchAndValidatedIdentity);
 
     /// <summary>Gets the descriptors of every implemented entry.</summary>
     public static ImmutableArray<DiagnosticDescriptor> Supported { get; } =

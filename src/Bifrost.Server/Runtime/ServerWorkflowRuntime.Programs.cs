@@ -557,13 +557,12 @@ public sealed partial class ServerWorkflowRuntime
             case BindingEvaluateKindV1.SignalDelivered:
             {
                 var argument = (JsonElement)arguments[0];
-                string payloadJson = argument.GetProperty("payload").GetRawText();
-                if (program.AdmitSignal(run.WorkflowName, run.WorkflowVersion, nodeKey, payloadJson) is not { } admitted)
+                if (!program.TryAdmitSignal(run.WorkflowName, run.WorkflowVersion, nodeKey, argument.GetProperty("payload"), out var admitted))
                 {
                     return (null, true);
                 }
 
-                planned = program.PlanSignal(identity, revision, nodeKey, state, loops, DetachedJson.ParseElement(admitted), inputIdentity ?? nodeKey, now);
+                planned = program.PlanSignal(identity, revision, nodeKey, state, loops, admitted, inputIdentity ?? nodeKey, now);
                 break;
             }
 

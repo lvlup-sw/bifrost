@@ -29,6 +29,8 @@ internal sealed class CanonicalJsonBufferTypes
     private readonly ImmutableArray<INamedTypeSymbol> threadLocal;
     private readonly ImmutableArray<INamedTypeSymbol> serializerOptions;
     private readonly ImmutableArray<INamedTypeSymbol> serializerContext;
+    private readonly ImmutableArray<INamedTypeSymbol> reader;
+    private readonly ImmutableArray<INamedTypeSymbol> jsonMarshal;
 
     /// <summary>Initializes a new instance of the <see cref="CanonicalJsonBufferTypes"/> class.</summary>
     /// <param name="symbols">The shared symbol cache of the compilation.</param>
@@ -44,6 +46,8 @@ internal sealed class CanonicalJsonBufferTypes
         this.threadLocal = symbols.GetTypesByMetadataName("System.Threading.ThreadLocal`1");
         this.serializerOptions = symbols.GetTypesByMetadataName("System.Text.Json.JsonSerializerOptions");
         this.serializerContext = symbols.GetTypesByMetadataName("System.Text.Json.Serialization.JsonSerializerContext");
+        this.reader = symbols.GetTypesByMetadataName("System.Text.Json.Utf8JsonReader");
+        this.jsonMarshal = symbols.GetTypesByMetadataName("System.Runtime.InteropServices.JsonMarshal");
     }
 
     /// <summary>Gets a value indicating whether the compilation can see <c>System.Text.Json</c> at all.</summary>
@@ -53,6 +57,16 @@ internal sealed class CanonicalJsonBufferTypes
     /// <param name="type">The type.</param>
     /// <returns><see langword="true"/> when it is.</returns>
     public bool IsWriter(ITypeSymbol? type) => Is(this.writer, type);
+
+    /// <summary>Tells whether a type is <c>Utf8JsonReader</c>.</summary>
+    /// <param name="type">The type.</param>
+    /// <returns><see langword="true"/> when it is.</returns>
+    public bool IsReader(ITypeSymbol? type) => Is(this.reader, type);
+
+    /// <summary>Tells whether a type is <c>JsonMarshal</c>.</summary>
+    /// <param name="type">The type.</param>
+    /// <returns><see langword="true"/> when it is.</returns>
+    public bool IsJsonMarshal(ITypeSymbol? type) => Is(this.jsonMarshal, type);
 
     /// <summary>Tells whether a type is <c>JsonSerializerOptions</c>.</summary>
     /// <param name="type">The type.</param>

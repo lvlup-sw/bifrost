@@ -53,8 +53,11 @@ public static class ScheduleOperatorRules
                 && command.Cursor is null,
         };
 
+    private static readonly System.Buffers.SearchValues<char> IdentifierChars =
+        System.Buffers.SearchValues.Create("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz._:-");
+
     private static bool Identifier(string? value) => value is { Length: > 0 and <= 128 } &&
-        char.IsAsciiLetterOrDigit(value[0]) && value.All(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '_' or ':' or '-');
+        char.IsAsciiLetterOrDigit(value[0]) && value.AsSpan().IndexOfAnyExcept(IdentifierChars) < 0;
 
     private static bool Named(string? value) => value is { Length: > 0 and <= 512 } && !string.IsNullOrWhiteSpace(value) &&
         value.IndexOf('\0') < 0 && System.Text.Encoding.UTF8.GetByteCount(value) <= 512;

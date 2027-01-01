@@ -118,6 +118,9 @@ internal static class BoundedBufferAndArrayPoolRule
     /// <summary>The list of the projects, each also in <c>projects</c>, in which the wider BFI012 ban is active.</summary>
     internal const string HttpBodyProjects = "httpBodyProjects";
 
+    /// <summary>The list of the Ring 1 types that may own thread-local scratch or memoization fields.</summary>
+    internal const string ThreadScratchOwners = "threadScratchOwners";
+
     /// <summary>
     /// Gets the names of the string lists that the rule reads from the <c>lists</c> object of its scope with
     /// <see cref="RuleScope.List"/>. The scope file may carry no other list name for this rule.
@@ -131,7 +134,8 @@ internal static class BoundedBufferAndArrayPoolRule
         CosineOwners,
         CacheOwners,
         HttpBodyOwners,
-        HttpBodyProjects);
+        HttpBodyProjects,
+        ThreadScratchOwners);
 
     /// <summary>
     /// Gets the names of the values that the rule reads from the <c>settings</c> object of its scope with
@@ -172,5 +176,7 @@ internal static class BoundedBufferAndArrayPoolRule
         start.RegisterOperationAction(checks.CheckPropertyReference, OperationKind.PropertyReference);
         start.RegisterOperationAction(checks.CheckObjectCreation, OperationKind.ObjectCreation);
         start.RegisterSymbolAction(checks.CheckNamedType, SymbolKind.NamedType);
+        start.RegisterSymbolAction(checks.CheckField, SymbolKind.Field);
+        start.RegisterSymbolAction(checks.CheckProperty, SymbolKind.Property);
     }
 }

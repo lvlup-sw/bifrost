@@ -987,6 +987,110 @@ public class DeterministicChecksTests
             hits);
     }
 
+    /// <summary>
+    /// Check 22.1 (U-22): <c>WorkflowResultDocument</c> holds <c>JsonElement Payload</c>
+    /// directly with no parallel double-encoded <c>string Json</c> property or <c>JsonbPreserves</c> shim.
+    /// </summary>
+    [Test]
+    public async Task Check22_1_WorkflowResultDocumentHasNoDoubleEncodedJsonShim()
+    {
+        var files = RepoTree.Files("src", "*.cs");
+        var hits = RepoTree.Grep(files, new Regex(@"\bJsonbPreserves\b|record\s+WorkflowResultDocument\s*\([^)]*string\s+Json\b", RegexOptions.CultureInvariant))
+            .Where(hit => !IsCommentLine(hit.Text))
+            .ToList();
+
+        await AssertNoHits(
+            "22.1",
+            "WorkflowResultDocument must carry JsonElement Payload directly without string Json or JsonbPreserves",
+            hits);
+    }
+
+    /// <summary>
+    /// Check 22.2 (U-22): compile-time manifest digests remove runtime <c>CarriesOwnDigest</c>
+    /// verification fallback flags across <c>Bifrost</c> and <c>Bifrost.Generators</c>.
+    /// </summary>
+    [Test]
+    public async Task Check22_2_NoCarriesOwnDigestRuntimeRehashFallback()
+    {
+        var files = RepoTree.Files(["src/Bifrost", "src/Bifrost.Generators"], "*.cs");
+        var hits = RepoTree.Grep(files, new Regex(@"\bCarriesOwnDigest\b", RegexOptions.CultureInvariant))
+            .Where(hit => !IsCommentLine(hit.Text))
+            .ToList();
+
+        await AssertNoHits(
+            "22.2",
+            "Manifest digests are baked at compile time; do not reintroduce CarriesOwnDigest",
+            hits);
+    }
+
+    /// <summary>
+    /// Check 22.3 (U-22): <c>WorkflowBudget</c> uses <c>EnumMap</c> rather than cloning
+    /// <c>Dictionary&lt;TEnum, TValue&gt;</c> during budget transitions.
+    /// </summary>
+    [Test]
+    public async Task Check22_3_WorkflowBudgetUsesEnumMapWithoutDictionaryCloning()
+    {
+        var budgetPath = RepoTree.RequireFile("src/Bifrost.Infrastructure/Budget/WorkflowBudget.cs");
+        var content = File.ReadAllText(budgetPath);
+
+        await Assert.That(content.Contains("EnumMap<", StringComparison.Ordinal)).IsTrue()
+            .Because("Check 22.3: WorkflowBudget must store resource usage in EnumMap<,>");
+
+        var hits = RepoTree.Grep([budgetPath], new Regex(@"\bnew\s+Dictionary<", RegexOptions.CultureInvariant))
+            .Where(hit => !IsCommentLine(hit.Text))
+            .ToList();
+
+        await AssertNoHits(
+            "22.3",
+            "WorkflowBudget must not clone Dictionary<,> instances; use EnumMap<,>",
+            hits);
+    }
+
+    /// <summary>
+    /// Check 22.4 (U-22): active PostgreSQL workflow kernel functions run on pooled
+    /// <c>NoResetOnClose=true</c> connections and must never issue <c>CREATE TEMP TABLE</c>.
+    /// </summary>
+    [Test]
+    public async Task Check22_4_NoTempTablesInWorkflowSchemaMigrations()
+    {
+        var files = RepoTree.Files("src/Bifrost.Schema/Workflow/Migrations", "*.cs");
+        await Assert.That(files).IsNotEmpty()
+            .Because("Check 22.4: workflow schema migrations directory must exist");
+
+        var hits = RepoTree.Grep(files, new Regex(@"\bCREATE\s+(?:TEMP|TEMPORARY)\s+TABLE\b", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase))
+            .ToList();
+
+        await AssertNoHits(
+            "22.4",
+            "Workflow kernel SQL functions must not create session temp tables under NoResetOnClose=true",
+            hits);
+    }
+
+    /// <summary>
+    /// Check 22.5 (U-22): <c>BFI029</c>–<c>BFI031</c> are registered in <c>BfiCatalog.cs</c>
+    /// bound to <c>U-22</c>, activated in <c>scopes.json</c>, and <c>exceptions.json</c> is empty.
+    /// </summary>
+    [Test]
+    public async Task Check22_5_U22AnalyzersAreRegisteredAndExceptionsRemainEmpty()
+    {
+        var catalogText = File.ReadAllText(RepoTree.RequireFile("eng/Bifrost.Analyzers/BfiCatalog.cs"));
+        var scopesText = File.ReadAllText(RepoTree.RequireFile("eng/Bifrost.Analyzers/scopes.json"));
+        var exceptionsText = File.ReadAllText(RepoTree.RequireFile("eng/conventions/exceptions.json"));
+
+        foreach (var id in new[] { "BFI029", "BFI030", "BFI031" })
+        {
+            await Assert.That(catalogText.Contains($"\"{id}\"", StringComparison.Ordinal)).IsTrue()
+                .Because($"Check 22.5: BfiCatalog.cs must define {id}");
+            await Assert.That(scopesText.Contains($"\"{id}\"", StringComparison.Ordinal)).IsTrue()
+                .Because($"Check 22.5: scopes.json must activate {id}");
+        }
+
+        await Assert.That(catalogText.Contains("\"U-22\"", StringComparison.Ordinal)).IsTrue()
+            .Because("Check 22.5: BfiCatalog.cs must bind U-22 rules to U-22");
+        await Assert.That(exceptionsText.Contains("\"exceptions\": []", StringComparison.Ordinal)).IsTrue()
+            .Because("Check 22.5: eng/conventions/exceptions.json must remain empty");
+    }
+
     private static bool IsCommentLine(string line)
     {
         var trimmed = line.TrimStart();

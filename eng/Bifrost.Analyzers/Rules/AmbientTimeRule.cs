@@ -76,11 +76,12 @@ internal static class AmbientTimeRule
         start.RegisterOperationAction(
             context => CheckWakeDeadlinePadding(context, (IInvocationOperation)context.Operation, reporter),
             OperationKind.Invocation);
-        if (!anyLocalDeterministic || patterns.IsEmpty)
+        if (patterns.IsEmpty)
         {
             return;
         }
 
+        _ = anyLocalDeterministic;
         start.RegisterOperationAction(
             context => Check(context, ((IInvocationOperation)context.Operation).TargetMethod, deterministic, patterns, scope.EntryPoint, reporter),
             OperationKind.Invocation);
@@ -322,12 +323,50 @@ internal static class AmbientTimeRule
         }
 
         var pattern = patterns.FirstOrDefault(candidate => candidate.Matches(used));
-        var owner = pattern is null ? null : TypeNames.EnclosingIn(context.ContainingSymbol, deterministic);
+        var owner = pattern is null ? null : FindDeterministicOwner(context.ContainingSymbol, deterministic);
         if (pattern is null || owner is null)
         {
             return;
         }
 
         reporter.Report(context.ReportDiagnostic, BfiCatalog.AmbientTime, context.Operation.Syntax.GetLocation(), pattern.Text, TypeNames.FullName(owner), entryPoint);
+    }
+
+    private static INamedTypeSymbol? FindDeterministicOwner(ISymbol? symbol, HashSet<string> deterministic)
+    {
+        var configured = TypeNames.EnclosingIn(symbol, deterministic);
+        if (configured is not null)
+        {
+            return configured;
+        }
+
+        for (var current = symbol is INamedTypeSymbol named ? named : symbol?.ContainingType; current is not null; current = current.ContainingType)
+        {
+            if (IsAutoDeterministicType(current))
+            {
+                return current;
+            }
+        }
+
+        return null;
+    }
+
+    private static bool IsAutoDeterministicType(INamedTypeSymbol type)
+    {
+        if (TypeNames.Attribute(type, "Bifrost.Conventions.CanonicalTransitionAttribute") is not null)
+        {
+            return true;
+        }
+
+        foreach (var iface in type.AllInterfaces)
+        {
+            var fullName = TypeNames.FullName(iface);
+            if (fullName is "Bifrost.Abstractions.IWorkflowBudget" or "Bifrost.Abstractions.IResourceBudget")
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 }

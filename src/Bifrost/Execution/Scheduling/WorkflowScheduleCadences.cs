@@ -141,9 +141,9 @@ public sealed class WorkflowScheduleCadences(IServiceScopeFactory scopes)
     {
         using var scope = scopes.CreateScope();
         var cadence = Resolve(scope.ServiceProvider, registration.Key);
-        using var payload = JsonDocument.Parse(registration.PayloadJson);
-        cadence.Validate(payload.RootElement, registration.MinimumSpacing);
-        return calculate(state, new CadenceCallback(cadence, payload.RootElement).Next);
+        var payload = Bifrost.Buffers.DetachedJson.ParseElement(registration.PayloadJson);
+        cadence.Validate(payload, registration.MinimumSpacing);
+        return calculate(state, new CadenceCallback(cadence, payload).Next);
     }
 
     private sealed class CadenceCallback(IWorkflowScheduleCadence cadence, JsonElement payload)
