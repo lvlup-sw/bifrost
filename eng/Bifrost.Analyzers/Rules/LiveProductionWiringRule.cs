@@ -338,7 +338,37 @@ internal static class LiveProductionWiringRule
     private static bool IsDuckTypedCompilerProtocolMethod(IMethodSymbol method) =>
         (method.Name is "Dispose" or "DisposeAsync" or "GetEnumerator" or "MoveNext" or "MoveNextAsync"
             && method.Parameters.Length == 0)
-        || (method.Name == "Deconstruct" && method.Parameters.Length > 0);
+        || (method.Name == "Deconstruct" && method.Parameters.Length > 0)
+        || (method.Name == "TryGetValue" && IsUnionCaseAccessor(method));
+
+    /// <summary>
+    /// The C# compiler can lower a union pattern to TryGetValue(out TCase) without an invocation in the source.
+    /// Match the case type to a public union constructor so unrelated lookup helpers still need a caller.
+    /// </summary>
+    private static bool IsUnionCaseAccessor(IMethodSymbol method)
+    {
+        if (method.IsStatic || method.IsGenericMethod || method.DeclaredAccessibility != Accessibility.Public
+            || method.ReturnType.SpecialType != SpecialType.System_Boolean
+            || method.Parameters.Length != 1 || method.Parameters[0].RefKind != RefKind.Out
+            || method.ContainingType.TypeKind != TypeKind.Struct
+            || FindAttributeBySimpleName(method.ContainingType, "UnionAttribute")?.AttributeClass is not { } marker
+            || TypeNames.FullName(marker) != "System.Runtime.CompilerServices.UnionAttribute")
+        {
+            return false;
+        }
+
+        foreach (var constructor in method.ContainingType.InstanceConstructors)
+        {
+            if (constructor.DeclaredAccessibility == Accessibility.Public && constructor.Parameters.Length == 1
+                && constructor.Parameters[0].RefKind == RefKind.None
+                && SymbolEqualityComparer.Default.Equals(constructor.Parameters[0].Type, method.Parameters[0].Type))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
 
     private static bool IsConventionHandlerMethod(IMethodSymbol method) =>
         method.DeclaredAccessibility == Accessibility.Public

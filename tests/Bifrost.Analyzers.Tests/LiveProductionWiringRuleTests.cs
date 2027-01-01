@@ -71,6 +71,48 @@ public sealed class LiveProductionWiringRuleTests
     }
 
     [Test]
+    public async Task RecognizesOnlyTheCompilerLookupForADeclaredUnionCase()
+    {
+        const string source = """
+            namespace System.Runtime.CompilerServices
+            {
+                [System.AttributeUsage(System.AttributeTargets.Struct)]
+                internal sealed class UnionAttribute : System.Attribute { }
+            }
+
+            namespace Fixture.Product
+            {
+                public sealed class Owner
+                {
+                    [System.Runtime.CompilerServices.Union]
+                    private readonly struct Choice
+                    {
+                        public Choice(int value) => Value = value;
+                        public object Value { get; }
+                        public bool HasValue => true;
+                        public bool TryGetValue(out int value) { value = (int)Value; return true; }
+                        public bool TryGetValue(out string value) { value = ""; return false; }
+                    }
+
+                    private readonly struct Lookup
+                    {
+                        public Lookup(int key) { }
+                        public bool TryGetValue(out int value) { value = 0; return false; }
+                    }
+                }
+            }
+            """;
+        var result = await AnalyzerHarness.RunAsync(source, DefaultScope);
+
+        await Assert.That(result.CompilerErrors).IsEmpty();
+        await Assert.That(result.Ids).IsEquivalentTo([BfiCatalog.Bfi033, BfiCatalog.Bfi033]);
+        var sites = result.Diagnostics.Select(static d => d.Location.SourceTree?.GetText()
+            .Lines.GetLineFromPosition(d.Location.SourceSpan.Start).ToString().Trim()).ToArray();
+        await Assert.That(sites.Any(static site => site?.Contains("out string value", StringComparison.Ordinal) == true)).IsTrue();
+        await Assert.That(sites.Any(static site => site?.Contains("value = 0", StringComparison.Ordinal) == true)).IsTrue();
+    }
+
+    [Test]
     public async Task AllowsInternalMethodsWhenAssemblyExposesInternalsToEnrolledProductFriend()
     {
         string friendScope = $$"""
