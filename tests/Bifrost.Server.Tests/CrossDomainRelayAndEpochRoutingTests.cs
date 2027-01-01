@@ -98,6 +98,7 @@ public sealed class CrossDomainRelayAndEpochRoutingTests
                 await using var connScope = await WorkflowConnectionScope.OpenAsync(ds, ct);
                 var conn = connScope.Connection;
                 await using var tx = await conn.BeginTransactionAsync(ct);
+                await SchemaMigrator.ApplyAsync("allocator", SchemaMigrator.CurrentTarget("allocator"), tx, ct);
                 await SchemaMigrator.ApplyAsync("workflow", SchemaMigrator.CurrentTarget("workflow"), tx, ct);
                 await SchemaMigrator.ApplyAsync("control", SchemaMigrator.CurrentTarget("control"), tx, ct);
                 await FencedCommit.CommitOnceAsync(tx, ct);
