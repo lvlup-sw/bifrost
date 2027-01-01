@@ -58,21 +58,22 @@ public sealed partial class OperationsStore
             ),
             recorded_visits AS (
                 SELECT r.root_id, v.invocation_id,
-                       v.payload#>>'{Visit,Intent,Node}' AS node_key,
-                       coalesce(v.payload#>>'{Visit,Intent,Executable,Handler}', v.payload#>>'{Visit,Intent,Job,Name}') AS role_name,
+                       doc.payload#>>'{Visit,Intent,Node}' AS node_key,
+                       coalesce(doc.payload#>>'{Visit,Intent,Executable,Handler}', doc.payload#>>'{Visit,Intent,Job,Name}') AS role_name,
                        nullif(rtrim(r.path || coalesce(f.fork_node || ' · ' || f.barrier_id::text || ' → ' || f.join_node
-                           || ' › ' || (v.payload#>>'{ForkArm,Index}'),
-                           (v.payload#>>'{ForkArm,Fork}') || '/' || (v.payload#>>'{ForkArm,Index}'), ''), ' ›'), '') AS branch_path,
+                           || ' › ' || (doc.payload#>>'{ForkArm,Index}'),
+                           (doc.payload#>>'{ForkArm,Fork}') || '/' || (doc.payload#>>'{ForkArm,Index}'), ''), ' ›'), '') AS branch_path,
                        l.launch_id, coalesce(l.launch_number, 0) AS attempt_num,
                        (l.payload->>'Failure' IS NOT NULL) AS failed,
-                       v.payload#>>'{Visit,Intent,Executable,HandlerDigest}' AS handler_digest
+                       doc.payload#>>'{Visit,Intent,Executable,HandlerDigest}' AS handler_digest
                 FROM tree r
                 JOIN bifrost_allocation.visit_record v ON v.service_schema = $4 AND v.tenant = r.tenant
                     AND v.scope = r.scope AND v.generation = r.generation
-                    AND v.payload#>>'{Visit,Intent,Run,Workflow,Name}' = r.workflow_name
-                    AND (v.payload#>>'{Visit,Intent,Run,Workflow,Version}')::int = r.workflow_version
+                JOIN LATERAL (SELECT convert_from(v.payload, 'UTF8')::jsonb AS payload OFFSET 0) AS doc
+                    ON doc.payload#>>'{Visit,Intent,Run,Workflow,Name}' = r.workflow_name
+                    AND (doc.payload#>>'{Visit,Intent,Run,Workflow,Version}')::int = r.workflow_version
                 LEFT JOIN bifrost_server.workflow_join_barrier f ON f.service_schema = $4
-                    AND f.barrier_id = nullif(v.payload#>>'{ForkArm,Fork}', '')::uuid
+                    AND f.barrier_id = nullif(doc.payload#>>'{ForkArm,Fork}', '')::uuid
                     AND f.tenant = r.tenant AND f.scope = r.scope AND f.generation = r.generation
                 LEFT JOIN bifrost_allocation.supervisor_launch l ON l.service_schema = $4 AND l.work_id = v.work_id AND l.tenant = $1
             ),

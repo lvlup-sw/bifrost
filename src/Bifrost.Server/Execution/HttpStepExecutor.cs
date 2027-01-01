@@ -658,7 +658,7 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
                 requireTrailingNewline: fetch is not null,
                 maxTotalBytes: fetch is null ? long.MaxValue : FetchHandlerBinding.MaxBytes);
             using var cancellationRegistration = streamToken.UnsafeRegister(AbortResponse, frames);
-            var step = new FrameContext(request, effectScope, leaseTokenUtf8, attemptNumber, checkSuccessInBatch, continuationContext is not null, deploymentId, attempt);
+            var step = new FrameContext(request, effectScope, leaseTokenUtf8, checkSuccessInBatch, continuationContext is not null, deploymentId, attempt);
             var result = await this.ReadStepFramesAsync(step, frames, streamHandle, cancellationToken, fetch is not null, callbackScope);
             return result.Outcome;
         }
@@ -705,7 +705,6 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
         StepExecutionRequest Request,
         string EffectScope,
         ReadOnlyMemory<byte> LeaseTokenUtf8,
-        int AttemptNumber,
         bool CheckSuccessInBatch,
         bool AllowContinuation,
         string? DeploymentId,
@@ -858,9 +857,7 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
         }
 
         bool succeeded = frame is StepCompletedFrameV1 { Outcome: StepAttemptOutcomeKindV1.Succeeded };
-        bool needsPermitCheck = (!step.CheckSuccessInBatch || !succeeded) &&
-            (step.AttemptNumber > 1 ||
-             this.stepStore.HasTouchedExternalEffectPermit(request.Address.Tenant, request.Address.InvocationId, request.WorkId));
+        bool needsPermitCheck = !step.CheckSuccessInBatch || !succeeded;
         if (needsPermitCheck && await this.stepStore.HasUnconfirmedExternalEffectsAsync(
             request.Address.Tenant, request.Address.InvocationId, request.WorkId, cancellationToken))
         {
@@ -1123,7 +1120,7 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
             Interlocked.Increment(ref this.openedSessionCount);
 
             var (_, outcome, keepOpen) = await session.Value.ReadCurrentStepFramesAsync(
-                request, effectScope, leaseTokenUtf8, attemptNumber, checkSuccessInBatch, continuationContext is not null,
+                request, effectScope, leaseTokenUtf8, checkSuccessInBatch, continuationContext is not null,
                 attempt, cancellationToken);
             return await FinishSessionAsync(session, outcome, keepOpen, holdForRun);
         }
@@ -1665,7 +1662,6 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
                 request,
                 effectScope,
                 leaseTokenUtf8,
-                attemptNumber,
                 checkSuccessInBatch,
                 allowContinuation: continuationContext is not null,
                 attempt,
@@ -1784,7 +1780,6 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
                 request,
                 effectScope,
                 leaseTokenUtf8,
-                attemptNumber,
                 checkSuccessInBatch,
                 allowContinuation: true,
                 attempt,
@@ -1796,7 +1791,6 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
             StepExecutionRequest request,
             string effectScope,
             ReadOnlyMemory<byte> leaseTokenUtf8,
-            int attemptNumber,
             bool checkSuccessInBatch,
             bool allowContinuation,
             AttemptArtifacts? attempt,
@@ -1810,7 +1804,7 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
 
             try
             {
-                var step = new FrameContext(request, effectScope, leaseTokenUtf8, attemptNumber, checkSuccessInBatch, allowContinuation, this.deploymentId, attempt);
+                var step = new FrameContext(request, effectScope, leaseTokenUtf8, checkSuccessInBatch, allowContinuation, this.deploymentId, attempt);
                 var result = await this.owner.ReadStepFramesAsync(step, this.frames, this.streamHandle, cancellationToken);
                 this.atCleanCommandBoundary = result.Succeeded && !this.frames.EndOfStream && !this.frames.HasBufferedBytes;
                 return (false, result.Outcome, result.KeepOpen);

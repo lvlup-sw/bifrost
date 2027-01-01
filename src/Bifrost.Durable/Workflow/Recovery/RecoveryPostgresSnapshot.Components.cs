@@ -352,6 +352,11 @@ internal static partial class RecoveryPostgresSnapshot
             found = ReadVisitObjectUtf8(ref reader, diagnostic);
         }
 
+        if (reader.Read())
+        {
+            throw new RecoveryAssemblyFailure(diagnostic);
+        }
+
         return found ?? throw new RecoveryAssemblyFailure(diagnostic);
     }
 

@@ -258,9 +258,18 @@ internal abstract partial class WorkflowKernel
             AddGroupIndex(groups, (req.Pool, poolCap, tenantCap), i);
         }
 
-        foreach (var pair in groups)
+        ulong committed = 0;
+        try
         {
-            await this.ExecuteIndexedSignalGroupAsync(pair.Key, pair.Value, inputs, outputs, cancellationToken);
+            foreach (var pair in groups)
+            {
+                await this.ExecuteIndexedSignalGroupAsync(pair.Key, pair.Value, inputs, outputs, cancellationToken);
+                committed |= CommittedSlots(pair.Value);
+            }
+        }
+        catch (Exception error) when (committed != 0 && error is not OutOfMemoryException)
+        {
+            throw new PartialBatchException(committed, error);
         }
     }
 
@@ -482,9 +491,18 @@ internal abstract partial class WorkflowKernel
             AddGroupIndex(groups, (req.Pool, poolCap, tenantCap), i);
         }
 
-        foreach (var pair in groups)
+        ulong committed = 0;
+        try
         {
-            await this.ExecuteIndexedApprovalGroupAsync(pair.Key, pair.Value, inputs, outputs, cancellationToken);
+            foreach (var pair in groups)
+            {
+                await this.ExecuteIndexedApprovalGroupAsync(pair.Key, pair.Value, inputs, outputs, cancellationToken);
+                committed |= CommittedSlots(pair.Value);
+            }
+        }
+        catch (Exception error) when (committed != 0 && error is not OutOfMemoryException)
+        {
+            throw new PartialBatchException(committed, error);
         }
     }
 
@@ -708,9 +726,18 @@ internal abstract partial class WorkflowKernel
             AddGroupIndex(groups, inputs.Span[i].Pool, i);
         }
 
-        foreach (var pair in groups)
+        ulong committed = 0;
+        try
         {
-            await this.ExecuteIndexedParallelGroupAsync(pair.Key, pair.Value, inputs, outputs, cancellationToken);
+            foreach (var pair in groups)
+            {
+                await this.ExecuteIndexedParallelGroupAsync(pair.Key, pair.Value, inputs, outputs, cancellationToken);
+                committed |= CommittedSlots(pair.Value);
+            }
+        }
+        catch (Exception error) when (committed != 0 && error is not OutOfMemoryException)
+        {
+            throw new PartialBatchException(committed, error);
         }
     }
 
@@ -898,6 +925,17 @@ internal abstract partial class WorkflowKernel
                 outputs[i] = outputs[i] with { ArmOutcomes = arms };
             }
         }
+    }
+
+    private static ulong CommittedSlots(List<int> indexes)
+    {
+        ulong mask = 0;
+        foreach (int index in indexes)
+        {
+            mask |= 1UL << index;
+        }
+
+        return mask;
     }
 
     private static void AddGroupIndex<TKey>(Dictionary<TKey, List<int>> groups, TKey key, int index)

@@ -770,7 +770,8 @@ internal sealed partial class ServerWorkflowStore
             VALUES ($1, $2, $3, $4, $5, $6, $7, false, $8)
             ON CONFLICT (tenant, workflow_name, workflow_version, scope, deduplication_id) DO UPDATE
             SET payload = saved.payload
-            WHERE saved.payload = EXCLUDED.payload AND saved.signal_name = EXCLUDED.signal_name
+            WHERE saved.signal_name = EXCLUDED.signal_name
+              AND (saved.payload = EXCLUDED.payload OR saved.payload::jsonb = EXCLUDED.payload::jsonb)
             """,
             tx.Connection,
             tx);

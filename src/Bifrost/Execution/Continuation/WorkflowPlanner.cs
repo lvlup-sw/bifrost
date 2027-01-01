@@ -364,6 +364,24 @@ internal sealed class WorkflowPlanner(WorkflowTransitionTable table, IContinuati
     {
         var functions = new WalkFunctions(bindings, this.plan);
         using var completion = new WalkCompletionScope(ref functions);
+        var entrance = cursor.State;
+        try
+        {
+            return this.WalkSegment(ref cursor, stopAt, ref functions);
+        }
+        catch (OperationCanceledException) when (cursor.StateValue is { HasTyped: true, HasJson: false })
+        {
+            if (functions.Complete(ref cursor) is not null)
+            {
+                cursor.State = entrance;
+            }
+
+            throw;
+        }
+    }
+
+    private WorkflowCodeOutcome<bool> WalkSegment(ref PlanCursor cursor, int stopAt, ref WalkFunctions functions)
+    {
         int visited = 0;
         while (visited < SegmentLimit && cursor.Node >= 0 && cursor.Node != stopAt)
         {

@@ -20,6 +20,19 @@ internal interface IGroupCommitLaneControl : IAsyncDisposable
 }
 
 /// <summary>
+/// A later statement failed after earlier statements in a split flush committed.
+/// The mask names the original output slots whose results are final, even for noncontiguous groups.
+/// Split flushes contain at most 64 inputs.
+/// </summary>
+internal sealed class PartialBatchException(ulong committed, Exception cause)
+    : Exception("A later statement in a split flush failed.", cause)
+{
+    internal ulong Committed { get; } = committed;
+
+    internal Exception Cause { get; } = cause;
+}
+
+/// <summary>
 /// Canonical group-commit coalescer (U-21, BFI028) that amortizes per-item persistence across concurrent
 /// callers into <c>O(1/B)</c> batched commits using pooled <see cref="ManualResetValueTaskSourceCore{TResult}"/>
 /// completion slots, pooled batch arrays, and a single reusable <see cref="ITimer"/> for adaptive linger pacing.
@@ -376,27 +389,41 @@ internal sealed class GroupCommitLane<TIn, TOut> : IGroupCommitLaneControl
             failure = ex;
         }
 
-        if (failure is not null
-            && this.isolateItemAsync is { } isolate
-            && this.isItemFault is { } isFault
-            && isFault(failure))
+        if (failure is null)
         {
-            await this.CompleteIsolatedAsync(isolate, inputs.Memory[..count], slots.Memory[..count]);
-            Interlocked.Add(ref this.completedCount, count);
-            return;
+            CompleteBatchSlots(slots.Span[..count], outputs.Span[..count]);
+        }
+        else
+        {
+            await this.CompleteFailedBatchAsync(failure, inputs.Memory[..count], outputs.Memory[..count], slots.Memory[..count]);
         }
 
-        CompleteBatchSlots(slots.Span[..count], outputs.Span[..count], failure);
         Interlocked.Add(ref this.completedCount, count);
     }
 
-    private async ValueTask CompleteIsolatedAsync(
-        Func<TIn, CancellationToken, ValueTask<TOut>> isolate,
+    private async ValueTask CompleteFailedBatchAsync(
+        Exception failure,
         ReadOnlyMemory<TIn> inputs,
+        ReadOnlyMemory<TOut> outputs,
         ReadOnlyMemory<CompletionSlot> slots)
     {
+        var partial = failure as PartialBatchException;
+        var cause = partial?.Cause ?? failure;
+        var isolate = this.isItemFault?.Invoke(cause) == true ? this.isolateItemAsync : null;
         for (int i = 0; i < inputs.Length; i++)
         {
+            if (partial is not null && i < 64 && (partial.Committed & (1UL << i)) != 0)
+            {
+                slots.Span[i].CompleteResult(outputs.Span[i]);
+                continue;
+            }
+
+            if (isolate is null)
+            {
+                slots.Span[i].CompleteException(cause);
+                continue;
+            }
+
             await CompleteSingleIsolatedAsync(isolate, inputs.Span[i], slots.Span[i], this.lifetimeToken);
         }
     }
@@ -418,18 +445,11 @@ internal sealed class GroupCommitLane<TIn, TOut> : IGroupCommitLaneControl
         }
     }
 
-    private static void CompleteBatchSlots(Span<CompletionSlot> slots, Span<TOut> outputs, Exception? failure)
+    private static void CompleteBatchSlots(Span<CompletionSlot> slots, Span<TOut> outputs)
     {
         for (int i = 0; i < slots.Length; i++)
         {
-            if (failure is not null)
-            {
-                slots[i].CompleteException(failure);
-            }
-            else
-            {
-                slots[i].CompleteResult(outputs[i]);
-            }
+            slots[i].CompleteResult(outputs[i]);
         }
     }
 

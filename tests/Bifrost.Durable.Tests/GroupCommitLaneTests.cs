@@ -223,6 +223,43 @@ public sealed class GroupCommitLaneTests
         await Assert.That(lane.CompletedCount).IsEqualTo(3L);
     }
 
+    [Test]
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task LaterStatementFailurePreservesCommittedOutputs(bool isolatable)
+    {
+        var clock = new ManualTimeProvider();
+        await using var lane = new GroupCommitLane<int, int>(
+            executeBatchAsync: static (_, outputs, _) =>
+            {
+                outputs.Span[0] = 10;
+                outputs.Span[2] = 30;
+                throw new PartialBatchException(0b101, new FormatException("second group failed"));
+            },
+            clock: clock,
+            maxBatchSize: 8,
+            maxConcurrency: 1,
+            minLinger: TimeSpan.FromMilliseconds(5),
+            maxLinger: TimeSpan.FromMilliseconds(5),
+            isolateItemAsync: static (item, _) => ValueTask.FromResult(-item),
+            isItemFault: error => isolatable && error is FormatException);
+
+        var first = lane.EnqueueAsync(1).AsTask();
+        var failedGroup = lane.EnqueueAsync(2).AsTask();
+        var third = lane.EnqueueAsync(3).AsTask();
+        clock.Advance(TimeSpan.FromMilliseconds(5));
+
+        await Assert.That(await first).IsEqualTo(10);
+        await Assert.That(await third).IsEqualTo(30);
+        if (isolatable)
+        {
+            await Assert.That(await failedGroup).IsEqualTo(-2);
+            return;
+        }
+
+        await Assert.ThrowsAsync<FormatException>(() => failedGroup);
+    }
+
     private sealed class ManualTimeProvider : TimeProvider
     {
         private readonly Lock gate = new();

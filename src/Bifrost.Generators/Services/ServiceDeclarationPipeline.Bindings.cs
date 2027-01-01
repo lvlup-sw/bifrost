@@ -71,7 +71,7 @@ internal static partial class ServiceDeclarationPipeline
         var instantCases = new StringBuilder();
         var opKeyCases = new StringBuilder();
         var joinCases = new StringBuilder();
-        var materializeTypes = new List<(string TypeDisplay, string SlotExpr)>();
+        var materializeTypes = new List<(ITypeSymbol Type, string TypeDisplay, string SlotExpr)>();
         var materializeTypeSet = new HashSet<string>(StringComparer.Ordinal);
         var hooks = new StringBuilder();
         var refusals = new List<string>();
@@ -99,10 +99,13 @@ internal static partial class ServiceDeclarationPipeline
             }
 
             var display = type.ToDisplayString(BindingTypeFormat);
-            if (materializeTypeSet.Add(display))
+            if (!materializeTypeSet.Add(display))
             {
-                materializeTypes.Add((display, RegisterTypeSlot(type)));
+                return;
             }
+
+            int index = MaterializationIndex(compilation, type, materializeTypes);
+            materializeTypes.Insert(index, (type, display, RegisterTypeSlot(type)));
         }
 
         for (var index = 0; index < ids.Count; index++)
@@ -406,7 +409,7 @@ internal static partial class ServiceDeclarationPipeline
         StringBuilder instantCases,
         StringBuilder opKeyCases,
         StringBuilder joinCases,
-        List<(string TypeDisplay, string SlotExpr)> materializeTypes)
+        List<(ITypeSymbol Type, string TypeDisplay, string SlotExpr)> materializeTypes)
     {
         source.Append("        /// <inheritdoc/>\n")
             .Append("        public ").Append(Continuation).Append("WorkflowStateValue InvokeStateStep(global::Bifrost.Services.BindingReference binding, in ")
@@ -478,7 +481,7 @@ internal static partial class ServiceDeclarationPipeline
             .Append("        public ").Append(Json).Append("JsonElement MaterializeState(in ").Append(Continuation).Append("WorkflowStateValue state)\n        {\n")
             .Append("            if (state.HasJson) return state.Json;\n")
             .Append("            switch (state.Typed)\n            {\n");
-        foreach (var (typeDisplay, slotExpr) in materializeTypes)
+        foreach (var (_, typeDisplay, slotExpr) in materializeTypes)
         {
             source.Append("                case ").Append(typeDisplay).Append(" typed:\n")
                 .Append("                    return this.Write<").Append(typeDisplay).Append(">(typed, ").Append(slotExpr).Append(");\n");
@@ -487,6 +490,25 @@ internal static partial class ServiceDeclarationPipeline
         source.Append("                default:\n")
             .Append("                    throw new global::System.InvalidOperationException(\"The bindings cannot materialize typed workflow state '\" + state.Schema + \"'.\");\n")
             .Append("            }\n        }\n\n");
+    }
+
+    /// <summary>Places a more specific state before any switch case that would subsume it.</summary>
+    private static int MaterializationIndex(
+        Compilation compilation,
+        ITypeSymbol type,
+        List<(ITypeSymbol Type, string TypeDisplay, string SlotExpr)> cases)
+    {
+        for (int i = 0; i < cases.Count; i++)
+        {
+            var conversion = compilation.ClassifyCommonConversion(type, cases[i].Type);
+            if (conversion is { IsImplicit: true, IsReference: true }
+                || (type.IsValueType && cases[i].Type.IsReferenceType && conversion.IsImplicit && !conversion.IsUserDefined))
+            {
+                return i;
+            }
+        }
+
+        return cases.Count;
     }
 
     private static void EmitCallableBindingReturn(

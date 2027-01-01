@@ -13,10 +13,8 @@ using System.Security.Cryptography;
 using System.Text.Json;
 
 using Bifrost.Buffers;
-using Bifrost.Caching;
 using Bifrost.Contracts.Generated;
 using Bifrost.Postgres;
-using BitFaster.Caching;
 using Npgsql;
 using NpgsqlTypes;
 
@@ -120,11 +118,6 @@ public sealed partial class ServerStepStore
     private readonly TimeProvider clock;
     private readonly ServerMemoWriteLane? memoLane;
     private readonly ConcurrentDictionary<string, ActiveFetchAttempt> activeFetch = new(StringComparer.Ordinal);
-    private readonly ICache<(string Tenant, Guid InvocationId, Guid WorkId), byte> touchedEffectPermits =
-        BoundedCache.Lru<(string Tenant, Guid InvocationId, Guid WorkId), byte>(65_536);
-
-    internal bool HasTouchedExternalEffectPermit(string tenant, Guid invocationId, Guid workId) =>
-        this.touchedEffectPermits.TryGet((tenant, invocationId, workId), out _);
 
     internal ActiveFetchAttempt TrackFetch(string token, FetchHandlerBinding binding) => new(this, token, binding);
 
@@ -614,7 +607,6 @@ public sealed partial class ServerStepStore
         }
 
         if (claims.MeteredLaunch.HasValue) return (LeaseFenceStatus.Forbidden, null);
-        this.touchedEffectPermits.AddOrUpdate((claims.Tenant, claims.InvocationId, claims.WorkId), 1);
         Guid occurrenceId = ServerIdentity.DeriveGuid("effect-scope", claims.Tenant, claims.EffectScope);
         Guid caseId = ServerIdentity.DeriveGuid("effect-case", claims.Tenant, occurrenceId.ToString("N"), request.EffectKey);
         BifrostServerTelemetry.SetEffectTags(activity, claims.InvocationId, claims.WorkId, caseId);

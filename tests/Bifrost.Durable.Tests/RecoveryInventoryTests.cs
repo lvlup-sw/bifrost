@@ -10,6 +10,21 @@ public sealed class RecoveryInventoryTests
     private static readonly RecoveryPosition Target = new("7398472037850231724", 2, "1/0000001a");
     private static readonly DateTimeOffset RecordedAt = new(2026, 11, 28, 14, 0, 0, TimeSpan.Zero);
 
+    /// <summary>Null is an allowed value for an optional object but still consumes its one field.</summary>
+    [Test]
+    public async Task SupervisorSnapshotRequiresUniqueFieldsAndOneDocument()
+    {
+        const string diagnostic = "invalid-launch";
+        await Assert.That(RecoveryPostgresSnapshot.TryParseSupervisorArtifactRegistrationUtf8(
+            """{"Artifact":null,"artifactRegistration":null}"""u8, diagnostic, out _)).IsFalse();
+        await Assert.That(() => RecoveryPostgresSnapshot.TryParseSupervisorArtifactRegistrationUtf8(
+            """{"Artifact":null,"artifact":null}"""u8, diagnostic, out _)).Throws<RecoveryAssemblyFailure>();
+        await Assert.That(() => RecoveryPostgresSnapshot.TryParseSupervisorArtifactRegistrationUtf8(
+            """{"artifactRegistration":null,"ArtifactRegistration":null}"""u8, diagnostic, out _)).Throws<RecoveryAssemblyFailure>();
+        await Assert.That(() => RecoveryPostgresSnapshot.TryParseSupervisorArtifactRegistrationUtf8(
+            "{} {}"u8, diagnostic, out _)).Throws<RecoveryAssemblyFailure>();
+    }
+
     /// <summary>Rejects another timeline or a WAL gap before opening retained objects.</summary>
     /// <returns>The asynchronous test.</returns>
     [Test]

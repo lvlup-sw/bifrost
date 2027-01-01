@@ -8083,18 +8083,16 @@ internal sealed class AmortizedUtf8KernelAndGenericPlans : Microsoft.EntityFrame
                         ORDER BY 1
                     ),
                     ensured AS MATERIALIZED (
-                        INSERT INTO bifrost_allocation.generation (tenant, scope, generation)
+                        INSERT INTO bifrost_allocation.generation AS existing (tenant, scope, generation)
                         SELECT v_parent.tenant, cg.gscope, 1
                         FROM child_gscopes AS cg
                         ORDER BY cg.gscope
-                        ON CONFLICT (tenant, scope) DO NOTHING
-                    ),
-                    fenced AS MATERIALIZED (
-                        SELECT g.generation FROM bifrost_allocation.generation AS g
-                        JOIN child_gscopes AS cg ON g.tenant = v_parent.tenant AND g.scope = cg.gscope
-                        ORDER BY g.tenant COLLATE "C", g.scope COLLATE "C" FOR SHARE OF g
+                        ON CONFLICT (tenant, scope) DO UPDATE
+                            SET generation = existing.generation
+                            WHERE existing.generation IS DISTINCT FROM 1
+                        RETURNING generation
                     )
-                    SELECT EXISTS (SELECT 1 FROM fenced WHERE generation IS DISTINCT FROM 1)
+                    SELECT EXISTS (SELECT 1 FROM ensured WHERE generation IS DISTINCT FROM 1)
                     INTO v_bad_gen;
 
                     IF v_bad_gen THEN

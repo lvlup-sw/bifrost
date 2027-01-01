@@ -42,7 +42,10 @@ internal static partial class RecoveryPostgresSnapshot
         }
     }
 
-    private static bool TryParseSupervisorArtifactRegistrationUtf8(
+    private const int MissingObject = -1;
+    private const int NullObject = -2;
+
+    internal static bool TryParseSupervisorArtifactRegistrationUtf8(
         ReadOnlySpan<byte> utf8,
         string diagnostic,
         out RecoveryArtifactRegistration? registration)
@@ -56,9 +59,9 @@ internal static partial class RecoveryPostgresSnapshot
                 throw new RecoveryAssemblyFailure(diagnostic, kind: RecoveryReferenceKind.Object);
             }
 
-            int artifactStart = -1;
+            int artifactStart = MissingObject;
             int artifactLen = 0;
-            int regStart = -1;
+            int regStart = MissingObject;
             int regLen = 0;
             int addressStart = -1;
             int addressLen = 0;
@@ -81,6 +84,11 @@ internal static partial class RecoveryPostgresSnapshot
                     ref hasRequest,
                     ref addressStart,
                     ref addressLen);
+            }
+
+            if (reader.Read())
+            {
+                throw new RecoveryAssemblyFailure(diagnostic, kind: RecoveryReferenceKind.Object);
             }
 
             if (artifactStart < 0 && regStart < 0)
@@ -152,13 +160,14 @@ internal static partial class RecoveryPostgresSnapshot
 
     private static void ReadOptionalRawObjectBounds(ref Utf8JsonReader reader, ref int start, ref int length, string diagnostic)
     {
-        if (start >= 0 || !reader.Read())
+        if (start != MissingObject || !reader.Read())
         {
             throw new RecoveryAssemblyFailure(diagnostic, kind: RecoveryReferenceKind.Object);
         }
 
         if (reader.TokenType == JsonTokenType.Null)
         {
+            start = NullObject;
             return;
         }
 

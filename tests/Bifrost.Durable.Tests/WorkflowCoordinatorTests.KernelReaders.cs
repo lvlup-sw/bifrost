@@ -601,9 +601,9 @@ public sealed partial class WorkflowCoordinatorTests
                 """
                 UPDATE bifrost_server.workflow_run
                 SET staged_dispatch = jsonb_set(
-                    staged_dispatch,
+                    staged_dispatch::jsonb,
                     '{u}',
-                    to_jsonb(to_char((clock_timestamp() - interval '1 minute') AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')))
+                    to_jsonb(to_char((clock_timestamp() - interval '1 minute') AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')))::text
                 WHERE tenant = $1 AND scope = $2 AND lease_id IS NOT NULL
                 """,
                 run.Tenant,

@@ -155,6 +155,11 @@ internal static partial class RecoveryPostgresSnapshot
                     ref payloadLength);
             }
 
+            if (reader.Read())
+            {
+                throw new RecoveryAssemblyFailure("result-document-invalid");
+            }
+
             return FinalizeParsedResult(id, activationId, resultSchema, digest, address, payloadStart, payloadLength, diagnostic);
         }
         catch (JsonException)

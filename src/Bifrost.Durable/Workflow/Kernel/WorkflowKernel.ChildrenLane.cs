@@ -93,9 +93,13 @@ internal abstract partial class WorkflowKernel
         CancellationToken cancellationToken)
     {
         ChildrenStartResult result = await lane.EnqueueAsync(start, cancellationToken);
-        return result.Code == WaitInputCode.Busy && start.WaitForLock
-            ? await this.SendChildrenStartAsync(start, cancellationToken)
-            : result;
+        if (result.Code != WaitInputCode.Busy || !start.WaitForLock)
+        {
+            return result;
+        }
+
+        using var stop = DeadlineScope.Link(cancellationToken, this.LifetimeToken);
+        return await this.SendChildrenStartAsync(start, stop.Token);
     }
 
     private ValueTask<ChildrenStartResult> ExecuteIsolatedChildrenStartAsync(
@@ -117,10 +121,18 @@ internal abstract partial class WorkflowKernel
         while (start < inputs.Length)
         {
             int sliceLength = NextChildrenRunBoundedSlice(inputs.Span[start..]);
-            await this.SendChildrenStartBatchSliceAsync(
-                inputs.Slice(start, sliceLength),
-                outputs.Slice(start, sliceLength),
-                cancellationToken);
+            try
+            {
+                await this.SendChildrenStartBatchSliceAsync(
+                    inputs.Slice(start, sliceLength),
+                    outputs.Slice(start, sliceLength),
+                    cancellationToken);
+            }
+            catch (Exception error) when (start > 0 && error is not OutOfMemoryException)
+            {
+                throw new PartialBatchException((1UL << start) - 1, error);
+            }
+
             start += sliceLength;
         }
     }

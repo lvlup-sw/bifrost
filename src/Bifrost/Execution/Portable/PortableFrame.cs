@@ -1138,7 +1138,15 @@ internal sealed class PortableFrame
     /// <summary>Copies a value and sets members of the copy, in order. A later member wins over an earlier one.</summary>
     private PortableValue MakeUpdate(in PortableValue target, PortableAssignments assignments, ReadOnlySpan<PortableValue> values)
     {
-        if (!this.IsObject(in target))
+        var current = target;
+        if (target.Kind == PortableValueKind.JoinArm)
+        {
+            int start = this.used;
+            this.WriteJoinArm(in this.joinArms![target.ArmIndex]);
+            current = PortableValue.Composite(start, this.used - start);
+        }
+
+        if (!this.IsObject(in current))
         {
             throw Fault(PortableFaultKind.Type, "An update sets a member of an object.");
         }
@@ -1148,7 +1156,6 @@ internal sealed class PortableFrame
             this.Check(in values[index], assignments.Shapes[index]);
         }
 
-        var current = target;
         int held = 0;
         using var clearLocal = new LocalClearScope(this.local, ref held);
         for (int index = 0; index < values.Length; index++)
