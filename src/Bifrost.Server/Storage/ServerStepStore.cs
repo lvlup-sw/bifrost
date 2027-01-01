@@ -101,7 +101,7 @@ public sealed partial class ServerStepStore
     // a kernel lease has none, so the permit transaction first gives the run a carrier lease with the same ids.
     private const string MaterializeCarrierSql = "SELECT bifrost_server.materialize_carrier_v2($1, $2, $3, $4, $5)";
 
-    private const string HasUnconfirmedEffectSql = """
+    internal const string HasUnconfirmedEffectSql = """
         SELECT EXISTS (
             SELECT 1
             FROM bifrost_effects.review_case

@@ -437,6 +437,8 @@ internal sealed partial class ServerWorkflowStore
     /// The retry gets an invocation and a work id of its own, as after an operator restart, and its next permit makes a new
     /// intent with the operation key that this one gives up. The run row keeps the effect scope, which is the identity of the
     /// effects and the memos of the step, so a confirmed effect does not run again.
+    /// The second command in the batch sees permits committed while the first command waited for the intent lock.
+    /// An unconfirmed effect rolls the transaction back before another worker can observe the queued retry.
     /// </remarks>
     /// <returns>
     /// The instant at which the retry is due, or null when nothing changed, because the claim is not current or an effect of
@@ -458,7 +460,8 @@ internal sealed partial class ServerWorkflowStore
         await using var connScope = await WorkflowConnectionScope.OpenAsync(dataSource, cancellationToken);
         var conn = connScope.Connection;
         await using var tx = await conn.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
-        await using var park = new NpgsqlCommand(
+        await using var batch = new NpgsqlBatch(conn, tx);
+        var park = new NpgsqlBatchCommand(
             """
             WITH locked_run AS MATERIALIZED (
                 SELECT wr.run_tid
@@ -478,14 +481,7 @@ internal sealed partial class ServerWorkflowStore
                 SELECT i.tenant, i.work_id
                 FROM locked_run
                 JOIN bifrost_allocation.intent AS i
-                  ON i.tenant = $1 AND i.work_id = $7 AND i.lease_id = $8 AND i.outcome_kind IS NULL
-                WHERE NOT EXISTS (
-                    SELECT 1
-                    FROM bifrost_effects.external_effect_permit AS ep
-                    WHERE ep.tenant = $1
-                      AND ep.invocation_id = $6
-                      AND ep.work_id = $7
-                      AND ep.status = 'Pending')
+                  ON i.tenant = $1 AND i.invocation_id = $6 AND i.work_id = $7 AND i.lease_id = $8 AND i.outcome_kind IS NULL
                 FOR UPDATE OF i
             ),
             sample AS MATERIALIZED (
@@ -533,9 +529,7 @@ internal sealed partial class ServerWorkflowStore
                 not_before = EXCLUDED.not_before,
                 queue_kind = EXCLUDED.queue_kind
             RETURNING not_before
-            """,
-            conn,
-            tx);
+            """);
         PgParamBuilder.For(park.Parameters)
             .Text(tenant)
             .Text(run.WorkflowName)
@@ -551,8 +545,13 @@ internal sealed partial class ServerWorkflowStore
             .Uuid(Guid.CreateVersion7())
             .BigInt(run.Generation)
             .Int(revision);
+        batch.BatchCommands.Add(park);
+        var unconfirmed = new NpgsqlBatchCommand(ServerStepStore.HasUnconfirmedEffectSql);
+        PgParamBuilder.For(unconfirmed.Parameters).Text(tenant).Uuid(invocationId).Uuid(workId);
+        batch.BatchCommands.Add(unconfirmed);
+
         DateTimeOffset due;
-        await using (var reader = await park.ExecuteReaderAsync(cancellationToken))
+        await using (var reader = await batch.ExecuteReaderAsync(cancellationToken))
         {
             if (!await reader.ReadAsync(cancellationToken))
             {
@@ -560,6 +559,10 @@ internal sealed partial class ServerWorkflowStore
             }
 
             due = await reader.GetFieldValueAsync<DateTimeOffset>(0, cancellationToken);
+            if (!await reader.NextResultAsync(cancellationToken) || !await reader.ReadAsync(cancellationToken) || reader.GetBoolean(0))
+            {
+                return null;
+            }
         }
 
         await FencedCommit.CommitOnceAsync(tx, cancellationToken);
