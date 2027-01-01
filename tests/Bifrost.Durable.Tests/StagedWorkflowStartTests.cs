@@ -244,7 +244,7 @@ public sealed partial class WorkflowCoordinatorTests
             INSERT INTO bifrost_server.workflow_run
                 (tenant, workflow_name, workflow_version, scope, run_id, deployment_id, graph_digest, generation, revision, status, service_schema, run_origin)
             SELECT r.tenant, r.workflow_name, r.workflow_version, 'load-' || g, gen_random_uuid(), r.deployment_id, r.graph_digest, 1, 1, 'Completed',
-                   r.service_schema, r.run_origin || jsonb_build_object('d', gen_random_uuid())
+                   r.service_schema, (r.run_origin::jsonb || jsonb_build_object('d', gen_random_uuid()))::text
             FROM (SELECT * FROM bifrost_server.workflow_run LIMIT 1) AS r
             CROSS JOIN generate_series(1, 5000) AS g
             """,
