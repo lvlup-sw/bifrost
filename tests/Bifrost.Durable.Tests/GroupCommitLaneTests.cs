@@ -257,7 +257,7 @@ public sealed class GroupCommitLaneTests
             return;
         }
 
-        await Assert.ThrowsAsync<FormatException>(() => failedGroup);
+        await Assert.ThrowsAsync<FormatException>(() => failedGroup.WaitAsync(TimeSpan.FromSeconds(5)));
     }
 
     private sealed class ManualTimeProvider : TimeProvider
