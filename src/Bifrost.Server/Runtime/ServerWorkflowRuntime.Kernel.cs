@@ -296,7 +296,7 @@ public sealed partial class ServerWorkflowRuntime
             this.runtime.DrainBufferedSignalsAsync(tenant, workflowName, workflowVersion, scope, cancellationToken);
 
         protected override DispatchedGrantPayload? TryHydrateQueuedStepPayload(RecoveredStep step) =>
-            this.runtime.TryHydrateClaimedKernelStepPayload(step, hydratePriorMemos: false);
+            this.runtime.TryHydrateClaimedKernelStepPayload(step, hydratePriorMemos: step.Attempt > 0);
 
         protected override void OnTimedWaitScheduled(string pool, DateTimeOffset wakeAtUtc)
         {

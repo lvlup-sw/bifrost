@@ -470,7 +470,7 @@ internal sealed partial class ServerWorkflowStore
                     ORDER BY k.tenant COLLATE "C", k.workflow_name COLLATE "C", k.workflow_version, k.scope COLLATE "C"
                     LIMIT 1
                 ) AS wr
-                WHERE wr.generation = $5 AND wr.revision = $6 AND wr.status = 'Running' AND wr.lease_id IS NULL
+                WHERE wr.generation = $13 AND wr.revision = $14 AND wr.status = 'Running' AND wr.lease_id IS NULL
                   AND (wr.active_work_id IS NULL OR wr.active_work_id = $7)
                 FOR NO KEY UPDATE
             ),
@@ -548,7 +548,9 @@ internal sealed partial class ServerWorkflowStore
             .Int(attempts)
             .Interval(delay)
             .Uuid(Guid.CreateVersion7())
-            .Uuid(Guid.CreateVersion7());
+            .Uuid(Guid.CreateVersion7())
+            .BigInt(run.Generation)
+            .Int(revision);
         DateTimeOffset due;
         await using (var reader = await park.ExecuteReaderAsync(cancellationToken))
         {

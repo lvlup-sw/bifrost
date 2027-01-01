@@ -371,7 +371,7 @@ public sealed partial class ServerWorkflowRuntime
             Durable.Workflow.SlotReservation reservation,
             WorkflowKernel.RecoveredStep step)
         {
-            step.Grant.ResidentPayload = this.TryHydrateClaimedKernelStepPayload(step, hydratePriorMemos: false);
+            step.Grant.ResidentPayload = this.TryHydrateClaimedKernelStepPayload(step, hydratePriorMemos: step.Attempt > 0);
             if (!reservation.IsEmpty)
             {
                 await TryDispatchReservedDirectGrantAsync(lane, cancellationToken, reservation, step);
