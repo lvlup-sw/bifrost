@@ -3461,11 +3461,14 @@ internal static class ServerWireJson
 {
     internal static readonly JsonSerializerOptions Options = CreateOptions();
 
+    private static readonly ServerFastStorageJsonContext FastStorage = new(
+        Bifrost.Buffers.BifrostJsonOptions.WithRelaxedEscaping(ServerFastStorageJsonContext.Default.Options));
+
     internal static readonly JsonTypeInfo<ServerJobStartRequest> ServerJobStartRequest =
         (JsonTypeInfo<ServerJobStartRequest>)Options.GetTypeInfo(typeof(ServerJobStartRequest));
 
     internal static JsonTypeInfo<ServerJobStatusReceipt> ServerJobStatusReceipt =>
-        ServerFastStorageJsonContext.Default.ServerJobStatusReceipt;
+        FastStorage.ServerJobStatusReceipt;
 
     internal static readonly JsonTypeInfo<ServerWorkflowStartRequest> ServerWorkflowStartRequest =
         (JsonTypeInfo<ServerWorkflowStartRequest>)Options.GetTypeInfo(typeof(ServerWorkflowStartRequest));
@@ -3495,10 +3498,10 @@ internal static class ServerWireJson
         (JsonTypeInfo<BindingEvaluateBatchResponseV1>)Options.GetTypeInfo(typeof(BindingEvaluateBatchResponseV1));
 
     internal static JsonTypeInfo<CompactStoredStateEnvelope> CompactStoredStateEnvelope =>
-        ServerFastStorageJsonContext.Default.CompactStoredStateEnvelope;
+        FastStorage.CompactStoredStateEnvelope;
 
     internal static JsonTypeInfo<CompactStoredStagedDispatch> CompactStoredStagedDispatch =>
-        ServerFastStorageJsonContext.Default.CompactStoredStagedDispatch;
+        FastStorage.CompactStoredStagedDispatch;
 
     internal static readonly JsonTypeInfo<StateEnvelopeV1> StateEnvelopeV1 =
         (JsonTypeInfo<StateEnvelopeV1>)Options.GetTypeInfo(typeof(StateEnvelopeV1));
@@ -3507,10 +3510,10 @@ internal static class ServerWireJson
         (JsonTypeInfo<StagedDispatchIntentV1>)Options.GetTypeInfo(typeof(StagedDispatchIntentV1));
 
     internal static JsonTypeInfo<Dictionary<string, int>> DictionaryStringInt32 =>
-        ServerFastStorageJsonContext.Default.DictionaryStringInt32;
+        FastStorage.DictionaryStringInt32;
 
     internal static JsonTypeInfo<string[]> StringArray =>
-        ServerFastStorageJsonContext.Default.StringArray;
+        FastStorage.StringArray;
 
     private static JsonSerializerOptions CreateOptions() =>
         Bifrost.Buffers.BifrostJsonOptions.WithRelaxedEscaping(ContractsJson.Options, static options =>

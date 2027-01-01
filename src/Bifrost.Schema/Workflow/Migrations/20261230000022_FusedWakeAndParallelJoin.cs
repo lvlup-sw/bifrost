@@ -603,7 +603,7 @@ internal sealed class FusedWakeAndParallelJoin : Microsoft.EntityFrameworkCore.M
                 IF v_inserted_arm THEN
                     UPDATE bifrost_server.workflow_join_barrier
                     SET remaining_arms = greatest(0, remaining_arms - 1),
-                        failed_reason = COALESCE(failed_reason, CASE WHEN p_arm_status <> 'Completed' THEN p_arm_status END)
+                        failed_reason = COALESCE(failed_reason, CASE WHEN p_arm_status NOT IN ('Succeeded', 'Completed') THEN p_arm_status END)
                     WHERE barrier_id = p_barrier_id
                     RETURNING remaining_arms INTO v_remaining;
                 ELSE
@@ -933,20 +933,12 @@ internal sealed class FusedWakeAndParallelJoin : Microsoft.EntityFrameworkCore.M
                 ORDER BY c.call_id;
             END IF;
 
-            INSERT INTO bifrost_allocation.generation (tenant, scope, generation)
-            SELECT p_tenant, d.gscope, 1
-            FROM (
-                SELECT DISTINCT (CASE WHEN p_service_schema = '' THEN 'wf:' || c.wf_name || '@' || c.wf_ver::text || ':' || c.scope ELSE c.scope END) COLLATE "C" AS gscope
-                FROM unnest(p_child_wf_name, p_child_wf_ver, p_child_scope) AS c(wf_name, wf_ver, scope)
-            ) AS d
-            ORDER BY d.gscope
-            ON CONFLICT (tenant, scope) DO NOTHING;
-
             WITH input AS MATERIALIZED (
                 SELECT c.pos, c.wf_name COLLATE "C" AS wf_name, c.wf_ver, c.scope COLLATE "C" AS scope, c.run_id, c.deployment_id, c.digest,
                        COALESCE(c.format, 0::smallint) AS format, NULLIF(c.node, '') AS node, c.effect_scope, c.state,
                        NULLIF(c.staged, '')::jsonb AS staged, NULLIF(c.origin, '')::jsonb AS origin, c.invocation_id, c.pool,
-                       COALESCE(NULLIF(c.loops, '')::jsonb, '{}'::jsonb) AS loops, c.carrier
+                       COALESCE(NULLIF(c.loops, '')::jsonb, '{}'::jsonb) AS loops, c.carrier,
+                       (CASE WHEN p_service_schema = '' THEN 'wf:' || c.wf_name || '@' || c.wf_ver::text || ':' || c.scope ELSE c.scope END) COLLATE "C" AS gscope
                 FROM unnest(p_child_wf_name, p_child_wf_ver, p_child_scope, p_child_run_id, p_child_deployment_id, p_child_digest,
                             p_child_format, p_child_node, p_child_effect_scope, p_child_state, p_child_staged, p_child_origin,
                             p_child_invocation_id, p_child_pool, p_child_loops, p_child_carrier)
@@ -954,17 +946,41 @@ internal sealed class FusedWakeAndParallelJoin : Microsoft.EntityFrameworkCore.M
                                           staged, origin, invocation_id, pool, loops, carrier, pos)
                 WHERE c.run_id IS NOT NULL
             ),
-            gen_fenced AS MATERIALIZED (
-                SELECT g.tenant, g.scope
-                FROM bifrost_allocation.generation AS g
-                JOIN (
-                    SELECT DISTINCT (CASE WHEN p_service_schema = '' THEN 'wf:' || inp.wf_name || '@' || inp.wf_ver::text || ':' || inp.scope ELSE inp.scope END) COLLATE "C" AS gscope
+            gen AS MATERIALIZED (
+                INSERT INTO bifrost_allocation.generation (tenant, scope, generation)
+                SELECT p_tenant, d.gscope, 1
+                FROM (
+                    SELECT DISTINCT inp.gscope
                     FROM input AS inp
                 ) AS d
-                  ON g.tenant = p_tenant AND g.scope = d.gscope
-                WHERE g.generation = 1
-                ORDER BY g.tenant COLLATE "C", g.scope COLLATE "C"
-                FOR SHARE OF g
+                ORDER BY d.gscope
+                ON CONFLICT (tenant, scope) DO NOTHING
+                RETURNING tenant, scope
+            ),
+            gen_existing AS MATERIALIZED (
+                SELECT gl.tenant, gl.scope
+                FROM (
+                    SELECT d.gscope
+                    FROM (
+                        SELECT DISTINCT inp.gscope
+                        FROM input AS inp
+                    ) AS d
+                    LEFT JOIN gen ON gen.tenant = p_tenant AND gen.scope = d.gscope
+                    WHERE gen.tenant IS NULL
+                    ORDER BY d.gscope
+                    OFFSET 0
+                ) AS missing
+                CROSS JOIN LATERAL (
+                    SELECT g.tenant, g.scope
+                    FROM bifrost_allocation.generation AS g
+                    WHERE g.tenant = p_tenant
+                      AND g.scope >= missing.gscope
+                      AND g.scope <= missing.gscope
+                      AND g.generation = 1
+                    ORDER BY g.tenant COLLATE "C", g.scope COLLATE "C"
+                    LIMIT 1
+                    FOR SHARE
+                ) AS gl
             ),
             inserted AS MATERIALIZED (
                 INSERT INTO bifrost_server.workflow_run (
@@ -974,9 +990,9 @@ internal sealed class FusedWakeAndParallelJoin : Microsoft.EntityFrameworkCore.M
                        1, 1, 'Running', inp.node, CASE WHEN inp.node IS NOT NULL THEN inp.effect_scope END, inp.staged,
                        v_now, v_now, p_service_schema, inp.origin, inp.format
                 FROM input AS inp
-                JOIN gen_fenced AS gf
-                  ON gf.tenant = p_tenant
-                 AND gf.scope = (CASE WHEN p_service_schema = '' THEN 'wf:' || inp.wf_name || '@' || inp.wf_ver::text || ':' || inp.scope ELSE inp.scope END) COLLATE "C"
+                LEFT JOIN gen ON gen.tenant = p_tenant AND gen.scope = inp.gscope
+                LEFT JOIN gen_existing AS ge ON ge.tenant = p_tenant AND ge.scope = inp.gscope
+                WHERE gen.tenant IS NOT NULL OR ge.tenant IS NOT NULL
                 ORDER BY inp.wf_name, inp.wf_ver, inp.scope, inp.pos
                 ON CONFLICT (tenant, workflow_name, workflow_version, scope) DO NOTHING
                 RETURNING run_id

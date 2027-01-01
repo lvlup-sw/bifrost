@@ -214,6 +214,7 @@
               "bifrost_server.workflow_history",
               "bifrost_server.workflow_join_barrier",
               "bifrost_server.workflow_operator_event",
+              "bifrost_server.workflow_parked_run",
               "bifrost_server.workflow_queue",
               "bifrost_server.workflow_rollback",
               "bifrost_server.workflow_run",

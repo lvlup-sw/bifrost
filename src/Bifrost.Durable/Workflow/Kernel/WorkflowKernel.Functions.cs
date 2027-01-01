@@ -329,7 +329,7 @@ internal abstract partial class WorkflowKernel
         "SELECT o_admitted, o_run_id, o_started_at " +
         "FROM bifrost_server.enqueue_caller_tx_run_v1(" +
         "$1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, " +
-        "$21, $22, $23, $24, $25, $26, $27)";
+        "$21, $22, $23, $24, $25, $26, $27, $28)";
 
     /// <summary>
     /// Reads the snapshots of up to 128 runs, the programs the host does not hold, and the settled children, arms and

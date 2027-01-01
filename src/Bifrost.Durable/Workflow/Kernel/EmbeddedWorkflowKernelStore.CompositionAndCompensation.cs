@@ -212,6 +212,24 @@ internal static partial class EmbeddedWorkflowKernelStore
             return (NotApplied, []);
         }
 
+        var fast = await TryStageCallerTxFastPathAsync(
+            transactions,
+            tx,
+            serviceSchema,
+            poolName,
+            tenant,
+            run,
+            runId,
+            operationKey,
+            transition,
+            initialStateJson,
+            planned,
+            cancellationToken);
+        if (fast is { } fastOutcome)
+        {
+            return fastOutcome;
+        }
+
         bool seeded = await SeedZeroRevisionKernelRunInTxAsync(
             conn,
             tx,
@@ -235,6 +253,102 @@ internal static partial class EmbeddedWorkflowKernelStore
             plannedComposition: planned.Composition,
             carriers: transactions.EmbeddedKernel);
         return (applied, applied.Applied ? planned.Wakes : []);
+    }
+
+    private static async Task<(KernelAppliedTransitionOutcome Outcome, IReadOnlyList<IOutboxFlushHandle> Wakes)?> TryStageCallerTxFastPathAsync(
+        WorkflowTransactions transactions,
+        NpgsqlTransaction tx,
+        string serviceSchema,
+        string poolName,
+        string tenant,
+        WorkflowKernel.Run run,
+        Guid runId,
+        string? operationKey,
+        DurableCoordinator.EmbeddedKernelTransition current,
+        string initialStateJson,
+        KernelStartPlan planned,
+        CancellationToken cancellationToken)
+    {
+        if (!CanUseLockFreeCallerTxFastPath(transactions, poolName, run, current, planned, out string targetPool, out WorkflowKernel.KernelSideRecord? emission))
+        {
+            return null;
+        }
+
+        string? node = current.NextNode;
+        Guid invocation = current.PreparedInvocationId ?? Guid.CreateVersion7();
+        string? staged = ResolveCallerTxStagedJson(current, node);
+        var request = new WorkflowKernel.CallerTxRunRequest(
+            targetPool,
+            KeyOf(tenant, run),
+            runId,
+            run.DeploymentId,
+            run.GraphDigest,
+            Format: 0,
+            current.Status,
+            node,
+            operationKey,
+            node is null ? null : invocation.ToString("N"),
+            current.StateJson,
+            current.LoopsJson,
+            staged,
+            current.RunOriginJson,
+            invocation,
+            emission,
+            initialStateJson);
+        var result = await ControlKernelFor(null, serviceSchema, targetPool).EnqueueCallerTxRunAsync(tx, request, cancellationToken);
+        if (!result.Admitted)
+        {
+            return (NotApplied, []);
+        }
+
+        var applied = new KernelAppliedTransitionOutcome(true, current.NextIntent, targetPool, null, node is not null);
+        return (applied, planned.Wakes);
+    }
+
+    private static bool CanUseLockFreeCallerTxFastPath(
+        WorkflowTransactions transactions,
+        string poolName,
+        WorkflowKernel.Run run,
+        DurableCoordinator.EmbeddedKernelTransition current,
+        KernelStartPlan planned,
+        out string targetPool,
+        out WorkflowKernel.KernelSideRecord? emission)
+    {
+        targetPool = current.TargetPool ?? poolName;
+        emission = null;
+        if (run.Generation != 1
+            || planned.Composition is not null
+            || current.WaitKind != KernelWaitKind.None
+            || current.TerminalDispatch is not null
+            || (current.NextNode is not null && !current.HasDispatch)
+            || current.SideRecords is { Count: > 0 }
+            || IsCascadingChildOrForkArmScope(run.Scope)
+            || (transactions.EmbeddedKernel is { } embedded && embedded.TryGetPoolKernel(targetPool, out var targetKernel) && targetKernel.NeedsCarrier))
+        {
+            return false;
+        }
+
+        if (planned.Records.Count == 0)
+        {
+            return true;
+        }
+
+        if (planned.Records.Count != 1 || planned.Records[0].Kind != 4)
+        {
+            return false;
+        }
+
+        emission = planned.Records[0];
+        return true;
+    }
+
+    private static string? ResolveCallerTxStagedJson(DurableCoordinator.EmbeddedKernelTransition current, string? node)
+    {
+        string currentStagedJson = current.StagedDispatch.ToStoredJson();
+        return !string.IsNullOrEmpty(currentStagedJson)
+            && (node is not null || currentStagedJson.Contains("\"rb\"", StringComparison.Ordinal))
+                ? currentStagedJson
+                : null;
     }
 
     /// <summary>

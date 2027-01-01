@@ -20,60 +20,88 @@ internal sealed class ConstantTimeQueueAndRunSearch : Microsoft.EntityFrameworkC
 {
     private const string SchemaObjects = """
         CREATE TABLE bifrost_server.workflow_pool_pending_count (
-            pool text COLLATE "C" PRIMARY KEY,
-            pending_count integer NOT NULL DEFAULT 0 CHECK (pending_count >= 0)
+            pool text COLLATE "C" NOT NULL,
+            shard smallint NOT NULL DEFAULT 0,
+            pending_count integer NOT NULL DEFAULT 0,
+            PRIMARY KEY (pool, shard)
         ) WITH (fillfactor = 50);
 
         CREATE TABLE bifrost_server.workflow_pool_tenant_pending_count (
             pool text COLLATE "C" NOT NULL,
             tenant text COLLATE "C" NOT NULL,
-            pending_count integer NOT NULL DEFAULT 0 CHECK (pending_count >= 0),
-            PRIMARY KEY (pool, tenant)
+            shard smallint NOT NULL DEFAULT 0,
+            pending_count integer NOT NULL DEFAULT 0,
+            PRIMARY KEY (pool, tenant, shard)
         ) WITH (fillfactor = 50);
 
-        INSERT INTO bifrost_server.workflow_pool_pending_count (pool, pending_count)
-        SELECT wq.pool, count(*)::integer
+        INSERT INTO bifrost_server.workflow_pool_pending_count (pool, shard, pending_count)
+        SELECT wq.pool, 0::smallint, count(*)::integer
         FROM bifrost_server.workflow_queue AS wq
+        JOIN bifrost_allocation.pool AS p ON p.pool = wq.pool
         WHERE wq.not_before IS NULL AND wq.queue_kind = 0
+          AND p.workflow_capacity > 0 AND p.workflow_capacity < 2147483647
         GROUP BY wq.pool
         ORDER BY wq.pool COLLATE "C"
-        ON CONFLICT (pool) DO UPDATE SET pending_count = EXCLUDED.pending_count;
+        ON CONFLICT (pool, shard) DO UPDATE SET pending_count = EXCLUDED.pending_count;
 
-        INSERT INTO bifrost_server.workflow_pool_tenant_pending_count (pool, tenant, pending_count)
-        SELECT wq.pool, wq.tenant, count(*)::integer
+        INSERT INTO bifrost_server.workflow_pool_tenant_pending_count (pool, tenant, shard, pending_count)
+        SELECT wq.pool, wq.tenant, 0::smallint, count(*)::integer
         FROM bifrost_server.workflow_queue AS wq
+        JOIN bifrost_allocation.pool AS p ON p.pool = wq.pool
         WHERE wq.not_before IS NULL AND wq.queue_kind = 0
+          AND p.workflow_tenant_capacity > 0 AND p.workflow_tenant_capacity < 2147483647
         GROUP BY wq.pool, wq.tenant
         ORDER BY wq.pool COLLATE "C", wq.tenant COLLATE "C"
-        ON CONFLICT (pool, tenant) DO UPDATE SET pending_count = EXCLUDED.pending_count;
+        ON CONFLICT (pool, tenant, shard) DO UPDATE SET pending_count = EXCLUDED.pending_count;
 
         CREATE FUNCTION bifrost_server.sync_workflow_queue_pending_counts_ins_v1()
         RETURNS trigger
         LANGUAGE plpgsql
         SET enable_seqscan = off
         SET jit = off
+        SET plan_cache_mode = force_generic_plan
         AS $kernel$
+        DECLARE
+            v_shard smallint := (pg_backend_pid() & 15)::smallint;
         BEGIN
-            WITH deltas AS MATERIALIZED (
-                SELECT i.pool, i.tenant, count(*)::integer AS delta
+            IF NOT EXISTS (
+                SELECT 1
                 FROM inserted AS i
+                JOIN bifrost_allocation.pool AS p ON p.pool = i.pool
                 WHERE i.not_before IS NULL AND i.queue_kind = 0
-                GROUP BY i.pool, i.tenant
+                  AND ((p.workflow_capacity > 0 AND p.workflow_capacity < 2147483647)
+                       OR (p.workflow_tenant_capacity > 0 AND p.workflow_tenant_capacity < 2147483647))
+            ) THEN
+                RETURN NULL;
+            END IF;
+
+            WITH deltas AS MATERIALIZED (
+                SELECT i.pool, i.tenant, count(*)::integer AS delta,
+                       (p.workflow_capacity > 0 AND p.workflow_capacity < 2147483647) AS track_pool,
+                       (p.workflow_tenant_capacity > 0 AND p.workflow_tenant_capacity < 2147483647) AS track_tenant
+                FROM inserted AS i
+                JOIN bifrost_allocation.pool AS p ON p.pool = i.pool
+                WHERE i.not_before IS NULL AND i.queue_kind = 0
+                  AND ((p.workflow_capacity > 0 AND p.workflow_capacity < 2147483647)
+                       OR (p.workflow_tenant_capacity > 0 AND p.workflow_tenant_capacity < 2147483647))
+                GROUP BY i.pool, i.tenant, p.workflow_capacity, p.workflow_tenant_capacity
             ),
             pool_upd AS (
-                INSERT INTO bifrost_server.workflow_pool_pending_count (pool, pending_count)
-                SELECT d.pool, sum(d.delta)::integer
+                INSERT INTO bifrost_server.workflow_pool_pending_count (pool, shard, pending_count)
+                SELECT d.pool, v_shard, sum(d.delta)::integer
                 FROM deltas AS d
+                WHERE d.track_pool
                 GROUP BY d.pool
                 ORDER BY d.pool COLLATE "C"
-                ON CONFLICT (pool) DO UPDATE
+                ON CONFLICT (pool, shard) DO UPDATE
                 SET pending_count = bifrost_server.workflow_pool_pending_count.pending_count + EXCLUDED.pending_count
             )
-            INSERT INTO bifrost_server.workflow_pool_tenant_pending_count (pool, tenant, pending_count)
-            SELECT d.pool, d.tenant, d.delta
+            INSERT INTO bifrost_server.workflow_pool_tenant_pending_count (pool, tenant, shard, pending_count)
+            SELECT d.pool, d.tenant, v_shard, d.delta
             FROM deltas AS d
+            WHERE d.track_tenant
             ORDER BY d.pool COLLATE "C", d.tenant COLLATE "C"
-            ON CONFLICT (pool, tenant) DO UPDATE
+            ON CONFLICT (pool, tenant, shard) DO UPDATE
             SET pending_count = bifrost_server.workflow_pool_tenant_pending_count.pending_count + EXCLUDED.pending_count;
             RETURN NULL;
         END
@@ -84,33 +112,50 @@ internal sealed class ConstantTimeQueueAndRunSearch : Microsoft.EntityFrameworkC
         LANGUAGE plpgsql
         SET enable_seqscan = off
         SET jit = off
+        SET plan_cache_mode = force_generic_plan
         AS $kernel$
+        DECLARE
+            v_shard smallint := (pg_backend_pid() & 15)::smallint;
         BEGIN
-            WITH deltas AS MATERIALIZED (
-                SELECT d.pool, d.tenant, count(*)::integer AS delta
+            IF NOT EXISTS (
+                SELECT 1
                 FROM deleted AS d
+                JOIN bifrost_allocation.pool AS p ON p.pool = d.pool
                 WHERE d.not_before IS NULL AND d.queue_kind = 0
-                GROUP BY d.pool, d.tenant
+                  AND ((p.workflow_capacity > 0 AND p.workflow_capacity < 2147483647)
+                       OR (p.workflow_tenant_capacity > 0 AND p.workflow_tenant_capacity < 2147483647))
+            ) THEN
+                RETURN NULL;
+            END IF;
+
+            WITH deltas AS MATERIALIZED (
+                SELECT d.pool, d.tenant, (-count(*))::integer AS delta,
+                       (p.workflow_capacity > 0 AND p.workflow_capacity < 2147483647) AS track_pool,
+                       (p.workflow_tenant_capacity > 0 AND p.workflow_tenant_capacity < 2147483647) AS track_tenant
+                FROM deleted AS d
+                JOIN bifrost_allocation.pool AS p ON p.pool = d.pool
+                WHERE d.not_before IS NULL AND d.queue_kind = 0
+                  AND ((p.workflow_capacity > 0 AND p.workflow_capacity < 2147483647)
+                       OR (p.workflow_tenant_capacity > 0 AND p.workflow_tenant_capacity < 2147483647))
+                GROUP BY d.pool, d.tenant, p.workflow_capacity, p.workflow_tenant_capacity
             ),
             pool_upd AS (
-                UPDATE bifrost_server.workflow_pool_pending_count AS pc
-                SET pending_count = greatest(0, pc.pending_count - p.delta)
-                FROM (
-                    SELECT d.pool, sum(d.delta)::integer AS delta
-                    FROM deltas AS d
-                    GROUP BY d.pool
-                    ORDER BY d.pool COLLATE "C"
-                ) AS p
-                WHERE pc.pool = p.pool
-            )
-            UPDATE bifrost_server.workflow_pool_tenant_pending_count AS ptc
-            SET pending_count = greatest(0, ptc.pending_count - t.delta)
-            FROM (
-                SELECT d.pool, d.tenant, d.delta
+                INSERT INTO bifrost_server.workflow_pool_pending_count (pool, shard, pending_count)
+                SELECT d.pool, v_shard, sum(d.delta)::integer
                 FROM deltas AS d
-                ORDER BY d.pool COLLATE "C", d.tenant COLLATE "C"
-            ) AS t
-            WHERE ptc.pool = t.pool AND ptc.tenant = t.tenant;
+                WHERE d.track_pool
+                GROUP BY d.pool
+                ORDER BY d.pool COLLATE "C"
+                ON CONFLICT (pool, shard) DO UPDATE
+                SET pending_count = bifrost_server.workflow_pool_pending_count.pending_count + EXCLUDED.pending_count
+            )
+            INSERT INTO bifrost_server.workflow_pool_tenant_pending_count (pool, tenant, shard, pending_count)
+            SELECT d.pool, d.tenant, v_shard, d.delta
+            FROM deltas AS d
+            WHERE d.track_tenant
+            ORDER BY d.pool COLLATE "C", d.tenant COLLATE "C"
+            ON CONFLICT (pool, tenant, shard) DO UPDATE
+            SET pending_count = bifrost_server.workflow_pool_tenant_pending_count.pending_count + EXCLUDED.pending_count;
             RETURN NULL;
         END
         $kernel$;
@@ -120,10 +165,15 @@ internal sealed class ConstantTimeQueueAndRunSearch : Microsoft.EntityFrameworkC
         LANGUAGE plpgsql
         SET enable_seqscan = off
         SET jit = off
+        SET plan_cache_mode = force_generic_plan
         AS $kernel$
+        DECLARE
+            v_shard smallint := (pg_backend_pid() & 15)::smallint;
         BEGIN
             WITH deltas AS MATERIALIZED (
-                SELECT s.pool, s.tenant, sum(s.delta)::integer AS delta
+                SELECT s.pool, s.tenant, sum(s.delta)::integer AS delta,
+                       (p.workflow_capacity > 0 AND p.workflow_capacity < 2147483647) AS track_pool,
+                       (p.workflow_tenant_capacity > 0 AND p.workflow_tenant_capacity < 2147483647) AS track_tenant
                 FROM (
                     SELECT n.pool, n.tenant, 1 AS delta
                     FROM new_rows AS n
@@ -133,32 +183,30 @@ internal sealed class ConstantTimeQueueAndRunSearch : Microsoft.EntityFrameworkC
                     FROM old_rows AS o
                     WHERE o.not_before IS NULL AND o.queue_kind = 0
                 ) AS s
-                GROUP BY s.pool, s.tenant
+                JOIN bifrost_allocation.pool AS p ON p.pool = s.pool
+                WHERE (p.workflow_capacity > 0 AND p.workflow_capacity < 2147483647)
+                   OR (p.workflow_tenant_capacity > 0 AND p.workflow_tenant_capacity < 2147483647)
+                GROUP BY s.pool, s.tenant, p.workflow_capacity, p.workflow_tenant_capacity
                 HAVING sum(s.delta) <> 0
             ),
-            pool_deltas AS MATERIALIZED (
-                SELECT d.pool, sum(d.delta)::integer AS delta
+            pool_upd AS (
+                INSERT INTO bifrost_server.workflow_pool_pending_count (pool, shard, pending_count)
+                SELECT d.pool, v_shard, sum(d.delta)::integer
                 FROM deltas AS d
+                WHERE d.track_pool
                 GROUP BY d.pool
                 HAVING sum(d.delta) <> 0
                 ORDER BY d.pool COLLATE "C"
-            ),
-            pool_upd AS (
-                INSERT INTO bifrost_server.workflow_pool_pending_count (pool, pending_count)
-                SELECT p.pool, greatest(0, p.delta)
-                FROM pool_deltas AS p
-                ORDER BY p.pool COLLATE "C"
-                ON CONFLICT (pool) DO UPDATE
-                SET pending_count = greatest(0, bifrost_server.workflow_pool_pending_count.pending_count + (
-                    SELECT p2.delta FROM pool_deltas AS p2 WHERE p2.pool = EXCLUDED.pool))
+                ON CONFLICT (pool, shard) DO UPDATE
+                SET pending_count = bifrost_server.workflow_pool_pending_count.pending_count + EXCLUDED.pending_count
             )
-            INSERT INTO bifrost_server.workflow_pool_tenant_pending_count (pool, tenant, pending_count)
-            SELECT d.pool, d.tenant, greatest(0, d.delta)
+            INSERT INTO bifrost_server.workflow_pool_tenant_pending_count (pool, tenant, shard, pending_count)
+            SELECT d.pool, d.tenant, v_shard, d.delta
             FROM deltas AS d
+            WHERE d.track_tenant
             ORDER BY d.pool COLLATE "C", d.tenant COLLATE "C"
-            ON CONFLICT (pool, tenant) DO UPDATE
-            SET pending_count = greatest(0, bifrost_server.workflow_pool_tenant_pending_count.pending_count + (
-                SELECT d2.delta FROM deltas AS d2 WHERE d2.pool = EXCLUDED.pool AND d2.tenant = EXCLUDED.tenant));
+            ON CONFLICT (pool, tenant, shard) DO UPDATE
+            SET pending_count = bifrost_server.workflow_pool_tenant_pending_count.pending_count + EXCLUDED.pending_count;
             RETURN NULL;
         END
         $kernel$;
@@ -182,18 +230,81 @@ internal sealed class ConstantTimeQueueAndRunSearch : Microsoft.EntityFrameworkC
             EXECUTE FUNCTION bifrost_server.sync_workflow_queue_pending_counts_upd_v1();
 
         CREATE INDEX workflow_run_tenant_search_idx
-            ON bifrost_server.workflow_run (tenant COLLATE "C", workflow_name COLLATE "C", workflow_version, started_at DESC)
-            INCLUDE (service_schema, scope, run_id, generation);
+            ON bifrost_server.workflow_run (tenant COLLATE "C", workflow_name COLLATE "C", workflow_version, started_at)
+            WITH (fillfactor = 100);
 
-        CREATE INDEX workflow_run_open_tenant_search_idx
-            ON bifrost_server.workflow_run (tenant COLLATE "C", workflow_name COLLATE "C", workflow_version, started_at DESC)
-            INCLUDE (service_schema, scope, run_id, generation)
-            WHERE status IN ('Running', 'Waiting', 'Paused', 'ReviewRequired');
+        ALTER INDEX bifrost_server.workflow_checkpoint_pkey SET (fillfactor = 100);
+        ALTER INDEX bifrost_server.workflow_slot_pkey SET (fillfactor = 100);
 
-        CREATE INDEX workflow_run_open_workflow_search_idx
-            ON bifrost_server.workflow_run (workflow_name COLLATE "C", workflow_version, started_at DESC)
-            INCLUDE (service_schema, tenant, scope, run_id, generation)
-            WHERE status IN ('Running', 'Waiting', 'Paused', 'ReviewRequired');
+        CREATE TABLE bifrost_server.workflow_parked_run (
+            tenant text NOT NULL,
+            workflow_name text NOT NULL,
+            workflow_version integer NOT NULL,
+            scope text NOT NULL,
+            started_at timestamptz NOT NULL,
+            PRIMARY KEY (tenant, workflow_name, workflow_version, scope)
+        );
+
+        CREATE INDEX workflow_parked_run_search_idx
+            ON bifrost_server.workflow_parked_run (tenant COLLATE "C", workflow_name COLLATE "C", workflow_version, started_at DESC);
+
+        INSERT INTO bifrost_server.workflow_parked_run (tenant, workflow_name, workflow_version, scope, started_at)
+        SELECT wr.tenant, wr.workflow_name, wr.workflow_version, wr.scope, wr.started_at
+        FROM bifrost_server.workflow_run AS wr
+        WHERE wr.status IN ('Waiting', 'Paused', 'ReviewRequired')
+        ON CONFLICT (tenant, workflow_name, workflow_version, scope) DO NOTHING;
+
+        CREATE OR REPLACE FUNCTION bifrost_server.sync_workflow_parked_run_v1()
+        RETURNS trigger
+        LANGUAGE plpgsql
+        AS $kernel$
+        BEGIN
+            IF TG_OP = 'DELETE' THEN
+                DELETE FROM bifrost_server.workflow_parked_run
+                WHERE tenant = OLD.tenant
+                  AND workflow_name = OLD.workflow_name
+                  AND workflow_version = OLD.workflow_version
+                  AND scope = OLD.scope;
+                RETURN OLD;
+            END IF;
+
+            IF NEW.status IN ('Waiting', 'Paused', 'ReviewRequired') THEN
+                INSERT INTO bifrost_server.workflow_parked_run (tenant, workflow_name, workflow_version, scope, started_at)
+                VALUES (NEW.tenant, NEW.workflow_name, NEW.workflow_version, NEW.scope, NEW.started_at)
+                ON CONFLICT (tenant, workflow_name, workflow_version, scope) DO UPDATE
+                SET started_at = EXCLUDED.started_at;
+            ELSE
+                DELETE FROM bifrost_server.workflow_parked_run
+                WHERE tenant = NEW.tenant
+                  AND workflow_name = NEW.workflow_name
+                  AND workflow_version = NEW.workflow_version
+                  AND scope = NEW.scope;
+            END IF;
+
+            RETURN NEW;
+        END
+        $kernel$;
+
+        CREATE TRIGGER workflow_parked_run_ins
+            AFTER INSERT ON bifrost_server.workflow_run
+            FOR EACH ROW
+            WHEN (NEW.status IN ('Waiting', 'Paused', 'ReviewRequired'))
+            EXECUTE FUNCTION bifrost_server.sync_workflow_parked_run_v1();
+
+        CREATE TRIGGER workflow_parked_run_upd
+            AFTER UPDATE OF status ON bifrost_server.workflow_run
+            FOR EACH ROW
+            WHEN (
+                OLD.status IS DISTINCT FROM NEW.status
+                AND (OLD.status IN ('Waiting', 'Paused', 'ReviewRequired') OR NEW.status IN ('Waiting', 'Paused', 'ReviewRequired'))
+            )
+            EXECUTE FUNCTION bifrost_server.sync_workflow_parked_run_v1();
+
+        CREATE TRIGGER workflow_parked_run_del
+            AFTER DELETE ON bifrost_server.workflow_run
+            FOR EACH ROW
+            WHEN (OLD.status IN ('Waiting', 'Paused', 'ReviewRequired'))
+            EXECUTE FUNCTION bifrost_server.sync_workflow_parked_run_v1();
         """;
 
     private const string AdvanceLeases = """
@@ -584,19 +695,30 @@ internal sealed class ConstantTimeQueueAndRunSearch : Microsoft.EntityFrameworkC
                             RETURNING tenant, scope
                         ),
                         gen_existing AS MATERIALIZED (
-                            SELECT g.tenant, g.scope
+                            SELECT gl.tenant, gl.scope
                             FROM (
-                                SELECT DISTINCT inp.tenant,
-                                       ('wf:' || inp.wf_name || '@' || inp.wf_ver::text || ':' || inp.scope) COLLATE "C" AS scope
-                                FROM input AS inp
-                            ) AS d
-                            LEFT JOIN gen ON gen.tenant = d.tenant AND gen.scope = d.scope
-                            JOIN bifrost_allocation.generation AS g
-                              ON g.tenant = d.tenant AND g.scope = d.scope
-                            WHERE gen.tenant IS NULL
-                              AND g.generation = 1
-                            ORDER BY g.tenant COLLATE "C", g.scope COLLATE "C"
-                            FOR SHARE OF g
+                                SELECT d.tenant, d.scope
+                                FROM (
+                                    SELECT DISTINCT inp.tenant,
+                                           ('wf:' || inp.wf_name || '@' || inp.wf_ver::text || ':' || inp.scope) COLLATE "C" AS scope
+                                    FROM input AS inp
+                                ) AS d
+                                LEFT JOIN gen ON gen.tenant = d.tenant AND gen.scope = d.scope
+                                WHERE gen.tenant IS NULL
+                                ORDER BY d.tenant COLLATE "C", d.scope COLLATE "C"
+                                OFFSET 0
+                            ) AS missing
+                            CROSS JOIN LATERAL (
+                                SELECT g.tenant, g.scope
+                                FROM bifrost_allocation.generation AS g
+                                WHERE g.tenant = missing.tenant
+                                  AND g.scope >= missing.scope
+                                  AND g.scope <= missing.scope
+                                  AND g.generation = 1
+                                ORDER BY g.tenant COLLATE "C", g.scope COLLATE "C"
+                                LIMIT 1
+                                FOR SHARE
+                            ) AS gl
                         ),
                         inserted AS MATERIALIZED (
                             INSERT INTO bifrost_server.workflow_run (
@@ -786,10 +908,10 @@ internal sealed class ConstantTimeQueueAndRunSearch : Microsoft.EntityFrameworkC
                 ELSE
                     v_pool_pending := 0;
                     IF $39 AND $33 > 0 AND $33 < 2147483647 THEN
-                        v_pool_pending := COALESCE((
-                            SELECT pc.pending_count
+                        v_pool_pending := greatest(0, COALESCE((
+                            SELECT sum(pc.pending_count)::integer
                             FROM bifrost_server.workflow_pool_pending_count AS pc
-                            WHERE pc.pool = $32::text), 0);
+                            WHERE pc.pool = $32::text), 0));
                         IF v_pool_pending < $33 THEN
                             v_pool_pending := v_pool_pending + (
                                 SELECT count(*)::int FROM (
@@ -889,17 +1011,23 @@ internal sealed class ConstantTimeQueueAndRunSearch : Microsoft.EntityFrameworkC
                               ) AS existing_run)
                           AND NOT EXISTS (
                               SELECT 1
-                              FROM bifrost_allocation.generation AS g
-                              WHERE NOT $43
-                                AND g.tenant = inp.tenant
-                                AND g.scope = inp.scope)
+                              FROM (
+                                  SELECT 1
+                                  FROM bifrost_allocation.generation AS g
+                                  WHERE NOT $43
+                                    AND g.tenant = inp.tenant
+                                    AND g.scope >= inp.scope
+                                    AND g.scope <= inp.scope
+                                  ORDER BY g.tenant COLLATE "C", g.scope COLLATE "C"
+                                  LIMIT 1
+                              ) AS existing_gen)
                     ),
                     tenant_pending AS MATERIALIZED (
                         SELECT dt.tenant,
-                               COALESCE((
-                                   SELECT ptc.pending_count
+                               greatest(0, COALESCE((
+                                   SELECT sum(ptc.pending_count)::integer
                                    FROM bifrost_server.workflow_pool_tenant_pending_count AS ptc
-                                   WHERE ptc.pool = $32::text AND ptc.tenant = dt.tenant), 0)
+                                   WHERE ptc.pool = $32::text AND ptc.tenant = dt.tenant), 0))
                                + (SELECT count(*)::int FROM (
                                    (SELECT 1 FROM bifrost_allocation.workflow_pending AS wp WHERE wp.pool = $32::text AND wp.tenant = dt.tenant AND wp.dispatch_stripe = -2 LIMIT $34::integer)
                                    UNION ALL
@@ -938,21 +1066,32 @@ internal sealed class ConstantTimeQueueAndRunSearch : Microsoft.EntityFrameworkC
                         RETURNING tenant, scope
                     ),
                     gen_existing AS MATERIALIZED (
-                        SELECT g.tenant, g.scope
+                        SELECT gl.tenant, gl.scope
                         FROM (
-                            SELECT DISTINCT inp.tenant,
-                                   ('wf:' || inp.wf_name || '@' || inp.wf_ver::text || ':' || inp.scope) COLLATE "C" AS scope
-                            FROM input AS inp
-                            LEFT JOIN rejected_full AS rf ON rf.ord = inp.ord
-                            WHERE $43 AND rf.ord IS NULL
-                        ) AS d
-                        LEFT JOIN gen ON gen.tenant = d.tenant AND gen.scope = d.scope
-                        JOIN bifrost_allocation.generation AS g
-                          ON g.tenant = d.tenant AND g.scope = d.scope
-                        WHERE gen.tenant IS NULL
-                          AND g.generation = 1
-                        ORDER BY g.tenant COLLATE "C", g.scope COLLATE "C"
-                        FOR SHARE OF g
+                            SELECT d.tenant, d.scope
+                            FROM (
+                                SELECT DISTINCT inp.tenant,
+                                       ('wf:' || inp.wf_name || '@' || inp.wf_ver::text || ':' || inp.scope) COLLATE "C" AS scope
+                                FROM input AS inp
+                                LEFT JOIN rejected_full AS rf ON rf.ord = inp.ord
+                                WHERE $43 AND rf.ord IS NULL
+                            ) AS d
+                            LEFT JOIN gen ON gen.tenant = d.tenant AND gen.scope = d.scope
+                            WHERE gen.tenant IS NULL
+                            ORDER BY d.tenant COLLATE "C", d.scope COLLATE "C"
+                            OFFSET 0
+                        ) AS missing
+                        CROSS JOIN LATERAL (
+                            SELECT g.tenant, g.scope
+                            FROM bifrost_allocation.generation AS g
+                            WHERE g.tenant = missing.tenant
+                              AND g.scope >= missing.scope
+                              AND g.scope <= missing.scope
+                              AND g.generation = 1
+                            ORDER BY g.tenant COLLATE "C", g.scope COLLATE "C"
+                            LIMIT 1
+                            FOR SHARE
+                        ) AS gl
                     ),
                     inserted AS MATERIALIZED (
                         INSERT INTO bifrost_server.workflow_run (

@@ -47,7 +47,8 @@ internal sealed class LockFreeCallerAdmissionAndServerEmit : Microsoft.EntityFra
             p_emission_version integer DEFAULT NULL,
             p_emission_codec_digest text DEFAULT NULL,
             p_emission_payload_digest text DEFAULT NULL,
-            p_emission_receipt_json text DEFAULT NULL)
+            p_emission_receipt_json text DEFAULT NULL,
+            p_initial_state_json text DEFAULT NULL)
         RETURNS TABLE (
             o_admitted boolean,
             o_run_id uuid,
@@ -55,7 +56,7 @@ internal sealed class LockFreeCallerAdmissionAndServerEmit : Microsoft.EntityFra
         LANGUAGE plpgsql
         SET enable_seqscan = off
         SET jit = off
-        SET plan_cache_mode = force_custom_plan
+        SET plan_cache_mode = force_generic_plan
         AS $kernel$
         #variable_conflict use_column
         DECLARE
@@ -71,13 +72,16 @@ internal sealed class LockFreeCallerAdmissionAndServerEmit : Microsoft.EntityFra
 
             INSERT INTO bifrost_allocation.generation (tenant, scope, generation)
             VALUES (p_tenant, v_gen_scope, 1)
-            ON CONFLICT (tenant, scope) DO NOTHING;
+            ON CONFLICT (tenant, scope) DO NOTHING
+            RETURNING generation INTO v_existing_gen;
 
-            SELECT g.generation
-            INTO v_existing_gen
-            FROM bifrost_allocation.generation AS g
-            WHERE g.tenant = p_tenant AND g.scope = v_gen_scope
-            FOR SHARE;
+            IF v_existing_gen IS NULL THEN
+                SELECT g.generation
+                INTO v_existing_gen
+                FROM bifrost_allocation.generation AS g
+                WHERE g.tenant = p_tenant AND g.scope = v_gen_scope
+                FOR SHARE;
+            END IF;
 
             IF v_existing_gen IS DISTINCT FROM 1 THEN
                 RETURN QUERY SELECT false, NULL::uuid, v_now;
@@ -111,13 +115,21 @@ internal sealed class LockFreeCallerAdmissionAndServerEmit : Microsoft.EntityFra
             INSERT INTO bifrost_server.workflow_checkpoint (
                 run_id, revision, generation, node_key, effect_scope,
                 state_envelope, loop_iterations, staged_dispatch, recorded_at)
-            VALUES (
-                v_inserted_run, 1, 1, NULLIF(p_next_node, ''),
-                CASE WHEN COALESCE(p_next_node, '') <> '' THEN p_effect_scope END,
-                p_state_json::jsonb,
-                COALESCE(NULLIF(p_loops_json, ''), '{}')::jsonb,
-                NULLIF(p_staged_json, '')::jsonb,
-                v_now);
+            VALUES
+                (
+                    v_inserted_run, 0, 1, NULL, NULL,
+                    COALESCE(NULLIF(p_initial_state_json, ''), p_state_json)::jsonb,
+                    COALESCE(NULLIF(p_loops_json, ''), '{}')::jsonb,
+                    NULL, v_now
+                ),
+                (
+                    v_inserted_run, 1, 1, NULLIF(p_next_node, ''),
+                    CASE WHEN COALESCE(p_next_node, '') <> '' THEN p_effect_scope END,
+                    p_state_json::jsonb,
+                    COALESCE(NULLIF(p_loops_json, ''), '{}')::jsonb,
+                    NULLIF(p_staged_json, '')::jsonb,
+                    v_now
+                );
 
             IF p_status = 'Running' AND COALESCE(p_next_node, '') <> '' THEN
                 INSERT INTO bifrost_server.workflow_queue (
@@ -125,7 +137,7 @@ internal sealed class LockFreeCallerAdmissionAndServerEmit : Microsoft.EntityFra
                     invocation_id, queued_at, not_before, queue_kind)
                 VALUES (
                     p_pool, p_tenant, p_wf_name, p_wf_ver, p_scope,
-                    p_invocation_id, v_now, NULL::timestamptz, 3::smallint)
+                    p_invocation_id, v_now, NULL::timestamptz, 0::smallint)
                 ON CONFLICT (tenant, workflow_name, workflow_version, scope) DO NOTHING;
             END IF;
 

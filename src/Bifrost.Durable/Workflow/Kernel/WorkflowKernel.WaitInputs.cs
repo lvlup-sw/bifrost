@@ -283,6 +283,18 @@ internal abstract partial class WorkflowKernel
     {
         ArgumentNullException.ThrowIfNull(inputs);
         ArgumentNullException.ThrowIfNull(options);
+        if (inputs.Count == 1
+            && this.WaitInputProposalLane is { } lane
+            && CanCoalesceWaitInputProposal(inputs[0], options))
+        {
+            var nonBlockingOptions = options.WaitForLock ? options with { WaitForLock = false } : options;
+            var coalesced = await lane.EnqueueAsync(new WaitInputProposalBatchItem(inputs[0], nonBlockingOptions), cancellationToken);
+            if (coalesced.Code != WaitInputCode.Busy || !options.WaitForLock)
+            {
+                return [coalesced];
+            }
+        }
+
         var results = new WaitInputResult[inputs.Count];
         await this.ApplyWaitInputsAsync(inputs, options, results, cancellationToken);
         return results;
@@ -520,7 +532,7 @@ internal abstract partial class WorkflowKernel
         "SELECT o_ord, o_code, o_generation, o_revision, o_now, o_status, o_node, o_effect_scope, o_state, o_loops, " +
         "o_staged, o_origin, o_deployment_id, o_graph_digest, o_format, o_visit_id, o_visit_deadline, " +
         "o_visit_wake_token, o_visit_opened_at, o_program " +
-        "FROM bifrost_server.deliver_signals_batch_v1($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)";
+        "FROM bifrost_server.deliver_signals_batch_v1($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21)";
 
     private const string ReadNextBufferedSignalSql = """
         SELECT s.deduplication_id, COALESCE(s.delivery_id, s.deduplication_id), s.payload::text, s.actor, s.recorded_at
@@ -540,6 +552,9 @@ internal abstract partial class WorkflowKernel
     /// <summary>Gets the optional host-owned group-commit lane for coalesced signal-early ingress.</summary>
     protected virtual GroupCommitLane<SignalIngressBatchItem, WaitInputResult>? SignalIngressLane => null;
 
+    /// <summary>Gets the optional host-owned group-commit lane for coalesced wait-input wake-and-claim proposals.</summary>
+    protected virtual GroupCommitLane<WaitInputProposalBatchItem, WaitInputResult>? WaitInputProposalLane => null;
+
     /// <summary>Gets the number of coalesced signal-ingress SQL batches executed by this kernel.</summary>
     internal long SignalIngressBatchCount => this.SignalIngressLane?.BatchCount ?? 0;
 
@@ -554,6 +569,152 @@ internal abstract partial class WorkflowKernel
             maxConcurrency: 2,
             minLinger: TimeSpan.Zero,
             maxLinger: TimeSpan.FromMicroseconds(500));
+
+    /// <summary>Creates a host-owned <see cref="GroupCommitLane{TIn, TOut}"/> bound to this kernel's batched wait-input proposal SQL.</summary>
+    internal GroupCommitLane<WaitInputProposalBatchItem, WaitInputResult> CreateWaitInputProposalLane() =>
+        new(
+            this.ExecuteWaitInputProposalBatchAsync,
+            maxBatchSize: 64,
+            maxConcurrency: 2,
+            minLinger: TimeSpan.Zero,
+            maxLinger: TimeSpan.FromMicroseconds(500));
+
+    private static bool CanCoalesceWaitInputProposal(WaitInput input, WaitInputBatchOptions options) =>
+        options.CallerTransaction is null
+        && options.RecoveryEpoch is null
+        && !HasSettlementRecord(input);
+
+    private static bool HasSettlementRecord(WaitInput input)
+    {
+        if (input.Proposal?.SideRecords is not { Count: > 0 } records)
+        {
+            return false;
+        }
+
+        for (int i = 0; i < records.Count; i++)
+        {
+            if (records[i].IsSettlement)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private async ValueTask ExecuteWaitInputProposalBatchAsync(
+        ReadOnlyMemory<WaitInputProposalBatchItem> inputs,
+        Memory<WaitInputResult> outputs,
+        CancellationToken cancellationToken)
+    {
+        int count = inputs.Length;
+        if (count == 1)
+        {
+            var singleResults = new WaitInputResult[1];
+            await this.ApplyWaitInputsAsync([inputs.Span[0].Input], inputs.Span[0].Options, singleResults, cancellationToken);
+            outputs.Span[0] = singleResults[0];
+            return;
+        }
+
+        if (AllShareWaitProposalOptions(inputs.Span))
+        {
+            await this.ExecuteUniformWaitProposalBatchAsync(inputs, outputs, cancellationToken);
+            return;
+        }
+
+        await this.ExecuteGroupedWaitProposalBatchAsync(inputs, outputs, cancellationToken);
+    }
+
+    private static bool AllShareWaitProposalOptions(ReadOnlySpan<WaitInputProposalBatchItem> items)
+    {
+        var first = items[0].Options;
+        for (int i = 1; i < items.Length; i++)
+        {
+            if (!WaitProposalOptionsMatch(first, items[i].Options))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static bool WaitProposalOptionsMatch(WaitInputBatchOptions a, WaitInputBatchOptions b) =>
+        StringComparer.Ordinal.Equals(a.Pool, b.Pool)
+        && a.WaitForLock == b.WaitForLock
+        && a.PendingLimits == b.PendingLimits
+        && a.AllocationLimits == b.AllocationLimits
+        && a.ByteLimit == b.ByteLimit;
+
+    private async ValueTask ExecuteUniformWaitProposalBatchAsync(
+        ReadOnlyMemory<WaitInputProposalBatchItem> inputs,
+        Memory<WaitInputResult> outputs,
+        CancellationToken cancellationToken)
+    {
+        int count = inputs.Length;
+        var batchInputs = new WaitInput[count];
+        for (int i = 0; i < count; i++)
+        {
+            batchInputs[i] = inputs.Span[i].Input;
+        }
+
+        var batchResults = new WaitInputResult[count];
+        await this.ApplyWaitInputsAsync(batchInputs, inputs.Span[0].Options, batchResults, cancellationToken);
+        batchResults.AsSpan().CopyTo(outputs.Span);
+    }
+
+    private async ValueTask ExecuteGroupedWaitProposalBatchAsync(
+        ReadOnlyMemory<WaitInputProposalBatchItem> inputs,
+        Memory<WaitInputResult> outputs,
+        CancellationToken cancellationToken)
+    {
+        int count = inputs.Length;
+        var handled = new bool[count];
+        for (int start = 0; start < count; start++)
+        {
+            if (handled[start])
+            {
+                continue;
+            }
+
+            await this.ExecuteWaitProposalGroupAtAsync(inputs, outputs, handled, start, cancellationToken);
+        }
+    }
+
+    private async ValueTask ExecuteWaitProposalGroupAtAsync(
+        ReadOnlyMemory<WaitInputProposalBatchItem> inputs,
+        Memory<WaitInputResult> outputs,
+        bool[] handled,
+        int start,
+        CancellationToken cancellationToken)
+    {
+        var anchorOptions = inputs.Span[start].Options;
+        var indexes = new List<int> { start };
+        handled[start] = true;
+        for (int i = start + 1; i < inputs.Length; i++)
+        {
+            if (handled[i] || !WaitProposalOptionsMatch(anchorOptions, inputs.Span[i].Options))
+            {
+                continue;
+            }
+
+            handled[i] = true;
+            indexes.Add(i);
+        }
+
+        var groupInputs = new WaitInput[indexes.Count];
+        for (int i = 0; i < indexes.Count; i++)
+        {
+            groupInputs[i] = inputs.Span[indexes[i]].Input;
+        }
+
+        var groupResults = new WaitInputResult[indexes.Count];
+        await this.ApplyWaitInputsAsync(groupInputs, anchorOptions, groupResults, cancellationToken);
+        for (int i = 0; i < indexes.Count; i++)
+        {
+            outputs.Span[indexes[i]] = groupResults[i];
+        }
+    }
 
     /// <summary>
     /// Reads the oldest unconsumed buffered signal matching <paramref name="signalName"/> without opening a write
@@ -607,8 +768,6 @@ internal abstract partial class WorkflowKernel
     {
         if (signal.Kind != WaitInputKindSignal
             || signal.Proposal is not null
-            || signal.ExpectedDeployment is not null
-            || signal.ExpectedGraphDigest is not null
             || options.CallerTransaction is not null
             || this.SignalIngressLane is not { } lane)
         {
@@ -640,8 +799,12 @@ internal abstract partial class WorkflowKernel
     private async ValueTask<WaitInputResult> ApplySingleWaitInputAsync(
         WaitInput input,
         WaitInputBatchOptions options,
-        CancellationToken cancellationToken) =>
-        (await this.ApplyWaitInputsAsync([input], options, cancellationToken))[0];
+        CancellationToken cancellationToken)
+    {
+        var results = new WaitInputResult[1];
+        await this.ApplyWaitInputsAsync([input], options, results, cancellationToken);
+        return results[0];
+    }
 
     private async ValueTask ExecuteSignalIngressBatchAsync(
         ReadOnlyMemory<SignalIngressBatchItem> inputs,
@@ -787,6 +950,8 @@ internal abstract partial class WorkflowKernel
         using var actors = PooledUnnestColumn<string?>.Rent(count);
         using var adapterDigests = PooledUnnestColumn<string?>.Rent(count);
         using var stores = PooledUnnestColumn<bool>.Rent(count);
+        using var expectedDeps = PooledUnnestColumn<string?>.Rent(count);
+        using var expectedDigests = PooledUnnestColumn<string?>.Rent(count);
 
         PopulateSignalIngressArrays(
             inputs.Span,
@@ -803,7 +968,9 @@ internal abstract partial class WorkflowKernel
             inputPayloads.Span,
             actors.Span,
             adapterDigests.Span,
-            stores.Span);
+            stores.Span,
+            expectedDeps.Span,
+            expectedDigests.Span);
 
         await using var connScope = await WorkflowConnectionScope.OpenAsync(this.DataSource, cancellationToken);
         await using var cmd = new NpgsqlCommand(DeliverSignalsBatchCallSql, connScope.Connection);
@@ -826,7 +993,9 @@ internal abstract partial class WorkflowKernel
             .Bool(checkGeneration)
             .Bool(waitForLock)
             .Text(null)
-            .BigInt(null);
+            .BigInt(null)
+            .Array(NpgsqlDbType.Text, expectedDeps)
+            .Array(NpgsqlDbType.Text, expectedDigests);
 
         await using var call = await this.EnterFenceAsync(cancellationToken, tenants.Segment, scopes.Segment);
         await using var fenced = await call.ReadFunctionAsync(cmd, cancellationToken);
@@ -848,7 +1017,9 @@ internal abstract partial class WorkflowKernel
         Span<string?> inputPayloads,
         Span<string?> actors,
         Span<string?> adapterDigests,
-        Span<bool> stores)
+        Span<bool> stores,
+        Span<string?> expectedDeps,
+        Span<string?> expectedDigests)
     {
         for (int i = 0; i < items.Length; i++)
         {
@@ -867,6 +1038,8 @@ internal abstract partial class WorkflowKernel
             actors[i] = input.Actor;
             adapterDigests[i] = input.AdapterDigest;
             stores[i] = input.Store;
+            expectedDeps[i] = input.ExpectedDeployment;
+            expectedDigests[i] = input.ExpectedGraphDigest;
         }
     }
 
@@ -964,6 +1137,10 @@ internal abstract partial class WorkflowKernel
         string Pool,
         bool CheckGeneration,
         bool WaitForLock);
+
+    internal readonly record struct WaitInputProposalBatchItem(
+        WaitInput Input,
+        WaitInputBatchOptions Options);
 
     /// <summary>
     /// Delivers one signal. The signal is acknowledged only after the function stored it or applied it (DR-7, rule 10).

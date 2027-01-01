@@ -203,7 +203,9 @@ internal sealed class BatchedSignalsAndMemos : Microsoft.EntityFrameworkCore.Mig
             p_check_generation boolean DEFAULT true,
             p_wait boolean DEFAULT false,
             p_recovery_installation text DEFAULT NULL,
-            p_recovery_epoch bigint DEFAULT NULL)
+            p_recovery_epoch bigint DEFAULT NULL,
+            p_expected_dep text[] DEFAULT NULL,
+            p_expected_digest text[] DEFAULT NULL)
         RETURNS TABLE (
             o_ord integer,
             o_code smallint,
@@ -364,7 +366,9 @@ internal sealed class BatchedSignalsAndMemos : Microsoft.EntityFrameworkCore.Mig
 
             FOR it IN
                 SELECT u.ord, u.tenant, u.wf_name, u.wf_ver, u.scope, u.expected_gen, u.input_id, u.input_name,
-                       u.input_schema, u.input_sha, u.input_payload, u.actor, u.adapter_digest, u.store, u.pos
+                       u.input_schema, u.input_sha, u.input_payload, u.actor, u.adapter_digest, u.store, u.pos,
+                       p_expected_dep[u.pos] AS expected_dep,
+                       p_expected_digest[u.pos] AS expected_digest
                 FROM unnest(p_ord, p_tenant, p_wf_name, p_wf_ver, p_scope, p_expected_gen, p_input_id, p_input_name,
                             p_input_schema, p_input_sha, p_input_payload, p_actor, p_adapter_digest, p_store)
                      WITH ORDINALITY AS u(ord, tenant, wf_name, wf_ver, scope, expected_gen, input_id, input_name,
@@ -438,6 +442,13 @@ internal sealed class BatchedSignalsAndMemos : Microsoft.EntityFrameworkCore.Mig
 
                 o_generation := v_rgen;
                 o_revision := v_rrev;
+
+                IF (it.expected_dep IS NOT NULL AND v_dep <> it.expected_dep)
+                   OR (it.expected_digest IS NOT NULL AND v_digest <> it.expected_digest) THEN
+                    o_code := 11;
+                    RETURN NEXT;
+                    CONTINUE;
+                END IF;
 
                 SELECT s.payload_schema, s.payload_sha256, s.cursor_id, s.consumed, s.signal_name, s.signal_sequence
                 INTO v_sig_schema, v_sig_sha, v_sig_cursor, v_sig_consumed, v_sig_name, v_sig_seq
@@ -837,20 +848,78 @@ internal sealed class BatchedSignalsAndMemos : Microsoft.EntityFrameworkCore.Mig
             END IF;
 
             IF 7 = ANY(v_kind) THEN
-                UPDATE bifrost_server.workflow_signal AS ws
-                SET consumed = true,
-                    consumed_revision = s.rev,
-                    consumed_at = p_now
-                FROM unnest(v_kind, v_tenant, v_name, v_ver, v_scope, v_rev, v_t1, v_t2)
-                     AS s(kind, tenant, wf_name, wf_ver, scope, rev, signal_name, dedup_id)
-                WHERE s.kind = 7
-                  AND ws.tenant = s.tenant
-                  AND ws.workflow_name = s.wf_name
-                  AND ws.workflow_version = s.wf_ver
-                  AND ws.scope = s.scope
-                  AND ws.signal_name = s.signal_name
-                  AND ws.deduplication_id = s.dedup_id
-                  AND NOT ws.consumed;
+                WITH consumed_signals AS MATERIALIZED (
+                    UPDATE bifrost_server.workflow_signal AS ws
+                    SET consumed = true,
+                        consumed_revision = s.rev,
+                        consumed_at = p_now
+                    FROM unnest(v_kind, v_tenant, v_name, v_ver, v_scope, v_rev, v_t1, v_t2)
+                         AS s(kind, tenant, wf_name, wf_ver, scope, rev, signal_name, dedup_id)
+                    WHERE s.kind = 7
+                      AND ws.tenant = s.tenant
+                      AND ws.workflow_name = s.wf_name
+                      AND ws.workflow_version = s.wf_ver
+                      AND ws.scope = s.scope
+                      AND ws.signal_name = s.signal_name
+                      AND ws.deduplication_id = s.dedup_id
+                      AND NOT ws.consumed
+                    RETURNING ws.tenant, ws.workflow_name, ws.workflow_version, ws.scope,
+                              ws.signal_name, ws.deduplication_id, ws.payload_schema, ws.actor
+                ),
+                folded_waits AS MATERIALIZED (
+                    SELECT s.run_id, s.svc, s.tenant, s.wf_name, s.wf_ver, s.scope, s.rev, s.gen,
+                           s.u1 AS cursor_id, s.u2 AS successor_inv,
+                           s.t1 AS signal_name, s.t2 AS dedup_id,
+                           s.t3 AS wait_node, s.t4 AS wait_state, s.t5 AS wait_loops
+                    FROM unnest(v_kind, v_run, v_schema, v_tenant, v_name, v_ver, v_scope, v_rev, v_gen, v_u1, v_u2, v_t1, v_t2, v_t3, v_t4, v_t5)
+                         AS s(kind, run_id, svc, tenant, wf_name, wf_ver, scope, rev, gen, u1, u2, t1, t2, t3, t4, t5)
+                    WHERE s.kind = 7
+                      AND COALESCE(s.t3, '') <> ''
+                ),
+                shifted_cp AS (
+                    UPDATE bifrost_server.workflow_checkpoint AS wc
+                    SET revision = fw.rev + 1
+                    FROM folded_waits AS fw
+                    WHERE wc.run_id = fw.run_id
+                      AND wc.revision = fw.rev
+                    RETURNING wc.run_id, wc.state_envelope, wc.loop_iterations
+                ),
+                inserted_wait_cp AS (
+                    INSERT INTO bifrost_server.workflow_checkpoint
+                        (run_id, revision, generation, node_key, effect_scope, state_envelope, loop_iterations, staged_dispatch, recorded_at)
+                    SELECT fw.run_id, fw.rev, fw.gen, fw.wait_node, NULL,
+                           COALESCE(NULLIF(fw.wait_state, '')::jsonb, sc.state_envelope),
+                           COALESCE(NULLIF(fw.wait_loops, '')::jsonb, sc.loop_iterations),
+                           NULL, p_now
+                    FROM folded_waits AS fw
+                    JOIN shifted_cp AS sc ON sc.run_id = fw.run_id
+                    ON CONFLICT (run_id, revision) DO NOTHING
+                ),
+                inserted_wait_cursor AS (
+                    INSERT INTO bifrost_server.workflow_signal_cursor
+                        (cursor_id, service_schema, tenant, workflow_name, workflow_version, scope, generation, revision,
+                         node_key, signal_name, payload_schema, opened_at, timeout_at, wake_token, status, delivery_id, actor, resolved_at, successor_invocation)
+                    SELECT COALESCE(fw.cursor_id, gen_random_uuid()), COALESCE(fw.svc, ''),
+                           fw.tenant, fw.wf_name, fw.wf_ver, fw.scope, fw.gen, fw.rev,
+                           fw.wait_node, COALESCE(fw.signal_name, ''), COALESCE(cs.payload_schema, ''),
+                           p_now, NULL, NULL, 'Signaled', fw.dedup_id, cs.actor, p_now, fw.successor_inv
+                    FROM folded_waits AS fw
+                    JOIN shifted_cp AS sc ON sc.run_id = fw.run_id
+                    LEFT JOIN consumed_signals AS cs
+                      ON cs.tenant = fw.tenant
+                     AND cs.workflow_name = fw.wf_name
+                     AND cs.workflow_version = fw.wf_ver
+                     AND cs.scope = fw.scope
+                     AND cs.signal_name = fw.signal_name
+                     AND cs.deduplication_id = fw.dedup_id
+                    ON CONFLICT (cursor_id) DO NOTHING
+                )
+                UPDATE bifrost_server.workflow_run AS wr
+                SET revision = fw.rev + 1
+                FROM folded_waits AS fw
+                JOIN shifted_cp AS sc ON sc.run_id = fw.run_id
+                WHERE wr.run_id = fw.run_id
+                  AND wr.revision = fw.rev;
             END IF;
         END
         $kernel$;
@@ -868,6 +937,6 @@ internal sealed class BatchedSignalsAndMemos : Microsoft.EntityFrameworkCore.Mig
     protected override void Down(MigrationBuilder migrationBuilder)
     {
         migrationBuilder.Sql("DROP FUNCTION IF EXISTS bifrost_server.write_attempt_step_memos_batch_v1(integer[], text[], uuid[], bigint[], uuid[], uuid[], text[], text[], text[], text[]);");
-        migrationBuilder.Sql("DROP FUNCTION IF EXISTS bifrost_server.deliver_signals_batch_v1(text, integer[], text[], text[], integer[], text[], bigint[], text[], text[], text[], text[], text[], text[], text[], boolean[], boolean, boolean, text, bigint);");
+        migrationBuilder.Sql("DROP FUNCTION IF EXISTS bifrost_server.deliver_signals_batch_v1(text, integer[], text[], text[], integer[], text[], bigint[], text[], text[], text[], text[], text[], text[], text[], boolean[], boolean, boolean, text, bigint, text[], text[]);");
     }
 }

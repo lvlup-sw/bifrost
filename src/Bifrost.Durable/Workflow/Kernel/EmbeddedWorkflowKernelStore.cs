@@ -397,27 +397,59 @@ internal static partial class EmbeddedWorkflowKernelStore
 
     private const string ReadOpenInspectedKernelRunsByTenantSql =
         "SELECT " + KernelRunProjectionColumns + """
-         FROM bifrost_server.workflow_run AS wr
-        WHERE wr.tenant COLLATE "C" >= $4
-          AND wr.tenant COLLATE "C" <= $4
-          AND wr.workflow_name COLLATE "C" = $2
-          AND wr.workflow_version = $3
-          AND wr.service_schema = $1
-          AND POSITION(E'\x1ffork:' IN wr.scope) = 0
-          AND wr.status IN ('Running', 'Waiting', 'Paused', 'ReviewRequired')
-          AND wr.status IN ('Running', 'Waiting', 'Paused')
-        ORDER BY wr.tenant COLLATE "C", wr.workflow_name COLLATE "C", wr.workflow_version, wr.started_at DESC
+         FROM (
+            (
+                SELECT wr.*
+                FROM (
+                    SELECT pr.tenant, pr.workflow_name, pr.workflow_version, pr.scope, pr.started_at
+                    FROM bifrost_server.workflow_parked_run AS pr
+                    WHERE pr.tenant COLLATE "C" >= $4
+                      AND pr.tenant COLLATE "C" <= $4
+                      AND pr.workflow_name COLLATE "C" = $2
+                      AND pr.workflow_version = $3
+                      AND pr.scope NOT LIKE E'%\x1ffork:%'
+                    ORDER BY pr.tenant COLLATE "C", pr.workflow_name COLLATE "C", pr.workflow_version, pr.started_at DESC
+                ) AS pr
+                JOIN bifrost_server.workflow_run AS wr
+                  ON wr.tenant = pr.tenant
+                 AND wr.workflow_name = pr.workflow_name
+                 AND wr.workflow_version = pr.workflow_version
+                 AND wr.scope >= pr.scope
+                 AND wr.scope <= pr.scope
+                WHERE wr.service_schema = $1
+                  AND wr.status IN ('Waiting', 'Paused')
+                ORDER BY pr.started_at DESC
+                LIMIT $5
+            )
+            UNION ALL
+            (
+                SELECT wr.*
+                FROM bifrost_server.workflow_run AS wr
+                WHERE wr.tenant COLLATE "C" >= $4
+                  AND wr.tenant COLLATE "C" <= $4
+                  AND wr.workflow_name COLLATE "C" = $2
+                  AND wr.workflow_version = $3
+                  AND wr.service_schema = $1
+                  AND wr.scope NOT LIKE E'%\x1ffork:%'
+                  AND wr.status = 'Running'
+                  AND (EXISTS (SELECT 1 FROM bifrost_server.workflow_slot AS ws WHERE ws.tenant = $4 LIMIT 1)
+                       OR EXISTS (SELECT 1 FROM bifrost_server.workflow_queue AS wq WHERE wq.tenant = $4 AND wq.workflow_name = $2 AND wq.workflow_version = $3 LIMIT 1)
+                       OR EXISTS (SELECT 1 FROM bifrost_allocation.open_work AS ow WHERE ow.tenant = $4 LIMIT 1))
+                ORDER BY wr.tenant COLLATE "C" DESC, wr.workflow_name COLLATE "C" DESC, wr.workflow_version DESC, wr.started_at DESC
+                LIMIT $5
+            )
+        ) AS wr
+        ORDER BY wr.started_at DESC
         LIMIT $5
         """;
 
     private const string ReadOpenInspectedKernelRunsAllTenantsSql =
         "SELECT " + KernelRunProjectionColumns + """
          FROM bifrost_server.workflow_run AS wr
-        WHERE wr.workflow_name COLLATE "C" = $2
+        WHERE wr.workflow_name = $2
           AND wr.workflow_version = $3
           AND wr.service_schema = $1
-          AND POSITION(E'\x1ffork:' IN wr.scope) = 0
-          AND wr.status IN ('Running', 'Waiting', 'Paused', 'ReviewRequired')
+          AND wr.scope NOT LIKE E'%\x1ffork:%'
           AND wr.status IN ('Running', 'Waiting', 'Paused')
         ORDER BY wr.started_at DESC
         LIMIT $4
@@ -431,9 +463,9 @@ internal static partial class EmbeddedWorkflowKernelStore
           AND wr.workflow_name COLLATE "C" = $2
           AND wr.workflow_version = $3
           AND wr.service_schema = $1
-          AND POSITION(E'\x1ffork:' IN wr.scope) = 0
+          AND wr.scope NOT LIKE E'%\x1ffork:%'
           AND wr.status NOT IN ('Running', 'Waiting', 'Paused')
-        ORDER BY wr.tenant COLLATE "C", wr.workflow_name COLLATE "C", wr.workflow_version, wr.started_at DESC
+        ORDER BY wr.tenant COLLATE "C" DESC, wr.workflow_name COLLATE "C" DESC, wr.workflow_version DESC, wr.started_at DESC
         LIMIT $5
         """;
 
@@ -443,7 +475,7 @@ internal static partial class EmbeddedWorkflowKernelStore
         WHERE wr.workflow_name = $2
           AND wr.workflow_version = $3
           AND wr.service_schema = $1
-          AND POSITION(E'\x1ffork:' IN wr.scope) = 0
+          AND wr.scope NOT LIKE E'%\x1ffork:%'
           AND wr.status NOT IN ('Running', 'Waiting', 'Paused')
         ORDER BY wr.started_at DESC
         LIMIT $4

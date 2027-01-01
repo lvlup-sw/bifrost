@@ -25,8 +25,9 @@ public static class BifrostRegistration
     {
         ArgumentNullException.ThrowIfNull(services);
         ArgumentNullException.ThrowIfNull(serializers);
+        var effective = Bifrost.Buffers.BifrostJsonOptions.EnsureRelaxedEscaping(serializers);
         services.TryAddScoped<IJobStartTransport, ScopedJobTransport>();
-        services.TryAddScoped<IJobClient>(ServiceFactory.Bind(serializers, static (provider, serializers) => new JobClient(provider.GetRequiredService<IJobStartTransport>(), serializers)));
+        services.TryAddScoped<IJobClient>(ServiceFactory.Bind(effective, static (provider, options) => new JobClient(provider.GetRequiredService<IJobStartTransport>(), options)));
         return services;
     }
 
@@ -134,7 +135,7 @@ public sealed class BifrostServiceBuilder
     {
         this.Services = services;
         this.Service = service;
-        this.Serializers = serializers;
+        this.Serializers = Bifrost.Buffers.BifrostJsonOptions.EnsureRelaxedEscaping(serializers);
     }
 
     /// <summary>Gets the host service collection.</summary>

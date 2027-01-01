@@ -70,11 +70,17 @@ public sealed partial class WorkflowCoordinatorTests
         using var release = new ManualResetEventSlim();
         int calls = 0;
         var budget = shutdown ? TimeSpan.FromSeconds(30) : TimeSpan.FromSeconds(2);
+        var compiled = Compile();
         await using var fixture = await Fixture.StartAsync(
+            service: compiled,
             supervisedLimits: NewSupervisorLimits() with { ExecutionTimeout = budget },
             polling: new SupervisorPollingPolicy { Interval = TimeSpan.FromMilliseconds(15), MaxOwned = 8, ScanBatch = 16 },
             effects: true, effectPlan: new FixtureRerunEffectPlan(),
-            configureProducer: services => services.AddBifrostWorkerDrain(TimeSpan.FromMilliseconds(250)),
+            configureProducer: services =>
+            {
+                services.AddBifrostWorkerDrain(TimeSpan.FromMilliseconds(250));
+                services.AddSingleton(new DurableProducerCatalog(compiled.JobsFor(Bifrost.Services.ServiceRole.Worker)));
+            },
             inProcessWorker: (input, _, token) =>
             {
                 Interlocked.Increment(ref calls);

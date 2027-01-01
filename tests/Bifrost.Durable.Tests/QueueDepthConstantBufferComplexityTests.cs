@@ -219,8 +219,8 @@ public sealed class QueueDepthConstantBufferComplexityTests
     {
         await using var cmd = source.CreateCommand(
             """
-            SELECT COALESCE((SELECT pending_count FROM bifrost_server.workflow_pool_pending_count WHERE pool = $1), 0),
-                   COALESCE((SELECT pending_count FROM bifrost_server.workflow_pool_tenant_pending_count WHERE pool = $1 AND tenant = $2), 0),
+            SELECT greatest(0, COALESCE((SELECT sum(pending_count)::integer FROM bifrost_server.workflow_pool_pending_count WHERE pool = $1), 0)),
+                   greatest(0, COALESCE((SELECT sum(pending_count)::integer FROM bifrost_server.workflow_pool_tenant_pending_count WHERE pool = $1 AND tenant = $2), 0)),
                    (SELECT count(*)::int FROM bifrost_server.workflow_queue WHERE pool = $1 AND not_before IS NULL AND queue_kind = 0),
                    (SELECT count(*)::int FROM bifrost_server.workflow_queue WHERE pool = $1 AND tenant = $2 AND not_before IS NULL AND queue_kind = 0)
             """);
@@ -379,8 +379,9 @@ public sealed class QueueDepthConstantBufferComplexityTests
               AND wr.workflow_name COLLATE "C" = 'search_wf'
               AND wr.workflow_version = 1
               AND wr.service_schema = $2
+              AND wr.scope NOT LIKE E'%\x1ffork:%'
               AND wr.status NOT IN ('Running', 'Waiting', 'Paused')
-            ORDER BY wr.tenant COLLATE "C", wr.workflow_name COLLATE "C", wr.workflow_version, wr.started_at DESC
+            ORDER BY wr.tenant COLLATE "C" DESC, wr.workflow_name COLLATE "C" DESC, wr.workflow_version DESC, wr.started_at DESC
             LIMIT 10
             """;
         await using var cmd = source.CreateCommand(sql);
