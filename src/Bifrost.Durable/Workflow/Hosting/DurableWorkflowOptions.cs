@@ -3,19 +3,8 @@ namespace Bifrost.Durable.Workflow;
 /// <summary>Configures co-located fast-path execution and pool wake options for durable workflow hosts.</summary>
 public sealed record DurableWorkflowOptions
 {
-    /// <summary>Attempts workflow admission inside the same PostgreSQL transaction when a co-located dispatcher role is active and no transaction observer or recovery session is attached.</summary>
-    public bool EnableEagerAdmission { get; set; } = true;
-
-    /// <summary>Triggers an immediate post-commit in-process coordinator resume alongside durable outbox persistence when a co-located coordinator role is active and no transaction observer or recovery session is attached.</summary>
-    public bool EnableEagerOutcomeResume { get; set; } = true;
-
-    /// <summary>Advances the co-located workflow continuation inside the same PostgreSQL transaction as the step outcome, omitting the redundant outcome outbox message.</summary>
-    public bool FuseContinuationInOutcomeTransaction { get; set; } = true;
-
-    internal bool AllowObserverOnFusedContinuation { get; set; }
-
-    /// <summary>Emits coalesced PostgreSQL <c>pg_notify</c> wakes after committing pending pool reservations for cross-process <see cref="Allocation.PostgresWorkDispatcher"/> consumers.</summary>
-    public bool EnableRemotePoolNotify { get; set; }
+    /// <summary>Emits coalesced PostgreSQL <c>pg_notify</c> wakes after committing pending pool reservations for cross-process <see cref="Allocation.PostgresWorkDispatcher"/> consumers. Defaults to <see langword="true"/>.</summary>
+    public bool EnableRemotePoolNotify { get; set; } = true;
 
     /// <summary>
     /// Grants this host's pools in set-based batches instead of one visit per transaction. When unset, a host that polls as

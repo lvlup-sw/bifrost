@@ -126,6 +126,9 @@ internal static class BfiCatalog
     /// <summary>The id of the rule enforcing live production wiring and read-only [TestSeam] discipline across Ring 1 assemblies.</summary>
     public const string Bfi033 = "BFI033";
 
+    /// <summary>The id of the rule enforcing optimal-by-default options, bounded cache capacities, and group-commit batching across Ring 1 assemblies.</summary>
+    public const string Bfi034 = "BFI034";
+
     /// <summary>The diagnostic category of every BFI rule.</summary>
     public const string Category = "Bifrost.Conventions";
 
@@ -141,7 +144,7 @@ internal static class BfiCatalog
     public const string ConservationInvariant = "U-22";
 
     /// <summary>
-    /// The invariant of BFI032 to BFI033: U-23, <c>single-path-cutover-live-wiring-and-optimal-defaults</c>.
+    /// The invariant of BFI032 to BFI034: U-23, <c>single-path-cutover-live-wiring-and-optimal-defaults</c>.
     /// </summary>
     public const string CutoverInvariant = "U-23";
 
@@ -451,6 +454,15 @@ internal static class BfiCatalog
         "a live production caller, deletion of dead code, or a read-only [TestSeam(Reason = \"...\")] inspection probe",
         implemented: true);
 
+    /// <summary>Gets BFI034, the optimal defaults and bounded configuration rule for U-23.</summary>
+    public static BfiRule OptimalDefaults { get; } = new(
+        Bfi034,
+        CutoverInvariant,
+        "Fast-path disable boolean, unbounded or non-positive cache capacity, or degenerate GroupCommitLane batching configuration",
+        "'{0}' degrades out-of-the-box defaults in {1}; use {2} instead",
+        "unconditional optimal defaults, positive non-nullable cache limits, and batched GroupCommitLane settings",
+        implemented: true);
+
     /// <summary>Gets every entry, in id order.</summary>
     public static ImmutableArray<BfiRule> All { get; } = ImmutableArray.Create(
         Configuration,
@@ -486,7 +498,8 @@ internal static class BfiCatalog
         HotPathAsyncAndTelemetry,
         DigestMatchAndValidatedIdentity,
         CleanBreak,
-        LiveProductionWiring);
+        LiveProductionWiring,
+        OptimalDefaults);
 
     /// <summary>Gets the descriptors of every implemented entry.</summary>
     public static ImmutableArray<DiagnosticDescriptor> Supported { get; } =

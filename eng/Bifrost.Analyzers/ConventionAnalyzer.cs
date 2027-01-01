@@ -271,6 +271,12 @@ public sealed class ConventionAnalyzer : DiagnosticAnalyzer
                 LiveProductionWiringRule.Register(start, liveWiring, configuration, reporter, ruleProblems);
             }
 
+            if (configuration.ActiveFor(BfiCatalog.Bfi034, project) is { } optimalDefaults)
+            {
+                active = true;
+                OptimalDefaultsRule.Register(start, optimalDefaults, reporter, ruleProblems);
+            }
+
             foreach (var problem in ruleProblems)
             {
                 problems.Add((ScopeFile.RelativePath, problem));

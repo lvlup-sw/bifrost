@@ -98,7 +98,7 @@ public sealed partial class WorkflowCoordinatorTests
                 configureProducer: services =>
                 {
                     services.AddSingleton(new DurableCompletionBatchOptions { MaxBatchSize = batch });
-                    services.AddSingleton(new DurableWorkflowOptions { BatchDispatch = mode != "visit", EnableEagerAdmission = mode == "visit" });
+                    services.AddSingleton(new DurableWorkflowOptions { BatchDispatch = mode != "visit" });
                 });
             var role = Fixture.Check(RoleArtifacts.Requirements(service.Dispatcher));
             var executor = new DrainExecutor(fixture, mode, role, workers, batch, slots, Ints("BIFROST_DURABLE_DRAIN_GRANT", "128")[0]);

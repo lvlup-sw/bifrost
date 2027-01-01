@@ -14,10 +14,10 @@ public sealed partial class WorkflowCoordinatorTests
     private static readonly TimeSpan BatchLease = TimeSpan.FromMinutes(1);
 
     private static Task<Fixture> StartBatchFixtureAsync(AllocationLimits limits, bool batchDispatch = true,
-        Func<int, Bifrost.Core.DispatchExternalWorkOptions?>? externalWork = null, bool eagerAdmission = false, CompiledService? service = null) =>
+        Func<int, Bifrost.Core.DispatchExternalWorkOptions?>? externalWork = null, CompiledService? service = null) =>
         Fixture.StartAsync(listen: true, allocationLimits: limits, pending: new() { Pool = 64, PerTenant = 64 },
             externalWork: externalWork, service: service, configureProducer: services =>
-                services.AddSingleton(new DurableWorkflowOptions { BatchDispatch = batchDispatch, EnableEagerAdmission = eagerAdmission }));
+                services.AddSingleton(new DurableWorkflowOptions { BatchDispatch = batchDispatch }));
 
     private static Task<Fixture> StartPollingFixtureAsync(bool? batchDispatch) =>
         Fixture.StartAsync(supervisedRunner: new SupervisorRunner(), supervisedLimits: NewSupervisorLimits(),
@@ -144,7 +144,7 @@ public sealed partial class WorkflowCoordinatorTests
     [Test]
     public async Task ABatchHostWithEagerAdmissionRecordsConcurrentVisitsWithoutAGrantInTheirTransaction()
     {
-        await using var fixture = await StartBatchFixtureAsync(new() { Pool = 4, PerTenant = 4 }, eagerAdmission: true);
+        await using var fixture = await StartBatchFixtureAsync(new() { Pool = 4, PerTenant = 4 });
         var inputs = Inputs(DateTimeOffset.UtcNow.AddMinutes(5));
         var started = await Task.WhenAll(Enumerable.Range(0, 16).Select(i => fixture.StageDispatchAsync(fixture.NewRun(), Json(i), inputs)));
 

@@ -177,7 +177,7 @@ internal sealed class TenantWork(SuiteContext cell, TenantPolicy policy) : Suite
             "SELECT split_part(scope, '-', 2)::int, tenant FROM bifrost_server.workflow_run WHERE scope LIKE 'run-%'", row => (row.GetInt32(0), row.GetString(1))));
         SuiteCensus.Same("tenants with more handlers than their limit", [], _served.Where(tenant => Capped && tenant.Value.Peak > _cap).Select(tenant => (tenant.Key, tenant.Value.Peak)));
         SuiteCensus.Same("stored payloads", Runs(host.Cell.Load).SelectMany(run => Enumerable.Repeat((run, SuitePayload.Checksum(Payload(run))), 2)), await host.ReadAsync("""
-            SELECT split_part(r.scope, '-', 2)::int, left(encode(sha256(convert_to(c.state_envelope->>'body', 'UTF8')), 'hex'), 16)
+            SELECT split_part(r.scope, '-', 2)::int, left(encode(sha256(convert_to(c.state_envelope::jsonb->>'body', 'UTF8')), 'hex'), 16)
             FROM bifrost_server.workflow_checkpoint c JOIN bifrost_server.workflow_run r USING (run_id) WHERE r.scope LIKE 'run-%'
             """, row => (row.GetInt32(0), row.GetString(1))));
         SuiteCensus.Delayed(Runs(host.Cell.Load).Count(), _delayMs, host.Cell.Log.Bodies);

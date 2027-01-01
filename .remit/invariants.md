@@ -848,9 +848,9 @@ invariants:
       internal out-discarding forwarding shims; every new runtime path and SQL
       function is wired into live production execution across hosts; and every
       optimization runs by default in src/ without fast-path disable toggles or
-      benchmark-only overrides. Enforced by BFI032, BFI033 (plus BFI034 in Layer
-      3), BFT009, PG017, and PG018 with eng/conventions/exceptions.json kept
-      empty.
+      benchmark-only overrides. Enforced by BFI032 to BFI034, BFT009, PG017, and
+      PG018 alongside DefaultConfigurationParityTests, with
+      eng/conventions/exceptions.json kept empty.
     references:
       - docs/architecture/invariants/U-23-single-path-cutover-live-wiring-and-optimal-defaults.md
       - docs/architecture/invariants/deterministic-checks.md
@@ -859,6 +859,7 @@ invariants:
       - tools/conventions/bifrost-ts-rules.mjs
       - tests/Bifrost.Architecture.Tests/PlPgSqlProtocolChecksTests.ConservationGates.cs
       - tests/Bifrost.Architecture.Tests/WorkflowCapabilityMatrixTests.cs
+      - tests/Bifrost.Architecture.Tests/DefaultConfigurationParityTests.cs
       - tests/Bifrost.Architecture.Tests/DeterministicChecksTests.cs
     severity:
       default: blocking

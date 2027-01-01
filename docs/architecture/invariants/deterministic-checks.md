@@ -683,7 +683,7 @@ Expected: exit 0 with zero convention findings and zero exceptions.
 
 ## U-23: Single-path cutover, live production wiring, and optimal defaults
 
-The clean-break, live-wiring, and default-parity invariants of U-23 are enforced by Roslyn rules (`BFI032` and, across Layers 2–3, `BFI033`–`BFI034`), TypeScript AST rule `BFT009`, SQL protocol gates (`PG018` and `PG017`), and the mechanical repository checks below.
+The clean-break, live-wiring, and default-parity invariants of U-23 are enforced by Roslyn rules (`BFI032`–`BFI034`), TypeScript AST rule `BFT009`, SQL protocol gates (`PG017`–`PG018`), and the mechanical repository checks below.
 
 ### Check 23.1: Zero `[Obsolete]` or `@deprecated` shims across C#, TypeSpec, and TypeScript
 
@@ -708,3 +708,9 @@ Expected: exit 0 with zero convention findings and zero exceptions.
 `BfiCatalog.cs` registers `BFI033` bound to `U-23`, `eng/Bifrost.Analyzers/scopes.json` activates `BFI033` across every Ring 1 product assembly, `PlPgSqlProtocolChecksTests.ConservationGates.cs` enforces `PG017` across all active schema stores, `WorkflowCapabilityMatrixTests` enforces dual-host `[WorkflowVerb]` parity, and every `internal` method in `src/Shared/` has at least one caller in `src/` (or a read-only `[TestSeam(Reason = "...")]`).
 
 Expected: exit 0 with zero unwired Ring 1 methods, zero unreachable SQL functions, and symmetric dual-host workflow verbs.
+
+### Check 23.5: Optimal defaults and benchmark configuration parity (`BFI034`)
+
+`BfiCatalog.cs` registers `BFI034` bound to `U-23`, `eng/Bifrost.Analyzers/scopes.json` activates `BFI034` across every Ring 1 product assembly, and `DefaultConfigurationParityTests` verifies bounded caches, batched durable dispatcher/route defaults, HNSW + `StrictOrder` iterative pgvector defaults, Kestrel HTTP/2 stream limits (`>= 1024`), `BifrostClient.CreateHttp2Client`, and zero opt-out toggle assignments or sub-1024 HTTP/2 caps in `benchmarks/`.
+
+Expected: exit 0 from `Bifrost.Analyzers.Tests` and `Bifrost.Architecture.Tests`.

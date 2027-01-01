@@ -1208,6 +1208,26 @@ public class DeterministicChecksTests
             .Because("Check 23.4: every internal method in src/Shared/ must have a live caller in src/ or a read-only [TestSeam]:\n" + string.Join("\n", unwiredShared));
     }
 
+    /// <summary>
+    /// Check 23.5 (U-23): <c>BFI034</c> is registered against <c>U-23</c> and enrolled across all Ring 1
+    /// product assemblies, and <c>DefaultConfigurationParityTests</c> enforces out-of-the-box runtime
+    /// defaults and benchmark configuration parity.
+    /// </summary>
+    [Test]
+    public async Task Check23_5_OptimalDefaultsAndBenchmarkParityEnrolled()
+    {
+        var catalogText = File.ReadAllText(RepoTree.RequireFile("eng/Bifrost.Analyzers/BfiCatalog.cs"));
+        var scopesText = File.ReadAllText(RepoTree.RequireFile("eng/Bifrost.Analyzers/scopes.json"));
+        var parityTestsText = File.ReadAllText(RepoTree.RequireFile("tests/Bifrost.Architecture.Tests/DefaultConfigurationParityTests.cs"));
+
+        await Assert.That(catalogText.Contains("\"BFI034\"", StringComparison.Ordinal)).IsTrue()
+            .Because("Check 23.5: BfiCatalog.cs must define BFI034");
+        await Assert.That(scopesText.Contains("\"BFI034\"", StringComparison.Ordinal)).IsTrue()
+            .Because("Check 23.5: scopes.json must activate BFI034 across Ring 1");
+        await Assert.That(parityTestsText.Contains("DefaultConstructedOptions_SatisfyOptimalRuntimeInvariants", StringComparison.Ordinal)).IsTrue()
+            .Because("Check 23.5: DefaultConfigurationParityTests must verify zero-config runtime option defaults");
+    }
+
     private static readonly Regex CSharpWordPattern = new(@"\b[A-Za-z_][A-Za-z0-9_]*\b", RegexOptions.CultureInvariant);
 
     private static readonly Regex SharedInternalMethodPattern = new(

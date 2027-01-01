@@ -79,7 +79,7 @@ public sealed class DurableDefaultAlignmentTests
     {
         var compiled = CompileSampleService();
         var options = new WolverineOptions();
-        var defaults = new DurableWorkflowOptions { BatchDispatch = false, EnableEagerAdmission = false };
+        var defaults = new DurableWorkflowOptions { BatchDispatch = false };
         options.Services.AddSingleton(defaults);
         options.Services.AddKeyedSingleton("other", new DurableWorkflowOptions { BatchDispatch = true });
         options.UseBifrostDurableWorkflow(
@@ -97,7 +97,7 @@ public sealed class DurableDefaultAlignmentTests
         await using var provider = options.Services.BuildServiceProvider();
         var configured = provider.GetRequiredService<DurableWorkflowOptions>();
         await Assert.That(configured.BatchDispatch).IsEqualTo(overrideBatch);
-        await Assert.That(configured.EnableEagerAdmission).IsFalse();
+        await Assert.That(configured.EnableRemotePoolNotify).IsTrue();
         await Assert.That(defaults.BatchDispatch).IsFalse();
     }
 
@@ -147,7 +147,7 @@ public sealed class DurableDefaultAlignmentTests
         }
     }
 
-    /// <summary>Verifies processor-scaled shard-session defaults and hosted DI registration for PostgresWorkDispatcher.</summary>
+    /// <summary>Verifies optimal worker, prefetch, lease, and shard-session defaults and hosted DI registration for PostgresWorkDispatcher.</summary>
     [Test]
     public async Task PostgresWorkDispatcher_DefaultMaxShardSessionsAndDiRegistration_AreAligned()
     {
@@ -155,6 +155,9 @@ public sealed class DurableDefaultAlignmentTests
         const int expectedShards = 2;
         int expectedSupervisorBatch = Math.Clamp(Environment.ProcessorCount, 4, 16);
 
+        await Assert.That(defaultDispatcherOptions.WorkerCount).IsEqualTo(128);
+        await Assert.That(defaultDispatcherOptions.PrefetchPerWorker).IsEqualTo(0);
+        await Assert.That(defaultDispatcherOptions.LeaseDuration).IsEqualTo(TimeSpan.FromSeconds(30));
         await Assert.That(defaultDispatcherOptions.MaxShardSessions).IsEqualTo(expectedShards);
         await Assert.That(SupervisorPollingService.AdvanceBatchSize).IsEqualTo(expectedSupervisorBatch);
 

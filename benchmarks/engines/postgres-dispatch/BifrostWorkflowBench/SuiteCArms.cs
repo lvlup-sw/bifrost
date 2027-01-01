@@ -79,7 +79,7 @@ internal sealed class PayloadWork(SuiteContext cell) : SuiteCWork(cell)
     public override async Task<Action<SuiteRow>> CensusAsync(SuiteHost host, IReadOnlyList<StoredRun> runs)
     {
         SuiteCensus.Same("stored payloads", Runs(host.Cell.Load).SelectMany(run => Enumerable.Repeat((run, SuitePayload.Checksum(Payload(run))), 4)), await host.ReadAsync("""
-            SELECT split_part(r.scope, '-', 2)::int, left(encode(sha256(convert_to(c.state_envelope->>'body', 'UTF8')), 'hex'), 16)
+            SELECT split_part(r.scope, '-', 2)::int, left(encode(sha256(convert_to(c.state_envelope::jsonb->>'body', 'UTF8')), 'hex'), 16)
             FROM bifrost_server.workflow_checkpoint c JOIN bifrost_server.workflow_run r USING (run_id) WHERE r.scope LIKE 'run-%'
             """, row => (row.GetInt32(0), row.GetString(1))));
         SuiteCensus.Delayed(3 * runs.Count, _delayMs, host.Cell.Log.Bodies);
@@ -283,7 +283,7 @@ internal sealed class ScheduleWork(SuiteContext cell) : SuiteCWork(cell)
     public override async Task<Action<SuiteRow>> CensusAsync(SuiteHost host, IReadOnlyList<StoredRun> runs)
     {
         var occurrences = await host.ReadAsync($"""
-            SELECT o.schedule_key::int, {SuiteHost.Ns("o.nominal_at")}, coalesce({SuiteHost.Ns("o.delivered_at")}, 0), concat_ws(' ', o.disposition, r.status, s.state_envelope->>'run', s.state_envelope->>'value')
+            SELECT o.schedule_key::int, {SuiteHost.Ns("o.nominal_at")}, coalesce({SuiteHost.Ns("o.delivered_at")}, 0), concat_ws(' ', o.disposition, r.status, s.state_envelope::jsonb->>'run', s.state_envelope::jsonb->>'value')
             FROM bifrost_schedule.occurrence o LEFT JOIN bifrost_server.workflow_run r ON r.tenant = o.tenant AND r.scope = 'schedule-' || o.schedule_key || '-' || o.id
             LEFT JOIN bifrost_server.workflow_checkpoint s USING (run_id, revision)
             """, row => (Key: row.GetInt32(0), DueNs: row.GetInt64(1), DeliveredNs: row.GetInt64(2), Fact: row.GetString(3)));

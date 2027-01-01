@@ -378,7 +378,7 @@ internal sealed class SuiteHost(SuiteContext cell, SuiteWork work, string engine
             coalesce(l.parent_node, regexp_replace(split_part(r.scope, chr(31), 2), '[0-9a-f]{32}', '*')) AS branch) o
         CROSS JOIN LATERAL (
             SELECT string_agg(coalesce(node_key, CASE revision WHEN 0 THEN 'start' ELSE 'end' END), ' ' ORDER BY revision) AS path, max(recorded_at) AS ended,
-                   (array_agg(state_envelope ORDER BY revision DESC))[1] AS state
+                   (array_agg(state_envelope ORDER BY revision DESC))[1]::jsonb AS state
             FROM bifrost_server.workflow_checkpoint WHERE run_id = r.run_id) c
         WHERE o.root LIKE '{{scopePattern}}'
         """, row => new StoredRun(row.GetInt32(0), row.GetString(1), row.GetString(2), row.GetString(3), row.GetInt32(4), row.GetString(5),

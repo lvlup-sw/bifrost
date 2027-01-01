@@ -469,7 +469,7 @@ internal sealed class SuiteRun(SuiteContext context, SuiteProbe? probe) : ISuite
                     store,
                     "signals",
                     runs.Select(run => (SuiteStore.Measured + run, SuiteStore.Measured + run, SuiteWorkload.SignalOf(run), true)),
-                    $"SELECT scope, deduplication_id, (payload->>'value')::bigint, consumed FROM bifrost_server.workflow_signal WHERE scope LIKE '{SuiteStore.Measured}%'",
+                    $"SELECT scope, deduplication_id, (payload::jsonb->>'value')::bigint, consumed FROM bifrost_server.workflow_signal WHERE scope LIKE '{SuiteStore.Measured}%'",
                     signal => (signal.GetString(0), signal.GetString(1), signal.GetInt64(2), signal.GetBoolean(3)));
                 row.Set("resends", _resends);
                 break;

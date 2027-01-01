@@ -24,7 +24,7 @@ public static class PgVectorServiceCollectionExtensions
     /// traversal statement shapes, so a modest cap covers them while bounding
     /// server-side prepared-statement memory.
     /// </summary>
-    private const int DefaultMaxAutoPrepare = 25;
+    private const int DefaultMaxAutoPrepare = 64;
 
     /// <summary>
     /// Registers the pgvector-backed object set provider and writer in the service collection.

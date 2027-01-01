@@ -27,7 +27,6 @@ public sealed class InMemoryBeliefStoreBoundedCacheTests
     {
         var options = new InMemoryBeliefStoreOptions();
 
-        await Assert.That(options.UseBoundedCache).IsTrue();
         await Assert.That(options.MaxCapacity).IsEqualTo(InMemoryBeliefStoreOptions.DefaultMaxCapacity);
         await Assert.That(options.MaxCapacity).IsEqualTo(100_000);
     }
@@ -58,7 +57,6 @@ public sealed class InMemoryBeliefStoreBoundedCacheTests
     {
         var options = new InMemoryBeliefStoreOptions
         {
-            UseBoundedCache = true,
             MaxCapacity = 4,
         };
         var store = new InMemoryBeliefStore(
@@ -85,32 +83,6 @@ public sealed class InMemoryBeliefStoreBoundedCacheTests
     }
 
     /// <summary>
-    /// Verifies that <see cref="InMemoryBeliefStore"/> supports explicit opt-out to unbounded storage.
-    /// </summary>
-    /// <returns>A task representing the asynchronous test.</returns>
-    [Test]
-    public async Task Store_WhenBoundedCacheDisabled_RetainsEntriesBeyondMaxCapacity()
-    {
-        var options = new InMemoryBeliefStoreOptions
-        {
-            UseBoundedCache = false,
-            MaxCapacity = 3,
-        };
-        var store = new InMemoryBeliefStore(
-            NullLogger<InMemoryBeliefStore>.Instance,
-            Options.Create(options));
-
-        for (var i = 0; i < 10; i++)
-        {
-            await store.UpdateBeliefAsync($"agent-{i}", "CodeGeneration", success: true);
-        }
-
-        await Assert.That(store.CachedBeliefCount).IsEqualTo(10);
-        var byCategory = await store.GetBeliefsForCategoryAsync("CodeGeneration");
-        await Assert.That(byCategory.Value.Count).IsEqualTo(10);
-    }
-
-    /// <summary>
     /// Verifies that <see cref="InMemoryBeliefStore"/> continues to support concurrent updates
     /// and subsequent queries when evictions occur under bounded capacity.
     /// </summary>
@@ -120,7 +92,6 @@ public sealed class InMemoryBeliefStoreBoundedCacheTests
     {
         var options = new InMemoryBeliefStoreOptions
         {
-            UseBoundedCache = true,
             MaxCapacity = 8,
         };
         var store = new InMemoryBeliefStore(

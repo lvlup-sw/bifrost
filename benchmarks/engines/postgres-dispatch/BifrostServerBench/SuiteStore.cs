@@ -33,18 +33,18 @@ internal static class SuiteStore
                r.status, (c.payload->>'index')::int, (c.payload->>'value')::bigint, {PayloadHash},
                (extract(epoch FROM r.started_at) * 1000000000)::bigint, (extract(epoch FROM r.updated_at) * 1000000000)::bigint
         FROM bifrost_server.workflow_run r CROSS JOIN LATERAL (
-            SELECT state_envelope->'payload' AS payload FROM bifrost_server.workflow_checkpoint WHERE run_id = r.run_id ORDER BY revision DESC LIMIT 1) c
+            SELECT state_envelope::jsonb->'payload' AS payload FROM bifrost_server.workflow_checkpoint WHERE run_id = r.run_id ORDER BY revision DESC LIMIT 1) c
         """;
 
     /// <summary>The committed state that each step of a run got. The end of a rollback has a dispatch without a node.</summary>
     private const string Steps = $"""
         SELECT r.tenant, (c.payload->>'index')::int, s.node_key, (c.payload->>'value')::bigint, {PayloadHash}
-        FROM bifrost_server.workflow_run r JOIN bifrost_server.workflow_checkpoint s USING (run_id), LATERAL (SELECT s.state_envelope->'payload' AS payload) c
+        FROM bifrost_server.workflow_run r JOIN bifrost_server.workflow_checkpoint s USING (run_id), LATERAL (SELECT s.state_envelope::jsonb->'payload' AS payload) c
         WHERE s.staged_dispatch IS NOT NULL AND s.node_key IS NOT NULL
         """;
 
     private const string Attempts = """
-        SELECT r.tenant, (s.state_envelope->'payload'->>'index')::int, s.node_key, a.attempt
+        SELECT r.tenant, (s.state_envelope::jsonb->'payload'->>'index')::int, s.node_key, a.attempt
         FROM bifrost_server.workflow_attempt_event a JOIN bifrost_server.workflow_checkpoint s USING (run_id, revision) JOIN bifrost_server.workflow_run r USING (run_id)
         """;
 
@@ -107,7 +107,7 @@ internal static class SuiteStore
         await counters.PollAsync(
             database,
             $"""
-            SELECT (s.state_envelope->'payload'->>'index')::int, r.status, r.current_node, (s.state_envelope->'payload'->>'value')::bigint,
+            SELECT (s.state_envelope::jsonb->'payload'->>'index')::int, r.status, r.current_node, (s.state_envelope::jsonb->'payload'->>'value')::bigint,
                    (SELECT count(*) FROM bifrost_effects.attempt_step_memo m WHERE m.effect_scope = s.effect_scope),
                    r.lease_id IS NOT NULL AND r.lease_expires_at > clock_timestamp()
             FROM bifrost_server.workflow_run r JOIN bifrost_server.workflow_checkpoint s USING (run_id, revision)
@@ -187,9 +187,9 @@ internal static class SuiteStore
             Enumerable.Range(0, runs).SelectMany(run => Enumerable.Range(0, turns)
                 .Select(turn => (run, SuiteWorkload.TurnKey(turn), SuitePayload.Checksum(SuiteWorkload.TurnPayload(seed, run, turn, turns, bytes))))),
             $"""
-            SELECT (s.state_envelope->'payload'->>'index')::int, m.step_key, left(encode(sha256(convert_to(m.payload #>> '{"{}"}', 'UTF8')), 'hex'), 16)
+            SELECT (s.state_envelope::jsonb->'payload'->>'index')::int, m.step_key, left(encode(sha256(convert_to(m.payload #>> '{"{}"}', 'UTF8')), 'hex'), 16)
             FROM bifrost_effects.attempt_step_memo m JOIN bifrost_server.workflow_checkpoint s USING (effect_scope)
-            WHERE (s.state_envelope->'payload'->>'index')::int < {SuiteWorkload.WarmBase}
+            WHERE (s.state_envelope::jsonb->'payload'->>'index')::int < {SuiteWorkload.WarmBase}
             """,
             memo => (memo.GetInt32(0), memo.GetString(1), memo.GetString(2)));
     }
@@ -205,7 +205,7 @@ internal static class SuiteStore
 internal sealed class SuiteBarrier(string connectionString)
 {
     private const string State = """
-        SELECT s.node_key || ' ' || (s.state_envelope->'payload'->>'index') || ' ' || (s.state_envelope->'payload'->>'value')
+        SELECT s.node_key || ' ' || (s.state_envelope::jsonb->'payload'->>'index') || ' ' || (s.state_envelope::jsonb->'payload'->>'value')
         FROM bifrost_server.workflow_run r JOIN bifrost_server.workflow_checkpoint s ON s.run_id = r.run_id AND s.revision = r.revision
         WHERE r.active_work_id = $1::uuid
         """;

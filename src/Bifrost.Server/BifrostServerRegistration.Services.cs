@@ -62,6 +62,13 @@ public static partial class BifrostServerRegistration
         var options = new BifrostServerOptions();
         configure?.Invoke(options);
         var registration = new ServerServices(options);
+        services.Configure<Microsoft.AspNetCore.Server.Kestrel.Core.KestrelServerOptions>(static kestrel =>
+        {
+            if (kestrel.Limits.Http2.MaxStreamsPerConnection < 1024)
+            {
+                kestrel.Limits.Http2.MaxStreamsPerConnection = 1024;
+            }
+        });
         services.AddHttpContextAccessor();
         services.TryAddSingleton(TimeProvider.System);
         services.AddSingleton(options);
@@ -148,15 +155,13 @@ public static partial class BifrostServerRegistration
         {
             var clock = provider.GetService<TimeProvider>();
             using var client = ResourceAcquisition.Own(CreateHandlerClient(options, clock, provider.GetRequiredService<HandlerAddressAllowlist>()));
-            bool allowDuplexSessions = options.HandlerTransportSigningKey.IsEmpty &&
-                options.HandlerHttpMessageHandlerFactory is null;
             return client.TransferTo(new HttpStepExecutor(
                 client.Value,
                 ownsHttpClient: true,
                 provider.GetRequiredService<IServerHandlerEndpointResolver>(),
                 provider.GetRequiredService<ServerStepStore>(),
                 provider.GetRequiredService<ServerLeaseTokenCodec>(),
-                allowDuplexSessions)
+                allowDuplexSessions: true)
             {
                 FetchHandler = options.FetchHandler,
                 FetchTimeout = options.HandlerUnaryTimeout,
