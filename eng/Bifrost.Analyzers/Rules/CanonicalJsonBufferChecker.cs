@@ -35,11 +35,13 @@ internal sealed partial class CanonicalJsonBufferChecker
     private readonly HashSet<string> detachOwners;
     private readonly HashSet<string> optionsOwners;
     private readonly HashSet<string> zeroAllocTargets;
+    private readonly HashSet<string> utf16ParseOwners;
     private readonly string writerEntryPoint;
     private readonly string sortEntryPoint;
     private readonly string detachEntryPoint;
     private readonly string optionsEntryPoint;
     private readonly string zeroAllocEntryPoint;
+    private readonly string utf16ParseEntryPoint;
 
     /// <summary>Initializes a new instance of the <see cref="CanonicalJsonBufferChecker"/> class.</summary>
     /// <param name="scope">The rule scope, which carries the owners and the replacement text of each clause.</param>
@@ -56,11 +58,14 @@ internal sealed partial class CanonicalJsonBufferChecker
         this.detachOwners = new HashSet<string>(scope.List(CanonicalJsonBufferRule.DetachOwners), StringComparer.Ordinal);
         this.optionsOwners = new HashSet<string>(scope.List(CanonicalJsonBufferRule.OptionsOwners), StringComparer.Ordinal);
         this.zeroAllocTargets = new HashSet<string>(scope.List(CanonicalJsonBufferRule.ZeroAllocTargets), StringComparer.Ordinal);
+        this.utf16ParseOwners = new HashSet<string>(scope.List(CanonicalJsonBufferRule.Utf16ParseOwners), StringComparer.Ordinal);
         this.writerEntryPoint = scope.Setting(CanonicalJsonBufferRule.WriterEntryPoint) ?? scope.EntryPoint;
         this.sortEntryPoint = scope.Setting(CanonicalJsonBufferRule.SortEntryPoint) ?? scope.EntryPoint;
         this.detachEntryPoint = scope.Setting(CanonicalJsonBufferRule.DetachEntryPoint) ?? scope.EntryPoint;
         this.optionsEntryPoint = scope.Setting(CanonicalJsonBufferRule.OptionsEntryPoint) ?? scope.EntryPoint;
         this.zeroAllocEntryPoint = scope.Setting(CanonicalJsonBufferRule.ZeroAllocEntryPoint) ?? scope.EntryPoint;
+        this.utf16ParseEntryPoint = scope.Setting(CanonicalJsonBufferRule.Utf16ParseEntryPoint)
+            ?? "DetachedJson.ParseElement(ReadOnlySpan<byte>) or Utf8JsonReader over UTF-8 bytes";
     }
 
     /// <summary>Checks a declared field for a thread-affine writer cache.</summary>
@@ -120,18 +125,19 @@ internal sealed partial class CanonicalJsonBufferChecker
         }
     }
 
-    /// <summary>Checks an invocation for a cloned document root, a sort, an insert into a sorted collection, or string-allocating reads inside canonical owners.</summary>
+    /// <summary>Checks an invocation for a cloned document root, a sort, an insert into a sorted collection, UTF-16 parses, re-parse round-trips, or string-allocating reads inside canonical owners.</summary>
     /// <param name="context">The operation context of an invocation.</param>
     public void CheckInvocation(OperationAnalysisContext context)
     {
         var invocation = (IInvocationOperation)context.Operation;
         var method = invocation.TargetMethod;
-        if (method.Name == "GetString"
-            && this.zeroAllocTargets.Count > 0
-            && this.types.IsElement(method.ContainingType)
-            && TypeNames.EnclosingIn(context.ContainingSymbol, this.zeroAllocTargets) is not null)
+        if (method.Name == "GetString" && this.CheckZeroAllocGetString(context, invocation, method))
         {
-            this.ReportTarget(context, "JsonElement.GetString()", this.zeroAllocEntryPoint);
+            return;
+        }
+
+        if (method.Name is "Parse" or "ParseElement" && this.CheckParseInvocation(context, invocation, method))
+        {
             return;
         }
 
@@ -162,6 +168,244 @@ internal sealed partial class CanonicalJsonBufferChecker
         {
             this.CheckSortedInsert(context, invocation);
         }
+    }
+
+    private bool CheckZeroAllocGetString(OperationAnalysisContext context, IInvocationOperation invocation, IMethodSymbol method)
+    {
+        if (this.zeroAllocTargets.Count == 0
+            || TypeNames.EnclosingIn(context.ContainingSymbol, this.zeroAllocTargets) is null)
+        {
+            return false;
+        }
+
+        if (this.types.IsElement(method.ContainingType)
+            && IsStrictElementZeroAllocType(context.ContainingSymbol))
+        {
+            this.ReportTarget(context, "JsonElement.GetString()", this.zeroAllocEntryPoint);
+            return true;
+        }
+
+        if (!this.types.IsReader(method.ContainingType) || !IsComparedReaderPropertyName(invocation))
+        {
+            return false;
+        }
+
+        this.ReportTarget(context, "Utf8JsonReader.GetString() on PropertyName", "Utf8JsonReader.ValueTextEquals(ReadOnlySpan<byte>)");
+        return true;
+    }
+
+    private static bool IsStrictElementZeroAllocType(ISymbol? symbol)
+    {
+        for (var current = symbol is INamedTypeSymbol named ? named : symbol?.ContainingType; current is not null; current = current.ContainingType)
+        {
+            var fullName = TypeNames.FullName(current);
+            if (fullName is "Bifrost.Durable.Workflow.CanonicalJsonDigest" or "Bifrost.Buffers.CanonicalJson"
+                || current.Name is "CanonicalJsonDigest" or "CanonicalJson")
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool IsComparedReaderPropertyName(IInvocationOperation invocation) =>
+        IsInsidePropertyNameBranch(invocation) && IsComparedToStringOrSwitched(invocation);
+
+    private static bool IsInsidePropertyNameBranch(IOperation operation)
+    {
+        for (var current = operation.Parent; current is not null; current = current.Parent)
+        {
+            if (current is IConditionalOperation conditional && MentionsPropertyNameToken(conditional.Condition))
+            {
+                return true;
+            }
+
+            if (current is ISwitchCaseOperation switchCase && CaseMentionsPropertyNameToken(switchCase))
+            {
+                return true;
+            }
+
+            if (current is ISwitchExpressionArmOperation arm && MentionsPropertyNameToken(arm.Pattern))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool CaseMentionsPropertyNameToken(ISwitchCaseOperation switchCase)
+    {
+        foreach (var clause in switchCase.Clauses)
+        {
+            if (MentionsPropertyNameToken(clause))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool MentionsPropertyNameToken(IOperation? operation)
+    {
+        if (operation is null)
+        {
+            return false;
+        }
+
+        foreach (var node in operation.DescendantsAndSelf())
+        {
+            if (node is IFieldReferenceOperation field
+                && field.Field.Name == "PropertyName"
+                && field.Field.ContainingType?.Name == "JsonTokenType")
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool IsComparedToStringOrSwitched(IInvocationOperation invocation)
+    {
+        var parent = RoslynUnwrap.FirstConsumingParent(invocation);
+        if (parent is IBinaryOperation { OperatorKind: BinaryOperatorKind.Equals or BinaryOperatorKind.NotEquals }
+            or ISwitchOperation
+            or ISwitchExpressionOperation)
+        {
+            return true;
+        }
+
+        if (parent is IArgumentOperation { Parent: IInvocationOperation outerCall }
+            && outerCall.TargetMethod.Name is "Equals" or "Compare" or "CompareOrdinal")
+        {
+            return true;
+        }
+
+        if (parent is IVariableInitializerOperation { Parent: IVariableDeclaratorOperation declarator })
+        {
+            return LocalIsComparedOrSwitched(Root(invocation), declarator.Symbol);
+        }
+
+        return false;
+    }
+
+    private static bool LocalIsComparedOrSwitched(IOperation root, ILocalSymbol local)
+    {
+        foreach (var node in root.Descendants())
+        {
+            if (node is not ILocalReferenceOperation localRef
+                || !SymbolEqualityComparer.Default.Equals(localRef.Local, local))
+            {
+                continue;
+            }
+
+            var parent = RoslynUnwrap.FirstConsumingParent(localRef);
+            if (parent is IBinaryOperation { OperatorKind: BinaryOperatorKind.Equals or BinaryOperatorKind.NotEquals }
+                or ISwitchOperation
+                or ISwitchExpressionOperation)
+            {
+                return true;
+            }
+
+            if (parent is IArgumentOperation { Parent: IInvocationOperation call }
+                && call.TargetMethod.Name is "Equals" or "Compare" or "CompareOrdinal")
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private bool CheckParseInvocation(OperationAnalysisContext context, IInvocationOperation invocation, IMethodSymbol method)
+    {
+        bool isJsonDocParse = method.Name == "Parse" && this.types.IsDocument(method.ContainingType);
+        bool isDetachedParse = method.Name == "ParseElement" && method.ContainingType is { Name: "DetachedJson" };
+        if (!isJsonDocParse && !isDetachedParse)
+        {
+            return false;
+        }
+
+        if (TypeNames.EnclosingIn(context.ContainingSymbol, this.detachOwners) is null
+            && this.BodyExtractsRawJsonBeforeParse(Root(invocation), invocation))
+        {
+            this.ReportTarget(
+                context,
+                method.ContainingType.Name + "." + method.Name + "(...) after raw JSON extraction",
+                "inspect the existing JsonElement or UTF-8 span directly without re-parsing");
+            return true;
+        }
+
+        if (this.utf16ParseOwners.Count == 0
+            || TypeNames.EnclosingIn(context.ContainingSymbol, this.utf16ParseOwners) is not null
+            || TypeNames.EnclosingIn(context.ContainingSymbol, this.detachOwners) is not null)
+        {
+            return false;
+        }
+
+        var firstArg = FirstArgument(invocation.Arguments);
+        if (firstArg is null || !IsUtf16InputType(firstArg.Type))
+        {
+            return false;
+        }
+
+        if (isJsonDocParse)
+        {
+            this.ReportTarget(context, "JsonDocument.Parse(UTF-16)", this.utf16ParseEntryPoint);
+            return true;
+        }
+
+        if (!firstArg.ConstantValue.HasValue)
+        {
+            return false;
+        }
+
+        this.ReportTarget(context, "DetachedJson.ParseElement(string)", this.utf16ParseEntryPoint);
+        return true;
+    }
+
+    private static bool IsUtf16InputType(ITypeSymbol? type)
+    {
+        if (type is null)
+        {
+            return false;
+        }
+
+        if (type.SpecialType == SpecialType.System_String)
+        {
+            return true;
+        }
+
+        return type is INamedTypeSymbol { IsGenericType: true, TypeArguments.Length: 1 } named
+            && named.TypeArguments[0].SpecialType == SpecialType.System_Char
+            && TypeNames.FullName(named.OriginalDefinition) is "System.ReadOnlyMemory`1" or "System.ReadOnlySpan`1";
+    }
+
+    private bool BodyExtractsRawJsonBeforeParse(IOperation root, IInvocationOperation parseCall)
+    {
+        int parseEnd = parseCall.Syntax.Span.End;
+        foreach (var op in root.Descendants())
+        {
+            if (op is not IInvocationOperation call || call.Syntax.SpanStart > parseEnd)
+            {
+                continue;
+            }
+
+            if (call.TargetMethod.Name == "GetRawText" && this.types.IsElement(call.TargetMethod.ContainingType))
+            {
+                return true;
+            }
+
+            if (call.TargetMethod.Name == "GetRawUtf8Value" && this.types.IsJsonMarshal(call.TargetMethod.ContainingType))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private static bool BodyCallsSha256(IOperation root)

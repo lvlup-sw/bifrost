@@ -187,7 +187,7 @@ internal sealed class ServerProgramPlanner
 /// </summary>
 internal sealed class ServerProgram
 {
-    private static readonly JsonElement EmptySettings = DetachedJson.ParseElement("{}");
+    private static readonly JsonElement EmptySettings = DetachedJson.ParseElement("{}"u8);
 
     private readonly PortableFunctions functions;
 
@@ -753,6 +753,36 @@ internal sealed class ServerProgram
 
         return SignalPayloadAdmission.Decide(this.functions, signal.PayloadSchema, digest, Encoding.UTF8.GetBytes(payloadJson), adapter: null, buffered: false)
             .Match<string?>(static (payload, _) => payload, static _ => null, static _ => null);
+    }
+
+    internal bool TryAdmitSignal(string workflowName, int workflowVersion, string? node, JsonElement payload, out JsonElement admitted)
+    {
+        if (node is null
+            || this.Table(workflowName, workflowVersion) is not { } table
+            || !table.Nodes.TryGetValue(node, out var wait)
+            || wait.Signal is not { } signal
+            || this.SchemaDigest(signal.PayloadSchema) is not { } digest)
+        {
+            admitted = payload;
+            return true;
+        }
+
+        string? accepted = this.AdmitSignalElement(signal.PayloadSchema, digest, payload);
+        if (accepted is null)
+        {
+            admitted = default;
+            return false;
+        }
+
+        admitted = DetachedJson.ParseElement(accepted);
+        return true;
+    }
+
+    private string? AdmitSignalElement(string schema, string digest, JsonElement payload)
+    {
+        var rawUtf8 = System.Runtime.InteropServices.JsonMarshal.GetRawUtf8Value(payload).ToArray();
+        return SignalPayloadAdmission.Decide(this.functions, schema, digest, rawUtf8, adapter: null, buffered: false)
+            .Match<string?>(static (text, _) => text, static _ => null, static _ => null);
     }
 
     /// <summary>Makes the program of the host from a published program.</summary>

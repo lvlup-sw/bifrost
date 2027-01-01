@@ -42,8 +42,11 @@ internal static class UnbatchedHotPathPersistenceRule
         "Npgsql.NpgsqlBatch",
     };
 
-    /// <summary>Gets the string list names read from the rule scope (none for BFI028).</summary>
-    public static ImmutableArray<string> ListNames => ImmutableArray<string>.Empty;
+    /// <summary>The list of root methods from which transitive single-row persistence is forbidden.</summary>
+    internal const string HotRoots = "hotRoots";
+
+    /// <summary>Gets the string list names read from the rule scope.</summary>
+    public static ImmutableArray<string> ListNames { get; } = ImmutableArray.Create(HotRoots);
 
     /// <summary>Gets the setting names read from the rule scope (none for BFI028).</summary>
     public static ImmutableArray<string> SettingNames => ImmutableArray<string>.Empty;
@@ -61,49 +64,232 @@ internal static class UnbatchedHotPathPersistenceRule
     {
         _ = problems;
         var owners = new HashSet<string>(scope.Owners, StringComparer.Ordinal);
-        start.RegisterOperationAction(
-            context => CheckInvocation(context, (IInvocationOperation)context.Operation, owners, scope.EntryPoint, reporter),
-            OperationKind.Invocation);
+        var hotRoots = new HashSet<string>(scope.List(HotRoots), StringComparer.Ordinal);
+        var state = new CallGraphState(start.Compilation.Assembly, owners, hotRoots, scope.EntryPoint, reporter);
+        start.RegisterOperationAction(state.ObserveInvocation, OperationKind.Invocation);
+        if (hotRoots.Count > 0)
+        {
+            start.RegisterCompilationEndAction(state.AnalyzeReachability);
+        }
     }
 
-    private static void CheckInvocation(
-        OperationAnalysisContext context,
-        IInvocationOperation invocation,
-        HashSet<string> owners,
-        string entryPoint,
-        RuleReporter reporter)
+    private sealed class CallGraphState
     {
-        if (context.ContainingSymbol is not IMethodSymbol caller
-            || IsOwner(caller.ContainingType, owners))
+        private readonly IAssemblySymbol assembly;
+        private readonly HashSet<string> owners;
+        private readonly HashSet<string> hotRoots;
+        private readonly string entryPoint;
+        private readonly RuleReporter reporter;
+        private readonly System.Collections.Concurrent.ConcurrentBag<CallEdge> edges = new();
+        private readonly System.Collections.Concurrent.ConcurrentBag<SingleRowSite> singleRowSites = new();
+
+        public CallGraphState(
+            IAssemblySymbol assembly,
+            HashSet<string> owners,
+            HashSet<string> hotRoots,
+            string entryPoint,
+            RuleReporter reporter)
         {
-            return;
+            this.assembly = assembly;
+            this.owners = owners;
+            this.hotRoots = hotRoots;
+            this.entryPoint = entryPoint;
+            this.reporter = reporter;
         }
 
-        var target = invocation.TargetMethod;
-        if (IsUnscopedBatchFenceCall(caller, target))
+        public void ObserveInvocation(OperationAnalysisContext context)
         {
-            reporter.Report(
-                context.ReportDiagnostic,
-                BfiCatalog.UnbatchedHotPathPersistence,
-                invocation.Syntax.GetLocation(),
-                FormatMember(target),
-                FormatMember(caller),
-                "EnterFenceAsync(cancellationToken, tenants, scopes)");
-            return;
+            var invocation = (IInvocationOperation)context.Operation;
+            if (context.ContainingSymbol is not IMethodSymbol caller
+                || IsOwner(caller.ContainingType, this.owners))
+            {
+                return;
+            }
+
+            var target = invocation.TargetMethod;
+            if (IsUnscopedBatchFenceCall(caller, target))
+            {
+                this.reporter.Report(
+                    context.ReportDiagnostic,
+                    BfiCatalog.UnbatchedHotPathPersistence,
+                    invocation.Syntax.GetLocation(),
+                    FormatMember(target),
+                    FormatMember(caller),
+                    "EnterFenceAsync(cancellationToken, tenants, scopes)");
+                return;
+            }
+
+            bool isDirectSingleRow = IsForbiddenSingleRowPersistence(target, invocation, includeReads: true);
+            if (isDirectSingleRow && IsHotExecutionPath(caller, invocation))
+            {
+                this.reporter.Report(
+                    context.ReportDiagnostic,
+                    BfiCatalog.UnbatchedHotPathPersistence,
+                    invocation.Syntax.GetLocation(),
+                    FormatMember(target),
+                    FormatMember(caller),
+                    this.entryPoint);
+                return;
+            }
+
+            if (this.hotRoots.Count == 0)
+            {
+                return;
+            }
+
+            var normalizedCaller = caller.OriginalDefinition;
+            if (IsForbiddenSingleRowPersistence(target, invocation, includeReads: false))
+            {
+                this.singleRowSites.Add(new SingleRowSite(normalizedCaller, target, invocation.Syntax.GetLocation()));
+                return;
+            }
+
+            if (SymbolEqualityComparer.Default.Equals(target.ContainingAssembly, this.assembly)
+                && !IsOwner(target.ContainingType, this.owners)
+                && !IsInsideCatchClause(invocation)
+                && !IsColdRecoveryHelper(target))
+            {
+                this.edges.Add(new CallEdge(normalizedCaller, target.OriginalDefinition));
+            }
         }
 
-        if (!IsHotExecutionPath(caller, invocation) || !IsForbiddenSingleRowPersistence(target))
+        public void AnalyzeReachability(CompilationAnalysisContext context)
         {
-            return;
+            if (this.singleRowSites.IsEmpty)
+            {
+                return;
+            }
+
+            var adjacency = BuildAdjacency(this.edges);
+            var reachable = CollectReachable(adjacency, this.singleRowSites, this.hotRoots);
+            foreach (var site in this.singleRowSites)
+            {
+                if (!reachable.Contains(site.Caller))
+                {
+                    continue;
+                }
+
+                this.reporter.Report(
+                    context.ReportDiagnostic,
+                    BfiCatalog.UnbatchedHotPathPersistence,
+                    site.Location,
+                    FormatMember(site.Target),
+                    FormatMember(site.Caller),
+                    this.entryPoint);
+            }
+        }
+    }
+
+    private readonly struct CallEdge(IMethodSymbol caller, IMethodSymbol callee)
+    {
+        public IMethodSymbol Caller { get; } = caller;
+
+        public IMethodSymbol Callee { get; } = callee;
+    }
+
+    private readonly struct SingleRowSite(IMethodSymbol caller, IMethodSymbol target, Location location)
+    {
+        public IMethodSymbol Caller { get; } = caller;
+
+        public IMethodSymbol Target { get; } = target;
+
+        public Location Location { get; } = location;
+    }
+
+    private static Dictionary<IMethodSymbol, List<IMethodSymbol>> BuildAdjacency(
+        System.Collections.Concurrent.ConcurrentBag<CallEdge> edges)
+    {
+        var map = new Dictionary<IMethodSymbol, List<IMethodSymbol>>(SymbolEqualityComparer.Default);
+        foreach (var edge in edges)
+        {
+            if (!map.TryGetValue(edge.Caller, out var list))
+            {
+                list = new List<IMethodSymbol>();
+                map[edge.Caller] = list;
+            }
+
+            list.Add(edge.Callee);
         }
 
-        reporter.Report(
-            context.ReportDiagnostic,
-            BfiCatalog.UnbatchedHotPathPersistence,
-            invocation.Syntax.GetLocation(),
-            FormatMember(target),
-            FormatMember(caller),
-            entryPoint);
+        return map;
+    }
+
+    private static HashSet<IMethodSymbol> CollectReachable(
+        Dictionary<IMethodSymbol, List<IMethodSymbol>> adjacency,
+        System.Collections.Concurrent.ConcurrentBag<SingleRowSite> sites,
+        HashSet<string> hotRoots)
+    {
+        var visited = new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default);
+        var queue = new Queue<IMethodSymbol>();
+        EnqueueRoots(adjacency.Keys, hotRoots, visited, queue);
+        EnqueueSiteRoots(sites, hotRoots, visited, queue);
+
+        while (queue.Count > 0)
+        {
+            var current = queue.Dequeue();
+            if (!adjacency.TryGetValue(current, out var next))
+            {
+                continue;
+            }
+
+            EnqueueNeighbors(next, visited, queue);
+        }
+
+        return visited;
+    }
+
+    private static void EnqueueRoots(
+        IEnumerable<IMethodSymbol> candidates,
+        HashSet<string> hotRoots,
+        HashSet<IMethodSymbol> visited,
+        Queue<IMethodSymbol> queue)
+    {
+        foreach (var candidate in candidates)
+        {
+            if (MatchesHotRoot(candidate, hotRoots) && visited.Add(candidate))
+            {
+                queue.Enqueue(candidate);
+            }
+        }
+    }
+
+    private static void EnqueueSiteRoots(
+        System.Collections.Concurrent.ConcurrentBag<SingleRowSite> sites,
+        HashSet<string> hotRoots,
+        HashSet<IMethodSymbol> visited,
+        Queue<IMethodSymbol> queue)
+    {
+        foreach (var site in sites)
+        {
+            if (MatchesHotRoot(site.Caller, hotRoots) && visited.Add(site.Caller))
+            {
+                queue.Enqueue(site.Caller);
+            }
+        }
+    }
+
+    private static void EnqueueNeighbors(
+        List<IMethodSymbol> neighbors,
+        HashSet<IMethodSymbol> visited,
+        Queue<IMethodSymbol> queue)
+    {
+        foreach (var neighbor in neighbors)
+        {
+            if (visited.Add(neighbor))
+            {
+                queue.Enqueue(neighbor);
+            }
+        }
+    }
+
+    private static bool MatchesHotRoot(IMethodSymbol method, HashSet<string> hotRoots)
+    {
+        if (hotRoots.Contains(method.Name) || hotRoots.Contains(FormatMember(method)))
+        {
+            return true;
+        }
+
+        return TypeNames.Attribute(method, HotExecutionPathAttribute) is not null;
     }
 
     private static bool IsUnscopedBatchFenceCall(IMethodSymbol caller, IMethodSymbol target) =>
@@ -171,15 +357,83 @@ internal static class UnbatchedHotPathPersistenceRule
         return false;
     }
 
-    private static bool IsForbiddenSingleRowPersistence(IMethodSymbol target)
+    private static bool IsForbiddenSingleRowPersistence(IMethodSymbol target, IInvocationOperation invocation, bool includeReads)
     {
         if (TypeNames.Attribute(target, SingleRowStoreCommandAttribute) is not null)
         {
             return true;
         }
 
-        return target.ContainingType is { } declaring
-            && RawNpgsqlCommandTypes.Contains(TypeNames.FullName(declaring))
-            && RawExecuteMethods.Contains(target.Name);
+        if (target.ContainingType is not { } declaring
+            || !RawNpgsqlCommandTypes.Contains(TypeNames.FullName(declaring))
+            || !RawExecuteMethods.Contains(target.Name))
+        {
+            return false;
+        }
+
+        if (!includeReads && target.Name is not ("ExecuteNonQuery" or "ExecuteNonQueryAsync"))
+        {
+            return false;
+        }
+
+        return !BodyUsesArrayBatchParameter(invocation);
     }
+
+    private static bool BodyUsesArrayBatchParameter(IInvocationOperation invocation)
+    {
+        IOperation root = invocation;
+        while (root.Parent is { } parent)
+        {
+            root = parent;
+        }
+
+        foreach (var node in root.Descendants())
+        {
+            if (IsArrayBatchNode(node))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool IsArrayBatchNode(IOperation node)
+    {
+        if (node is IFieldReferenceOperation field
+            && field.Field.Name == "Array"
+            && field.Field.ContainingType?.Name == "NpgsqlDbType")
+        {
+            return true;
+        }
+
+        if (node is IInvocationOperation call
+            && call.TargetMethod.ContainingType is { Name: "PgParamBuilder" or "PooledUnnestBatch" or "PooledUnnestColumn" }
+            && call.TargetMethod.Name.IndexOf("Array", StringComparison.Ordinal) >= 0)
+        {
+            return true;
+        }
+
+        return node is IObjectCreationOperation created
+            && created.Type is INamedTypeSymbol createdType
+            && createdType.Name is "PooledUnnestBatch" or "PooledUnnestColumn";
+    }
+
+    private static bool IsInsideCatchClause(IOperation operation)
+    {
+        for (var current = operation.Parent; current is not null; current = current.Parent)
+        {
+            if (current is ICatchClauseOperation)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool IsColdRecoveryHelper(IMethodSymbol target) =>
+        target.Name.StartsWith("Reclaim", StringComparison.Ordinal)
+        || target.Name.StartsWith("TryReclaim", StringComparison.Ordinal)
+        || target.Name.StartsWith("Undo", StringComparison.Ordinal);
 }

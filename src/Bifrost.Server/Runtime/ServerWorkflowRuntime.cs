@@ -3502,6 +3502,8 @@ public sealed partial class ServerWorkflowRuntime
         return HttpStepExecutor.SerializeToString(state, ServerWireJson.StateEnvelopeV1);
     }
 
+    internal Guid CreateInvocationId() => Guid.CreateVersion7();
+
     internal static StateEnvelopeV1? DeserializeStoredStateEnvelope(string json)
     {
         if (string.IsNullOrWhiteSpace(json))
@@ -3509,8 +3511,7 @@ public sealed partial class ServerWorkflowRuntime
             return null;
         }
 
-        using var doc = JsonDocument.Parse(json);
-        var root = doc.RootElement;
+        var root = DetachedJson.ParseElement(json);
         if (root.TryGetProperty("digest", out _))
         {
             return JsonSerializer.Deserialize(json, ServerWireJson.StateEnvelopeV1);
@@ -3518,7 +3519,7 @@ public sealed partial class ServerWorkflowRuntime
 
         string schemaId = root.GetProperty("schemaId").GetString()!;
         int schemaVersion = root.TryGetProperty("schemaVersion", out var verProp) ? verProp.GetInt32() : 1;
-        JsonElement payload = root.TryGetProperty("payload", out var pProp) ? pProp.Clone() : default;
+        JsonElement payload = root.TryGetProperty("payload", out var pProp) ? pProp : default;
         return new StateEnvelopeV1
         {
             SchemaId = schemaId,
@@ -3825,8 +3826,7 @@ public sealed partial class ServerWorkflowRuntime
             return null;
         }
 
-        using var doc = JsonDocument.Parse(json);
-        var root = doc.RootElement;
+        var root = DetachedJson.ParseElement(json);
         if (root.TryGetProperty("jobName", out _))
         {
             return JsonSerializer.Deserialize(json, ServerWireJson.StagedDispatchIntentV1);

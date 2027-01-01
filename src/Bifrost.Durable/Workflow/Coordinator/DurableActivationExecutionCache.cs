@@ -177,6 +177,7 @@ internal static class DurableActivationExecutionCache
         }
     }
 
+    [Bifrost.Conventions.ResourcePrimitive]
     private sealed class ThreadScopedBindings : IContinuationBindings
     {
         [ThreadStatic]

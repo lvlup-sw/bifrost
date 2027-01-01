@@ -55,8 +55,8 @@ internal sealed class PortableFunctions : IContinuationBindings
         var graph = service.Graph;
         foreach (var schema in graph.Schemas.IsDefault ? [] : graph.Schemas)
         {
-            using var shape = JsonDocument.Parse(schema.Shape);
-            this.schemas[schema.Id] = PortableShape.Read(shape.RootElement);
+            var shape = Bifrost.Buffers.DetachedJson.ParseElement(schema.Shape);
+            this.schemas[schema.Id] = PortableShape.Read(shape);
         }
 
         foreach (var pool in graph.Pools)
@@ -397,10 +397,10 @@ internal sealed class PortableFunctions : IContinuationBindings
 
         foreach (var migration in workflow.Migrations.IsDefault ? [] : workflow.Migrations)
         {
-            using var expression = JsonDocument.Parse(migration.State);
+            var expression = Bifrost.Buffers.DetachedJson.ParseElement(migration.State);
             this.migrations[migration] = PortableProgram.Compile(
                 $"migration of {workflow.Key.Name}@{workflow.Key.Version}",
-                expression.RootElement,
+                expression,
                 StateOnly,
                 [this.ResolveMigrationSourceShape(migration)],
                 state);
@@ -431,8 +431,8 @@ internal sealed class PortableFunctions : IContinuationBindings
 
         if (PortableServiceReader.TryGetMigrationSourceShape(migration, out var recordedShapeJson) && recordedShapeJson is not null)
         {
-            using var recordedShape = JsonDocument.Parse(recordedShapeJson);
-            return PortableShape.Read(recordedShape.RootElement);
+            var recordedShape = Bifrost.Buffers.DetachedJson.ParseElement(recordedShapeJson);
+            return PortableShape.Read(recordedShape);
         }
 
         if (!(this.sourcePrograms?.Invoke(migration.SourceGraphDigest) is { } sourceProgramJson
@@ -442,8 +442,8 @@ internal sealed class PortableFunctions : IContinuationBindings
             return null;
         }
 
-        using var extractedShape = JsonDocument.Parse(extractedShapeJson);
-        return PortableShape.Read(extractedShape.RootElement);
+        var extractedShape = Bifrost.Buffers.DetachedJson.ParseElement(extractedShapeJson);
+        return PortableShape.Read(extractedShape);
     }
 
     /// <summary>Compiles the expression of one position. A position without an expression belongs to the host.</summary>
@@ -463,9 +463,9 @@ internal sealed class PortableFunctions : IContinuationBindings
             }
         }
 
-        using var expression = JsonDocument.Parse(text);
+        var expression = Bifrost.Buffers.DetachedJson.ParseElement(text);
         this.programs[function.Id] = PortableProgram.Compile(
-            function.Id, expression.RootElement, inputs, shapes, this.Shape(function.OutputSchema), state);
+            function.Id, expression, inputs, shapes, this.Shape(function.OutputSchema), state);
     }
 
     private static PortableShape Completion(PortableShape? child) => PortableShape.Object(

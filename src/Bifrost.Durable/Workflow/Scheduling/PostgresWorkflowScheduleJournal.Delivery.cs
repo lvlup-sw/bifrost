@@ -408,8 +408,8 @@ public sealed partial class PostgresWorkflowScheduleJournal
             return false;
         }
 
-        using var recorded = JsonDocument.Parse(body);
-        return JsonElement.DeepEquals(recorded.RootElement,
+        var recorded = Bifrost.Buffers.DetachedJson.ParseElement(body);
+        return JsonElement.DeepEquals(recorded,
             JsonSerializer.SerializeToElement(occurrence, ScheduleJsonContext.Default.WorkflowOccurrence));
     }
 

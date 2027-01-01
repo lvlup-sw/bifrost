@@ -87,8 +87,11 @@ internal static class CanonicalJsonBufferRule
     /// <summary>The list of the types that may construct <c>JsonSerializerOptions</c> directly.</summary>
     internal const string OptionsOwners = "optionsOwners";
 
-    /// <summary>The list of canonical UTF-8 JSON types forbidden from allocating UTF-16 strings via <c>JsonElement.GetString()</c> or <c>JsonProperty.Name</c>.</summary>
+    /// <summary>The list of canonical UTF-8 JSON types forbidden from allocating UTF-16 strings via <c>JsonElement.GetString()</c> or <c>Utf8JsonReader.GetString()</c> property comparisons.</summary>
     internal const string ZeroAllocTargets = "zeroAllocTargets";
+
+    /// <summary>The list of Ring 1 types permitted to parse UTF-16 JSON strings with <c>JsonDocument.Parse(string)</c>.</summary>
+    internal const string Utf16ParseOwners = "utf16ParseOwners";
 
     /// <summary>The setting with the replacement for a cached or direct writer.</summary>
     internal const string WriterEntryPoint = "writerEntryPoint";
@@ -105,19 +108,22 @@ internal static class CanonicalJsonBufferRule
     /// <summary>The setting with the replacement for string-allocating JSON reads inside canonical UTF-8 owners.</summary>
     internal const string ZeroAllocEntryPoint = "zeroAllocEntryPoint";
 
+    /// <summary>The setting with the replacement for UTF-16 JSON parsing outside authoring loaders.</summary>
+    internal const string Utf16ParseEntryPoint = "utf16ParseEntryPoint";
+
     /// <summary>
     /// Gets the names of the string lists that the rule reads from the <c>lists</c> object of its scope with
     /// <see cref="RuleScope.List"/>. The scope file may carry no other list name for this rule.
     /// </summary>
     public static ImmutableArray<string> ListNames { get; } = ImmutableArray.Create(
-        WriterOwners, SortOwners, DetachOwners, OptionsOwners, ZeroAllocTargets);
+        WriterOwners, SortOwners, DetachOwners, OptionsOwners, ZeroAllocTargets, Utf16ParseOwners);
 
     /// <summary>
     /// Gets the names of the values that the rule reads from the <c>settings</c> object of its scope with
     /// <see cref="RuleScope.Setting"/>. The scope file may carry no other setting name for this rule.
     /// </summary>
     public static ImmutableArray<string> SettingNames { get; } = ImmutableArray.Create(
-        WriterEntryPoint, SortEntryPoint, DetachEntryPoint, OptionsEntryPoint, ZeroAllocEntryPoint);
+        WriterEntryPoint, SortEntryPoint, DetachEntryPoint, OptionsEntryPoint, ZeroAllocEntryPoint, Utf16ParseEntryPoint);
 
     /// <summary>Registers BFI022 for one compilation.</summary>
     /// <param name="start">The compilation start context.</param>

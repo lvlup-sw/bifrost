@@ -135,40 +135,17 @@ public sealed partial class PlPgSqlProtocolChecksTests
     }
 
     /// <summary>
-    /// PG006: verifies every function using <c>unnest(</c> or returning <c>TABLE(</c> in
-    /// <c>src/Bifrost.Schema/Workflow/Migrations/</c> and <c>CapacityEscrow</c> pins
-    /// <c>SET plan_cache_mode = force_custom_plan</c> (broken control verifies missing setting fails).
+    /// PG006 (U-22): scans every active PL/pgSQL function in <c>Workflow/Migrations</c> and
+    /// <c>Allocator/Migrations</c> (honoring <c>CREATE OR REPLACE</c>, <c>ALTER FUNCTION</c>, and
+    /// <c>DROP FUNCTION</c>). Every active non-trigger <c>bifrost_server.*</c> function must pin
+    /// <c>SET enable_seqscan = off</c>, <c>SET jit = off</c>, and <c>SET plan_cache_mode = force_generic_plan</c>;
+    /// skew-sensitive <c>CapacityEscrow</c> functions must declare <c>SET plan_cache_mode = force_custom_plan</c>;
+    /// and retired v1/scalar workflow functions must remain dropped.
     /// </summary>
     [Test]
-    public async Task Pg006_SkewSensitiveBatchFunctions_DeclareForceCustomPlan_WithBrokenControl()
+    public async Task Pg006_ActiveSchemaFunctions_PinPlanCacheAndIndexGuards_WithBrokenControls()
     {
-        const string brokenFn = """
-            CREATE OR REPLACE FUNCTION bifrost_server.skew_batch_v1(p_ids uuid[])
-            RETURNS TABLE(id uuid)
-            LANGUAGE plpgsql
-            AS $$
-            BEGIN
-                RETURN QUERY SELECT x FROM unnest(p_ids) AS x;
-            END;
-            $$;
-            """;
-        const string validFn = """
-            CREATE OR REPLACE FUNCTION bifrost_server.skew_batch_v1(p_ids uuid[])
-            RETURNS TABLE(id uuid)
-            LANGUAGE plpgsql
-            SET plan_cache_mode = force_custom_plan
-            AS $$
-            BEGIN
-                RETURN QUERY SELECT x FROM unnest(p_ids) AS x;
-            END;
-            $$;
-            """;
-
-        await Assert.That(CheckForceCustomPlanHeader(brokenFn)).IsNotEmpty();
-        await Assert.That(CheckForceCustomPlanHeader(validFn)).IsEmpty();
-
-        var escrowFile = RepoTree.RequireFile("src/Bifrost.Schema/Allocator/Migrations/20261222000053_CapacityEscrow.cs");
-        await Assert.That(File.ReadAllText(escrowFile)).Contains("SET plan_cache_mode = force_custom_plan");
+        await VerifyPg006FullSchemaPlanCacheAndControlsAsync();
     }
 
     private static List<string> AuditOperationalAlertJson(string relativePath, string jsonText)

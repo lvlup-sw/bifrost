@@ -59,6 +59,7 @@ internal static class PortableServiceReader
     private static readonly JsonDocumentOptions DocumentOptions = new() { MaxDepth = CanonicalGraphJson.MaximumDepth };
 
     /// <summary>The ECMAScript patterns of the string scalars of the contract, as the JSON Schema states them.</summary>
+#if BIFROST_ANALYZER
     private static readonly ImmutableDictionary<string, string> PatternSource = ImmutableDictionary.CreateRange(
         StringComparer.Ordinal,
         [
@@ -71,6 +72,21 @@ internal static class PortableServiceReader
                 "^(([0-9]{3}[1-9]|[0-9]{2}[1-9]0|[0-9][1-9]00|[1-9]000)-((0[13578]|1[02])-(0[1-9]|[12][0-9]|3[01])|(0[469]|11)-(0[1-9]|[12][0-9]|30)|02-(0[1-9]|1[0-9]|2[0-8]))|([0-9]{2}(0[48]|[2468][048]|[13579][26])|(0[48]|[2468][048]|[13579][26])00)-02-29)T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]\\.[0-9]{3}Z$"),
             new KeyValuePair<string, string>("PortableIntegerStringV1", "^(0|-?[1-9][0-9]*)$"),
         ]);
+#else
+    private static readonly System.Collections.Frozen.FrozenDictionary<string, string> PatternSource =
+        System.Collections.Frozen.FrozenDictionary.ToFrozenDictionary(
+            [
+                new KeyValuePair<string, string>("ServiceIdentifierV4", "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"),
+                new KeyValuePair<string, string>("ServiceDigestV4", "^[0-9a-f]{64}$"),
+                new KeyValuePair<string, string>("PortableDecimalV1", "^(0|-?[1-9][0-9]{0,17}|-?(0|[1-9][0-9]{0,17})\\.[0-9]{0,9}[1-9])$"),
+                new KeyValuePair<string, string>("PortableDurationV1", "^PT(0|[1-9][0-9]{0,10})(\\.[0-9]{0,2}[1-9])?S$"),
+                new KeyValuePair<string, string>(
+                    "PortableInstantV1",
+                    "^(([0-9]{3}[1-9]|[0-9]{2}[1-9]0|[0-9][1-9]00|[1-9]000)-((0[13578]|1[02])-(0[1-9]|[12][0-9]|3[01])|(0[469]|11)-(0[1-9]|[12][0-9]|30)|02-(0[1-9]|1[0-9]|2[0-8]))|([0-9]{2}(0[48]|[2468][048]|[13579][26])|(0[48]|[2468][048]|[13579][26])00)-02-29)T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]\\.[0-9]{3}Z$"),
+                new KeyValuePair<string, string>("PortableIntegerStringV1", "^(0|-?[1-9][0-9]*)$"),
+            ],
+            StringComparer.Ordinal);
+#endif
 
     private static readonly ContractShape Identifier = Pattern("ServiceIdentifierV4", "portable identifier");
     private static readonly ContractShape Digest = Pattern("ServiceDigestV4", "lowercase SHA-256 digest");

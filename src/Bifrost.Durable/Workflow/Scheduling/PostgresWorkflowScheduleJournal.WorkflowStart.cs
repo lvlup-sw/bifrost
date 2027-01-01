@@ -16,7 +16,7 @@ namespace Bifrost.Durable.Workflow.Scheduling;
 
 public sealed partial class PostgresWorkflowScheduleJournal
 {
-    private static readonly JsonElement NoStartFacts = DetachedJson.ParseElement("{}");
+    private static readonly JsonElement NoStartFacts = DetachedJson.ParseElement("{}"u8);
 
     /// <summary>Resolves the scoped coordinator that stages scheduled workflow starts.</summary>
     internal IServiceScopeFactory? Scopes { get; init; }

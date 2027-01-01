@@ -333,18 +333,14 @@ public sealed class PostgresDurableAgentSessionStore : IRenewableAgentSessionSto
         }
 
         cancellationToken.ThrowIfCancellationRequested();
-        string rawJson = updatedSession.GetRawText();
-        try
-        {
-            _ = DetachedJson.ParseElement(rawJson, SnapshotOptions);
-        }
-        catch (JsonException error)
+        if (ExceedsMaxDepth(updatedSession, SnapshotOptions.MaxDepth))
         {
             throw new ArgumentException(
                 $"Updated session state is nested deeper than the {SnapshotOptions.MaxDepth} levels that the store reads back.",
-                nameof(updatedSession),
-                error);
+                nameof(updatedSession));
         }
+
+        string rawJson = updatedSession.GetRawText();
 
         await using var scope = await WorkflowConnectionScope.OpenAsync(this.dataSource, cancellationToken);
         await using var command = new NpgsqlCommand(CommitSql, scope.Connection);
@@ -456,5 +452,51 @@ public sealed class PostgresDurableAgentSessionStore : IRenewableAgentSessionSto
         {
             await this.dataSource.DisposeAsync();
         }
+    }
+
+    private static bool ExceedsMaxDepth(JsonElement element, int maxDepth, int depth = 0)
+    {
+        if (depth > maxDepth)
+        {
+            return true;
+        }
+
+        if (element.ValueKind == JsonValueKind.Object)
+        {
+            return ObjectExceedsMaxDepth(element, maxDepth, depth + 1);
+        }
+
+        if (element.ValueKind == JsonValueKind.Array)
+        {
+            return ArrayExceedsMaxDepth(element, maxDepth, depth + 1);
+        }
+
+        return false;
+    }
+
+    private static bool ObjectExceedsMaxDepth(JsonElement element, int maxDepth, int nextDepth)
+    {
+        foreach (var property in element.EnumerateObject())
+        {
+            if (ExceedsMaxDepth(property.Value, maxDepth, nextDepth))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool ArrayExceedsMaxDepth(JsonElement element, int maxDepth, int nextDepth)
+    {
+        foreach (var item in element.EnumerateArray())
+        {
+            if (ExceedsMaxDepth(item, maxDepth, nextDepth))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 }

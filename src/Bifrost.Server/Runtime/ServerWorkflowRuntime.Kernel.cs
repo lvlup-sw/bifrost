@@ -512,7 +512,7 @@ public sealed partial class ServerWorkflowRuntime
         internal override AllocationRequest BuildAllocation(string tenant, WorkflowKernel.Run run, int revision, string effectScope)
         {
             var staged = this.continuation.NextDispatch!;
-            Guid invocationId = Guid.CreateVersion7();
+            Guid invocationId = this.runtime.CreateInvocationId();
             var compact = this.CompactPayload(run, revision, invocationId, effectScope);
             string operationKey = run.Generation > 1
                 ? string.Create(CultureInfo.InvariantCulture, $"{staged.OperationKey}:g{run.Generation}")

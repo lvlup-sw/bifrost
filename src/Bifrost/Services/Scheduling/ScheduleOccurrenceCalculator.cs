@@ -782,8 +782,20 @@ public static class ScheduleOccurrenceCalculator
             return false;
         }
 
-        using var payload = JsonDocument.Parse(registration.PayloadJson);
-        return payload.RootElement.ValueKind != JsonValueKind.Null;
+        var reader = new Utf8JsonReader(System.Text.Encoding.UTF8.GetBytes(registration.PayloadJson));
+        if (!reader.Read())
+        {
+            throw new JsonException("The cadence registration payload is empty.");
+        }
+
+        var kind = reader.TokenType;
+        reader.Skip();
+        if (reader.Read())
+        {
+            throw new JsonException("Unexpected trailing JSON token after cadence registration payload.");
+        }
+
+        return kind != JsonTokenType.Null;
     }
 
     private static DateTimeOffset? Next(
