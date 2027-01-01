@@ -396,7 +396,7 @@ public sealed partial class WorkflowCoordinatorTests
             await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(Environment.GetEnvironmentVariable(ConnectionVariable)!);
             await Assert.That(await page.MakeDueAsync(source)).IsEqualTo(8);
             var stopped = new WaitProtocolKernel(source, schema + "doc", Pool + schema, lease: TimeSpan.FromMilliseconds(200));
-            var due = await stopped.ClaimDueWaitsAsync(Pool + schema, 64, CancellationToken.None);
+            var due = (await stopped.ClaimDueWaitsWithHorizonAsync(Pool + schema, 64, [], [], CancellationToken.None)).Items;
             await Assert.That(due.Count).IsEqualTo(8);
             await using var drop = source.CreateCommand("DELETE FROM bifrost_server.workflow_queue WHERE tenant = $1 AND scope = $2");
             PgParamBuilder.For(drop.Parameters)

@@ -379,7 +379,7 @@ public sealed partial class ServerWorkflowRuntime
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(deploymentId);
         ArgumentNullException.ThrowIfNull(service);
-        if (ServerDeploymentRegistry.UnservedLegacyNode(service) is { } unserved)
+        if (ServerDeploymentRegistry.UnservedWorkerNode(service) is { } unserved)
         {
             throw new DeploymentPreflightException($"The service '{service.Graph.ServiceKey}' is a worker graph that the server cannot run: {unserved}");
         }
@@ -2825,7 +2825,7 @@ public sealed partial class ServerWorkflowRuntime
     {
         using var checkpoint = new CheckpointPublication(stagedDispatch is not null);
         string? stagedJson = stagedDispatch is not null
-            ? JsonSerializer.Serialize(stagedDispatch, WireOptions)
+            ? SerializeStoredStagedDispatch(stagedDispatch)
             : null;
         await ServerWorkflowStore.RecordCheckpointInTransactionAsync(
             tx,
@@ -3812,9 +3812,6 @@ public sealed partial class ServerWorkflowRuntime
         }
     }
 
-    internal static StagedDispatchIntentV1? DeserializeStoredStagedDispatch(string json, object? statePayload = null) =>
-        DeserializeStoredStagedDispatch(json, statePayload, out _);
-
     internal static StagedDispatchIntentV1? DeserializeStoredStagedDispatch(
         string json,
         object? statePayload,
@@ -3827,11 +3824,6 @@ public sealed partial class ServerWorkflowRuntime
         }
 
         var root = DetachedJson.ParseElement(json);
-        if (root.TryGetProperty("jobName", out _))
-        {
-            return JsonSerializer.Deserialize(json, ServerWireJson.StagedDispatchIntentV1);
-        }
-
         if (!root.TryGetProperty("j", out _))
         {
             return null;

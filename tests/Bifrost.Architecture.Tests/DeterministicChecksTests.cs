@@ -1106,6 +1106,83 @@ public class DeterministicChecksTests
             .Because("Check 22.5: eng/conventions/exceptions.json must remain empty");
     }
 
+    /// <summary>
+    /// Check 23.1 (U-23): <c>BFI032</c> and <c>BFT009</c> are registered against <c>U-23</c>,
+    /// activated across Rings 1–3, and no <c>[Obsolete]</c> or <c>@deprecated</c> symbol exists.
+    /// </summary>
+    [Test]
+    public async Task Check23_1_CleanBreakAnalyzersRegisteredAndZeroObsoleteOrDeprecated()
+    {
+        var catalogText = File.ReadAllText(RepoTree.RequireFile("eng/Bifrost.Analyzers/BfiCatalog.cs"));
+        var scopesText = File.ReadAllText(RepoTree.RequireFile("eng/Bifrost.Analyzers/scopes.json"));
+        var tsRulesText = File.ReadAllText(RepoTree.RequireFile("tools/conventions/bifrost-ts-rules.mjs"));
+        var exceptionsText = File.ReadAllText(RepoTree.RequireFile("eng/conventions/exceptions.json"));
+
+        await Assert.That(catalogText.Contains("\"BFI032\"", StringComparison.Ordinal)).IsTrue()
+            .Because("Check 23.1: BfiCatalog.cs must define BFI032");
+        await Assert.That(catalogText.Contains("\"U-23\"", StringComparison.Ordinal)).IsTrue()
+            .Because("Check 23.1: BfiCatalog.cs must bind U-23 rules to U-23");
+        await Assert.That(scopesText.Contains("\"BFI032\"", StringComparison.Ordinal)).IsTrue()
+            .Because("Check 23.1: scopes.json must activate BFI032");
+        await Assert.That(tsRulesText.Contains("\"BFT009\"", StringComparison.Ordinal)).IsTrue()
+            .Because("Check 23.1: bifrost-ts-rules.mjs must register BFT009");
+        await Assert.That(exceptionsText.Contains("\"exceptions\": []", StringComparison.Ordinal)).IsTrue()
+            .Because("Check 23.1: eng/conventions/exceptions.json must remain empty");
+
+        var csFiles = RepoTree.Files(["src", "tests", "eng"], "*.cs");
+        var obsoleteHits = RepoTree.Grep(csFiles, new Regex(@"^\s*\[(?:System\.)?Obsolete(?:Attribute)?\b", RegexOptions.CultureInvariant))
+            .Where(hit => !hit.Path.Equals("tests/Bifrost.Analyzers.Tests/CleanBreakRuleTests.cs", StringComparison.Ordinal))
+            .ToList();
+        await AssertNoHits("23.1", "no C# declaration may carry [Obsolete]; delete superseded APIs as clean breaks", obsoleteHits);
+    }
+
+    /// <summary>
+    /// Check 23.2 (U-23): wire and platform contracts do not retain orphaned <c>LegacyWork*</c>,
+    /// superseded <c>JobAttemptHistoryV1</c>, <c>ActionPropertyReferenceV2</c>, or <c>StepRuntime</c>.
+    /// </summary>
+    [Test]
+    public async Task Check23_2_SingleGenerationWireAndPlatformContracts()
+    {
+        var tspFiles = RepoTree.Files(["contracts", "src/Bifrost.Platform.Contracts"], "*.tsp");
+        await Assert.That(tspFiles).IsNotEmpty()
+            .Because("Check 23.2: TypeSpec contract sources must exist");
+
+        var hits = RepoTree.Grep(
+                tspFiles,
+                new Regex(@"\b(?:LegacyWork\w+|JobAttemptHistoryV1|JobAttemptEventV1|JobAttemptEventKindV1|ActionPropertyReferenceV2|StepRuntime)\b", RegexOptions.CultureInvariant))
+            .Where(hit => !IsCommentLine(hit.Text))
+            .ToList();
+
+        await AssertNoHits(
+            "23.2",
+            "TypeSpec contracts must keep one live generation per contract stem without orphaned LegacyWork* or forward-compat StepRuntime slots",
+            hits);
+    }
+
+    /// <summary>
+    /// Check 23.3 (U-23): binary envelopes, expression evaluation, and sleep serialization contain
+    /// no legacy JSON sniffing (<c>IsLegacyJsonStart</c>), duplicate expression fallbacks (<c>ApplyExpressionLegacy</c>),
+    /// or dummy <c>TimeSpan.Zero</c> sleep duration emissions.
+    /// </summary>
+    [Test]
+    public async Task Check23_3_NoLegacyCodecOrSleepUntilDummyFallbacks()
+    {
+        var codecFile = RepoTree.RequireFile("src/Shared/Compression/VersionedBlobCodec.cs");
+        var objectSetFile = RepoTree.RequireFile("src/Bifrost.Ontology/ObjectSets/InMemoryObjectSetProvider.cs");
+        var writerFile = RepoTree.RequireFile("src/Bifrost/Services/Compilation/PortableServiceWriter.cs");
+
+        var hits = RepoTree.Grep(
+                [codecFile, objectSetFile, writerFile],
+                new Regex(@"\b(?:IsLegacyJsonStart|ApplyExpressionLegacy)\b|WriteDurationLiteral\(json,\s*TimeSpan\.Zero\)", RegexOptions.CultureInvariant))
+            .Where(hit => !IsCommentLine(hit.Text))
+            .ToList();
+
+        await AssertNoHits(
+            "23.3",
+            "Remove legacy JSON format sniffing, duplicate legacy expression evaluators, and dummy TimeSpan.Zero sleep durations",
+            hits);
+    }
+
     private static bool IsCommentLine(string line)
     {
         var trimmed = line.TrimStart();

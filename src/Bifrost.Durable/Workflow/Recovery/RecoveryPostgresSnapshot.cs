@@ -107,7 +107,7 @@ internal static partial class RecoveryPostgresSnapshot
         return new(definitions, registrations.ToImmutable());
     }
 
-    private readonly record struct ParsedResultRow(
+    internal readonly record struct ParsedResultRow(
         DispatchAddress Address,
         Guid WorkId,
         long Revision,
@@ -117,7 +117,7 @@ internal static partial class RecoveryPostgresSnapshot
         int PayloadStart,
         int PayloadLength);
 
-    private static ParsedResultRow ParseResultDocumentUtf8(ReadOnlySpan<byte> utf8)
+    internal static ParsedResultRow ParseResultDocumentUtf8(ReadOnlySpan<byte> utf8)
     {
         const string diagnostic = "result-activation-uncovered";
         try
@@ -257,7 +257,7 @@ internal static partial class RecoveryPostgresSnapshot
         return new(address, work, revision, activationId, resultSchema, digest, payloadStart, payloadLength);
     }
 
-    private static void VerifyResultPayloadDigestUtf8(string tenant, string digest, ReadOnlySpan<byte> payloadUtf8)
+    internal static void VerifyResultPayloadDigestUtf8(string tenant, string digest, ReadOnlySpan<byte> payloadUtf8)
     {
         if (CanonicalJsonDigest.MatchesBytesHex(payloadUtf8, digest))
         {

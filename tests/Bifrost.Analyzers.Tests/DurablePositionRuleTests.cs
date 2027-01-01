@@ -99,7 +99,7 @@ public sealed class DurablePositionRuleTests
                 internal void ReadTimedHorizonAsync() { }
                 internal void ClaimExpiredLeasesAsync() { }
                 internal void ReadEarliestDueWakeAsync() { }
-                internal void ClaimDueWaitsAsync() { }
+                internal void ClaimDueWaitsWithHorizonAsync() { }
                 internal void ReadRunSnapshotAsync() { }
                 internal void ApplyWaitInputsAsync() { }
                 internal void CommitTransitionAsync() { }
@@ -398,7 +398,7 @@ public sealed class DurablePositionRuleTests
         ")]",
         "'WorkflowDurablePosition.Queued' lacks a recovery binding")]
     [Arguments(
-        "new(typeof(WorkflowKernel), nameof(WorkflowKernel.ClaimDueWaitsAsync), \"bifrost_server.claim_due_waits_v2\");",
+        "new(typeof(WorkflowKernel), nameof(WorkflowKernel.ClaimDueWaitsWithHorizonAsync), \"bifrost_server.claim_due_waits_v2\");",
         "default!;",
         "'WorkflowPositionBindings.RecoverSleeping' has an empty body")]
     [Arguments(

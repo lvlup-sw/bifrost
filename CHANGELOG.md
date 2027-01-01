@@ -33,6 +33,7 @@ Each release candidate has its own section. `[Unreleased]` holds the changes on 
   Import their counterparts from `Bifrost.Contracts.Generated` and use object initializers in place of positional record constructors.
   `ActionSemanticSummary.Requires` and `ActionSemanticSummary.Ensures` now contain the generated
   `ActionRequirementV1` and `ActionGuaranteeV1` records, respectively.
+- **Bifrost.Agents** removes `RagConfiguration`. Configure vector search through `IObjectSetProvider`.
 
 ## [4.2.0-rc.1] - 2026-12-29
 

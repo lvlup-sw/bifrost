@@ -172,8 +172,8 @@ public sealed class FusedBatchSingleMintConcurrencyTests
             kernelEnabled: true,
             hasStandaloneJobs: true);
 
-        await Assert.That(standaloneOwners["pool-direct"]).IsTypeOf<PoolExecutionOwner.LegacyDocument>();
-        await Assert.That(standaloneOwners["pool-carried"]).IsTypeOf<PoolExecutionOwner.LegacyDocument>();
+        await Assert.That(standaloneOwners["pool-direct"]).IsTypeOf<PoolExecutionOwner.DocumentQueue>();
+        await Assert.That(standaloneOwners["pool-carried"]).IsTypeOf<PoolExecutionOwner.DocumentQueue>();
         await Assert.That(standaloneOwners["pool-supervised"]).IsTypeOf<PoolExecutionOwner.Supervised>();
 
         var noKernelOwners = routes.ResolvePoolOwners(
@@ -186,8 +186,8 @@ public sealed class FusedBatchSingleMintConcurrencyTests
             kernelEnabled: false,
             hasStandaloneJobs: false);
 
-        await Assert.That(noKernelOwners["pool-direct"]).IsTypeOf<PoolExecutionOwner.LegacyDocument>();
-        await Assert.That(noKernelOwners["pool-carried"]).IsTypeOf<PoolExecutionOwner.LegacyDocument>();
+        await Assert.That(noKernelOwners["pool-direct"]).IsTypeOf<PoolExecutionOwner.DocumentQueue>();
+        await Assert.That(noKernelOwners["pool-carried"]).IsTypeOf<PoolExecutionOwner.DocumentQueue>();
         await Assert.That(noKernelOwners["pool-supervised"]).IsTypeOf<PoolExecutionOwner.Supervised>();
     }
 
@@ -220,8 +220,8 @@ public sealed class FusedBatchSingleMintConcurrencyTests
             kernelEnabled: true,
             hasStandaloneJobs: false);
 
-        await Assert.That(owners["pool-direct"]).IsTypeOf<PoolExecutionOwner.LegacyDocument>();
-        await Assert.That(owners["pool-carried"]).IsTypeOf<PoolExecutionOwner.LegacyDocument>();
+        await Assert.That(owners["pool-direct"]).IsTypeOf<PoolExecutionOwner.DocumentQueue>();
+        await Assert.That(owners["pool-carried"]).IsTypeOf<PoolExecutionOwner.DocumentQueue>();
         await Assert.That(owners["pool-supervised"]).IsTypeOf<PoolExecutionOwner.Supervised>();
     }
 

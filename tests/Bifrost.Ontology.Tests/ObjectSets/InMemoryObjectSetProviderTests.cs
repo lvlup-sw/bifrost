@@ -451,13 +451,13 @@ public class InMemoryObjectSetProviderTests
         await Assert.That(betaItems).HasCount().EqualTo(0);
     }
 
-    // Arrange — parameterless constructor, no graph, legacy path
+    // Arrange — parameterless constructor, no graph, seeded keyword corpus
     //
     // Act
     //
     // Assert — "Match" should score 1.0 (all 3 terms match), "NoMatch" 0.0
     [Test]
-    public async Task ExecuteSimilarityAsync_WithoutGraph_LegacyBehavior()
+    public async Task ExecuteSimilarityAsync_WithoutGraph_ScoresSeededContent()
     {
         var provider = new InMemoryObjectSetProvider();
         provider.Seed(new TestEntity("Match"), "alpha beta gamma");

@@ -15,6 +15,7 @@ using System.Text.Json;
 using BenchmarkDotNet.Attributes;
 
 using Bifrost.Buffers;
+using Bifrost.Durable.Workflow.Recovery;
 using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
 using Bifrost.Services;
@@ -34,22 +35,16 @@ public class DurableRecoveryAndEffectsBenchmarks
     private static readonly Guid SampleIdentity = Guid.Parse("70000000-0000-0000-0000-000000000007");
 
     private DispatchAddress sampleAddress = null!;
-    private string[] runDocumentRows = null!;
-    private string[] visitDocumentRows = null!;
-    private string[] resultDocumentRows = null!;
+    private readonly Dictionary<string, string> activationDocuments = new(StringComparer.Ordinal);
+    private (string Tenant, string Identity, string Graph)[] runs = null!;
+    private byte[][] visitDocumentRows = null!;
+    private byte[][] resultDocumentRows = null!;
 
     private Func<DispatchAddress, Guid> effectIdentity = null!;
     private Func<string, string, Guid, Guid> compensationIdentity = null!;
     private Func<string, string, string, string> destinationKey = null!;
     private Func<IReadOnlyList<string>> assessRewind = null!;
     private Func<Task> verifyArtifacts50x4KB = null!;
-    private Func<string[], int> readComponentsShared100 = null!;
-
-    private Func<string, string, JsonDocument> snapshotParse = null!;
-    private Func<JsonElement, string, string, bool, JsonElement> snapshotReadMember = null!;
-    private Func<JsonElement, string, string, bool, string> snapshotReadText = null!;
-    private Func<JsonElement, JsonElement, string, DispatchAddress> snapshotReadAddress = null!;
-    private Func<string, string> snapshotDigest = null!;
 
     /// <summary>
     /// Creates deterministic recovery fixtures and binds compiled delegates against <c>Bifrost.Durable</c>.
@@ -63,7 +58,6 @@ public class DurableRecoveryAndEffectsBenchmarks
         this.BindIdentityAndDestinationDelegates(durableAssembly);
         this.BindRewindAssessmentDelegate(durableAssembly);
         this.BindInventoryVerifierDelegate(durableAssembly);
-        this.BindSnapshotDelegates(durableAssembly);
         this.BuildSnapshotFixtures();
     }
 
@@ -72,57 +66,40 @@ public class DurableRecoveryAndEffectsBenchmarks
     /// </summary>
     /// <returns>The deduplicated component count.</returns>
     [Benchmark]
-    public int ReadComponents_100SharedActivationRuns() =>
-        this.readComponentsShared100(this.runDocumentRows);
+    public int ReadComponents_100SharedActivationRuns()
+    {
+        var output = new HashSet<RecoveryComponentRequirement>();
+        foreach (var run in this.runs.Distinct())
+        {
+            output.UnionWith(RecoveryPostgresSnapshot.ReadActivationByIdentity(
+                run.Tenant, run.Identity, run.Graph, this.activationDocuments));
+        }
+
+        return output.Count;
+    }
 
     /// <summary>
-    /// Measures <c>RecoveryPostgresSnapshot</c> JSON property scanning and SHA-256 verification across 500 visits and 500 results.
+    /// Measures UTF-8 snapshot parsing, visit matching and payload verification across 500 visits and 500 results.
     /// </summary>
     /// <returns>The number of verified result receipts.</returns>
     [Benchmark]
     public int SnapshotScan_500VisitsAnd500Results()
     {
-        const string visitDiagnostic = "visit-activation-uncovered";
-        const string resultDiagnostic = "result-activation-uncovered";
-        const string digestDiagnostic = "result-digest-mismatch";
-
         int verified = 0;
         for (int i = 0; i < this.visitDocumentRows.Length; i++)
         {
-            using var doc = this.snapshotParse(this.visitDocumentRows[i], visitDiagnostic);
-            var visit = this.snapshotReadMember(doc.RootElement, "Visit", visitDiagnostic, true);
-            var intent = this.snapshotReadMember(visit, "Intent", visitDiagnostic, true);
-            var run = this.snapshotReadMember(intent, "Run", visitDiagnostic, true);
-            _ = this.snapshotReadText(run, "Tenant", visitDiagnostic, true);
-            _ = this.snapshotReadText(run, "ActivationId", visitDiagnostic, true);
-            var job = this.snapshotReadMember(intent, "Job", visitDiagnostic, true);
-            _ = this.snapshotReadMember(job, "Version", visitDiagnostic, true);
-            var executable = this.snapshotReadMember(intent, "Executable", visitDiagnostic, true);
-            _ = this.snapshotReadText(job, "Name", visitDiagnostic, true);
-            _ = this.snapshotReadText(executable, "Handler", visitDiagnostic, true);
-            _ = this.snapshotReadText(executable, "ArtifactDigest", visitDiagnostic, true);
-            _ = this.snapshotReadText(executable, "HandlerDigest", visitDiagnostic, true);
-            _ = this.snapshotReadText(executable, "InputReaderDigest", visitDiagnostic, true);
-            _ = this.snapshotReadText(executable, "ResultReaderDigest", visitDiagnostic, true);
-            _ = this.snapshotReadMember(visit, "WorkId", visitDiagnostic, true);
-            _ = this.snapshotReadAddress(run, intent, visitDiagnostic);
-            _ = this.snapshotReadText(intent, "ResultSchema", visitDiagnostic, true);
-        }
-
-        for (int i = 0; i < this.resultDocumentRows.Length; i++)
-        {
-            using var payload = this.snapshotParse(this.resultDocumentRows[i], "result-document-invalid");
-            _ = this.snapshotReadText(payload.RootElement, "Id", resultDiagnostic, true);
-            _ = this.snapshotReadText(payload.RootElement, "ActivationId", resultDiagnostic, true);
-            _ = this.snapshotReadText(payload.RootElement, "Schema", resultDiagnostic, true);
-            var location = this.snapshotReadMember(payload.RootElement, "Address", resultDiagnostic, true);
-            _ = this.snapshotReadAddress(location, location, resultDiagnostic);
-            string json = this.snapshotReadText(payload.RootElement, "Json", digestDiagnostic, true);
-            string expected = this.snapshotReadText(payload.RootElement, "Digest", digestDiagnostic, true);
-            if (this.snapshotDigest(json) == expected)
+            var visit = RecoveryPostgresSnapshot.ParsePinnedVisitUtf8(this.visitDocumentRows[i], "visit-activation-uncovered");
+            var bytes = this.resultDocumentRows[i];
+            var result = RecoveryPostgresSnapshot.ParseResultDocumentUtf8(bytes);
+            if (visit.WorkId != result.WorkId || visit.Address != result.Address ||
+                visit.ActivationId != result.ActivationId || visit.ResultSchema != result.ResultSchema)
             {
-                verified++;
+                throw new InvalidOperationException("The result does not match its pinned visit.");
             }
+
+            RecoveryPostgresSnapshot.VerifyResultPayloadDigestUtf8(
+                result.Address.Tenant, result.Digest, bytes.AsSpan(result.PayloadStart, result.PayloadLength));
+            verified++;
         }
 
         return verified;
@@ -402,66 +379,6 @@ public class DurableRecoveryAndEffectsBenchmarks
         return Activator.CreateInstance(builtType, payload)!;
     }
 
-    private void BindSnapshotDelegates(Assembly durableAssembly)
-    {
-        var snapshotType = durableAssembly.GetType("Bifrost.Durable.Workflow.Recovery.RecoveryPostgresSnapshot", throwOnError: true)!;
-        var reqType = durableAssembly.GetType("Bifrost.Durable.Workflow.Recovery.RecoveryComponentRequirement", throwOnError: true)!;
-
-        this.snapshotParse = (Func<string, string, JsonDocument>)Delegate.CreateDelegate(
-            typeof(Func<string, string, JsonDocument>),
-            snapshotType.GetMethod("Parse", BindingFlags.NonPublic | BindingFlags.Static)!);
-        this.snapshotReadMember = (Func<JsonElement, string, string, bool, JsonElement>)Delegate.CreateDelegate(
-            typeof(Func<JsonElement, string, string, bool, JsonElement>),
-            snapshotType.GetMethod("ReadMember", BindingFlags.NonPublic | BindingFlags.Static)!);
-        this.snapshotReadText = (Func<JsonElement, string, string, bool, string>)Delegate.CreateDelegate(
-            typeof(Func<JsonElement, string, string, bool, string>),
-            snapshotType.GetMethod("ReadText", BindingFlags.NonPublic | BindingFlags.Static)!);
-        this.snapshotReadAddress = (Func<JsonElement, JsonElement, string, DispatchAddress>)Delegate.CreateDelegate(
-            typeof(Func<JsonElement, JsonElement, string, DispatchAddress>),
-            snapshotType.GetMethod("ReadDispatchAddress", BindingFlags.NonPublic | BindingFlags.Static)!);
-        this.snapshotDigest = (Func<string, string>)Delegate.CreateDelegate(
-            typeof(Func<string, string>),
-            snapshotType.GetMethod("Digest", BindingFlags.NonPublic | BindingFlags.Static)!);
-
-        var readActivation = snapshotType.GetMethod("ReadActivation", BindingFlags.NonPublic | BindingFlags.Static)!;
-        var helper = typeof(DurableRecoveryAndEffectsBenchmarks)
-            .GetMethod(nameof(RunSharedActivationScan), BindingFlags.NonPublic | BindingFlags.Static)!
-            .MakeGenericMethod(reqType);
-        var elemParam = Expression.Parameter(typeof(JsonElement), "element");
-        var typedEnumerable = typeof(IEnumerable<>).MakeGenericType(reqType);
-        var readActivationDel = Expression.Lambda(
-            typeof(Func<,>).MakeGenericType(typeof(JsonElement), typedEnumerable),
-            Expression.Call(readActivation, elemParam),
-            elemParam).Compile();
-
-        var rowsParam = Expression.Parameter(typeof(string[]), "rows");
-        this.readComponentsShared100 = Expression.Lambda<Func<string[], int>>(
-            Expression.Call(
-                helper,
-                rowsParam,
-                Expression.Constant(this.snapshotParse),
-                Expression.Constant(readActivationDel)),
-            rowsParam).Compile();
-    }
-
-    private static int RunSharedActivationScan<TRequirement>(
-        string[] rows,
-        Func<string, string, JsonDocument> parse,
-        Func<JsonElement, IEnumerable<TRequirement>> readActivation)
-    {
-        var output = new HashSet<TRequirement>();
-        for (int i = 0; i < rows.Length; i++)
-        {
-            using var doc = parse(rows[i], "snapshot-activation-invalid");
-            foreach (var component in readActivation(doc.RootElement))
-            {
-                output.Add(component);
-            }
-        }
-
-        return output.Count;
-    }
-
     private void BuildSnapshotFixtures()
     {
         const string stateSchema = "recovery.state.v1";
@@ -521,40 +438,19 @@ public class DurableRecoveryAndEffectsBenchmarks
                 Digest($"out:{j.Key.Name}"))),
             settingsDoc.RootElement);
 
-        this.runDocumentRows = new string[100];
-        for (int i = 0; i < this.runDocumentRows.Length; i++)
-        {
-            var runId = new Guid(i + 1, 10, 0, 0, 0, 0, 0, 0, 0, 0, 1);
-            this.runDocumentRows[i] = JsonSerializer.Serialize(new
-            {
-                id = runId,
-                run = new
-                {
-                    tenant = "tenant-alpha",
-                    scope = $"order-run-{i:D4}",
-                    generation = 1L,
-                    workflow = new { name = "recover-flow", version = 1 },
-                    graphDigest = manifest.GraphDigest,
-                    activationId = manifest.Identity,
-                },
-                inputs = new { capturedAt = BaseUtc, factsJson = "{}" },
-                activationManifest = manifest.CanonicalJson,
-                initialState = """{"orderId":1000}""",
-                state = new { orderId = 1000 + i, status = "in-flight" },
-                revision = 2L,
-            });
-        }
+        this.activationDocuments[manifest.Identity] = manifest.CanonicalJson;
+        this.runs = Enumerable.Repeat(("tenant-alpha", manifest.Identity, manifest.GraphDigest), 100).ToArray();
 
         var firstExec = manifest.Workers[0];
-        this.visitDocumentRows = new string[500];
-        this.resultDocumentRows = new string[500];
-        string resultBody = JsonSerializer.Serialize(new
+        this.visitDocumentRows = new byte[500][];
+        this.resultDocumentRows = new byte[500][];
+        var resultBody = new
         {
             status = "completed",
             processedCount = 128,
             summary = new string('r', 1200),
-        });
-        string resultDigest = Digest(resultBody);
+        };
+        string resultDigest = Utf8Sha256.HexLower(JsonSerializer.SerializeToUtf8Bytes(resultBody));
 
         for (int i = 0; i < 500; i++)
         {
@@ -563,7 +459,7 @@ public class DurableRecoveryAndEffectsBenchmarks
             var workId = new Guid(i + 1, 22, 0, 0, 0, 0, 0, 0, 0, 0, 4);
             string scope = $"order-run-{i % 100:D4}";
 
-            this.visitDocumentRows[i] = JsonSerializer.Serialize(new
+            this.visitDocumentRows[i] = JsonSerializer.SerializeToUtf8Bytes(new
             {
                 id = invocationId,
                 route = new { pool = "workers", pending = 64, priority = 0 },
@@ -606,7 +502,7 @@ public class DurableRecoveryAndEffectsBenchmarks
                 },
             });
 
-            this.resultDocumentRows[i] = JsonSerializer.Serialize(new
+            this.resultDocumentRows[i] = JsonSerializer.SerializeToUtf8Bytes(new
             {
                 id = string.Create(CultureInfo.InvariantCulture, $"{workId:N}:1"),
                 address = new
@@ -619,7 +515,7 @@ public class DurableRecoveryAndEffectsBenchmarks
                 activationId = manifest.Identity,
                 schema = "recovery.state.v1",
                 digest = resultDigest,
-                json = resultBody,
+                payload = resultBody,
             });
         }
     }

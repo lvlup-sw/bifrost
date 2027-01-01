@@ -237,7 +237,7 @@ public sealed partial class ServerWorkflowRuntime
         string stateJson = JsonSerializer.Serialize(nextState, WireOptions);
         string loopsJson = JsonSerializer.Serialize(nextLoops, WireOptions);
         string? stagedJson = nextDispatch is not null
-            ? JsonSerializer.Serialize(nextDispatch, WireOptions)
+            ? SerializeStoredStagedDispatch(nextDispatch)
             : null;
         DateTimeOffset? resumedWaitTimeoutAt = null;
         string allocatorScope = FormatWorkflowAllocatorScope(workflowName, workflowVersion, scope);

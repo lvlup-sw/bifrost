@@ -450,19 +450,6 @@ internal sealed class ServerProgram
         Guid workId,
         AllocationOutcome outcome,
         DurableTypedResult? result,
-        DateTimeOffset now)
-        => this.PlanStepOutcome(run, expectedRevision, node, state, loops, invocationId, workId, outcome, result, now, out _);
-
-    internal DurableCoordinator.EmbeddedKernelTransition? PlanStepOutcome(
-        WorkflowRunIdentity run,
-        int expectedRevision,
-        string node,
-        JsonElement state,
-        ImmutableDictionary<string, int> loops,
-        Guid invocationId,
-        Guid workId,
-        AllocationOutcome outcome,
-        DurableTypedResult? result,
         DateTimeOffset now,
         out AllocationOutcome effectiveOutcome)
     {

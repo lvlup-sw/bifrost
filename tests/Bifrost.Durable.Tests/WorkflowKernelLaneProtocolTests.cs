@@ -102,7 +102,7 @@ public sealed class WorkflowKernelLaneProtocolTests
             await hold.ExecuteNonQueryAsync(ct);
         }
 
-        var claim = kernel.ClaimDueWaitsAsync("p1", 1, ct);
+        var claim = kernel.ClaimDueWaitsWithHorizonAsync("p1", 1, [], [], ct);
         while (!claim.IsCompleted && !await db.IsBlockingAsync(writer.ProcessID, ct))
         {
             await Task.Delay(10, ct);
@@ -123,8 +123,8 @@ public sealed class WorkflowKernelLaneProtocolTests
         }
 
         await FencedCommit.CommitOnceAsync(tx, ct);
-        var earlier = await claim;
-        var next = await kernel.ClaimDueWaitsAsync("p1", 1, ct);
+        var earlier = (await claim).Items;
+        var next = (await kernel.ClaimDueWaitsWithHorizonAsync("p1", 1, [], [], ct)).Items;
         if (brokenStore)
         {
             await Assert.That(earlier.Count).IsEqualTo(1);

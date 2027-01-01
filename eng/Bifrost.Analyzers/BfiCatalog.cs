@@ -120,6 +120,9 @@ internal static class BfiCatalog
     /// <summary>The id of the rule against string-comparing computed digest hex strings and re-validating members of validated identity types.</summary>
     public const string Bfi031 = "BFI031";
 
+    /// <summary>The id of the rule against [Obsolete] attributes, unowned Legacy/Backcompat/Deprecated declarations, coexisting V1/V2 sibling types, and internal out-discarding forwarding shims.</summary>
+    public const string Bfi032 = "BFI032";
+
     /// <summary>The diagnostic category of every BFI rule.</summary>
     public const string Category = "Bifrost.Conventions";
 
@@ -133,6 +136,11 @@ internal static class BfiCatalog
     /// The invariant of BFI029 to BFI031: U-22, <c>representation-conservation-and-amortized-execution</c>.
     /// </summary>
     public const string ConservationInvariant = "U-22";
+
+    /// <summary>
+    /// The invariant of BFI032: U-23, <c>single-path-cutover-live-wiring-and-optimal-defaults</c>.
+    /// </summary>
+    public const string CutoverInvariant = "U-23";
 
     /// <summary>Gets the configuration entry, which reports an invalid scope file or exception list.</summary>
     public static BfiRule Configuration { get; } = new(
@@ -422,6 +430,15 @@ internal static class BfiCatalog
         "CanonicalJsonDigest.MatchesHex, Manifest.HasContractScopedDigest, or the validated identity member directly",
         implemented: true);
 
+    /// <summary>Gets BFI032, the clean-break and single-version cutover rule for U-23.</summary>
+    public static BfiRule CleanBreak { get; } = new(
+        Bfi032,
+        CutoverInvariant,
+        "[Obsolete] symbol, unowned Legacy/Backcompat/Deprecated declaration, coexisting V1/V2 sibling types, or internal out-discarding forwarding shim",
+        "'{0}' retains a compatibility shim or legacy surface in {1}; use {2} instead",
+        "a single clean-break declaration without [Obsolete], Legacy* naming, coexisting V1/V2 types, or out-discarding forwarding shims",
+        implemented: true);
+
     /// <summary>Gets every entry, in id order.</summary>
     public static ImmutableArray<BfiRule> All { get; } = ImmutableArray.Create(
         Configuration,
@@ -455,7 +472,8 @@ internal static class BfiCatalog
         UnbatchedHotPathPersistence,
         LookupAndIdentifierSubstrate,
         HotPathAsyncAndTelemetry,
-        DigestMatchAndValidatedIdentity);
+        DigestMatchAndValidatedIdentity,
+        CleanBreak);
 
     /// <summary>Gets the descriptors of every implemented entry.</summary>
     public static ImmutableArray<DiagnosticDescriptor> Supported { get; } =

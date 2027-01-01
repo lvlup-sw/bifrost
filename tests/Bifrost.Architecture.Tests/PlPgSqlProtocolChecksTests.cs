@@ -206,31 +206,112 @@ public sealed partial class PlPgSqlProtocolChecksTests
     private static Dictionary<string, HashSet<int>> DiscoverLatestSchemaFunctionArities()
     {
         var arities = new Dictionary<string, HashSet<int>>(StringComparer.OrdinalIgnoreCase);
-        var schemaDir = RepoTree.RequireDirectory("src/Bifrost.Schema");
-        foreach (var cs in Directory.EnumerateFiles(schemaDir, "*.cs", SearchOption.AllDirectories).Order(StringComparer.Ordinal))
+        var schema = ReplayActiveSchema(AllSchemaMigrationDirectories);
+        foreach (var fn in schema.Functions.Values)
         {
-            var text = File.ReadAllText(cs);
-            foreach (Match match in CreateFunctionRegex().Matches(text))
-            {
-                ProcessMatch(arities, match);
-            }
+            arities[fn.Name] = ComputeAllowedInputArities(fn.ArgText);
         }
 
         return arities;
+    }
 
-        static void ProcessMatch(Dictionary<string, HashSet<int>> arities, Match match)
+    private static HashSet<int> ComputeAllowedInputArities(string argText)
+    {
+        var parameters = SplitTopLevelParameters(argText);
+        int inputCount = 0;
+        int requiredCount = 0;
+        foreach (var param in parameters)
         {
-            var name = match.Groups[1].Value;
-            var argText = match.Groups[2].Value.Trim();
-            var count = CountTopLevelParameters(argText);
-            if (!arities.TryGetValue(name, out var set))
+            if (param.StartsWith("OUT ", StringComparison.OrdinalIgnoreCase))
             {
-                set = new HashSet<int>();
-                arities[name] = set;
+                continue;
             }
 
-            set.Add(count);
+            inputCount++;
+            if (!param.Contains(" DEFAULT ", StringComparison.OrdinalIgnoreCase))
+            {
+                requiredCount++;
+            }
         }
+
+        var set = new HashSet<int>();
+        for (int n = requiredCount; n <= inputCount; n++)
+        {
+            set.Add(n);
+        }
+
+        return set;
+    }
+
+    private static List<string> SplitTopLevelParameters(string argText)
+    {
+        var parts = new List<string>();
+        if (string.IsNullOrWhiteSpace(argText))
+        {
+            return parts;
+        }
+
+        int depth = 0;
+        bool inSingleQuote = false;
+        int start = 0;
+        for (int i = 0; i < argText.Length; i++)
+        {
+            AdvanceTopLevelParameterScan(argText, i, ref depth, ref inSingleQuote, ref start, parts);
+        }
+
+        string tail = argText[start..].Trim();
+        if (tail.Length > 0)
+        {
+            parts.Add(tail);
+        }
+
+        return parts;
+    }
+
+    private static void AdvanceTopLevelParameterScan(
+        string argText,
+        int index,
+        ref int depth,
+        ref bool inSingleQuote,
+        ref int start,
+        List<string> parts)
+    {
+        char ch = argText[index];
+        if (ch == '\'')
+        {
+            inSingleQuote = !inSingleQuote;
+            return;
+        }
+
+        if (inSingleQuote)
+        {
+            return;
+        }
+
+        if (ch == '(')
+        {
+            depth++;
+            return;
+        }
+
+        if (ch == ')')
+        {
+            depth--;
+            return;
+        }
+
+        if (ch != ',' || depth != 0)
+        {
+            return;
+        }
+
+        string segment = argText[start..index].Trim();
+        if (segment.Length > 0)
+        {
+            parts.Add(segment);
+        }
+
+        start = index + 1;
     }
 
     private static List<string> CheckCallArities(string file, string source, Dictionary<string, HashSet<int>> defined)
@@ -238,15 +319,16 @@ public sealed partial class PlPgSqlProtocolChecksTests
         var problems = new List<string>();
         foreach (Match match in SelectFromFunctionCallRegex().Matches(source))
         {
-            var name = match.Groups[1].Value;
-            if (!defined.TryGetValue(name, out var allowedCounts))
+            var args = match.Groups[2].Value.Trim();
+            if (args.Contains('{') || !args.Contains('$'))
             {
                 continue;
             }
 
-            var args = match.Groups[2].Value.Trim();
-            if (args.Contains('{') || !args.Contains('$'))
+            var name = match.Groups[1].Value;
+            if (!defined.TryGetValue(name, out var allowedCounts))
             {
+                problems.Add($"{file}: call to {name} targets a dropped or undefined Bifrost.Schema function.");
                 continue;
             }
 
@@ -254,24 +336,6 @@ public sealed partial class PlPgSqlProtocolChecksTests
             if (!allowedCounts.Contains(argCount))
             {
                 problems.Add($"{file}: call to {name} passes {argCount} arguments; schema defines {string.Join("/", allowedCounts.Order())}");
-            }
-        }
-
-        return problems;
-    }
-
-    private static List<string> CheckForceCustomPlanHeader(string sql)
-    {
-        var problems = new List<string>();
-        foreach (Match match in CreateFunctionHeaderRegex().Matches(sql))
-        {
-            var name = match.Groups[1].Value;
-            var headerAndBody = match.Value;
-            var isSkewSensitive = headerAndBody.Contains("RETURNS TABLE", StringComparison.OrdinalIgnoreCase)
-                || headerAndBody.Contains("unnest(", StringComparison.OrdinalIgnoreCase);
-            if (isSkewSensitive && !headerAndBody.Contains("plan_cache_mode = force_custom_plan", StringComparison.OrdinalIgnoreCase))
-            {
-                problems.Add($"PG006: skew-sensitive batch function '{name}' does not declare SET plan_cache_mode = force_custom_plan");
             }
         }
 
@@ -515,7 +579,7 @@ public sealed partial class PlPgSqlProtocolChecksTests
         var violations = new List<string>();
         foreach (var (name, body) in latestFunctions.OrderBy(static kv => kv.Key, StringComparer.Ordinal))
         {
-            if (IsExemptHistoricalOrColdHorizonFunction(name))
+            if (IsExemptColdHorizonFunction(name))
             {
                 continue;
             }
@@ -566,21 +630,16 @@ public sealed partial class PlPgSqlProtocolChecksTests
         await Assert.That(CheckNoUnboundedHotTableAggregates("bifrost_server.valid_counter_v1", validCounterAndBoundedProbe)).IsEmpty();
     }
 
-    private static bool IsExemptHistoricalOrColdHorizonFunction(string functionName) =>
-        functionName.Equals("bifrost_server.advance_leases_v1", StringComparison.OrdinalIgnoreCase)
-        || functionName.Equals("bifrost_server.read_wake_plan_v1", StringComparison.OrdinalIgnoreCase);
+    private static bool IsExemptColdHorizonFunction(string functionName) =>
+        functionName.Equals("bifrost_server.read_wake_plan_v1", StringComparison.OrdinalIgnoreCase);
 
     private static Dictionary<string, string> DiscoverLatestWorkflowSchemaFunctions()
     {
+        var schema = ReplayActiveSchema(["src/Bifrost.Schema/Workflow/Migrations"]);
         var functions = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        var dir = RepoTree.RequireDirectory("src/Bifrost.Schema/Workflow/Migrations");
-        foreach (var cs in Directory.EnumerateFiles(dir, "*.cs", SearchOption.TopDirectoryOnly).Order(StringComparer.Ordinal))
+        foreach (var fn in schema.Functions.Values)
         {
-            var text = File.ReadAllText(cs);
-            foreach (Match match in CreateFunctionBodyRegex().Matches(text))
-            {
-                functions[match.Groups[1].Value] = match.Groups[3].Value;
-            }
+            functions[fn.Name] = fn.BodySql;
         }
 
         return functions;
@@ -1391,11 +1450,6 @@ public sealed partial class PlPgSqlProtocolChecksTests
 
     private static void CheckGenerationOneAdmissionFence(string fnName, string body, List<string> problems)
     {
-        if (fnName.Equals("bifrost_server.advance_leases_v1", StringComparison.OrdinalIgnoreCase))
-        {
-            return;
-        }
-
         var matches = GenerationInsertDoNothingRegex().Matches(body);
         if (matches.Count == 0 || !WorkflowRunInsertRegex().IsMatch(body))
         {
@@ -1521,12 +1575,6 @@ public sealed partial class PlPgSqlProtocolChecksTests
     [GeneratedRegex(@"\b(?:clock_timestamp|statement_timestamp|now)\s*\(\s*\)", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
     private static partial Regex ClockReadRegex();
 
-    [GeneratedRegex(@"CREATE\s+(?:OR\s+REPLACE\s+)?FUNCTION\s+(bifrost_[a-z0-9_]+\.[a-z0-9_]+)\s*\(([^)]*)\)", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase | RegexOptions.Singleline)]
-    private static partial Regex CreateFunctionRegex();
-
-    [GeneratedRegex(@"CREATE\s+(?:OR\s+REPLACE\s+)?FUNCTION\s+(bifrost_[a-z0-9_]+\.[a-z0-9_]+)\s*\([^)]*\).*?AS\s+(\$[a-z0-9_]*\$)(.*?)\2\s*;", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase | RegexOptions.Singleline)]
-    private static partial Regex CreateFunctionBodyRegex();
-
     [GeneratedRegex(@"\b(count|sum|min|max)\s*\([^)]*\)\s*(?:FILTER\s*\([^)]*\)\s*)?(?:::[a-z0-9_]+\s*)?FROM\s+(bifrost_server\.workflow_run|bifrost_server\.workflow_queue|bifrost_server\.workflow_checkpoint|bifrost_allocation\.workflow_pending|bifrost_allocation\.open_work|bifrost_allocation\.intent|bifrost_effects\.attempt_step_memo)\b", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase | RegexOptions.Singleline)]
     private static partial Regex UnboundedHotTableAggregateRegex();
 
@@ -1538,9 +1586,6 @@ public sealed partial class PlPgSqlProtocolChecksTests
 
     [GeneratedRegex(@"\bLIMIT\b", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
     private static partial Regex SqlLimitRegex();
-
-    [GeneratedRegex(@"CREATE\s+(?:OR\s+REPLACE\s+)?FUNCTION\s+(bifrost_[a-z0-9_]+\.[a-z0-9_]+)\s*\([^)]*\).*?\$\$;", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase | RegexOptions.Singleline)]
-    private static partial Regex CreateFunctionHeaderRegex();
 
     [GeneratedRegex(@"SELECT\s+\*\s+FROM\s+(bifrost_[a-z0-9_]+\.[a-z0-9_]+)\s*\(([^;\r\n""]+)\)", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
     private static partial Regex SelectFromFunctionCallRegex();

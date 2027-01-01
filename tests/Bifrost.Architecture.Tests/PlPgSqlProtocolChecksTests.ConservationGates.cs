@@ -79,11 +79,30 @@ public sealed partial class PlPgSqlProtocolChecksTests
         "bifrost_server.sync_workflow_queue_pending_counts_upd_v1",
     };
 
-    private sealed record ActiveSchemaFunction(string Name, string DefinitionSql, List<string> AlterStatements, string SourceFile)
+    private static readonly string[] AllSchemaMigrationDirectories =
+    [
+        "src/Bifrost.Schema/Allocator/Migrations",
+        "src/Bifrost.Schema/Catalog/Migrations",
+        "src/Bifrost.Schema/Control/Migrations",
+        "src/Bifrost.Schema/Effects/Migrations",
+        "src/Bifrost.Schema/Runner/Migrations",
+        "src/Bifrost.Schema/Scheduler/Migrations",
+        "src/Bifrost.Schema/Workflow/Migrations",
+    ];
+
+    private sealed record ActiveSchemaFunction(
+        string Name,
+        string ArgText,
+        string BodySql,
+        string DefinitionSql,
+        List<string> AlterStatements,
+        string SourceFile)
     {
         public string FullSql => this.AlterStatements.Count == 0
             ? this.DefinitionSql
             : this.DefinitionSql + "\n" + string.Join("\n", this.AlterStatements);
+
+        public bool IsTriggerFunction => ReturnsTriggerRegex().IsMatch(this.DefinitionSql);
     }
 
     private sealed record ActiveSchemaTrigger(string TableName, string TriggerName, string DefinitionSql, string SourceFile);
@@ -403,21 +422,166 @@ public sealed partial class PlPgSqlProtocolChecksTests
         return problems;
     }
 
+    /// <summary>
+    /// PG018 (U-23): enforces at most one live <c>_v&lt;N&gt;</c> SQL function generation per callable stem
+    /// in the active replayed schema and in <c>eng/Bifrost.Analyzers/scopes.json</c> (<c>BFI001</c>),
+    /// and verifies every <c>_v&lt;N&gt;</c> function listed in <c>scopes.json</c> exists in the active schema.
+    /// </summary>
+    [Test]
+    public async Task Pg018_ActiveSchemaAndScopes_AllowSingleGenerationPerFunctionStem_WithBrokenControl()
+    {
+        var schema = ReplayActiveSchema(AllSchemaMigrationDirectories);
+        var scopeTargets = ReadBfi001ScopeTargets();
+        var activeCallables = schema.Functions.Values
+            .Where(static fn => !fn.IsTriggerFunction)
+            .Select(static fn => fn.Name)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        var violations = CheckPg018SingleFunctionGenerations(activeCallables, scopeTargets);
+        await Assert.That(violations).IsEmpty()
+            .Because("PG018 (U-23): at most one _v<N> SQL function generation per callable stem may exist in Bifrost.Schema or scopes.json:\n" + string.Join("\n", violations));
+
+        var brokenActive = new HashSet<string>(activeCallables, StringComparer.OrdinalIgnoreCase)
+        {
+            "bifrost_server.claim_due_waits_v1",
+        };
+        await Assert.That(CheckPg018SingleFunctionGenerations(brokenActive, scopeTargets))
+            .Contains(static p => p.Contains("claim_due_waits", StringComparison.OrdinalIgnoreCase));
+
+        var brokenScopes = new HashSet<string>(scopeTargets, StringComparer.OrdinalIgnoreCase)
+        {
+            "bifrost_server.advance_leases_v1",
+        };
+        await Assert.That(CheckPg018SingleFunctionGenerations(activeCallables, brokenScopes))
+            .Contains(static p => p.Contains("advance_leases_v1", StringComparison.OrdinalIgnoreCase));
+    }
+
+    private static List<string> CheckPg018SingleFunctionGenerations(
+        IReadOnlySet<string> activeCallableFunctions,
+        IReadOnlySet<string> scopeTargets)
+    {
+        var problems = new List<string>();
+        CollectMultiGenerationStemProblems("active schema", activeCallableFunctions, problems);
+        CollectMultiGenerationStemProblems("scopes.json (BFI001)", scopeTargets, problems);
+        CollectStaleVersionedScopeTargets(activeCallableFunctions, scopeTargets, problems);
+        return problems;
+    }
+
+    private static void CollectMultiGenerationStemProblems(
+        string sourceLabel,
+        IEnumerable<string> names,
+        List<string> problems)
+    {
+        var byStem = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+        foreach (var raw in names.Order(StringComparer.OrdinalIgnoreCase))
+        {
+            string stem = VersionSuffixRegex().Replace(raw, string.Empty);
+            AddToStemGroup(byStem, stem, raw);
+        }
+
+        foreach (var (stem, group) in byStem.OrderBy(static kv => kv.Key, StringComparer.OrdinalIgnoreCase))
+        {
+            if (group.Count > 1)
+            {
+                problems.Add($"PG018: {sourceLabel} carries multiple function generations for stem '{stem}': {string.Join(", ", group)}.");
+            }
+        }
+    }
+
+    private static void AddToStemGroup(
+        Dictionary<string, List<string>> byStem,
+        string stem,
+        string raw)
+    {
+        if (!byStem.TryGetValue(stem, out var list))
+        {
+            list = [];
+            byStem[stem] = list;
+        }
+
+        list.Add(raw);
+    }
+
+    private static void CollectStaleVersionedScopeTargets(
+        IReadOnlySet<string> activeCallableFunctions,
+        IEnumerable<string> scopeTargets,
+        List<string> problems)
+    {
+        foreach (var target in scopeTargets.Order(StringComparer.OrdinalIgnoreCase))
+        {
+            if (VersionSuffixRegex().IsMatch(target) && !activeCallableFunctions.Contains(target))
+            {
+                problems.Add($"PG018: scopes.json (BFI001) lists retired or missing versioned SQL function '{target}'.");
+            }
+        }
+    }
+
+    private static HashSet<string> ReadBfi001ScopeTargets()
+    {
+        var targets = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        using var doc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(RepoTree.RequireFile("eng/Bifrost.Analyzers/scopes.json")));
+        var restrictions = doc.RootElement.GetProperty("rules").GetProperty("BFI001").GetProperty("restrictions");
+        foreach (var restriction in restrictions.EnumerateArray())
+        {
+            CollectRestrictionTargets(restriction, targets);
+        }
+
+        return targets;
+    }
+
+    private static void CollectRestrictionTargets(System.Text.Json.JsonElement restriction, HashSet<string> targets)
+    {
+        if (!restriction.TryGetProperty("tables", out var tablesObj))
+        {
+            return;
+        }
+
+        foreach (var ownerProp in tablesObj.EnumerateObject())
+        {
+            AddJsonArrayStrings(ownerProp.Value, targets);
+        }
+    }
+
+    private static void AddJsonArrayStrings(System.Text.Json.JsonElement array, HashSet<string> targets)
+    {
+        foreach (var item in array.EnumerateArray())
+        {
+            if (item.GetString() is { Length: > 0 } value)
+            {
+                targets.Add(value.ToLowerInvariant());
+            }
+        }
+    }
+
     private static ActiveSchemaState ReplayActiveSchema(string[] directories)
     {
         var functions = new Dictionary<string, ActiveSchemaFunction>(StringComparer.OrdinalIgnoreCase);
         var triggers = new Dictionary<(string Table, string Trigger), ActiveSchemaTrigger>();
         foreach (var dir in directories)
         {
-            var files = Directory.EnumerateFiles(RepoTree.RequireDirectory(dir), "*.cs", SearchOption.TopDirectoryOnly)
-                .Order(StringComparer.Ordinal);
-            foreach (var file in files)
-            {
-                ApplyMigrationFile(file, functions, triggers);
-            }
+            ReplayMigrationDirectory(dir, functions, triggers);
         }
 
         return new ActiveSchemaState(functions, triggers);
+    }
+
+    private static void ReplayMigrationDirectory(
+        string dir,
+        Dictionary<string, ActiveSchemaFunction> functions,
+        Dictionary<(string Table, string Trigger), ActiveSchemaTrigger> triggers)
+    {
+        var files = Directory.EnumerateFiles(RepoTree.RequireDirectory(dir), "*.cs", SearchOption.TopDirectoryOnly)
+            .Order(StringComparer.Ordinal);
+        foreach (var file in files)
+        {
+            ApplyMigrationFile(file, functions, triggers);
+        }
+    }
+
+    private static string StripMigrationDownMethod(string source)
+    {
+        var match = MigrationDownMethodRegex().Match(source);
+        return match.Success ? source[..match.Index] : source;
     }
 
     private static void ApplyMigrationFile(
@@ -425,7 +589,7 @@ public sealed partial class PlPgSqlProtocolChecksTests
         Dictionary<string, ActiveSchemaFunction> functions,
         Dictionary<(string Table, string Trigger), ActiveSchemaTrigger> triggers)
     {
-        string text = File.ReadAllText(file);
+        string text = StripMigrationDownMethod(File.ReadAllText(file));
         string relative = RepoTree.Relative(file);
         var events = CollectMigrationEvents(text);
         events.Sort(static (left, right) => left.Offset.CompareTo(right.Offset));
@@ -435,34 +599,48 @@ public sealed partial class PlPgSqlProtocolChecksTests
         }
     }
 
-    private readonly record struct MigrationEvent(int Offset, string Kind, string PrimaryKey, string SecondaryKey, string Sql);
+    private readonly record struct MigrationEvent(
+        int Offset,
+        string Kind,
+        string PrimaryKey,
+        string SecondaryKey,
+        string ArgText,
+        string BodySql,
+        string Sql);
 
     private static List<MigrationEvent> CollectMigrationEvents(string text)
     {
         var events = new List<MigrationEvent>();
         foreach (Match m in ActiveCreateFunctionRegex().Matches(text))
         {
-            events.Add(new MigrationEvent(m.Index, "create_fn", m.Groups[1].Value.ToLowerInvariant(), string.Empty, m.Value));
+            events.Add(new MigrationEvent(
+                m.Index,
+                "create_fn",
+                m.Groups[1].Value.ToLowerInvariant(),
+                string.Empty,
+                m.Groups[2].Value,
+                m.Groups[4].Value,
+                m.Value));
         }
 
         foreach (Match m in ActiveAlterFunctionRegex().Matches(text))
         {
-            events.Add(new MigrationEvent(m.Index, "alter_fn", m.Groups[1].Value.ToLowerInvariant(), string.Empty, m.Value));
+            events.Add(new MigrationEvent(m.Index, "alter_fn", m.Groups[1].Value.ToLowerInvariant(), string.Empty, string.Empty, string.Empty, m.Value));
         }
 
         foreach (Match m in ActiveDropFunctionRegex().Matches(text))
         {
-            events.Add(new MigrationEvent(m.Index, "drop_fn", m.Groups[1].Value.ToLowerInvariant(), string.Empty, m.Value));
+            events.Add(new MigrationEvent(m.Index, "drop_fn", m.Groups[1].Value.ToLowerInvariant(), string.Empty, string.Empty, string.Empty, m.Value));
         }
 
         foreach (Match m in ActiveCreateTriggerRegex().Matches(text))
         {
-            events.Add(new MigrationEvent(m.Index, "create_trg", m.Groups[2].Value.ToLowerInvariant(), m.Groups[1].Value.ToLowerInvariant(), m.Value));
+            events.Add(new MigrationEvent(m.Index, "create_trg", m.Groups[2].Value.ToLowerInvariant(), m.Groups[1].Value.ToLowerInvariant(), string.Empty, string.Empty, m.Value));
         }
 
         foreach (Match m in ActiveDropTriggerRegex().Matches(text))
         {
-            events.Add(new MigrationEvent(m.Index, "drop_trg", m.Groups[2].Value.ToLowerInvariant(), m.Groups[1].Value.ToLowerInvariant(), m.Value));
+            events.Add(new MigrationEvent(m.Index, "drop_trg", m.Groups[2].Value.ToLowerInvariant(), m.Groups[1].Value.ToLowerInvariant(), string.Empty, string.Empty, m.Value));
         }
 
         return events;
@@ -476,7 +654,7 @@ public sealed partial class PlPgSqlProtocolChecksTests
     {
         if (ev.Kind == "create_fn")
         {
-            functions[ev.PrimaryKey] = new ActiveSchemaFunction(ev.PrimaryKey, ev.Sql, [], relative);
+            functions[ev.PrimaryKey] = new ActiveSchemaFunction(ev.PrimaryKey, ev.ArgText, ev.BodySql, ev.Sql, [], relative);
             return;
         }
 
@@ -505,7 +683,16 @@ public sealed partial class PlPgSqlProtocolChecksTests
         triggers.Remove((ev.PrimaryKey, ev.SecondaryKey));
     }
 
-    [GeneratedRegex(@"CREATE\s+(?:OR\s+REPLACE\s+)?FUNCTION\s+([a-z0-9_]+\.[a-z0-9_]+)\s*\(([\s\S]*?)\)\s*RETURNS[\s\S]*?AS\s+\$([a-z0-9_]*)\$[\s\S]*?\$\3\$[^;]*;", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"\boverride\s+void\s+Down\s*\(", RegexOptions.CultureInvariant)]
+    private static partial Regex MigrationDownMethodRegex();
+
+    [GeneratedRegex(@"\bRETURNS\s+trigger\b", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
+    private static partial Regex ReturnsTriggerRegex();
+
+    [GeneratedRegex(@"_v\d+$", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
+    private static partial Regex VersionSuffixRegex();
+
+    [GeneratedRegex(@"CREATE\s+(?:OR\s+REPLACE\s+)?FUNCTION\s+([a-z0-9_]+\.[a-z0-9_]+)\s*\(([\s\S]*?)\)(?:(?!CREATE\s+(?:OR\s+REPLACE\s+)?FUNCTION)[\s\S])*?AS\s+\$([a-z0-9_]*)\$([\s\S]*?)\$\3\$[^;]*;", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
     private static partial Regex ActiveCreateFunctionRegex();
 
     [GeneratedRegex(@"ALTER\s+FUNCTION\s+([a-z0-9_]+\.[a-z0-9_]+)\s*\([^;]*?\b(?:SET|RESET)\s+[^;]+;", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]

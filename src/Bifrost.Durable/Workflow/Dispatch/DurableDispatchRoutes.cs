@@ -134,10 +134,10 @@ internal abstract record PoolExecutionOwner
             Func<TResult> legacyDocument) => supervised();
     }
 
-    /// <summary>Legacy document or standalone direct pool owned by <see cref="DirectStepExecutionService"/>.</summary>
-    internal sealed record LegacyDocument : PoolExecutionOwner
+    /// <summary>Document-queue or standalone direct pool owned by <see cref="DirectStepExecutionService"/>.</summary>
+    internal sealed record DocumentQueue : PoolExecutionOwner
     {
-        internal static readonly LegacyDocument Instance = new();
+        internal static readonly DocumentQueue Instance = new();
 
         internal override TResult Match<TState, TResult>(
             TState state,
@@ -959,7 +959,7 @@ public sealed class DurableDispatchRoutes
                 continue;
             }
 
-            owners[pool] = PoolExecutionOwner.LegacyDocument.Instance;
+            owners[pool] = PoolExecutionOwner.DocumentQueue.Instance;
             changed = true;
         }
 
@@ -1016,13 +1016,13 @@ public sealed class DurableDispatchRoutes
 
         if (!kernelEnabled || recoveryEnabled || hasStandaloneJobs || !hasWorkflows)
         {
-            return PoolExecutionOwner.LegacyDocument.Instance;
+            return PoolExecutionOwner.DocumentQueue.Instance;
         }
 
         if (this.GetBatchLimits(physicalPool) is not { } allocLimits ||
             this.GetUniformPendingLimits(physicalPool) is not { } pendingLimits)
         {
-            return PoolExecutionOwner.LegacyDocument.Instance;
+            return PoolExecutionOwner.DocumentQueue.Instance;
         }
 
         return EmbeddedWorkflowKernelService.NeedsCarrier(allocLimits, pendingLimits)

@@ -70,6 +70,7 @@
     "src/Bifrost.Platform.Contracts/typecheck/type-graph.assertions.ts",
     "tools/conventions/bifrost-ts-rules.mjs",
     "tools/conventions/bifrost-ts-rules.test.mjs",
+    "tools/conventions/bifrost-ts-rules/clean-break.mjs",
     "tools/conventions/bifrost-ts-rules/enrollment.mjs",
     "tools/conventions/bifrost-ts-rules/erasure-rules.mjs",
     "tools/conventions/bifrost-ts-rules/owners.mjs",

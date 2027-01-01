@@ -25,7 +25,7 @@ internal static partial class RecoveryPostgresSnapshot
     {
         var output = new HashSet<RecoveryComponentRequirement>();
         var activationJsonById = await ReadActivationDocumentsAsync(snapshot, witness.Enrollment.DocumentSchema, cancellationToken);
-        await ReadLegacyKernelComponentsAsync(snapshot, witness.Enrollment, activationJsonById, output, cancellationToken);
+        await ReadCompiledKernelComponentsAsync(snapshot, witness.Enrollment, activationJsonById, output, cancellationToken);
 
         var programs = await ReadPublishedProgramsAsync(snapshot, witness.Enrollment.DocumentSchema, cancellationToken);
         if (programs.Length > 0 && !witness.Enrollment.InventorySchemas.Contains("bifrost_server", StringComparer.Ordinal))
@@ -42,7 +42,7 @@ internal static partial class RecoveryPostgresSnapshot
             .ThenBy(value => value.Component, StringComparer.Ordinal).ThenBy(value => value.Sha256, StringComparer.Ordinal)];
     }
 
-    private static async Task ReadLegacyKernelComponentsAsync(
+    private static async Task ReadCompiledKernelComponentsAsync(
         NpgsqlTransaction snapshot,
         RecoverySnapshotEnrollment enrollment,
         Dictionary<string, string> activationJsonById,
@@ -297,7 +297,7 @@ internal static partial class RecoveryPostgresSnapshot
         return results;
     }
 
-    private readonly record struct ParsedPinnedVisit(
+    internal readonly record struct ParsedPinnedVisit(
         DispatchAddress Address,
         string ActivationId,
         string ResultSchema,
@@ -310,7 +310,7 @@ internal static partial class RecoveryPostgresSnapshot
         string ResultReaderDigest,
         Guid? WorkId);
 
-    private static ParsedPinnedVisit ParsePinnedVisitUtf8(ReadOnlySpan<byte> utf8, string diagnostic)
+    internal static ParsedPinnedVisit ParsePinnedVisitUtf8(ReadOnlySpan<byte> utf8, string diagnostic)
     {
         try
         {

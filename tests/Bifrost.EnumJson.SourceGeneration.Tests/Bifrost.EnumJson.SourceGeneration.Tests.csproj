@@ -11,7 +11,6 @@
 
   <ItemGroup>
     <ProjectReference Include="../../src/Bifrost.Platform.Contracts/Bifrost.Platform.Contracts.csproj" />
-    <ProjectReference Include="../../src/Bifrost.Ontology.MCP/Bifrost.Ontology.MCP.csproj" />
   </ItemGroup>
 
 </Project>

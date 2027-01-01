@@ -680,3 +680,25 @@ dotnet run --project tests/Bifrost.Architecture.Tests/Bifrost.Architecture.Tests
 ```
 
 Expected: exit 0 with zero convention findings and zero exceptions.
+
+## U-23: Single-path cutover, live production wiring, and optimal defaults
+
+The clean-break, live-wiring, and default-parity invariants of U-23 are enforced by Roslyn rules (`BFI032` and, across Layers 2–3, `BFI033`–`BFI034`), TypeScript AST rule `BFT009`, SQL protocol gates (`PG018` and `PG017`), and the mechanical repository checks below.
+
+### Check 23.1: Zero `[Obsolete]` or `@deprecated` shims across C#, TypeSpec, and TypeScript
+
+No tracked C# source uses `[Obsolete]` or `ObsoleteAttribute`, and no TypeSpec or TypeScript source uses `@deprecated`.
+
+Expected: zero matches across `src/`, `tests/`, `samples/`, `benchmarks/`, `contracts/`, and `tools/`.
+
+### Check 23.2: Single SQL function generation per callable stem (`PG018`)
+
+Replaying `Up()` across `src/Bifrost.Schema/` (with `Down()` stripped and `DROP FUNCTION` honored) yields at most one active `_v<N>` callable function per stem, `eng/Bifrost.Analyzers/scopes.json` (`BFI001`) carries no retired or duplicate `_v<N>` entries, and `PlPgSqlProtocolChecksTests` carries zero retired function-name skips.
+
+Expected: exit 0 from `PlPgSqlProtocolChecksTests`.
+
+### Check 23.3: `BFI032` and `BFT009` enrollment
+
+`BfiCatalog.cs` registers `BFI032` bound to `U-23`, `eng/Bifrost.Analyzers/scopes.json` activates `BFI032` across Rings 1–3, `tools/conventions/bifrost-ts-rules/` enforces `BFT009`, and `eng/conventions/exceptions.json` remains empty.
+
+Expected: exit 0 with zero convention findings and zero exceptions.
