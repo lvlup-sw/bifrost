@@ -6538,7 +6538,6 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
                 return result.Completed.Count;
             }
 
-            // A single slot can only claim ordinary work. Keep the recovery hint for the next mixed batch.
             if (this.fastWakeLockCommand is not null &&
                 maxGrants >= 2 &&
                 await this.HasPendingRecoveryWorkAsync(cancellationToken))

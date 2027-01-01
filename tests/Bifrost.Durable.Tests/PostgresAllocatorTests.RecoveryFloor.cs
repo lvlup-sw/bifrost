@@ -369,8 +369,6 @@ public sealed class PostgresAllocatorRecoveryFloorTests
             var reclaimed = new System.Collections.Concurrent.ConcurrentBag<Guid>();
             var ordinaryDone = new System.Collections.Concurrent.ConcurrentBag<Guid>();
             var limits = new AllocationLimits { Pool = 64, PerTenant = 64, FirstInFirstOut = true };
-            // Force a single replacement before a mixed batch, independent of worker scheduling.
-            // Roll back these claims so the dispatcher below sees the same saturated pool.
             await using (var scope = await WorkflowConnectionScope.OpenAsync(ds, ct))
             await using (var tx = await scope.Connection.BeginTransactionAsync(ct))
             {
