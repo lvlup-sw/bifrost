@@ -65,7 +65,7 @@ public static partial class BifrostServerRegistration
             using var client = ResourceAcquisition.Own(CreateHandlerClient(
                 options, clock, HandlerAddressAllowlist.Create(options, isDevelopment: false)));
             return client.TransferTo(new FetchDispatcher(provider, client.Value, binding, options.HandlerUnaryTimeout,
-                new ServerStepStore(DurableWorkflowRegistration.DataSource(provider), codec, clock),
+                new ServerStepStore(DurableWorkflowRegistration.DataSource(provider), codec, clock, provider.GetService<ServerMemoWriteLane>()),
                 codec, provider.GetService<InProcessStepExecutor>(), provider.GetService<DurableWorkerDrain>(), clock));
         }
     }

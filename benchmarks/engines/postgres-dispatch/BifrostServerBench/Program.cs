@@ -51,10 +51,9 @@ internal static partial class Program
     private const int WorkflowProducers = 16;
     private const int WorkflowSteps = 3;
 
-    internal static readonly JsonSerializerOptions WireOptions = new(ContractsJson.Options)
-    {
-        WriteIndented = false,
-    };
+    internal static readonly JsonSerializerOptions WireOptions = Bifrost.Buffers.BifrostJsonOptions.WithRelaxedEscaping(
+        ContractsJson.Options,
+        static options => options.WriteIndented = false);
 
     private static readonly byte[] DrainGrantPayloadBytes = Encoding.UTF8.GetBytes(
         """{"kind":"job","deploymentId":"bench-v1","graphDigest":"0000000000000000000000000000000000000000000000000000000000000000","workflowScope":"jobs:default","jobName":"bench-job","jobVersion":1,"operationKey":"op","effectScope":"00000000000000000000000000000000","input":{"index":0}}""");

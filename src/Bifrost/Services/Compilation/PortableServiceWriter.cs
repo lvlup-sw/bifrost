@@ -439,15 +439,12 @@ internal static class PortableServiceWriter
                 case NodeKind.Sleep:
                     if (node.Function is null && node.Timeout is { } fixedSleep)
                     {
-                        json.WritePropertyName("duration");
-                        json.WriteStartObject();
-                        json.WriteString("kind", "literal");
-                        json.WritePropertyName("value");
-                        json.WriteStartObject();
-                        json.WriteString("type", "duration");
-                        json.WriteString("value", Duration(fixedSleep));
-                        json.WriteEndObject();
-                        json.WriteEndObject();
+                        WriteDurationLiteral(json, fixedSleep);
+                    }
+                    else if (node.Function?.OutputSchema == PlatformSchemas.Instant)
+                    {
+                        WriteDurationLiteral(json, TimeSpan.Zero);
+                        this.Expression("until", node.Function);
                     }
                     else
                     {
@@ -563,6 +560,19 @@ internal static class PortableServiceWriter
             }
 
             this.Action("inverseAction", compensation.InverseAction);
+            json.WriteEndObject();
+        }
+
+        private static void WriteDurationLiteral(Utf8JsonWriter json, TimeSpan duration)
+        {
+            json.WritePropertyName("duration");
+            json.WriteStartObject();
+            json.WriteString("kind", "literal");
+            json.WritePropertyName("value");
+            json.WriteStartObject();
+            json.WriteString("type", "duration");
+            json.WriteString("value", Duration(duration));
+            json.WriteEndObject();
             json.WriteEndObject();
         }
     }

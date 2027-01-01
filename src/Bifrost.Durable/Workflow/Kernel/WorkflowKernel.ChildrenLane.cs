@@ -40,7 +40,7 @@ namespace Bifrost.Durable.Workflow.Kernel;
 internal abstract partial class WorkflowKernel
 {
     /// <summary>The largest number of compositions in one transaction of the lane.</summary>
-    internal const int ChildrenStartBatchLimit = 32;
+    internal const int ChildrenStartBatchLimit = 64;
 
     /// <summary>
     /// The number of new runs at which a flush takes no more compositions, so a flush of large forks does not hold the row

@@ -51,6 +51,7 @@ internal static class PortableTypeChecker
     private static readonly PType BooleanType = Scalar(Kind.Boolean);
     private static readonly PType InstantType = Scalar(Kind.Instant);
     private static readonly PType DurationType = Scalar(Kind.Duration);
+    private static readonly PType DatabaseClockType = Closed(Members(("now", InstantType)), "now");
     private static readonly PType AnyType = Scalar(Kind.Any);
 
     private static readonly PType FailureType = Closed(Members(("code", StringType), ("detail", StringType)), "code");
@@ -1116,7 +1117,8 @@ internal static class PortableTypeChecker
                     fault = Expect(step.GetProperty("expression"), here + "/expression", onlyState, state);
                     break;
                 case "Sleep":
-                    fault = this.Optional(step, "duration", here, onlyState, DurationType);
+                    fault = this.Optional(step, "duration", here, onlyState, DurationType)
+                        ?? this.Optional(step, "until", here, Inputs(("state", state), ("now", DatabaseClockType)), InstantType);
                     break;
                 case "Dispatch":
                     fault = this.CheckDispatch(step.GetProperty("dispatch"), here + "/dispatch", onlyState, out result);

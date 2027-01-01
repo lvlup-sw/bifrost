@@ -1515,7 +1515,7 @@ public sealed partial class DurableCoordinator
         JsonElement state,
         DateTimeOffset now)
     {
-        TimeSpan duration = execution.Walker.SleepDuration(sleepNode.Key, sleepNode, state);
+        TimeSpan duration = execution.Walker.SleepDuration(sleepNode.Key, sleepNode, state, now);
         DateTimeOffset wakeAt = duration < DateTimeOffset.MaxValue - now ? now + duration : DateTimeOffset.MaxValue;
         return (duration, wakeAt);
     }
@@ -2413,7 +2413,7 @@ public sealed partial class DurableCoordinator
         private readonly TimeSpan? waitTimeout;
         private string? cachedStateJson;
         private string? cachedLoopsJson;
-        private string? cachedStagedJson;
+        private StagedDispatchEnvelope? cachedStagedEnvelope;
         private IReadOnlyList<WorkflowKernel.KernelSideRecord>? carriedRecords;
         private IReadOnlyList<WorkflowKernel.KernelSideRecord>? sideRecords;
         private bool sideRecordsBuilt;
@@ -2635,33 +2635,54 @@ public sealed partial class DurableCoordinator
             ? JsonSerializer.Serialize([visitedNode], DurableDefaultJsonContext.Default.StringArray)
             : "[]";
 
-        internal override string StagedJson => this.cachedStagedJson ??= this.customStagedJson
-            ?? (this.nextIntent is { } intent && this.nextCursorId is { } cid
-                ? JsonSerializer.Serialize(
-                    new EmbeddedKernelStagedDispatch(
-                        cid,
-                        intent.InvocationId,
-                        EmbeddedKernelStagedDispatch.CompactKey(intent.InvocationId, intent.OperationKey),
-                        intent.AdmissionDeadline.UtcDateTime.ToString("O", CultureInfo.InvariantCulture),
-                        PreviousStepOutcome: this.previousStepOutcome),
-                    DurableDefaultJsonContext.Default.EmbeddedKernelStagedDispatch)
-                : (this.sleepNode is not null && this.nextCursorId is { } scid
-                    ? JsonSerializer.Serialize(
+        internal override StagedDispatchEnvelope StagedDispatch => this.cachedStagedEnvelope ??= this.BuildStagedEnvelope();
+
+        internal override Guid? DeterministicRunId => this.deterministicRunId;
+
+        internal override Guid? PreparedInvocationId => this.nextIntent?.InvocationId ?? this.nextCursorId;
+
+        private StagedDispatchEnvelope BuildStagedEnvelope()
+        {
+            if (this.customStagedJson is { Length: > 0 } custom)
+            {
+                return new StagedDispatchEnvelope.ExplicitPayload(custom);
+            }
+
+            if (this.nextIntent is { } intent && this.nextCursorId is { } cid)
+            {
+                return new StagedDispatchEnvelope.ReconstructibleFromCheckpoint(
+                    JsonSerializer.Serialize(
+                        new EmbeddedKernelStagedDispatch(
+                            cid,
+                            intent.InvocationId,
+                            EmbeddedKernelStagedDispatch.CompactKey(intent.InvocationId, intent.OperationKey),
+                            intent.AdmissionDeadline.UtcDateTime.ToString("O", CultureInfo.InvariantCulture),
+                            PreviousStepOutcome: this.previousStepOutcome),
+                        DurableDefaultJsonContext.Default.EmbeddedKernelStagedDispatch));
+            }
+
+            if (this.sleepNode is not null && this.nextCursorId is { } scid)
+            {
+                return new StagedDispatchEnvelope.ExplicitPayload(
+                    JsonSerializer.Serialize(
                         new EmbeddedKernelStagedDispatch(
                             scid,
                             WakeAtUtc: this.sleepWakeAt?.UtcDateTime.ToString("O", CultureInfo.InvariantCulture),
                             Duration: this.sleepDuration is { } sd ? sd.ToString("c", CultureInfo.InvariantCulture) : null,
                             PreviousStepOutcome: this.previousStepOutcome),
-                        DurableDefaultJsonContext.Default.EmbeddedKernelStagedDispatch)
-                    : (this.previousStepOutcome is not null
-                        ? JsonSerializer.Serialize(
-                            new EmbeddedKernelStagedDispatch(Guid.Empty, PreviousStepOutcome: this.previousStepOutcome),
-                            DurableDefaultJsonContext.Default.EmbeddedKernelStagedDispatch)
-                        : string.Empty)));
+                        DurableDefaultJsonContext.Default.EmbeddedKernelStagedDispatch));
+            }
 
-        internal override Guid? DeterministicRunId => this.deterministicRunId;
+            if (this.previousStepOutcome is not null)
+            {
+                return new StagedDispatchEnvelope.ExplicitPayload(
+                    JsonSerializer.Serialize(
+                        new EmbeddedKernelStagedDispatch(Guid.Empty, PreviousStepOutcome: this.previousStepOutcome),
+                        DurableDefaultJsonContext.Default.EmbeddedKernelStagedDispatch));
+            }
 
-        internal override Guid? PreparedInvocationId => this.nextIntent?.InvocationId ?? this.nextCursorId;
+            return StagedDispatchEnvelope.None.Instance;
+        }
 
         internal override string? RunOriginJson => this.originJson;
 

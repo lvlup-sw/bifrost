@@ -673,7 +673,8 @@ public sealed partial class ServerWorkflowRuntime
             sleepDelay,
             admissionDeadline: null,
             children: null,
-            endsFailed: planned.Status == "Failed");
+            endsFailed: planned.Status == "Failed",
+            isPortableProgram: true);
     }
 
     /// <summary>Turns a planned dispatch into the staged dispatch that the server stores and sends.</summary>

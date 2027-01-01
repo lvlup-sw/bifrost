@@ -558,16 +558,32 @@ internal sealed class WorkflowPlanner(WorkflowTransitionTable table, IContinuati
     /// <param name="definition">The sleep node.</param>
     /// <param name="state">The state at the node.</param>
     /// <returns>The closed duration outcome.</returns>
-    public WorkflowCodeOutcome<TimeSpan> TrySleepDuration(string node, NodeDefinition definition, JsonElement state)
+    public WorkflowCodeOutcome<TimeSpan> TrySleepDuration(string node, NodeDefinition definition, JsonElement state) =>
+        this.TrySleepDuration(node, definition, state, now: null);
+
+    internal WorkflowCodeOutcome<TimeSpan> TrySleepDuration(
+        string node,
+        NodeDefinition definition,
+        JsonElement state,
+        DateTimeOffset? now)
     {
+        if (this.portable is { } functions && definition.Function is { Expression: not null, OutputSchema: PlatformSchemas.Instant } untilExpression)
+        {
+            DateTimeOffset referenceNow = now ?? DateTimeOffset.UnixEpoch;
+            return WorkflowCodeGateway.EvaluatePortableInstant(functions, untilExpression, state, referenceNow).Match(
+                (Node: node, Id: untilExpression.Id, Now: referenceNow),
+                static (ctx, target) => ValidateSleepDuration(ctx.Node, target > ctx.Now ? target - ctx.Now : TimeSpan.Zero, ctx.Id),
+                static (_, failure) => WorkflowCodeOutcome<TimeSpan>.Failed(failure));
+        }
+
         if (definition.Timeout is { } authored)
         {
             return ValidateSleepDuration(node, authored, definition.Function?.Id);
         }
 
-        if (this.portable is { } functions && definition.Function is { Expression: not null } expression)
+        if (this.portable is { } durationFunctions && definition.Function is { Expression: not null } expression)
         {
-            return WorkflowCodeGateway.EvaluatePortableDuration(functions, expression, state).Match(
+            return WorkflowCodeGateway.EvaluatePortableDuration(durationFunctions, expression, state).Match(
                 (Node: node, Id: expression.Id),
                 static (ctx, duration) => ValidateSleepDuration(ctx.Node, duration, ctx.Id),
                 static (_, failure) => WorkflowCodeOutcome<TimeSpan>.Failed(failure));
@@ -587,6 +603,9 @@ internal sealed class WorkflowPlanner(WorkflowTransitionTable table, IContinuati
     /// <returns>The time to wait, which is not negative. The host adds it to its own clock.</returns>
     public TimeSpan SleepDuration(string node, NodeDefinition definition, JsonElement state) =>
         this.TrySleepDuration(node, definition, state).Match(static value => value, static failure => Rethrow<TimeSpan>(failure));
+
+    internal TimeSpan SleepDuration(string node, NodeDefinition definition, JsonElement state, DateTimeOffset now) =>
+        this.TrySleepDuration(node, definition, state, now).Match(static value => value, static failure => Rethrow<TimeSpan>(failure));
 
     /// <summary>Dispatch preparation returning a closed outcome instead of throwing on workflow-code failure.</summary>
     /// <param name="dispatch">The dispatch of the node.</param>

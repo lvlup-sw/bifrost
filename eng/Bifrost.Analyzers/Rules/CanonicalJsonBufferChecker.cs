@@ -33,9 +33,13 @@ internal sealed partial class CanonicalJsonBufferChecker
     private readonly HashSet<string> writerOwners;
     private readonly HashSet<string> sortOwners;
     private readonly HashSet<string> detachOwners;
+    private readonly HashSet<string> optionsOwners;
+    private readonly HashSet<string> zeroAllocTargets;
     private readonly string writerEntryPoint;
     private readonly string sortEntryPoint;
     private readonly string detachEntryPoint;
+    private readonly string optionsEntryPoint;
+    private readonly string zeroAllocEntryPoint;
 
     /// <summary>Initializes a new instance of the <see cref="CanonicalJsonBufferChecker"/> class.</summary>
     /// <param name="scope">The rule scope, which carries the owners and the replacement text of each clause.</param>
@@ -50,9 +54,13 @@ internal sealed partial class CanonicalJsonBufferChecker
         this.writerOwners = new HashSet<string>(scope.List(CanonicalJsonBufferRule.WriterOwners), StringComparer.Ordinal);
         this.sortOwners = new HashSet<string>(scope.List(CanonicalJsonBufferRule.SortOwners), StringComparer.Ordinal);
         this.detachOwners = new HashSet<string>(scope.List(CanonicalJsonBufferRule.DetachOwners), StringComparer.Ordinal);
+        this.optionsOwners = new HashSet<string>(scope.List(CanonicalJsonBufferRule.OptionsOwners), StringComparer.Ordinal);
+        this.zeroAllocTargets = new HashSet<string>(scope.List(CanonicalJsonBufferRule.ZeroAllocTargets), StringComparer.Ordinal);
         this.writerEntryPoint = scope.Setting(CanonicalJsonBufferRule.WriterEntryPoint) ?? scope.EntryPoint;
         this.sortEntryPoint = scope.Setting(CanonicalJsonBufferRule.SortEntryPoint) ?? scope.EntryPoint;
         this.detachEntryPoint = scope.Setting(CanonicalJsonBufferRule.DetachEntryPoint) ?? scope.EntryPoint;
+        this.optionsEntryPoint = scope.Setting(CanonicalJsonBufferRule.OptionsEntryPoint) ?? scope.EntryPoint;
+        this.zeroAllocEntryPoint = scope.Setting(CanonicalJsonBufferRule.ZeroAllocEntryPoint) ?? scope.EntryPoint;
     }
 
     /// <summary>Checks a declared field for a thread-affine writer cache.</summary>
@@ -85,7 +93,7 @@ internal sealed partial class CanonicalJsonBufferChecker
         }
     }
 
-    /// <summary>Checks an object creation for a direct writer and for a sorted collection built from object properties.</summary>
+    /// <summary>Checks an object creation for a direct writer, ad-hoc serializer options, and sorted property collections.</summary>
     /// <param name="context">The operation context of an object creation.</param>
     public void CheckCreation(OperationAnalysisContext context)
     {
@@ -93,6 +101,14 @@ internal sealed partial class CanonicalJsonBufferChecker
         if (this.types.IsWriter(creation.Type))
         {
             this.Report(context, this.writerOwners, "new Utf8JsonWriter(...)", this.writerEntryPoint);
+            return;
+        }
+
+        if (this.optionsOwners.Count > 0
+            && this.types.IsSerializerOptions(creation.Type)
+            && !this.types.IsSerializerContext(context.ContainingSymbol?.ContainingType))
+        {
+            this.Report(context, this.optionsOwners, "new JsonSerializerOptions(...)", this.optionsEntryPoint);
             return;
         }
 
@@ -104,12 +120,21 @@ internal sealed partial class CanonicalJsonBufferChecker
         }
     }
 
-    /// <summary>Checks an invocation for a cloned document root, a sort and an insert into a sorted collection.</summary>
+    /// <summary>Checks an invocation for a cloned document root, a sort, an insert into a sorted collection, or string-allocating reads inside canonical owners.</summary>
     /// <param name="context">The operation context of an invocation.</param>
     public void CheckInvocation(OperationAnalysisContext context)
     {
         var invocation = (IInvocationOperation)context.Operation;
         var method = invocation.TargetMethod;
+        if (method.Name == "GetString"
+            && this.zeroAllocTargets.Count > 0
+            && this.types.IsElement(method.ContainingType)
+            && TypeNames.EnclosingIn(context.ContainingSymbol, this.zeroAllocTargets) is not null)
+        {
+            this.ReportTarget(context, "JsonElement.GetString()", this.zeroAllocEntryPoint);
+            return;
+        }
+
         if (method.Name == "Clone")
         {
             this.CheckClone(context, invocation);
@@ -127,6 +152,15 @@ internal sealed partial class CanonicalJsonBufferChecker
             this.CheckSortedInsert(context, invocation);
         }
     }
+
+    private void ReportTarget(OperationAnalysisContext context, string call, string entryPoint) =>
+        this.reporter.Report(
+            context.ReportDiagnostic,
+            BfiCatalog.CanonicalJsonBuffer,
+            context.Operation.Syntax.GetLocation(),
+            call,
+            Place(context.ContainingSymbol),
+            entryPoint);
 
     private static string Place(ISymbol? symbol)
     {

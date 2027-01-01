@@ -1822,10 +1822,11 @@ public static partial class BifrostServerRegistration
         internal async Task InitializeAsync(CancellationToken cancellationToken)
         {
             var defaultDispatcher = provider.GetKeyedService<PostgresWorkDispatcher>(options.DefaultPool);
+            int defaultPerTenant = options.ResolveDefaultPoolPerTenantCapacity();
             AllocationLimits effectiveLimits = defaultDispatcher?.Limits ?? new AllocationLimits
             {
                 Pool = options.DefaultPoolCapacity,
-                PerTenant = options.DefaultPoolCapacity,
+                PerTenant = defaultPerTenant,
                 FirstInFirstOut = true,
             };
             int cap = Math.Max(options.DefaultPoolCapacity, effectiveLimits.Pool);
@@ -1833,8 +1834,9 @@ public static partial class BifrostServerRegistration
             var additionalPools = new List<(string Pool, int PendingCapacity, AllocationLimits Limits)>(options.AdditionalPools.Count);
             foreach (var (pool, capacity) in options.AdditionalPools.OrderBy(static pair => pair.Key, StringComparer.Ordinal))
             {
+                int perTenant = options.ResolvePoolPerTenantCapacity(pool);
                 AllocationLimits poolLimits = provider.GetKeyedService<PostgresWorkDispatcher>(pool)?.Limits
-                    ?? new AllocationLimits { Pool = capacity, PerTenant = capacity, FirstInFirstOut = true };
+                    ?? new AllocationLimits { Pool = capacity, PerTenant = perTenant, FirstInFirstOut = true };
                 additionalPools.Add((pool, ServerWorkflowRuntime.PoolLimits(capacity, poolLimits).Pending.Pool, poolLimits));
             }
 

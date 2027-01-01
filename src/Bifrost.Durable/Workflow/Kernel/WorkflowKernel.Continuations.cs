@@ -345,7 +345,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
             buffers.StateJsons[i] = entry.Continuation.StateJson;
             buffers.LoopsJsons[i] = entry.Continuation.LoopsJson;
             buffers.NextEffectScopes[i] = FastUuidV7.CreateHex();
-            buffers.StagedJsons[i] = entry.Continuation.HasDispatch ? entry.Continuation.StagedJson : string.Empty;
+            buffers.StagedJsons[i] = entry.Continuation.HasDispatch ? entry.Continuation.StagedDispatch.ToStoredJson() : string.Empty;
         }
 
         return hasLeaseFence;

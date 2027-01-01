@@ -425,6 +425,31 @@ public sealed record PortableCompensationV1 : IJsonOnDeserialized, IJsonOnSerial
 }
 
 /// <summary>
+/// The `now` input of a sleep target-instant expression: the authoritative recorded database clock (U-16).
+/// </summary>
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed record PortableDatabaseClockV1 : IJsonOnDeserialized, IJsonOnSerializing
+{
+    /// <summary>
+    /// The authoritative PostgreSQL timestamp captured at transition planning.
+    /// </summary>
+    [JsonPropertyName("now")]
+    [JsonRequired]
+    public string Now { get; init; } = default!;
+
+    void IJsonOnDeserialized.OnDeserialized() =>
+        ValidateRequiredReferences();
+
+    void IJsonOnSerializing.OnSerializing() =>
+        ValidateRequiredReferences();
+
+    private void ValidateRequiredReferences()
+    {
+        global::Bifrost.Contracts.ContractJsonValidation.RequireNotNull(Now, "PortableDatabaseClockV1.now");
+    }
+}
+
+/// <summary>
 /// An exact decimal literal in its string form.
 /// </summary>
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
@@ -653,6 +678,9 @@ public sealed record PortableInputShapesV1 : IJsonOnDeserialized, IJsonOnSeriali
     [JsonRequired]
     public PortableOccurrenceV1 Occurrence { get; init; } = default!;
 
+    [JsonPropertyName("now")]
+    public PortableDatabaseClockV1? Now { get; init; }
+
     void IJsonOnDeserialized.OnDeserialized() =>
         ValidateRequiredReferences();
 
@@ -723,6 +751,9 @@ public enum PortableInputV1
 
     [JsonStringEnumMemberName("occurrence")]
     Occurrence,
+
+    [JsonStringEnumMemberName("now")]
+    Now,
 }
 
 public sealed class PortableInputV1JsonConverter : JsonConverter<PortableInputV1>
@@ -749,6 +780,7 @@ public sealed class PortableInputV1JsonConverter : JsonConverter<PortableInputV1
             "receipt" => PortableInputV1.Receipt,
             "input" => PortableInputV1.Input,
             "occurrence" => PortableInputV1.Occurrence,
+            "now" => PortableInputV1.Now,
             _ => throw new JsonException("Unknown PortableInputV1 wire token."),
         };
     }
@@ -770,6 +802,7 @@ public sealed class PortableInputV1JsonConverter : JsonConverter<PortableInputV1
             PortableInputV1.Receipt => "receipt",
             PortableInputV1.Input => "input",
             PortableInputV1.Occurrence => "occurrence",
+            PortableInputV1.Now => "now",
             _ => throw new JsonException("Unknown PortableInputV1 value."),
         };
 

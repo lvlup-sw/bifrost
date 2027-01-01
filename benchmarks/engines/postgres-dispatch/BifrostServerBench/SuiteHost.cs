@@ -81,6 +81,7 @@ internal sealed class SuiteHost
             options.TenantClaimType = "bifrost:tenant";
             options.ProgramAuthorizationPolicy = SuiteClient.PublishGrant;
             options.DefaultPoolCapacity = capacity;
+            options.DefaultPoolPerTenantCapacity = settings.PerTenant;
             options.StepLeaseDuration = TimeSpan.FromSeconds(settings.LeaseS);
             options.CellId = settings.Name;
             options.DomainId = settings.Domain;
@@ -105,10 +106,6 @@ internal sealed class SuiteHost
                 options.PeerDomainEndpoints[peer.Domain] = peer.Server;
             }
         });
-        if (settings.PerTenant is { } perTenant)
-        {
-            LimitTenants(builder.Services, new AllocationLimits { Pool = capacity, PerTenant = perTenant, FirstInFirstOut = true }, TimeSpan.FromSeconds(settings.LeaseS));
-        }
 
         WebApplication app = builder.Build();
         if (settings.Peer is not null)
@@ -148,32 +145,6 @@ internal sealed class SuiteHost
         options.HandlerTrustedRootCertificates.Add(trusted);
         options.RequireHandlerClientCertificate = true;
         options.AllowedHandlerCertificateThumbprints.Add(trusted.Thumbprint);
-    }
-
-    /// <summary>
-    /// Gives the default pool a limit for each tenant. No option of the server sets it, so the driver replaces the dispatcher
-    /// of the pool. All other settings are the ones that the server gives to it.
-    /// </summary>
-    private static void LimitTenants(IServiceCollection services, AllocationLimits limits, TimeSpan lease)
-    {
-        services.Remove(services.Single(service => service.ServiceType == typeof(PostgresWorkDispatcher) && Equals(service.ServiceKey, "default")));
-        services.AddKeyedSingleton("default", (provider, _) =>
-        {
-            ServerWorkflowRuntime? runtime = null;
-            return ServerWorkflowRuntime.CreateCommittedPoolDispatcher(
-                provider.GetRequiredService<NpgsqlDataSource>(),
-                "default",
-                limits,
-                (grant, cancellationToken) => (runtime ??= provider.GetRequiredService<ServerWorkflowRuntime>()).ExecuteDispatchedGrantAsync(grant, cancellationToken),
-                new PostgresWorkDispatcherOptions
-                {
-                    WorkerCount = limits.Pool,
-                    PrefetchPerWorker = 1,
-                    LeaseDuration = lease,
-                    WakeNotifier = provider.GetRequiredService<IPoolWakeNotifier>(),
-                    Drain = provider.GetService<DurableWorkerDrain>(),
-                });
-        });
     }
 }
 

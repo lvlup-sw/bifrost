@@ -23,7 +23,9 @@ namespace BifrostServerBench;
 /// <summary>The SDK worker of a suite cell. It serves the handlers of one workload over HTTP/2.</summary>
 internal static class SuiteWorker
 {
-    private static readonly JsonSerializerOptions StateJson = new(JsonSerializerDefaults.Web) { DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull };
+    private static readonly JsonSerializerOptions StateJson = Bifrost.Buffers.BifrostJsonOptions.Create(
+        JsonSerializerDefaults.Web,
+        static options => options.DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull);
 
     public static JsonElement ToJson(SuiteState state) => JsonSerializer.SerializeToElement(state, StateJson);
 

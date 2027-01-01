@@ -27,6 +27,7 @@ public sealed class BifrostServerOptions
     public FetchHandlerBinding? FetchHandler { get; set; }
 
     private readonly Dictionary<string, int> additionalPools = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, int> additionalPoolPerTenantCapacities = new(StringComparer.Ordinal);
     private byte[] leaseSigningKey = [];
     private byte[] handlerTransportSigningKey = [];
     private TimeSpan handlerSignatureReplayWindow = TimeSpan.FromMinutes(5);
@@ -38,6 +39,7 @@ public sealed class BifrostServerOptions
     private TimeSpan stepSessionMaxAge = DefaultStepSessionMaxAge;
     private string defaultPool = "default";
     private int defaultPoolCapacity = 128;
+    private int? defaultPoolPerTenantCapacity;
     private string tenantClaimType = "tenant";
     private string tenantHeaderName = "X-Bifrost-Tenant";
     private string cellId = Environment.MachineName;
@@ -190,6 +192,25 @@ public sealed class BifrostServerOptions
     }
 
     /// <summary>
+    /// Gets or sets the per-tenant concurrency cap on <see cref="DefaultPool"/>. When <see langword="null"/>, a single
+    /// tenant may use up to <see cref="DefaultPoolCapacity"/> concurrent slots. When set, it must be between 1 and
+    /// <see cref="DefaultPoolCapacity"/>.
+    /// </summary>
+    public int? DefaultPoolPerTenantCapacity
+    {
+        get => this.defaultPoolPerTenantCapacity;
+        set
+        {
+            if (value is { } perTenant)
+            {
+                ArgumentOutOfRangeException.ThrowIfLessThan(perTenant, 1, nameof(value));
+            }
+
+            this.defaultPoolPerTenantCapacity = value;
+        }
+    }
+
+    /// <summary>
     /// Gets the pools that the server serves in addition to <see cref="DefaultPool"/>, with the capacity of each (DR-12).
     /// Each pool has its own dispatcher, lanes, limits and timed waits. A step of a published program runs in the pool
     /// that the program states for its job when the server serves that pool, and in <see cref="DefaultPool"/> when not.
@@ -214,8 +235,54 @@ public sealed class BifrostServerOptions
             throw new ArgumentException($"The pool '{pool}' is already added.", nameof(pool));
         }
 
+        this.additionalPoolPerTenantCapacities[pool] = capacity;
         return this;
     }
+
+    /// <summary>
+    /// Serves one more pool configured with <see cref="ServerPoolOptions"/> (including pool-wide and per-tenant
+    /// concurrency limits).
+    /// </summary>
+    /// <param name="pool">The name of the pool. It must not be the name of <see cref="DefaultPool"/>, and it is added once.</param>
+    /// <param name="configure">Configures the pool limits.</param>
+    /// <returns>These options.</returns>
+    /// <exception cref="ArgumentException">The name is empty or already added.</exception>
+    /// <exception cref="ArgumentNullException"><paramref name="configure"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">The configured capacity or per-tenant capacity is out of range.</exception>
+    public BifrostServerOptions AddPool(string pool, Action<ServerPoolOptions> configure)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(pool);
+        ArgumentNullException.ThrowIfNull(configure);
+        var poolOptions = new ServerPoolOptions();
+        configure(poolOptions);
+        int perTenant = poolOptions.ResolvePerTenantCapacity();
+        if (!this.additionalPools.TryAdd(pool, poolOptions.Capacity))
+        {
+            throw new ArgumentException($"The pool '{pool}' is already added.", nameof(pool));
+        }
+
+        this.additionalPoolPerTenantCapacities[pool] = perTenant;
+        return this;
+    }
+
+    internal int ResolveDefaultPoolPerTenantCapacity()
+    {
+        int resolved = this.defaultPoolPerTenantCapacity ?? this.defaultPoolCapacity;
+        if (resolved > this.defaultPoolCapacity)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(this.DefaultPoolPerTenantCapacity),
+                resolved,
+                $"DefaultPoolPerTenantCapacity ({resolved}) cannot exceed DefaultPoolCapacity ({this.defaultPoolCapacity}).");
+        }
+
+        return resolved;
+    }
+
+    internal int ResolvePoolPerTenantCapacity(string pool) =>
+        this.additionalPoolPerTenantCapacities.TryGetValue(pool, out int perTenant)
+            ? perTenant
+            : this.additionalPools[pool];
 
     /// <summary>Gets or sets the claim type inspected on authenticated <c>ClaimsPrincipal</c> callers for tenant isolation.</summary>
     public string TenantClaimType

@@ -272,6 +272,20 @@
             "description": "The `compensation` input of a compensation position. It is the wire form of the C# `CompensationContext`.",
             "additionalProperties": false
         },
+        "PortableDatabaseClockV1": {
+            "type": "object",
+            "properties": {
+                "now": {
+                    "$ref": "#/$defs/PortableInstantV1",
+                    "description": "The authoritative PostgreSQL timestamp captured at transition planning."
+                }
+            },
+            "required": [
+                "now"
+            ],
+            "description": "The `now` input of a sleep target-instant expression: the authoritative recorded database clock (U-16).",
+            "additionalProperties": false
+        },
         "PortableDecimalV1": {
             "type": "string",
             "pattern": "^(0|-?[1-9][0-9]{0,17}|-?(0|[1-9][0-9]{0,17})\\.[0-9]{0,9}[1-9])$",
@@ -464,6 +478,9 @@
                 "input": {},
                 "occurrence": {
                     "$ref": "#/$defs/PortableOccurrenceV1"
+                },
+                "now": {
+                    "$ref": "#/$defs/PortableDatabaseClockV1"
                 }
             },
             "required": [
@@ -499,7 +516,8 @@
                 "compensation",
                 "receipt",
                 "input",
-                "occurrence"
+                "occurrence",
+                "now"
             ],
             "description": "The named inputs of the function positions. Each position allows only its\nown inputs (DR-3). The type checker refuses any other input.\n\nEach input has one wire shape, which `PortableInputShapesV1` declares\nmember by member. An input that carries application data (`state`,\n`result`, `payload` and `input`) has the pinned schema that its slot\nnames. Every other input is a closed model of this family."
         },

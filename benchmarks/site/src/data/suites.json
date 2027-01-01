@@ -2,7 +2,7 @@
  "schema": 1,
  "plan": {
   "profileSha256": "9d86c760925073e1d747199b69e393ddbf4a79319ee6f584c382f7584f2b2bf6",
-  "matrixSha256": "6468dd857bcbf38c372dc92f845d42fa8d588f7100cd677a0a2fbc55dea152d5",
+  "matrixSha256": "e020aaf83c0a486d83d2b44d8587534cbce51be2d7f369999d90b4f09d115b2b",
   "floors": {
    "min_rounds": 5,
    "min_window_s": 10,
@@ -947,7 +947,7 @@
      {
       "arm": "bifrost-server-c1-tenant-cap-noisy-neighbor",
       "engine": "bifrost-server",
-      "role": "diagnostic",
+      "role": "ranked",
       "bucket": "http2-server"
      },
      {
@@ -978,7 +978,7 @@
     "exclusions": [],
     "notes": {
      "inngest": "The self-hosted server has one queue for each function. The tenant cap separates tenants only when a tenant reaches it. The queues for each key are experimental and off.",
-     "bifrost-server": "The product has no public option for a tenant cap on a server pool. The driver sets the cap through internals, so this arm is not ranked. A server with more than one tenant needs mutual TLS in production mode, so this arm pays for TLS and for signatures. The memory limit of 8 GB covers only PostgreSQL. The server is a process outside of it. A slot of the engine is held from the claim of a step to the commit of its result, so its limit of 128 is tighter than a gate that holds only the bodies.",
+     "bifrost-server": "The driver configures the per-tenant cap through the public BifrostServerOptions.DefaultPoolPerTenantCapacity option and runs the production dispatcher, so this arm is ranked. A server with more than one tenant needs mutual TLS in production mode, so this arm pays for TLS and for signatures. The memory limit of 8 GB covers only PostgreSQL. The server is a process outside of it. A slot of the engine is held from the claim of a step to the commit of its result, so its limit of 128 is tighter than a gate that holds only the bodies.",
      "bifrost": "The arm with the tenant cap also rotates between the tenants of the pool. A slot of the engine is held from the claim of a step to the commit of its result, so its limit of 128 is tighter than a gate that holds only the bodies.",
      "dbos": "A tenant cap needs a partitioned queue, so the runs start through the queue with a 10 ms poll. This queue also has the cap of the handlers, because its caps are the workload.",
      "restate": "The limit of the server also counts a run that waits, so it stays at the vendor default. A gate of the harness in the worker limits the step bodies. A rule of the server caps each tenant. One memory limit of 8 GB covers its server, its store and their page cache. The gate gives its place back when the body returns, before the engine stores the result, so more than 128 runs can be in their claims, checkpoints and commits. PostgreSQL has settings for the size of the host, and Restate has the defaults of its vendor, among them 24 partitions and 2 GiB of RocksDB memory."

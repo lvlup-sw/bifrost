@@ -402,7 +402,7 @@ public sealed partial class ServerWorkflowRuntime
                     ? new WorkflowKernel.StepLeaseClaim(WorkflowKernel.WorkId.From(decided.WorkId), WorkflowKernel.LeaseId.From(decided.LeaseId))
                     : null,
                 decided.EffectScope,
-                transition.StagedJson,
+                transition.StagedDispatch.ToStoredJson(),
                 pool: ReferenceEquals(lane, this.defaultLane) ? null : lane.Name,
                 queueInKernel: decided.CanUseKernelQueue);
         }

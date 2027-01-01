@@ -149,6 +149,15 @@ internal sealed class PortableFunctions : IContinuationBindings
         return rented.Frame.Span(program);
     }
 
+    internal DateTimeOffset Instant(BindingReference function, JsonElement state, DateTimeOffset now)
+    {
+        var program = this.Program(function);
+        this.Observer?.Invoke(function);
+        var clockInput = PortableInputs.DatabaseClock(now);
+        using var rented = new RentedFrameScope(PortableFrame.Rent(this.Counters, state, clockInput));
+        return rented.Frame.Instant(program);
+    }
+
     /// <summary>Evaluates the state function of a run migration.</summary>
     /// <param name="migration">A migration of a workflow of this program.</param>
     /// <param name="state">The state of the run in the schema of its source workflow.</param>
@@ -230,6 +239,9 @@ internal sealed class PortableFunctions : IContinuationBindings
                 case NodeKind.Join:
                     var arm = PortableShape.Object(("arm", PortableShape.PlainText), ("outcome", PortableShape.PlainText), ("state", state));
                     this.Compile(node.Function, true, [state, PortableShape.Array(arm)], "state", "arms");
+                    break;
+                case NodeKind.Sleep when node.Function?.OutputSchema == PlatformSchemas.Instant:
+                    this.Compile(node.Function, false, null, "state", "now");
                     break;
                 default:
                     this.Compile(node.Function, node.Kind == NodeKind.Step, null, "state");
@@ -534,6 +546,12 @@ internal static class PortableInputs
         writer.WriteNumber("generation"u8, value.Generation);
         Instant(writer, "occursAt"u8, value.OccursAt);
     });
+
+    internal static JsonElement DatabaseClock(DateTimeOffset now)
+    {
+        long ticks = now.UtcTicks - (now.UtcTicks % TimeSpan.TicksPerMillisecond);
+        return Build(new DateTimeOffset(ticks, TimeSpan.Zero), static (writer, value) => Instant(writer, "now"u8, value));
+    }
 
     /// <summary>Makes the input <c>receipt</c>: <c>PortableReceiptV1</c>.</summary>
     /// <param name="receipt">The completion receipt.</param>

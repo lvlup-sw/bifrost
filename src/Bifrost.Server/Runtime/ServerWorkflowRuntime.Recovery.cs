@@ -10,6 +10,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Runtime.ExceptionServices;
 using System.Text.Json;
+using Bifrost.Concurrency;
 using Bifrost.Contracts.Generated;
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow.Kernel;
@@ -580,19 +581,20 @@ public sealed partial class ServerWorkflowRuntime
     /// <returns>The first failure of an item that stays for a later sweep, or null. A failure never stops the other items.</returns>
     private async Task<Exception?> DrainDueSleepsCoreAsync(ServerPoolLane lane, CancellationToken cancellationToken)
     {
+        const int PageSize = 256;
         Exception? unserved = null;
         while (!cancellationToken.IsCancellationRequested)
         {
-            var dueWaits = await lane.Kernel.ClaimDueWaitsAsync(lane.Name, 64, cancellationToken);
-            if (dueWaits.Count == 0)
+            var page = await lane.Kernel.ClaimDueWaitsWithHorizonAsync(lane.Name, PageSize, [], [], cancellationToken);
+            if (page.Items.Count == 0)
             {
                 break;
             }
 
-            var page = new DueWaitPage(this, cancellationToken);
-            await page.ServeAsync(dueWaits);
-            unserved ??= page.Unserved;
-            if (dueWaits.Count < 64)
+            var waitPage = new DueWaitPage(this, cancellationToken);
+            await waitPage.ServeAsync(page.Items);
+            unserved ??= waitPage.Unserved;
+            if (page.Items.Count < PageSize)
             {
                 break;
             }
@@ -637,7 +639,9 @@ public sealed partial class ServerWorkflowRuntime
             return;
         }
 
-        DateTimeOffset target = dueAt <= now ? now + TimeSpan.FromMilliseconds(retryWaits ? 50 : 15) : dueAt;
+        DateTimeOffset target = dueAt <= now && retryWaits
+            ? WakeHorizonPolicy.RetryBackoffTarget(now, TimeSpan.FromMilliseconds(50))
+            : WakeHorizonPolicy.ExactTarget(dueAt, now);
         this.ArmLocalWakeTimer(target, notifyPeers: false);
     }
 
@@ -705,7 +709,10 @@ public sealed partial class ServerWorkflowRuntime
         var state = DeserializeStoredStateEnvelope(step.StateJson);
         var loops = JsonSerializer.Deserialize<Dictionary<string, int>>(step.LoopsJson, WireOptions)
             ?? new Dictionary<string, int>(StringComparer.Ordinal);
-        var staged = step.StagedJson is { } json ? DeserializeStoredStagedDispatch(json) : null;
+        bool needsProgramInput = false;
+        var staged = step.StagedJson is { } json
+            ? DeserializeStoredStagedDispatch(json, state?.Payload, out needsProgramInput)
+            : null;
         if (currentNode is null || state is null || staged is null)
         {
             return state is not null && ServerProgramPlanner.IsProgramDeployment(deploymentId)
@@ -729,6 +736,7 @@ public sealed partial class ServerWorkflowRuntime
             EffectScope = effectScope ?? invocationId.ToString("N"),
             HydratePriorMemos = hydratePriorMemos,
             Input = ToJsonElement(staged.Request),
+            NeedsProgramInputReconstruction = needsProgramInput,
             AdmissionDeadlineUtc = AuthoredDeadlineOf(deploymentId, staged),
             Rollback = RollbackStepOf(step.StagedJson),
             ContinuationContext = new StepContinuationContextV1
@@ -860,6 +868,7 @@ public sealed partial class ServerWorkflowRuntime
             {
                 WorkflowStart = parsed.WorkflowStart,
                 Rollback = parsed.Rollback,
+                NeedsProgramInputReconstruction = parsed.NeedsProgramInputReconstruction,
             };
             updatedPayload = JsonSerializer.Serialize(compactRecovered, WireOptions);
         }
@@ -907,8 +916,8 @@ public sealed partial class ServerWorkflowRuntime
                 return null;
             }
 
-            var staged = DeserializeStoredStagedDispatch(candidate.CheckpointStagedJson);
             var state = DeserializeStoredStateEnvelope(candidate.CheckpointStateJson);
+            var staged = DeserializeStoredStagedDispatch(candidate.CheckpointStagedJson, state?.Payload, out bool needsProgramInput);
             var loops = !string.IsNullOrWhiteSpace(candidate.CheckpointLoopsJson)
                 ? JsonSerializer.Deserialize<Dictionary<string, int>>(candidate.CheckpointLoopsJson, WireOptions) ?? new Dictionary<string, int>(StringComparer.Ordinal)
                 : new Dictionary<string, int>(StringComparer.Ordinal);
@@ -932,6 +941,7 @@ public sealed partial class ServerWorkflowRuntime
                 EffectScope = candidate.CheckpointEffectScope ?? invocationId.ToString("N"),
                 HydratePriorMemos = true,
                 Input = ToJsonElement(staged.Request),
+                NeedsProgramInputReconstruction = needsProgramInput,
                 Rollback = RollbackStepOf(candidate.CheckpointStagedJson),
                 ContinuationContext = new StepContinuationContextV1
                 {
@@ -1006,11 +1016,26 @@ public sealed partial class ServerWorkflowRuntime
         RecoverableWorkflowCandidate candidate,
         CancellationToken cancellationToken)
     {
-        var staged = DeserializeStoredStagedDispatch(candidate.CheckpointStagedJson!);
         var stateEnvelope = DeserializeStoredStateEnvelope(candidate.CheckpointStateJson!);
+        var staged = DeserializeStoredStagedDispatch(candidate.CheckpointStagedJson!, stateEnvelope?.Payload, out bool needsProgramInput);
         if (staged is null || stateEnvelope is null)
         {
             return;
+        }
+
+        if (needsProgramInput && candidate.CheckpointNodeKey is { } nodeKey)
+        {
+            staged = await this.ReconstructProgramStagedDispatchAsync(
+                candidate.Tenant,
+                candidate.DeploymentId,
+                candidate.GraphDigest,
+                candidate.WorkflowName,
+                candidate.WorkflowVersion,
+                candidate.Scope,
+                nodeKey,
+                stateEnvelope.Payload,
+                staged,
+                cancellationToken);
         }
 
         var loops = !string.IsNullOrWhiteSpace(candidate.CheckpointLoopsJson)

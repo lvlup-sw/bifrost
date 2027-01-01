@@ -351,7 +351,7 @@ internal static partial class EmbeddedWorkflowKernelStore
             Node = node,
             StateJson = transition.StateJson,
             LoopsJson = transition.LoopsJson,
-            StagedJson = transition.StagedJson,
+            StagedJson = transition.StagedDispatch.ToStoredJson(),
             Pool = pool,
             SideRecords = transition.SideRecords ?? [],
             CallerTransaction = callerTransaction,
@@ -490,7 +490,7 @@ internal static partial class EmbeddedWorkflowKernelStore
         else if (ToWaitTarget(transition) is { } wait && transition.NextNode is { } waitNode)
         {
             successor = WorkflowKernel.WaitSuccessor.WaitAt(
-                waitNode, wait, string.IsNullOrEmpty(transition.StagedJson) ? null : transition.StagedJson);
+                waitNode, wait, string.IsNullOrEmpty(transition.StagedDispatch.ToStoredJson()) ? null : transition.StagedDispatch.ToStoredJson());
         }
         else if (transition.NextNode is null)
         {
@@ -608,7 +608,7 @@ internal static partial class EmbeddedWorkflowKernelStore
         WorkflowKernel.StepLeaseClaim? reserved = null;
         invocationId = transition.PreparedInvocationId ?? Guid.CreateVersion7();
         effectId = invocationId;
-        string? stagedJson = string.IsNullOrEmpty(transition.StagedJson) ? null : transition.StagedJson;
+        string? stagedJson = string.IsNullOrEmpty(transition.StagedDispatch.ToStoredJson()) ? null : transition.StagedDispatch.ToStoredJson();
         CarrierIntent? carrier = host.Service is { } carrierHost && carrierHost.TryGetPoolKernel(pool, out var carrierTarget)
             ? carrierHost.CarrierFor(carrierTarget, tenant, run, transition, continuation: true)
             : null;

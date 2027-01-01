@@ -403,6 +403,40 @@ public sealed class Wave2RulesTests
     }
 
     [Test]
+    public async Task Bfi015RejectsRawStringStagedJsonOnCanonicalTransition()
+    {
+        var scope = AnalyzerHarness.Scope(BfiCatalog.Bfi015, string.Empty);
+        const string source = """
+            using Bifrost.Conventions;
+            namespace Fixture;
+
+            [ClosedOutcome]
+            public abstract record StagedDispatchEnvelope
+            {
+                public sealed record Reconstructible(string Metadata) : StagedDispatchEnvelope;
+                public sealed record Explicit(string Json) : StagedDispatchEnvelope;
+            }
+
+            [CanonicalTransition]
+            public sealed class BadTransition
+            {
+                public string StagedJson => "{}";
+            }
+
+            [CanonicalTransition]
+            public sealed class GoodTransition
+            {
+                public StagedDispatchEnvelope StagedDispatch => new StagedDispatchEnvelope.Reconstructible("{}");
+            }
+            """;
+
+        var result = await AnalyzerHarness.RunAsync(source, scope, markers: true);
+
+        await Assert.That(result.CompilerErrors).IsEmpty();
+        await Assert.That(result.Ids).IsEquivalentTo([BfiCatalog.Bfi015]);
+    }
+
+    [Test]
     public async Task Bfi016RejectsBareReplayKeyAndAllowsContentCheckedOperation()
     {
         var scope = AnalyzerHarness.Scope(BfiCatalog.Bfi016, """
@@ -718,5 +752,117 @@ public sealed class Wave2RulesTests
 
         await Assert.That(result.CompilerErrors).IsEmpty();
         await Assert.That(result.Ids).IsEquivalentTo([BfiCatalog.Bfi013, BfiCatalog.Bfi013, BfiCatalog.Bfi013]);
+    }
+
+    [Test]
+    public async Task Bfi006RejectsDirectStepExecutorBypassAcrossPerRestrictionOwnersAndAllowsRegistry()
+    {
+        var scope = AnalyzerHarness.Scope(BfiCatalog.Bfi006, """
+            "restrictions": [
+              {
+                "symbols": ["Fixture.Lane.Dispatch"],
+                "owners": ["Fixture.KernelService"],
+                "receipts": ["Fixture.SlotReservation"],
+                "entryPoint": "Lane.Dispatch(SlotReservation)"
+              },
+              {
+                "symbols": ["Fixture.IStepExecutor.ExecuteAsync"],
+                "owners": ["Fixture.PoolGrantRegistry"],
+                "receipts": ["Fixture.StepDispatchToken"],
+                "entryPoint": "PoolGrantRegistry.ExecuteAsync(IStepExecutor, StepDispatchToken)"
+              }
+            ]
+            """);
+        const string source = """
+            namespace Fixture;
+            public readonly struct SlotReservation { }
+            public readonly struct StepDispatchToken { }
+            public interface IStepExecutor { void ExecuteAsync(); }
+            public static class Lane
+            {
+                public static void Dispatch() { }
+                public static void Dispatch(SlotReservation reservation) { }
+            }
+            public sealed class PoolGrantRegistry
+            {
+                public void ExecuteAsync(IStepExecutor executor, StepDispatchToken token) => executor.ExecuteAsync();
+            }
+            public sealed class KernelService
+            {
+                public void GoodSlotOwner() => Lane.Dispatch();
+                public void BadStepBypass(IStepExecutor executor) => executor.ExecuteAsync();
+                public void GoodStepDispatch(PoolGrantRegistry registry, IStepExecutor executor, StepDispatchToken token) =>
+                    registry.ExecuteAsync(executor, token);
+            }
+            """;
+
+        var result = await AnalyzerHarness.RunAsync(source, scope);
+
+        await Assert.That(result.CompilerErrors).IsEmpty();
+        await Assert.That(result.Ids).IsEquivalentTo([BfiCatalog.Bfi006]);
+    }
+
+    [Test]
+    public async Task Bfi011RejectsUnscopedStepDispatchTokenAndAllowsUsingScope()
+    {
+        var scope = AnalyzerHarness.Scope(BfiCatalog.Bfi011, """
+            "scopedResources": ["Fixture.StepDispatchToken"]
+            """);
+        const string source = """
+            using System;
+            namespace Fixture;
+            public readonly struct StepDispatchToken : IDisposable { public void Dispose() { } }
+            public sealed class GrantRegistry
+            {
+                public StepDispatchToken TryActivate() => new StepDispatchToken();
+                public void BadLeak() { _ = TryActivate(); }
+                public void GoodScoped() { using var token = TryActivate(); }
+            }
+            """;
+
+        var result = await AnalyzerHarness.RunAsync(source, scope);
+
+        await Assert.That(result.CompilerErrors).IsEmpty();
+        await Assert.That(result.Ids).IsEquivalentTo([BfiCatalog.Bfi011]);
+    }
+
+    [Test]
+    public async Task Bfi022RejectsAdHocJsonSerializerOptionsAndZeroAllocViolations()
+    {
+        var scope = AnalyzerHarness.Scope(BfiCatalog.Bfi022, """
+            "lists": {
+              "writerOwners": ["Fixture.PooledJsonWriterScope"],
+              "sortOwners": ["Fixture.CanonicalJson"],
+              "detachOwners": ["Fixture.DetachedJson"],
+              "optionsOwners": ["Fixture.BifrostJsonOptions"],
+              "zeroAllocTargets": ["Fixture.CanonicalJsonDigest"]
+            },
+            "settings": {
+              "optionsEntryPoint": "BifrostJsonOptions",
+              "zeroAllocEntryPoint": "JsonMarshal.GetRawUtf8Value"
+            }
+            """);
+        const string source = """
+            using System.Text.Json;
+            namespace Fixture;
+            public static class BifrostJsonOptions
+            {
+                public static JsonSerializerOptions GoodOwner() => new JsonSerializerOptions();
+            }
+            public sealed class BadCaller
+            {
+                public JsonSerializerOptions AdHoc() => new JsonSerializerOptions();
+                public string AllowedOutsideCanonical(JsonElement e, JsonProperty p) => (e.GetString() ?? "") + p.Name;
+            }
+            public static class CanonicalJsonDigest
+            {
+                public static string BadAlloc(JsonElement e, JsonProperty p) => (e.GetString() ?? "") + p.Name;
+            }
+            """;
+
+        var result = await AnalyzerHarness.RunAsync(source, scope);
+
+        await Assert.That(result.CompilerErrors).IsEmpty();
+        await Assert.That(result.Ids).IsEquivalentTo([BfiCatalog.Bfi022, BfiCatalog.Bfi022, BfiCatalog.Bfi022]);
     }
 }

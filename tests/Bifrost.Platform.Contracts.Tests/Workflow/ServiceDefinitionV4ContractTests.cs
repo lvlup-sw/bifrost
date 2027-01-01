@@ -40,7 +40,7 @@ public sealed class ServiceDefinitionV4ContractTests
     [
         ("Step", [("WorkflowLocalStepV4", "expression")]),
         ("Branch case, loop guard", [("WorkflowRouteV4", "expression")]),
-        ("Sleep", [("WorkflowSleepStepV4", "duration")]),
+        ("Sleep", [("WorkflowSleepStepV4", "duration"), ("WorkflowSleepStepV4", "until")]),
         ("Dispatch request, operation key, deadline",
             [("WorkflowDispatchV4", "request"), ("WorkflowDispatchV4", "operation"), ("WorkflowDispatchV4", "deadline")]),
         ("Outcome reducer", [("WorkflowRouteV4", "expression")]),
@@ -67,7 +67,7 @@ public sealed class ServiceDefinitionV4ContractTests
     private static readonly string[] Inputs =
     [
         "state", "result", "failure", "cancellation", "supersession", "review", "payload",
-        "child", "arms", "compensation", "receipt", "input", "occurrence",
+        "child", "arms", "compensation", "receipt", "input", "occurrence", "now",
     ];
 
     /// <summary>The expression kinds of DR-3, a closed set.</summary>
@@ -537,7 +537,7 @@ public sealed class ServiceDefinitionV4ContractTests
               "format version 3": (doc) => { doc.formatVersion = 3; },
               "unknown expression kind": (doc) => { step(doc, "left").expression = { kind: "call", name: "f" }; },
               "unknown operator": (doc) => { step(doc, "join").merge.op = "multiply"; },
-              "unknown input": (doc) => { step(doc, "left").expression = { kind: "field", input: "now", path: [] }; },
+              "unknown input": (doc) => { step(doc, "left").expression = { kind: "field", input: "clock", path: [] }; },
               "member read without a path": (doc) => { step(doc, "left").expression = { kind: "member", operand: { kind: "field", input: "state", path: [] }, path: [] }; },
               "null for an absent member": (doc) => { doc.jobs[0].dependency = null; },
               "undeclared member": (doc) => { step(doc, "left").function = "f"; },

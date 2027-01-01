@@ -128,6 +128,9 @@ namespace PortableExpressions {
 
     /** The context of one schedule occurrence: `PortableOccurrenceV1`. */
     Occurrence: "occurrence",
+
+    /** The recorded database clock instant (`DatabaseNow`) for deterministic deadline evaluation (U-16): `PortableInstantV1`. */
+    Now: "now",
   }
 
   /** The `failure` input of a `Failure` reducer. It is the wire form of the C# `DispatchFailure`. */
@@ -354,6 +357,13 @@ namespace PortableExpressions {
     complete: boolean;
   }
 
+  /** The `now` input of a sleep target-instant expression: the authoritative recorded database clock (U-16). */
+  @extension("additionalProperties", false)
+  model PortableDatabaseClockV1 {
+    /** The authoritative PostgreSQL timestamp captured at transition planning. */
+    now: PortableInstantV1;
+  }
+
   /**
    * The wire shape of each named input, by input name. It has exactly one
    * member for each value of `PortableInputV1`. A member of type `unknown`
@@ -381,6 +391,7 @@ namespace PortableExpressions {
     receipt: PortableReceiptV1;
     input: unknown;
     occurrence: PortableOccurrenceV1;
+    now?: PortableDatabaseClockV1;
   }
 
   /** The operators of a `unary` expression. */

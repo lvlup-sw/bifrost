@@ -251,3 +251,21 @@ internal sealed class DurableSuccessorAttribute : System.Attribute
     /// <summary>Gets or sets a value indicating whether the successor ends the run.</summary>
     public bool Terminal { get; set; }
 }
+
+/// <summary>
+/// Marks a worker or ingress hot-path callable or type that executes per-step, per-retry, per-memo,
+/// or per-signal persistence and must amortize commits through <c>GroupCommitLane&lt;TIn, TOut&gt;</c> (U-21, BFI028).
+/// </summary>
+[System.AttributeUsage(System.AttributeTargets.Method | System.AttributeTargets.Class | System.AttributeTargets.Struct, Inherited = false)]
+internal sealed class HotExecutionPathAttribute : System.Attribute
+{
+}
+
+/// <summary>
+/// Marks a single-row SQL store method that performs an unbatched commit and may not be invoked
+/// directly from a <see cref="HotExecutionPathAttribute"/> callable outside <c>GroupCommitLane</c> (U-21, BFI028).
+/// </summary>
+[System.AttributeUsage(System.AttributeTargets.Method, Inherited = false)]
+internal sealed class SingleRowStoreCommandAttribute : System.Attribute
+{
+}

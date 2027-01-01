@@ -23,8 +23,9 @@ internal static class CanonicalJson
         var properties = new List<KeyValuePair<string, string>>();
         foreach (var property in element.EnumerateObject())
         {
-            string value = property.Value.GetString() ?? throw new FormatException(nullMessage);
-            properties.Add(new(property.Name, value));
+            string value = ReadStringValue(property.Value, nullMessage);
+            string name = DecodePropertyName(property);
+            properties.Add(new(name, value));
         }
 
         properties.Sort(static (a, b) => string.CompareOrdinal(a.Key, b.Key));
@@ -48,16 +49,7 @@ internal static class CanonicalJson
                 writer.WriteEndArray();
                 break;
             case JsonValueKind.String:
-                ReadOnlySpan<byte> rawString = JsonMarshal.GetRawUtf8Value(element);
-                if (rawString.Length >= 2 && rawString.IndexOf((byte)'\\') < 0)
-                {
-                    writer.WriteStringValue(rawString[1..^1]);
-                }
-                else
-                {
-                    writer.WriteStringValue(element.GetString());
-                }
-
+                WriteCanonicalString(writer, JsonMarshal.GetRawUtf8Value(element));
                 break;
             case JsonValueKind.Number:
                 writer.WriteRawValue(JsonMarshal.GetRawUtf8Value(element), skipInputValidation: true);
@@ -167,6 +159,19 @@ internal static class CanonicalJson
         }
     }
 
+    private static void WriteCanonicalString(Utf8JsonWriter writer, ReadOnlySpan<byte> rawString)
+    {
+        if (rawString.Length >= 2 && rawString.IndexOf((byte)'\\') < 0)
+        {
+            writer.WriteStringValue(rawString[1..^1]);
+            return;
+        }
+
+        using var buffer = PooledArrayLease<byte>.Rent(Math.Max(1, rawString.Length));
+        int written = UnescapeQuotedUtf8(rawString, buffer.Span);
+        writer.WriteStringValue(buffer.Span[..written]);
+    }
+
     private static void WriteCanonicalProperty(Utf8JsonWriter writer, JsonProperty prop, bool rejectDuplicateNames)
     {
         ReadOnlySpan<byte> rawName = JsonMarshal.GetRawUtf8PropertyName(prop);
@@ -176,7 +181,9 @@ internal static class CanonicalJson
         }
         else
         {
-            writer.WritePropertyName(prop.Name);
+            using var buffer = PooledArrayLease<byte>.Rent(Math.Max(1, rawName.Length));
+            int written = UnescapePropertyNameUtf8(rawName, buffer.Span);
+            writer.WritePropertyName(buffer.Span[..written]);
         }
 
         WriteTo(writer, prop.Value, rejectDuplicateNames);
@@ -194,7 +201,75 @@ internal static class CanonicalJson
             return leftRaw.SequenceCompareTo(rightRaw);
         }
 
-        return StringComparer.Ordinal.Compare(left.Name, right.Name);
+        using var leftChars = PooledArrayLease<char>.Rent(Math.Max(1, leftRaw.Length));
+        using var rightChars = PooledArrayLease<char>.Rent(Math.Max(1, rightRaw.Length));
+        int leftLen = UnescapePropertyNameUtf16(leftRaw, leftChars.Span);
+        int rightLen = UnescapePropertyNameUtf16(rightRaw, rightChars.Span);
+        return leftChars.Span[..leftLen].SequenceCompareTo(rightChars.Span[..rightLen]);
+    }
+
+    private static string ReadStringValue(JsonElement value, string nullMessage)
+    {
+        if (value.ValueKind == JsonValueKind.Null)
+        {
+            throw new FormatException(nullMessage);
+        }
+
+        if (value.ValueKind != JsonValueKind.String)
+        {
+            throw new InvalidOperationException("The requested operation requires an element of type 'String'.");
+        }
+
+        ReadOnlySpan<byte> raw = JsonMarshal.GetRawUtf8Value(value);
+        if (raw.Length >= 2 && raw.IndexOf((byte)'\\') < 0)
+        {
+            return Encoding.UTF8.GetString(raw[1..^1]);
+        }
+
+        using var buffer = PooledArrayLease<byte>.Rent(Math.Max(1, raw.Length));
+        int written = UnescapeQuotedUtf8(raw, buffer.Span);
+        return Encoding.UTF8.GetString(buffer.Span[..written]);
+    }
+
+    private static string DecodePropertyName(JsonProperty property)
+    {
+        ReadOnlySpan<byte> rawName = JsonMarshal.GetRawUtf8PropertyName(property);
+        if (rawName.IndexOf((byte)'\\') < 0)
+        {
+            return Encoding.UTF8.GetString(rawName);
+        }
+
+        using var buffer = PooledArrayLease<byte>.Rent(Math.Max(1, rawName.Length));
+        int written = UnescapePropertyNameUtf8(rawName, buffer.Span);
+        return Encoding.UTF8.GetString(buffer.Span[..written]);
+    }
+
+    private static int UnescapeQuotedUtf8(ReadOnlySpan<byte> rawQuoted, Span<byte> destination)
+    {
+        var reader = new Utf8JsonReader(rawQuoted);
+        return reader.Read() ? reader.CopyString(destination) : 0;
+    }
+
+    private static int UnescapePropertyNameUtf8(ReadOnlySpan<byte> rawUnquoted, Span<byte> destination)
+    {
+        using var quoted = PooledArrayLease<byte>.Rent(rawUnquoted.Length + 2);
+        var span = quoted.Span;
+        span[0] = (byte)'"';
+        rawUnquoted.CopyTo(span[1..]);
+        span[rawUnquoted.Length + 1] = (byte)'"';
+        var reader = new Utf8JsonReader(span);
+        return reader.Read() ? reader.CopyString(destination) : 0;
+    }
+
+    private static int UnescapePropertyNameUtf16(ReadOnlySpan<byte> rawUnquoted, Span<char> destination)
+    {
+        using var quoted = PooledArrayLease<byte>.Rent(rawUnquoted.Length + 2);
+        var span = quoted.Span;
+        span[0] = (byte)'"';
+        rawUnquoted.CopyTo(span[1..]);
+        span[rawUnquoted.Length + 1] = (byte)'"';
+        var reader = new Utf8JsonReader(span);
+        return reader.Read() ? reader.CopyString(destination) : 0;
     }
 
     private static bool ContainsFourByteUtf8(ReadOnlySpan<byte> utf8)

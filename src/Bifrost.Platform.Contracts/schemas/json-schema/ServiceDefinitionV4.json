@@ -1593,7 +1593,11 @@
                 },
                 "duration": {
                     "$ref": "PortableExpressionV1.json#/$defs/PortableExpressionV1",
-                    "description": "Sleep. Input `state`, result duration. A fixed sleep is a duration literal."
+                    "description": "Sleep. Input `state` (and optional recorded `now`), result duration. A fixed sleep is a duration literal."
+                },
+                "until": {
+                    "$ref": "PortableExpressionV1.json#/$defs/PortableExpressionV1",
+                    "description": "Optional target wake deadline. Input `state` (and optional recorded `now`), result `PortableInstantV1`. Overrides `duration` when present."
                 },
                 "retry": {
                     "$ref": "#/$defs/ServiceRetryPolicyV4"
@@ -1617,7 +1621,7 @@
                 "routes",
                 "duration"
             ],
-            "description": "Waits until a duration passes.",
+            "description": "Waits until a duration passes or until an optional target instant is reached.",
             "additionalProperties": false
         },
         "WorkflowStepV4": {

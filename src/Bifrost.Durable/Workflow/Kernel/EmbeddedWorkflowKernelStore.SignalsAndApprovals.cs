@@ -189,8 +189,9 @@ internal static partial class EmbeddedWorkflowKernelStore
             ? carriers.CarrierFor(targetKernel, tenant, run, current, continuation: expectedRevision != 0, firstGrantDelay: retryDelay)
             : null;
         Guid invocation = carrier?.Request.InvocationId ?? current.PreparedInvocationId ?? Guid.CreateVersion7();
-        string? staged = !string.IsNullOrEmpty(current.StagedJson) && (node is not null || current.StagedJson.Contains("\"rb\"", StringComparison.Ordinal))
-            ? current.StagedJson
+        string currentStagedJson = current.StagedDispatch.ToStoredJson();
+        string? staged = !string.IsNullOrEmpty(currentStagedJson) && (node is not null || currentStagedJson.Contains("\"rb\"", StringComparison.Ordinal))
+            ? currentStagedJson
             : null;
         if (staged is null && node is null && current.TerminalDispatch is { } dispatch)
         {

@@ -2172,7 +2172,7 @@ public sealed record WorkflowSingleChildV4 : WorkflowChildCallV4, IJsonOnDeseria
 }
 
 /// <summary>
-/// Waits until a duration passes.
+/// Waits until a duration passes or until an optional target instant is reached.
 /// </summary>
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record WorkflowSleepStepV4 : WorkflowStepV4, IJsonOnDeserialized, IJsonOnSerializing
@@ -2186,11 +2186,17 @@ public sealed record WorkflowSleepStepV4 : WorkflowStepV4, IJsonOnDeserialized, 
     public IReadOnlyList<WorkflowRouteV4> Routes { get; init; } = default!;
 
     /// <summary>
-    /// Sleep. Input `state`, result duration. A fixed sleep is a duration literal.
+    /// Sleep. Input `state` (and optional recorded `now`), result duration. A fixed sleep is a duration literal.
     /// </summary>
     [JsonPropertyName("duration")]
     [JsonRequired]
     public PortableExpressionV1 Duration { get; init; } = default!;
+
+    /// <summary>
+    /// Optional target wake deadline. Input `state` (and optional recorded `now`), result `PortableInstantV1`. Overrides `duration` when present.
+    /// </summary>
+    [JsonPropertyName("until")]
+    public PortableExpressionV1? Until { get; init; }
 
     [JsonPropertyName("retry")]
     public ServiceRetryPolicyV4? Retry { get; init; }

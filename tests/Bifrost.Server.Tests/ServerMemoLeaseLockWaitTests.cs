@@ -47,7 +47,7 @@ namespace Bifrost.Server.Tests;
 /// </remarks>
 public sealed class ServerMemoLeaseLockWaitTests
 {
-    private const string FixedStatement = "WITH carrier_lease AS MATERIALIZED (";
+    private const string FixedStatement = "bifrost_server.write_attempt_step_memos_batch_v1(";
     private const string StatementFromBeforeTheFix = "WITH active_lease AS (";
     private const string EffectLockStatement = "WITH locked AS MATERIALIZED (";
     private const string EffectLockStatementFromBeforeTheFix = "AND lease_expires_at > clock_timestamp()";
@@ -761,7 +761,11 @@ public sealed class ServerMemoLeaseLockWaitTests
     {
         await Assert.That(result.BlockedProcessIds.Count).IsEqualTo(1);
         await Assert.That(result.BlockedStatements[0]).Contains(statement);
-        await Assert.That(result.BlockedStatements[0]).Contains("FROM bifrost_allocation.intent");
+        if (statement == StatementFromBeforeTheFix)
+        {
+            await Assert.That(result.BlockedStatements[0]).Contains("FROM bifrost_allocation.intent");
+        }
+
         await Assert.That(result.LeaseExpiry).IsEqualTo(before.Lease.ExpiresAt!.Value);
         await Assert.That(result.BlockObservedAt).IsLessThan(result.LeaseExpiry);
         await Assert.That(result.ExpiryPassedAt).IsGreaterThan(result.LeaseExpiry);

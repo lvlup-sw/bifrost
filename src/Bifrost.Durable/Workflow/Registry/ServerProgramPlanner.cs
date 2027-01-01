@@ -288,9 +288,51 @@ internal sealed class ServerProgram
             ?? throw new InvalidOperationException("The program is not held by the host.");
         using var budget = DurableCoordinator.BeginTransitionBudget(execution.Bindings);
         var cursor = DurableCoordinator.ResolveKernelCursorStatic(execution, execution.Table.Entry, state, ImmutableDictionary<string, int>.Empty);
-        return DurableCoordinator.PlanResolvedKernelCursorStatic(
+        var planned = DurableCoordinator.PlanResolvedKernelCursorStatic(
             execution, routes: null, expectedRunRevision: 0, run, cursor.Node, cursor.State, cursor.Iterations, now, terminalEndNode: cursor.End)
             ?? throw new InvalidOperationException("The entry of the workflow has no plan.");
+        return this.AttachTerminalEmission(run, expectedRevision: 0, planned, now, throwOnProjectionFailure: true)!;
+    }
+
+    /// <summary>
+    /// Deterministically reconstructs the step input payload for <paramref name="nodeKey"/> from the
+    /// committed <paramref name="state"/> using the pinned portable program (U-12).
+    /// </summary>
+    /// <param name="run">The run identity.</param>
+    /// <param name="nodeKey">The dispatch node key.</param>
+    /// <param name="state">The committed state payload.</param>
+    /// <param name="input">Receives the reconstructed step input element.</param>
+    /// <param name="error">Receives the failure reason when reconstruction fails.</param>
+    /// <returns>True when the dispatch node was found and its input was reconstructed.</returns>
+    internal bool TryPrepareDispatchInput(
+        WorkflowRunIdentity run,
+        string nodeKey,
+        JsonElement state,
+        out JsonElement input,
+        out string? error)
+    {
+        var pinned = run with { ActivationId = this.Activation.Manifest.Identity };
+        if (DurableCoordinator.CreateKernelExecutionStatic(this.Catalog, pinned, null, DateTimeOffset.UnixEpoch) is not { } execution)
+        {
+            input = default;
+            error = "KernelExecutionUnavailable";
+            return false;
+        }
+
+        using var budget = DurableCoordinator.BeginTransitionBudget(execution.Bindings);
+        var (prepared, failureMessage) = execution.Planner.TryPrepare(pinned, nodeKey, Guid.CreateVersion7(), state).Match(
+            static intent => ((DispatchIntent?)intent, (string?)null),
+            static failure => ((DispatchIntent?)null, failure.Exception.Message));
+        if (prepared is null)
+        {
+            input = default;
+            error = string.IsNullOrWhiteSpace(failureMessage) ? "StepInputPreparationFailed" : failureMessage;
+            return false;
+        }
+
+        input = DetachedJson.ParseElement(prepared.InputBytes.AsSpan());
+        error = null;
+        return true;
     }
 
     /// <summary>
@@ -378,7 +420,7 @@ internal sealed class ServerProgram
         }
 
         using var budget = DurableCoordinator.BeginTransitionBudget(execution.Bindings);
-        return execution.Walker.TrySleepDuration(node, definition, state).Match(
+        return execution.Walker.TrySleepDuration(node, definition, state, now).Match(
             static duration => WorkflowCodeOutcome<TimeSpan?>.Succeeded(duration),
             static failure => WorkflowCodeOutcome<TimeSpan?>.Failed(failure));
     }
@@ -451,7 +493,7 @@ internal sealed class ServerProgram
             transition.Carry([record]);
         }
 
-        return transition;
+        return this.AttachTerminalEmission(run, expectedRevision, transition, now, throwOnProjectionFailure: false);
     }
 
     /// <summary>
@@ -545,8 +587,13 @@ internal sealed class ServerProgram
     /// <returns>The transition, or null when the node is not a signal wait of the program.</returns>
     internal DurableCoordinator.EmbeddedKernelTransition? PlanSignal(
         WorkflowRunIdentity run, int expectedRevision, string node, JsonElement state, ImmutableDictionary<string, int> loops, JsonElement payload, string deliveryId, DateTimeOffset now) =>
-        DurableCoordinator.PlanEmbeddedKernelSignalConsumed(
-            this.Catalog, routes: null, run, expectedRevision, node, state, loops, runOriginJson: null, payload, now, deliveryId);
+        this.AttachTerminalEmission(
+            run,
+            expectedRevision,
+            DurableCoordinator.PlanEmbeddedKernelSignalConsumed(
+                this.Catalog, routes: null, run, expectedRevision, node, state, loops, runOriginJson: null, payload, now, deliveryId),
+            now,
+            throwOnProjectionFailure: false);
 
     /// <summary>Plans the transition of an approval decision or of an approval timeout (DR-4, DR-5).</summary>
     /// <param name="run">The run.</param>
@@ -559,8 +606,13 @@ internal sealed class ServerProgram
     /// <returns>The transition, or null when the node is not an approval of the program.</returns>
     internal DurableCoordinator.EmbeddedKernelTransition? PlanApproval(
         WorkflowRunIdentity run, int expectedRevision, string node, JsonElement state, ImmutableDictionary<string, int> loops, DurableApprovalOutcome outcome, DateTimeOffset now) =>
-        DurableCoordinator.PlanEmbeddedKernelApprovalDecision(
-            this.Catalog, routes: null, run, expectedRevision, node, state, loops, runOriginJson: null, outcome, now);
+        this.AttachTerminalEmission(
+            run,
+            expectedRevision,
+            DurableCoordinator.PlanEmbeddedKernelApprovalDecision(
+                this.Catalog, routes: null, run, expectedRevision, node, state, loops, runOriginJson: null, outcome, now),
+            now,
+            throwOnProjectionFailure: false);
 
     /// <summary>Plans the transition of a due sleep or of a signal timeout (DR-4, DR-5).</summary>
     /// <param name="due">The claimed wake, with the deployment id that the run stores.</param>
@@ -570,9 +622,121 @@ internal sealed class ServerProgram
     {
         ArgumentNullException.ThrowIfNull(due);
         var pinned = due with { Run = due.Run with { DeploymentId = this.Activation.Manifest.Identity } };
-        return due.QueueKind == WorkflowKernel.QueueKindSignalTimeout
+        var transition = due.QueueKind == WorkflowKernel.QueueKindSignalTimeout
             ? DurableCoordinator.PlanEmbeddedKernelSignalTimeout(this.Catalog, routes: null, pinned, now)
             : DurableCoordinator.PlanEmbeddedKernelSleepWake(this.Catalog, routes: null, pinned, now);
+        var identity = new WorkflowRunIdentity(
+            due.Tenant,
+            due.Run.Scope,
+            due.Run.Generation,
+            new VersionedKey(due.Run.WorkflowName, due.Run.WorkflowVersion),
+            due.Run.GraphDigest)
+        {
+            ActivationId = this.Activation.Manifest.Identity,
+        };
+        return this.AttachTerminalEmission(identity, due.Revision, transition, now, throwOnProjectionFailure: true);
+    }
+
+    private DurableCoordinator.EmbeddedKernelTransition? AttachTerminalEmission(
+        WorkflowRunIdentity run,
+        int expectedRevision,
+        DurableCoordinator.EmbeddedKernelTransition? transition,
+        DateTimeOffset now,
+        bool throwOnProjectionFailure)
+    {
+        if (transition is null
+            || transition.Failure is not null
+            || transition.TerminalEndNode is not { Length: > 0 } endNode
+            || this.Table(run.Workflow.Name, run.Workflow.Version) is not { } table
+            || !table.Nodes.TryGetValue(endNode, out var def)
+            || def.Emit is not { } emit)
+        {
+            return transition;
+        }
+
+        int committedRevision = expectedRevision + 1;
+        Guid emissionId = WorkflowEmissionReceipt.Key(run, committedRevision, endNode, arm: null);
+        Guid runDocId = WorkflowRunDocument.Key(run);
+        var completion = new CompletionReceipt(
+            emissionId,
+            runDocId,
+            run.Tenant,
+            run.Scope,
+            run.Generation,
+            run.Workflow,
+            run.GraphDigest,
+            this.Activation.Manifest.Identity,
+            endNode,
+            committedRevision,
+            Approval: null,
+            InvocationId: null,
+            WorkId: null,
+            OutcomeRevision: null,
+            ChildCallId: null);
+        JsonElement receiptArg = PortableInputs.Receipt(completion);
+        var (projected, projectionError) = WorkflowCodeGateway.Invoke(this.functions, emit.Projection, [transition.StateElement, receiptArg], "terminal-projection").Match(
+            static value => (value, (WorkflowCodeFailure?)null),
+            static failure => (default(JsonElement), (WorkflowCodeFailure?)failure));
+        if (projectionError is { } failed)
+        {
+            if (throwOnProjectionFailure)
+            {
+                failed.Throw();
+            }
+
+            return BuildProjectionReviewTransition(run, expectedRevision, committedRevision, endNode, transition, failed, now);
+        }
+
+        string payloadJson = projected.GetRawText();
+        string payloadDigest = Utf8Sha256.HexLower(payloadJson);
+        string codecDigest = this.SchemaDigest(emit.Projection.OutputSchema) ?? string.Empty;
+        var receipt = new WorkflowEmissionReceipt(
+            emissionId,
+            completion,
+            emit.Projection.OutputSchema,
+            emit.MessageVersion,
+            codecDigest,
+            payloadDigest,
+            payloadJson);
+        string receiptJson = JsonSerializer.Serialize(receipt, DurableWebJsonContext.Default.WorkflowEmissionReceipt);
+        transition.Carry([WorkflowKernel.KernelSideRecord.TerminalMessage(
+            emissionId,
+            emit.MessageVersion,
+            endNode,
+            emit.Projection.OutputSchema,
+            codecDigest,
+            payloadDigest,
+            receiptJson)]);
+        return transition;
+    }
+
+    private static DurableCoordinator.EmbeddedKernelTransition BuildProjectionReviewTransition(
+        WorkflowRunIdentity run,
+        int expectedRevision,
+        int committedRevision,
+        string endNode,
+        DurableCoordinator.EmbeddedKernelTransition transition,
+        WorkflowCodeFailure failed,
+        DateTimeOffset now)
+    {
+        var review = DurableCoordinator.ReviewEmbeddedKernelDecision(
+            expectedRevision,
+            run,
+            runOriginJson: null,
+            transition.StateElement,
+            transition.LoopIterations,
+            WorkflowKernel.DecisionFailure.Of(
+                failed.Exception,
+                WorkflowKernel.DecisionInputKind.Position,
+                endNode,
+                "terminal-projection:" + committedRevision.ToString(CultureInfo.InvariantCulture)),
+            now);
+        if (transition.CarriedRecords is { Count: > 0 } carried)
+        {
+            review.Carry(carried);
+        }
+
+        return review;
     }
 
     /// <summary>

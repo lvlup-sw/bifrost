@@ -76,10 +76,14 @@ public static partial class BifrostServerRegistration
         services.TryAddSingleton(static provider => new ServerProgramPlanner(
             provider.GetRequiredService<ProgramRegistry>(),
             provider.GetService<TimeProvider>()));
+        services.AddSingleton(static provider => new ServerMemoWriteLane(
+            ServerDatabase(provider),
+            provider.GetService<TimeProvider>()));
         services.AddSingleton(static provider => new ServerStepStore(
             ServerDatabase(provider),
             provider.GetRequiredService<ServerLeaseTokenCodec>(),
-            provider.GetService<TimeProvider>()));
+            provider.GetService<TimeProvider>(),
+            provider.GetRequiredService<ServerMemoWriteLane>()));
         services.AddSingleton(registration.StepExecutor);
         services.Replace(ServiceDescriptor.Singleton<IStepExecutor>(static provider => provider.GetRequiredService<HttpStepExecutor>()));
         services.AddSingleton(registration.ContinuationBindings);
@@ -201,6 +205,7 @@ public static partial class BifrostServerRegistration
         public void RegisterPools(IServiceCollection services)
         {
             int cap = options.DefaultPoolCapacity;
+            int defaultPerTenant = options.ResolveDefaultPoolPerTenantCapacity();
             int threadFloor = Math.Max(16, cap);
             ThreadPool.GetMinThreads(out int minWorkers, out int minIo);
             int targetMinThreads = Math.Max(32, Math.Min(threadFloor, 64));
@@ -209,7 +214,7 @@ public static partial class BifrostServerRegistration
                 ThreadPool.SetMinThreads(Math.Max(minWorkers, targetMinThreads), Math.Max(minIo, targetMinThreads));
             }
 
-            new PoolRegistration(options, options.DefaultPool, cap, isDefault: true).Register(services);
+            new PoolRegistration(options, options.DefaultPool, cap, defaultPerTenant, isDefault: true).Register(services);
             foreach (string pool in this.additionalPools)
             {
                 PoolRegistration.Additional(options, pool).Register(services);
@@ -327,7 +332,7 @@ public static partial class BifrostServerRegistration
         public bool IsQuiescent() => startup is not { Ready: false } && !runtime.HasActiveRecovery && runtime.IsTimedSweepQuiescent;
     }
 
-    private sealed class PoolRegistration(BifrostServerOptions options, string pool, int capacity, bool isDefault)
+    private sealed class PoolRegistration(BifrostServerOptions options, string pool, int capacity, int perTenantCapacity, bool isDefault)
     {
         public static PoolRegistration Additional(BifrostServerOptions options, string pool)
         {
@@ -336,7 +341,12 @@ public static partial class BifrostServerRegistration
                 throw new ArgumentException($"The pool '{pool}' is the default pool. Add only other pools.", nameof(options));
             }
 
-            return new PoolRegistration(options, pool, options.AdditionalPools[pool], isDefault: false);
+            return new PoolRegistration(
+                options,
+                pool,
+                options.AdditionalPools[pool],
+                options.ResolvePoolPerTenantCapacity(pool),
+                isDefault: false);
         }
 
         public void Register(IServiceCollection services)
@@ -348,7 +358,7 @@ public static partial class BifrostServerRegistration
 
             services.AddBifrostSingletonPostgresWorkDispatcher(
                 pool,
-                new AllocationLimits { Pool = capacity, PerTenant = capacity, FirstInFirstOut = true },
+                new AllocationLimits { Pool = capacity, PerTenant = perTenantCapacity, FirstInFirstOut = true },
                 this.GrantHandler,
                 ServerDatabase,
                 this.Configure);

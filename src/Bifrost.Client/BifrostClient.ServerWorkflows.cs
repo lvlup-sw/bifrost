@@ -715,9 +715,8 @@ public sealed partial class BifrostClient
 
     private static class ServerWireDefaults
     {
-        public static readonly JsonSerializerOptions Options = new(ContractsJson.Options)
-        {
-            WriteIndented = false,
-        };
+        public static readonly JsonSerializerOptions Options = Bifrost.Buffers.BifrostJsonOptions.WithRelaxedEscaping(
+            ContractsJson.Options,
+            static options => options.WriteIndented = false);
     }
 }

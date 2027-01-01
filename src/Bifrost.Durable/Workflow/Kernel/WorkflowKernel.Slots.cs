@@ -534,7 +534,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
             .Text(continuation.LoopsJson)
             .Text(operationKey ?? string.Empty)
             .Text(Guid.CreateVersion7().ToString("N"))
-            .Text(continuation.StagedJson)
+            .Text(continuation.StagedDispatch.ToStoredJson())
             .Text(this.PrefixGenerationScope ? string.Empty : continuation.RunOriginJson ?? string.Empty)
             .Text(this.ServiceSchema)
             .Text(this.DefaultPool)
@@ -623,10 +623,8 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
         int directBudget,
         bool prefixGenScope)
     {
-        string? cursor = this.OrdinaryTenantCursor;
-        int directChosen = this.CanUseStartTenantCursorPassLocked(cursor, directBudget) && cursor is not null
-            ? this.RunStartTenantCursorPassLocked(cursor, startBatch, deferredStarts, seenKeys, directBudget, prefixGenScope)
-            : 0;
+        this.workflowStartQueue.RotatePast(this.OrdinaryTenantCursor);
+        int directChosen = 0;
 
         while (startBatch.Count < MaxGroupCommitBatchSize && this.workflowStartQueue.TryPeek(out var candidateStart))
         {
@@ -660,69 +658,100 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
         }
     }
 
-    private bool CanUseStartTenantCursorPassLocked(string? cursor, int directBudget)
+    /// <summary>
+    /// O(1) per-tenant round-robin ring preventing noisy-tenant starts from head-of-line blocking quiet tenants
+    /// in memory without scanning the full start backlog (#770 PR 1.2).
+    /// </summary>
+    private sealed class TenantRoundRobinStartQueue
     {
-        if (cursor is null || directBudget <= 0 || this.workflowStartQueue.Count <= directBudget)
+        private readonly Dictionary<string, Queue<PendingWorkflowStart>> byTenant = new(StringComparer.Ordinal);
+        private readonly Queue<string> tenantRing = new();
+        private int count;
+
+        internal int Count => this.count;
+
+        internal void Enqueue(PendingWorkflowStart item)
         {
-            return false;
+            if (!this.byTenant.TryGetValue(item.Tenant, out var queue))
+            {
+                queue = new Queue<PendingWorkflowStart>();
+                this.byTenant[item.Tenant] = queue;
+                this.tenantRing.Enqueue(item.Tenant);
+            }
+
+            queue.Enqueue(item);
+            this.count++;
         }
 
-        bool hasOtherTenant = false;
-        foreach (var queued in this.workflowStartQueue)
+        internal bool TryPeek([System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out PendingWorkflowStart? item)
         {
-            if (queued.Continuation.AdmissionDeadline.HasValue)
+            if (this.count == 0 || !this.tenantRing.TryPeek(out string? tenant))
             {
+                item = null;
                 return false;
             }
 
-            if (!hasOtherTenant && !string.Equals(queued.Tenant, cursor, StringComparison.Ordinal))
-            {
-                hasOtherTenant = true;
-            }
+            item = this.byTenant[tenant].Peek();
+            return true;
         }
 
-        return hasOtherTenant;
-    }
-
-    private int RunStartTenantCursorPassLocked(
-        string cursor,
-        List<PendingWorkflowStart> startBatch,
-        List<PendingWorkflowStart> deferredStarts,
-        HashSet<(string Tenant, string Name, int Version, string Scope)> seenKeys,
-        int directBudget,
-        bool prefixGenScope)
-    {
-        int directChosen = 0;
-        int count = this.workflowStartQueue.Count;
-        for (int idx = 0; idx < count; idx++)
+        internal PendingWorkflowStart Dequeue()
         {
-            var candidate = this.workflowStartQueue.Dequeue();
-            if (candidate.CancellationToken.IsCancellationRequested)
+            string tenant = this.tenantRing.Dequeue();
+            var queue = this.byTenant[tenant];
+            var item = queue.Dequeue();
+            this.count--;
+            if (queue.Count == 0)
             {
-                Interlocked.Decrement(ref this.laneDepth);
-                candidate.Tcs.TrySetCanceled(candidate.CancellationToken);
-                continue;
+                this.byTenant.Remove(tenant);
+            }
+            else
+            {
+                this.tenantRing.Enqueue(tenant);
             }
 
-            bool needsDirect = NeedsDirectPoolSlot(candidate.Continuation);
-            if (startBatch.Count >= MaxGroupCommitBatchSize ||
-                string.CompareOrdinal(candidate.Tenant, cursor) <= 0 ||
-                (needsDirect && directChosen >= directBudget))
-            {
-                deferredStarts.Add(candidate);
-                continue;
-            }
-
-            directChosen += TryAcceptStartCandidateLocked(candidate, startBatch, deferredStarts, seenKeys, prefixGenScope, needsDirect) ? 1 : 0;
+            return item;
         }
 
-        for (int i = 0; i < deferredStarts.Count; i++)
+        internal void RotatePast(string? cursor)
         {
-            this.workflowStartQueue.Enqueue(deferredStarts[i]);
+            if (string.IsNullOrEmpty(cursor) || this.tenantRing.Count <= 1)
+            {
+                return;
+            }
+
+            if (this.byTenant.ContainsKey(cursor))
+            {
+                this.RotateRingPastPresentCursor(cursor);
+                return;
+            }
+
+            int limit = this.tenantRing.Count;
+            for (int i = 0; i < limit; i++)
+            {
+                string head = this.tenantRing.Peek();
+                if (string.CompareOrdinal(head, cursor) > 0)
+                {
+                    return;
+                }
+
+                this.tenantRing.Enqueue(this.tenantRing.Dequeue());
+            }
         }
 
-        deferredStarts.Clear();
-        return directChosen;
+        private void RotateRingPastPresentCursor(string cursor)
+        {
+            int limit = this.tenantRing.Count;
+            for (int i = 0; i < limit; i++)
+            {
+                string head = this.tenantRing.Dequeue();
+                this.tenantRing.Enqueue(head);
+                if (string.Equals(head, cursor, StringComparison.Ordinal))
+                {
+                    return;
+                }
+            }
+        }
     }
 
     private static bool TryAcceptStartCandidateLocked(
@@ -1809,7 +1838,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
         state.Step1InvIds[i] = invId;
         Guid effectId = FastUuidV7.CreateWithHex(out string effectScope);
         state.EffectScopes[i] = effectScope;
-        state.StagedJsons[i] = entry.Continuation.StagedJson;
+        state.StagedJsons[i] = entry.Continuation.StagedDispatch.ToStoredJson();
         if (entry.Continuation.HasDispatch &&
             entry.Continuation.NextNode is not null &&
             !this.AdmitThroughAllocatorOnly &&

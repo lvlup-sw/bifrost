@@ -40,7 +40,7 @@ internal sealed class ScopeFile
             [BfiCatalog.Bfi003] = ImmutableArray.Create("projects", "stagingTypes", "receipts", "symbols", "entryPoint"),
             [BfiCatalog.Bfi004] = ImmutableArray.Create("projects", "boundaries", "identityTypes", "checkDurationNarrowing", "entryPoint"),
             [BfiCatalog.Bfi005] = ImmutableArray.Create("projects", "deterministic", "symbols", "entryPoint"),
-            [BfiCatalog.Bfi006] = ImmutableArray.Create("projects", "owners", "receipts", "symbols", "entryPoint"),
+            [BfiCatalog.Bfi006] = ImmutableArray.Create("projects", "owners", "receipts", "symbols", "restrictions", "entryPoint"),
             [BfiCatalog.Bfi007] = ImmutableArray.Create("projects", "catalogs"),
             [BfiCatalog.Bfi008] = ImmutableArray.Create("projects", "owners", "entryPoint"),
             [BfiCatalog.Bfi009] = ImmutableArray.Create("projects", "closedOutcomes", "entryPoint"),
@@ -62,6 +62,7 @@ internal sealed class ScopeFile
             [BfiCatalog.Bfi025] = SubstrateKeys,
             [BfiCatalog.Bfi026] = SubstrateKeys,
             [BfiCatalog.Bfi027] = ImmutableArray.Create("projects", "restrictions", "entryPoint"),
+            [BfiCatalog.Bfi028] = SubstrateKeys,
         }.ToImmutableDictionary(StringComparer.Ordinal);
 
     /// <summary>
@@ -80,9 +81,10 @@ internal sealed class ScopeFile
             [BfiCatalog.Bfi024] = new DeclaredNames(BitsetAndGraphWalkRule.ListNames, BitsetAndGraphWalkRule.SettingNames),
             [BfiCatalog.Bfi025] = new DeclaredNames(RoslynHelperHygieneRule.ListNames, RoslynHelperHygieneRule.SettingNames),
             [BfiCatalog.Bfi026] = new DeclaredNames(UniversalLifecycleAndRetryCeremonyRule.ListNames, UniversalLifecycleAndRetryCeremonyRule.SettingNames),
+            [BfiCatalog.Bfi028] = new DeclaredNames(UnbatchedHotPathPersistenceRule.ListNames, UnbatchedHotPathPersistenceRule.SettingNames),
         }.ToImmutableDictionary(StringComparer.Ordinal);
 
-    private static readonly ImmutableArray<string> RestrictionKeys = ImmutableArray.Create("symbols", "owners", "tables", "entryPoint");
+    private static readonly ImmutableArray<string> RestrictionKeys = ImmutableArray.Create("symbols", "owners", "receipts", "tables", "entryPoint");
 
     private ScopeFile(ImmutableDictionary<string, RuleScope> rules)
     {
@@ -357,11 +359,13 @@ internal sealed class ScopeFile
         }
 
         var owners = Strings(body, "owners", id, problems, required: true);
+        var receipts = Strings(body, "receipts", id, problems, required: false);
         CheckTables(id, body, owners, problems);
         return new Restriction(
             symbols,
             owners,
-            Text(body, "entryPoint", id, problems) ?? rule.EntryPoint);
+            Text(body, "entryPoint", id, problems) ?? rule.EntryPoint,
+            receipts);
     }
 
     /// <summary>

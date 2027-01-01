@@ -1465,7 +1465,7 @@ internal sealed class CrossDomainHttpRelayClient : IDisposable
 {
     private static readonly TimeSpan PerAttemptTimeout = TimeSpan.FromSeconds(10);
     private static readonly TimeSpan RetryStep = TimeSpan.FromMilliseconds(25);
-    private static readonly JsonSerializerOptions RelayJsonOptions = new(JsonSerializerDefaults.Web);
+    private static readonly JsonSerializerOptions RelayJsonOptions = Bifrost.Buffers.BifrostJsonOptions.WebRelaxed;
 
     private readonly HttpClient httpClient;
     private readonly bool ownsClient;
@@ -1922,14 +1922,31 @@ internal sealed class CapacityEscrowOutboxHostedService(
     IPoolWakeNotifier? wakeNotifier = null,
     ILogger? logger = null) : BackgroundService
 {
+    private readonly AsyncMonotonicWakeSignal wakeSignal = new();
+    private long pumpCount;
+
+    /// <summary>Gets the number of completed escrow relay pump iterations.</summary>
+    internal long PumpCount => Volatile.Read(ref this.pumpCount);
+
+    /// <summary>Signals the R14 escrow relay loop immediately, bypassing <see cref="BifrostServerOptions.R14RelayPollInterval"/>.</summary>
+    internal void NotifyEscrowActivity() => _ = this.wakeSignal.Notify();
+
+    public override void Dispose()
+    {
+        base.Dispose();
+        this.wakeSignal.Dispose();
+    }
+
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        while (!stoppingToken.IsCancellationRequested)
+        while (!stoppingToken.IsCancellationRequested && !this.wakeSignal.IsCompleted)
         {
+            long observed = this.wakeSignal.Observe();
             await this.PumpConfiguredPeersAsync(stoppingToken);
+            Interlocked.Increment(ref this.pumpCount);
             try
             {
-                await Task.Delay(options.R14RelayPollInterval, stoppingToken);
+                await this.wakeSignal.WaitForNextBoundedAsync(observed, options.R14RelayPollInterval, stoppingToken);
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {

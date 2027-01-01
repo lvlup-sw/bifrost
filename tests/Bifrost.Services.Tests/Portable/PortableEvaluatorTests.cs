@@ -37,6 +37,7 @@ public sealed class PortableEvaluatorTests
         ["branch-case"] = (None, "true"),
         ["loop-guard"] = (None, "false"),
         ["sleep-duration"] = (None, "\"PT1S\""),
+        ["sleep-until"] = (() => PortableInputs.DatabaseClock(new DateTimeOffset(2026, 12, 17, 0, 0, 0, TimeSpan.Zero)), "\"2026-12-17T00:00:05.000Z\""),
         ["dispatch-request"] = (None, Order),
         ["dispatch-operation"] = (None, "\"charge-1\""),
         ["dispatch-deadline"] = (None, "\"2026-12-17T00:01:00.000Z\""),
@@ -117,7 +118,7 @@ public sealed class PortableEvaluatorTests
 
         await Assert.That(cases.Except(Positions.Keys).Except(elsewhere)).IsEmpty();
         await Assert.That(Positions.Keys.Except(cases)).IsEmpty();
-        await Assert.That(Positions.Count).IsEqualTo(31);
+        await Assert.That(Positions.Count).IsEqualTo(32);
     }
 
     /// <summary>

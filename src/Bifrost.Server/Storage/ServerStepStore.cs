@@ -7,6 +7,7 @@
 using System.Collections.Concurrent;
 using System.Data;
 using System.Globalization;
+using System.Runtime.ExceptionServices;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text.Json;
@@ -15,6 +16,7 @@ using Bifrost.Buffers;
 using Bifrost.Contracts.Generated;
 using Bifrost.Postgres;
 using Npgsql;
+using NpgsqlTypes;
 
 namespace Bifrost.Server;
 
@@ -62,82 +64,12 @@ public sealed partial class ServerStepStore
         """;
 
     /// <summary>
-    /// Inserts one memo under the lease of the step. A step lease has one of two forms (#533 DR-10): an intent row
-    /// (a carrier lease), or the run row with a slot row (a kernel lease). The fence accepts either, and a run
-    /// never has both. The statement follows the ownership protocol of U-10. Each lease form first locks its row
-    /// by its identity. Then <c>checked</c> samples <c>clock_timestamp()</c> once, after the lock. Only a lease
-    /// whose expiry is later than that sample is active, so an expiry equal to the sample is stale, and a lease
-    /// that expires during the lock wait inserts nothing. A check of the expiry in the scan that finds the row
-    /// runs before the lock and is not enough. The share lock stays until the insert commits, so no other owner
-    /// can take the lease between the decision and the insert.
+    /// Calls <c>bifrost_server.write_attempt_step_memos_batch_v1</c> to persist a coalesced batch of sub-step memos
+    /// under carrier (<c>bifrost_allocation.intent</c>) or kernel (<c>workflow_slot</c> + <c>workflow_run</c>)
+    /// <c>FOR SHARE</c> lease fences locked in canonical key order with post-lock <c>clock_timestamp()</c> (U-10, PG001, PG003).
     /// </summary>
-    private const string FencedWriteMemoSql = """
-        WITH carrier_lease AS MATERIALIZED (
-            SELECT i.lease_expires_at
-            FROM bifrost_allocation.intent AS i
-            WHERE i.tenant = $1
-              AND i.invocation_id = $2
-              AND i.generation = $3
-              AND i.work_id = $4
-              AND i.lease_id = $5
-              AND i.outcome_kind IS NULL
-            FOR SHARE
-        ),
-        kernel_lease AS MATERIALIZED (
-            SELECT wr.lease_expires_at
-            FROM bifrost_server.workflow_slot AS s
-            JOIN bifrost_server.workflow_run AS wr
-              ON wr.tenant = s.tenant
-             AND wr.workflow_name = s.workflow_name
-             AND wr.workflow_version = s.workflow_version
-             AND wr.scope = s.scope
-            WHERE s.tenant = $1
-              AND s.work_id = $4
-              AND s.invocation_id = $2
-              AND wr.active_work_id = s.work_id
-              AND wr.generation = $3
-              AND wr.status = 'Running'
-              AND wr.lease_id = $5
-            FOR SHARE OF wr
-        ),
-        locked AS MATERIALIZED (
-            SELECT lease_expires_at FROM carrier_lease
-            UNION ALL
-            SELECT lease_expires_at FROM kernel_lease
-        ),
-        checked AS MATERIALIZED (
-            SELECT locked.lease_expires_at, clock_timestamp() AS observed_at FROM locked
-        ),
-        active_lease AS MATERIALIZED (
-            SELECT 1 AS ok FROM checked WHERE lease_expires_at > observed_at
-        ),
-        inserted AS (
-            INSERT INTO bifrost_effects.attempt_step_memo (tenant, effect_scope, step_key, schema_id, payload)
-            SELECT $1, $6, $7, $8, $9::jsonb
-            FROM active_lease
-            ON CONFLICT (tenant, effect_scope, step_key) DO NOTHING
-            RETURNING payload::text AS payload_text, schema_id
-        ),
-        existing AS (
-            SELECT m.payload::text AS payload_text, m.schema_id
-            FROM bifrost_effects.attempt_step_memo AS m
-            WHERE m.tenant = $1
-              AND m.effect_scope = $6
-              AND m.step_key = $7
-              AND EXISTS (SELECT 1 FROM active_lease)
-        )
-        SELECT
-            EXISTS (SELECT 1 FROM active_lease),
-            COALESCE((SELECT payload_text FROM inserted), (SELECT payload_text FROM existing)),
-            CASE
-                WHEN EXISTS (SELECT 1 FROM inserted) THEN (SELECT schema_id FROM inserted)
-                ELSE (SELECT schema_id FROM existing)
-            END,
-            CASE WHEN (SELECT schema_id FROM existing) = 'bifrost:operation-quota.v1' AND length($6) = 32 THEN EXISTS (
-                SELECT 1 FROM bifrost_effects.attempt_step_memo
-                WHERE tenant = $1 AND effect_scope = '' AND step_key = 'bind:' || $6 || ':' || $7
-            ) ELSE false END
-        """;
+    private const string WriteMemosBatchCallSql =
+        "SELECT o_ord, o_applied, o_payload, o_schema_id, o_forbidden FROM bifrost_server.write_attempt_step_memos_batch_v1($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)";
 
     /// <summary>
     /// Locks the carrier lease of an effect permit or observation and decides whether it is active. The statement
@@ -184,6 +116,7 @@ public sealed partial class ServerStepStore
     private readonly NpgsqlDataSource dataSource;
     private readonly ServerLeaseTokenCodec tokenCodec;
     private readonly TimeProvider clock;
+    private readonly ServerMemoWriteLane? memoLane;
     private readonly ConcurrentDictionary<string, ActiveFetchAttempt> activeFetch = new(StringComparer.Ordinal);
 
     internal ActiveFetchAttempt TrackFetch(string token, FetchHandlerBinding binding) => new(this, token, binding);
@@ -269,12 +202,22 @@ public sealed partial class ServerStepStore
         NpgsqlDataSource dataSource,
         ServerLeaseTokenCodec tokenCodec,
         TimeProvider? clock = null)
+        : this(dataSource, tokenCodec, clock, memoLane: null)
+    {
+    }
+
+    internal ServerStepStore(
+        NpgsqlDataSource dataSource,
+        ServerLeaseTokenCodec tokenCodec,
+        TimeProvider? clock,
+        ServerMemoWriteLane? memoLane)
     {
         ArgumentNullException.ThrowIfNull(dataSource);
         ArgumentNullException.ThrowIfNull(tokenCodec);
         this.dataSource = dataSource;
         this.tokenCodec = tokenCodec;
         this.clock = clock ?? TimeProvider.System;
+        this.memoLane = memoLane;
     }
 
     /// <summary>Computes a <c>sha256:&lt;64 lowercase hex&gt;</c> digest over the UTF-8 JSON representation of <paramref name="element"/>.</summary>
@@ -340,6 +283,7 @@ public sealed partial class ServerStepStore
     /// <param name="request">The fenced memo write request.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <returns>The fence status, stored JSON payload, and stored schema identifier when applied.</returns>
+    [Bifrost.Conventions.HotExecutionPath]
     public async ValueTask<(LeaseFenceStatus Status, JsonElement? StoredValue, string? StoredSchemaId)> WriteFencedMemoAsync(
         ServerMemoWriteRequest request,
         CancellationToken cancellationToken = default)
@@ -365,30 +309,247 @@ public sealed partial class ServerStepStore
             _ => JsonSerializer.Serialize(request.Value, ServerWireJson.Options),
         };
 
-        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(this.dataSource, cancellationToken);
-        var connection = connectionScope.Connection;
-        await using var command = new NpgsqlCommand(FencedWriteMemoSql, connection);
-        PgParamBuilder.For(command.Parameters)
-            .Text(claims.Tenant)
-            .Uuid(claims.InvocationId)
-            .BigInt(claims.Generation)
-            .Uuid(claims.WorkId)
-            .Uuid(claims.LeaseId)
-            .Text(claims.EffectScope)
-            .Text(request.StepKey)
-            .Text(request.SchemaId)
-            .Text(rawValueJson);
+        var item = new ServerMemoWriteLane.MemoWriteBatchItem(
+            claims.Tenant,
+            claims.InvocationId,
+            claims.Generation,
+            claims.WorkId,
+            claims.LeaseId,
+            claims.EffectScope,
+            request.StepKey,
+            request.SchemaId,
+            rawValueJson);
 
-        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-        if (!await reader.ReadAsync(cancellationToken) || !reader.GetBoolean(0))
+        bool batchSafe = IsPostgresJsonbCompatible(rawValueJson, request.StepKey, request.SchemaId);
+        ServerMemoWriteLane.MemoWriteBatchOutcome outcome = batchSafe && this.memoLane is { } lane
+            ? await lane.EnqueueAsync(item, cancellationToken)
+            : await this.ExecuteSingleMemoWriteAsync(item, cancellationToken);
+        if (outcome.Fault is not null)
         {
-            return (ServerAlertSignals.StaleResult(), null, null);
+            ExceptionDispatchInfo.Throw(outcome.Fault);
         }
 
-        string storedText = reader.GetString(1);
-        string? storedSchemaId = PgRowReader.Over(reader).StringOrNull(2);
-        if (reader.GetBoolean(3)) return (LeaseFenceStatus.Forbidden, null, null);
-        return (LeaseFenceStatus.Applied, DetachedJson.ParseElement(storedText), storedSchemaId);
+        return (outcome.Status, outcome.StoredValue, outcome.StoredSchemaId);
+    }
+
+    private static bool IsPostgresJsonbCompatible(string rawValueJson, string stepKey, string? schemaId)
+    {
+        if (stepKey.IndexOf('\0') >= 0 || (schemaId is not null && schemaId.IndexOf('\0') >= 0))
+        {
+            return false;
+        }
+
+        if (rawValueJson.IndexOf('\0') >= 0)
+        {
+            return false;
+        }
+
+        return !ContainsEscapedNullCodePoint(rawValueJson);
+    }
+
+    private static bool ContainsEscapedNullCodePoint(string json)
+    {
+        int index = 0;
+        while ((index = json.IndexOf("\\u0000", index, StringComparison.OrdinalIgnoreCase)) >= 0)
+        {
+            if ((CountPrecedingBackslashes(json, index) & 1) == 0)
+            {
+                return true;
+            }
+
+            index += 6;
+        }
+
+        return false;
+    }
+
+    private static int CountPrecedingBackslashes(string json, int index)
+    {
+        int backslashes = 0;
+        for (int i = index - 1; i >= 0 && json[i] == '\\'; i--)
+        {
+            backslashes++;
+        }
+
+        return backslashes;
+    }
+
+    private static bool IsPostgresDataError(PostgresException exception) =>
+        exception.SqlState is { Length: >= 2 } state && state.StartsWith("22", StringComparison.Ordinal);
+
+    private async ValueTask<ServerMemoWriteLane.MemoWriteBatchOutcome> ExecuteSingleMemoWriteAsync(
+        ServerMemoWriteLane.MemoWriteBatchItem item,
+        CancellationToken cancellationToken)
+    {
+        using var inputLease = PooledArrayLease<ServerMemoWriteLane.MemoWriteBatchItem>.Rent(1);
+        using var outputLease = PooledArrayLease<ServerMemoWriteLane.MemoWriteBatchOutcome>.Rent(1);
+        inputLease.Span[0] = item;
+        outputLease.Span[0] = new ServerMemoWriteLane.MemoWriteBatchOutcome(LeaseFenceStatus.StaleLease, null, null);
+        await ExecuteMemoWriteBatchCoreAsync(this.dataSource, inputLease.Memory[..1], outputLease.Memory[..1], cancellationToken);
+        return outputLease.Span[0];
+    }
+
+    internal static async ValueTask ExecuteMemoWriteBatchAsync(
+        NpgsqlDataSource dataSource,
+        ReadOnlyMemory<ServerMemoWriteLane.MemoWriteBatchItem> inputs,
+        Memory<ServerMemoWriteLane.MemoWriteBatchOutcome> outputs,
+        CancellationToken cancellationToken)
+    {
+        PostgresException? batchFault = null;
+        try
+        {
+            await ExecuteMemoWriteBatchCoreAsync(dataSource, inputs, outputs, cancellationToken);
+            return;
+        }
+        catch (PostgresException ex) when (inputs.Length > 1 && IsPostgresDataError(ex))
+        {
+            batchFault = ex;
+        }
+
+        _ = batchFault;
+        for (int i = 0; i < inputs.Length; i++)
+        {
+            var isolatedOutcome = await ExecuteMemoWriteIsolatedAsync(dataSource, inputs.Span[i], cancellationToken);
+            outputs.Span[i] = isolatedOutcome;
+        }
+    }
+
+    private static async ValueTask<ServerMemoWriteLane.MemoWriteBatchOutcome> ExecuteMemoWriteIsolatedAsync(
+        NpgsqlDataSource dataSource,
+        ServerMemoWriteLane.MemoWriteBatchItem item,
+        CancellationToken cancellationToken)
+    {
+        using var singleIn = PooledArrayLease<ServerMemoWriteLane.MemoWriteBatchItem>.Rent(1);
+        using var singleOut = PooledArrayLease<ServerMemoWriteLane.MemoWriteBatchOutcome>.Rent(1);
+        singleIn.Span[0] = item;
+        singleOut.Span[0] = new ServerMemoWriteLane.MemoWriteBatchOutcome(LeaseFenceStatus.StaleLease, null, null);
+        try
+        {
+            await ExecuteMemoWriteBatchCoreAsync(dataSource, singleIn.Memory[..1], singleOut.Memory[..1], cancellationToken);
+            return singleOut.Span[0];
+        }
+        catch (PostgresException ex) when (IsPostgresDataError(ex))
+        {
+            return new ServerMemoWriteLane.MemoWriteBatchOutcome(LeaseFenceStatus.StaleLease, null, null, Fault: ex);
+        }
+    }
+
+    private static async ValueTask ExecuteMemoWriteBatchCoreAsync(
+        NpgsqlDataSource dataSource,
+        ReadOnlyMemory<ServerMemoWriteLane.MemoWriteBatchItem> inputs,
+        Memory<ServerMemoWriteLane.MemoWriteBatchOutcome> outputs,
+        CancellationToken cancellationToken)
+    {
+        int count = inputs.Length;
+        using var ords = PooledUnnestColumn<int>.Rent(count);
+        using var tenants = PooledUnnestColumn<string>.Rent(count);
+        using var invocationIds = PooledUnnestColumn<Guid>.Rent(count);
+        using var generations = PooledUnnestColumn<long>.Rent(count);
+        using var workIds = PooledUnnestColumn<Guid>.Rent(count);
+        using var leaseIds = PooledUnnestColumn<Guid>.Rent(count);
+        using var effectScopes = PooledUnnestColumn<string>.Rent(count);
+        using var stepKeys = PooledUnnestColumn<string>.Rent(count);
+        using var schemaIds = PooledUnnestColumn<string?>.Rent(count);
+        using var payloads = PooledUnnestColumn<string>.Rent(count);
+
+        PopulateMemoWriteBatchArrays(
+            inputs.Span,
+            ords.Span,
+            tenants.Span,
+            invocationIds.Span,
+            generations.Span,
+            workIds.Span,
+            leaseIds.Span,
+            effectScopes.Span,
+            stepKeys.Span,
+            schemaIds.Span,
+            payloads.Span);
+
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(dataSource, cancellationToken);
+        await using var command = new NpgsqlCommand(WriteMemosBatchCallSql, connectionScope.Connection);
+        PgParamBuilder.For(command.Parameters)
+            .Array(NpgsqlDbType.Integer, ords)
+            .Array(NpgsqlDbType.Text, tenants)
+            .Array(NpgsqlDbType.Uuid, invocationIds)
+            .Array(NpgsqlDbType.Bigint, generations)
+            .Array(NpgsqlDbType.Uuid, workIds)
+            .Array(NpgsqlDbType.Uuid, leaseIds)
+            .Array(NpgsqlDbType.Text, effectScopes)
+            .Array(NpgsqlDbType.Text, stepKeys)
+            .Array(NpgsqlDbType.Text, schemaIds)
+            .Array(NpgsqlDbType.Text, payloads);
+
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        await ReadMemoWriteBatchOutcomesAsync(reader, outputs, cancellationToken);
+    }
+
+    private static void PopulateMemoWriteBatchArrays(
+        ReadOnlySpan<ServerMemoWriteLane.MemoWriteBatchItem> items,
+        Span<int> ords,
+        Span<string> tenants,
+        Span<Guid> invocationIds,
+        Span<long> generations,
+        Span<Guid> workIds,
+        Span<Guid> leaseIds,
+        Span<string> effectScopes,
+        Span<string> stepKeys,
+        Span<string?> schemaIds,
+        Span<string> payloads)
+    {
+        for (int i = 0; i < items.Length; i++)
+        {
+            var item = items[i];
+            ords[i] = i;
+            tenants[i] = item.Tenant;
+            invocationIds[i] = item.InvocationId;
+            generations[i] = item.Generation;
+            workIds[i] = item.WorkId;
+            leaseIds[i] = item.LeaseId;
+            effectScopes[i] = item.EffectScope;
+            stepKeys[i] = item.StepKey;
+            schemaIds[i] = item.SchemaId;
+            payloads[i] = item.RawValueJson;
+        }
+    }
+
+    private static async ValueTask ReadMemoWriteBatchOutcomesAsync(
+        NpgsqlDataReader reader,
+        Memory<ServerMemoWriteLane.MemoWriteBatchOutcome> outputs,
+        CancellationToken cancellationToken)
+    {
+        for (int i = 0; i < outputs.Length; i++)
+        {
+            outputs.Span[i] = new ServerMemoWriteLane.MemoWriteBatchOutcome(LeaseFenceStatus.StaleLease, null, null);
+        }
+
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            var row = PgRowReader.Over(reader);
+            int ord = row.Int32(0);
+            if ((uint)ord >= (uint)outputs.Length)
+            {
+                continue;
+            }
+
+            if (!row.Boolean(1) || row.IsNull(2))
+            {
+                outputs.Span[ord] = new ServerMemoWriteLane.MemoWriteBatchOutcome(ServerAlertSignals.StaleResult(), null, null);
+                continue;
+            }
+
+            string storedText = row.String(2);
+            string? storedSchemaId = row.StringOrNull(3);
+            if (row.Boolean(4))
+            {
+                outputs.Span[ord] = new ServerMemoWriteLane.MemoWriteBatchOutcome(LeaseFenceStatus.Forbidden, null, null);
+                continue;
+            }
+
+            outputs.Span[ord] = new ServerMemoWriteLane.MemoWriteBatchOutcome(
+                LeaseFenceStatus.Applied,
+                DetachedJson.ParseElement(storedText),
+                storedSchemaId);
+        }
     }
 
     /// <summary>

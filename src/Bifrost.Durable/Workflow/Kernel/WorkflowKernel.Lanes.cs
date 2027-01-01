@@ -571,6 +571,8 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
 
     protected abstract AllocationLimits AllocationLimits { get; }
 
+    protected override AllocationLimits? DefaultAllocationLimits => this.AllocationLimits;
+
     protected abstract ValueTask<(NpgsqlConnection Connection, bool Rented)> OpenWorkflowBatchConnectionAsync();
 
     protected abstract ValueTask ReturnWorkflowBatchConnectionAsync(NpgsqlConnection connection, bool rented, bool faulted);
@@ -656,7 +658,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
 
         internal abstract string VisitedJson { get; }
 
-        internal abstract string StagedJson { get; }
+        internal abstract StagedDispatchEnvelope StagedDispatch { get; }
 
         internal virtual Guid? DeterministicRunId => null;
 
@@ -839,7 +841,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
         BatchUpdateContinuationsUnnestSql.Replace(" SKIP LOCKED", string.Empty, StringComparison.Ordinal);
 
     private readonly Lock workflowPoolSlotGate = new();
-    private readonly Queue<PendingWorkflowStart> workflowStartQueue = new();
+    private readonly TenantRoundRobinStartQueue workflowStartQueue = new();
     private readonly Queue<PendingFusedTerminalStep> ordinaryTerminalQueue = new();
     private readonly Queue<PendingFusedTerminalStep> recoveryTerminalQueue = new();
     private readonly CompactHandoffBuffers compactHandoffBuffers = new();
