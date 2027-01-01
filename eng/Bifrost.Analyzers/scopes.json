@@ -124,7 +124,6 @@
               "bifrost_allocation.intent",
               "bifrost_allocation.open_work",
               "bifrost_allocation.outcome",
-              "bifrost_allocation.pool_ordinary_cursor",
               "bifrost_allocation.workflow_pending",
               "bifrost_effects.review_case",
               "bifrost_recovery_control.bucket_directory",
@@ -141,15 +140,12 @@
               "bifrost_server.claim_due_waits_v2",
               "bifrost_server.claim_expired_leases_v2",
               "bifrost_server.claim_queued_leases_v2",
-              "bifrost_server.commit_lane_batch_v1",
               "bifrost_server.commit_transition_v1",
-              "bifrost_server.deliver_signals_and_claim_batch_v1",
               "bifrost_server.deliver_signals_batch_v1",
               "bifrost_server.domain_invocation_inbox",
               "bifrost_server.domain_invocation_outbox",
               "bifrost_server.enqueue_caller_tx_run_v1",
               "bifrost_server.finish_carriers_v2",
-              "bifrost_server.finish_parallel_arms_and_fold_joins_batch_v1",
               "bifrost_server.hand_off_cross_pool_v1",
               "bifrost_server.hand_off_lease_compact_v1",
               "bifrost_server.hand_off_lease_v2",
@@ -160,7 +156,6 @@
               "bifrost_server.park_timed_wait_v1",
               "bifrost_server.read_wake_plan_v1",
               "bifrost_server.read_workflow_snapshots_v1",
-              "bifrost_server.record_approvals_and_claim_batch_v1",
               "bifrost_server.record_no_progress_fault_v1",
               "bifrost_server.register_waits_batch_v1",
               "bifrost_server.release_carriers_v1",
@@ -172,7 +167,6 @@
               "bifrost_server.stamp_held_settlements_v1",
               "bifrost_server.start_children_batch_v1",
               "bifrost_server.workflow_checkpoint",
-              "bifrost_server.workflow_lane_state",
               "bifrost_server.workflow_operator_event",
               "bifrost_server.workflow_queue",
               "bifrost_server.workflow_rollback",
@@ -198,6 +192,7 @@
               "bifrost_allocation.supervisor_launch",
               "bifrost_allocation.workflow_pending",
               "bifrost_server.release_slot_v2",
+              "bifrost_server.renew_leases_v1",
               "bifrost_server.workflow_activation",
               "bifrost_server.workflow_approval",
               "bifrost_server.workflow_arm_outcome",
@@ -302,6 +297,7 @@
               "bifrost_allocation.pool_tenant_active",
               "bifrost_allocation.shard_held_work",
               "bifrost_allocation.workflow_pending",
+              "bifrost_effects.external_effect_permit",
               "bifrost_server.close_visits_v1",
               "bifrost_server.domain_invocation_outbox",
               "bifrost_server.sync_wait_queue_v1",
@@ -311,6 +307,7 @@
               "bifrost_server.workflow_child_link",
               "bifrost_server.workflow_join_barrier",
               "bifrost_server.workflow_operator_event",
+              "bifrost_server.workflow_parked_run",
               "bifrost_server.workflow_queue",
               "bifrost_server.workflow_run",
               "bifrost_server.workflow_signal",
@@ -1462,7 +1459,6 @@
           "Bifrost.Execution.Portable.PortableBudget",
           "Bifrost.Execution.Portable.PortableFrame",
           "Bifrost.Execution.Portable.PortableInputCheck",
-          "Bifrost.Generators.Helpers.PooledJsonWriterScope",
           "Bifrost.Infrastructure.Ledgers.TaskLedger",
           "Bifrost.Schema.Buffers.PooledLeaseToken"
         ]
@@ -1511,8 +1507,7 @@
       "lists": {
         "writerOwners": [
           "Bifrost.Buffers.PooledJsonWriterScope",
-          "Bifrost.Contracts.Buffers.PooledJsonWriterScope",
-          "Bifrost.Generators.Helpers.PooledJsonWriterScope"
+          "Bifrost.Contracts.Buffers.PooledJsonWriterScope"
         ],
         "sortOwners": [
           "Bifrost.Buffers.CanonicalJson"
@@ -2082,6 +2077,46 @@
         ]
       },
       "entryPoint": "a single clean-break declaration without [Obsolete], Legacy* naming, coexisting V1/V2 types, or out-discarding forwarding shims"
+    },
+    "BFI033": {
+      "projects": [
+        "Bifrost",
+        "Bifrost.Agents",
+        "Bifrost.Agents.AgentFramework",
+        "Bifrost.Agents.AgentFramework.Npgsql",
+        "Bifrost.Agents.Mcp",
+        "Bifrost.AspNetCore",
+        "Bifrost.Aspire",
+        "Bifrost.Caching.Fusion",
+        "Bifrost.Client",
+        "Bifrost.Contracts",
+        "Bifrost.Contracts.Codegen",
+        "Bifrost.Durable",
+        "Bifrost.Durable.EntityFrameworkCore",
+        "Bifrost.Durable.RabbitMQ",
+        "Bifrost.Durable.Redis",
+        "Bifrost.Durable.Wolverine",
+        "Bifrost.Generators",
+        "Bifrost.Infrastructure",
+        "Bifrost.Inspector",
+        "Bifrost.Ontology",
+        "Bifrost.Ontology.Embeddings",
+        "Bifrost.Ontology.Generators",
+        "Bifrost.Ontology.MCP",
+        "Bifrost.Ontology.MCP.Hosting",
+        "Bifrost.Ontology.Npgsql",
+        "Bifrost.Platform.Contracts",
+        "Bifrost.Quartz",
+        "Bifrost.Schema",
+        "Bifrost.Schema.Tool",
+        "Bifrost.Server",
+        "Bifrost.Server.Sdk",
+        "Bifrost.Testing",
+        "Bifrost.WorkerRunner.Docker",
+        "Bifrost.WorkerRunner.Hosting",
+        "Bifrost.WorkerRunner.Testing"
+      ],
+      "entryPoint": "a live production caller, deletion of dead code, or a read-only [TestSeam(Reason = \"...\")] inspection probe"
     }
   }
 }

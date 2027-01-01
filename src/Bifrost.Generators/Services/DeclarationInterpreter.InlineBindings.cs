@@ -79,9 +79,6 @@ internal sealed partial class DeclarationInterpreter
         return null;
     }
 
-    /// <summary>Tells whether a catalog explicitly requires portable lowering with <c>[Service(..., Portable = true)]</c>.</summary>
-    internal bool IsPortable(INamedTypeSymbol catalog) => this.GetPortablePreference(catalog) == true;
-
     /// <summary>
     /// Lowers every function position of a portable catalog to a portable expression (DR-6). The catalog opts in as a
     /// whole, so each position must lower. A position that does not lower gives one diagnostic at the span of its first

@@ -81,26 +81,6 @@ internal static class VersionedBlobCodec
         };
     }
 
-    /// <summary>
-    /// Inspects the mandatory 1-byte codec header of an encoded blob.
-    /// </summary>
-    /// <param name="blob">The encoded blob.</param>
-    /// <returns>The codec tag declared by byte 0.</returns>
-    internal static BlobCompressionCodecKind PeekCodec(ReadOnlySpan<byte> blob)
-    {
-        if (blob.IsEmpty)
-        {
-            throw new InvalidDataException("Compressed blob payload cannot be empty.");
-        }
-
-        if (blob[0] > (byte)BlobCompressionCodecKind.Zstandard)
-        {
-            throw new NotSupportedException($"Unsupported blob compression codec header 0x{blob[0]:x2}.");
-        }
-
-        return (BlobCompressionCodecKind)blob[0];
-    }
-
 #if NET11_0_OR_GREATER
     /// <summary>
     /// Computes the fixed 32-bit dictionary identifier for a <see cref="ZstandardDictionary"/>.

@@ -1,8 +1,10 @@
 using Bifrost.Durable.Workflow;
 using Bifrost.Durable.Workflow.Supervisor;
 using Bifrost.Execution;
+using Bifrost.Postgres;
 
 using Microsoft.Extensions.DependencyInjection;
+using Npgsql;
 
 namespace Bifrost.Durable.Tests;
 
@@ -134,6 +136,47 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(bucket.Quota).IsEqualTo(replacement);
         await Assert.That(bucket.Tokens).IsGreaterThanOrEqualTo(1m);
         await Assert.That(bucket.Tokens).IsLessThan(1.1m);
+    }
+
+    /// <summary>One fresh snapshot recovers the concurrent winners and their operation bindings.</summary>
+    [Test]
+    public async Task MemoBatchReadsTheWinnerThatCommittedWhileItsInsertWaited()
+    {
+        await using var fixture = await StartMeteredAsync(new() { MaximumConcurrent = 1, Burst = 1, StartsPerSecond = 1 });
+        using var timeout = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(30)));
+        var ct = timeout.Token;
+        string scope = Guid.NewGuid().ToString("N");
+        await using var blocker = await WorkflowConnectionScope.OpenAsync(fixture.Database, ct);
+        await using var tx = await blocker.Connection.BeginTransactionAsync(ct);
+        await using var insert = new NpgsqlCommand("""
+            INSERT INTO bifrost_effects.attempt_step_memo (tenant, effect_scope, step_key, schema_id, payload)
+            VALUES ('t', $1, 'ordinary', 'stored', '1')
+            """, blocker.Connection, tx);
+        PgParamBuilder.For(insert.Parameters).Text(scope);
+        await insert.ExecuteNonQueryAsync(ct);
+        await PostgresAttemptStepMemoizer.BindOperationAsync(tx, new AttemptStepKey("t", scope, "reserved"), "operation", ct);
+
+        PostgresMemoWriteLane.MemoWriteItem[] items =
+        [
+            new("t", scope, "ordinary", "candidate", "2"),
+            new("t", scope, "uncontended", "new", "3"),
+            new("t", scope, "reserved", null, "4"),
+        ];
+        var results = new PostgresMemoWriteLane.MemoWriteOutcome[items.Length];
+        var batch = PostgresAttemptStepMemoizer.ExecuteMemoWriteBatchAsync(fixture.Database, items, results, ct);
+        await using var waiting = fixture.Database.CreateCommand(
+            "SELECT EXISTS (SELECT FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid)))");
+        PgParamBuilder.For(waiting.Parameters).Int(blocker.Connection.ProcessID);
+        await Bifrost.Tests.Shared.DeterministicLatch.PollUntilAsync(
+            async token => await waiting.ExecuteScalarAsync(token) is true,
+            TimeSpan.FromSeconds(15),
+            ct);
+        await FencedCommit.CommitOnceAsync(tx, ct);
+        await batch;
+
+        await Assert.That(results[0]).IsEqualTo(new PostgresMemoWriteLane.MemoWriteOutcome("1", "stored", false));
+        await Assert.That(results[1]).IsEqualTo(new PostgresMemoWriteLane.MemoWriteOutcome("3", "new", false));
+        await Assert.That(results[2].Metered).IsTrue();
     }
 
     [Test]

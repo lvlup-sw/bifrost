@@ -405,7 +405,7 @@ public sealed partial class ServerWorkflowRuntime
                     return new AllocationOutcome(AllocationOutcomeKind.None, Reason: "RetryDelayed");
                 }
 
-                if (await this.TryRotateLeaseAsync(step.WorkflowStep, retry is null))
+                if (await this.TryRotateLeaseAsync(step.WorkflowStep))
                 {
                     return null;
                 }
@@ -447,7 +447,7 @@ public sealed partial class ServerWorkflowRuntime
             new() { Outcome = new AllocationOutcome(AllocationOutcomeKind.ReviewRequired, Reason: "UnconfirmedExternalEffectPermit") };
 
         [Bifrost.Conventions.HotExecutionPath]
-        private async ValueTask<bool> TryRotateLeaseAsync(bool workflowStep, bool defaultDelay)
+        private async ValueTask<bool> TryRotateLeaseAsync(bool workflowStep)
         {
             AllocationLease? rotated = this.currentGrant.KernelLease
                 ? await lane.Kernel.TryRotateKernelLeaseForRetryAsync(this.currentGrant, this.currentLease, DescribeRun(this.currentPayload), cancellationToken)
@@ -464,11 +464,6 @@ public sealed partial class ServerWorkflowRuntime
             this.currentLease = rotated;
             this.currentPayload = this.currentPayload with { HydratePriorMemos = true };
             this.attemptNumber++;
-            if (defaultDelay)
-            {
-                await Task.Delay(TimeSpan.FromMilliseconds(25), cancellationToken);
-            }
-
             return true;
         }
 

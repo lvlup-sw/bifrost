@@ -1261,7 +1261,7 @@ internal abstract partial class WorkflowKernel
         VisitId? visit = row.GuidOrNull(15) is { } v ? VisitId.From(v) : null;
         DateTimeOffset? visitDeadline = row.DateTimeOffsetOrNull(16);
         WakeToken? visitWakeToken = row.GuidOrNull(17) is { } wt ? WakeToken.From(wt) : null;
-        var facts = new WaitInputFacts(generation, revision, now, visit, visitDeadline);
+        var facts = new WaitInputFacts(generation, revision, now, visit, visitDeadline, row.StringOrNull(5));
         if (code == WaitInputCode.WaitingForDecision)
         {
             WaitSnapshot snapshot = ReadDeliveredSignalSnapshot(row, generation, revision, now, visit, visitDeadline, visitWakeToken);
@@ -1382,7 +1382,7 @@ internal abstract partial class WorkflowKernel
                 : options;
             WaitInputResult result = current.Proposal is null && effectiveOptions.CallerTransaction is null
                 ? await this.EnqueueSignalIngressAsync(current, effectiveOptions, cancellationToken)
-                : (await this.ApplyWaitInputsAsync([current], effectiveOptions, cancellationToken))[0];
+                : await this.ApplySingleWaitInputAsync(current, effectiveOptions, cancellationToken);
             (SignalStep step, WaitSnapshot? snapshot) = ClassifyDeliveredSignalStep(result);
             if (step == SignalStep.Busy)
             {
@@ -3510,7 +3510,7 @@ internal abstract partial class WorkflowKernel
     /// <param name="Now">The clock sample of the function.</param>
     /// <param name="Visit">The visit of the input, or null.</param>
     /// <param name="VisitDeadline">The deadline of that visit, or null.</param>
-    internal readonly record struct WaitInputFacts(RunGeneration? Generation, RunRevision? Revision, DateTimeOffset Now, VisitId? Visit, DateTimeOffset? VisitDeadline);
+    internal readonly record struct WaitInputFacts(RunGeneration? Generation, RunRevision? Revision, DateTimeOffset Now, VisitId? Visit, DateTimeOffset? VisitDeadline, string? Status = null);
 
     /// <summary>A signal that waits for the run, with the content that the host needs to decide.</summary>
     /// <param name="Delivery">The delivery id.</param>

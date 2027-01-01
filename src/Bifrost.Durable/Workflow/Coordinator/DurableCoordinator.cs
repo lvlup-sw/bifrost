@@ -23,6 +23,26 @@ public sealed class WorkflowStartConflictException : InvalidOperationException
 }
 
 /// <summary>Owns the saved lifecycle of a compiled durable workflow on the shared workflow kernel.</summary>
+[Bifrost.Conventions.WorkflowVerb(
+    "start",
+    RequiredMember = nameof(StartAsync),
+    TestBinding = "Bifrost.Durable.Tests.WorkflowCoordinatorTests")]
+[Bifrost.Conventions.WorkflowVerb(
+    "signal",
+    RequiredMember = nameof(DeliverSignalAsync),
+    TestBinding = "Bifrost.Durable.Tests.BatchedSignalIngressAndFoldTests")]
+[Bifrost.Conventions.WorkflowVerb(
+    "approve",
+    RequiredMember = nameof(DecideApprovalAsync),
+    TestBinding = "Bifrost.Durable.Tests.WorkflowCoordinatorTests")]
+[Bifrost.Conventions.WorkflowVerb(
+    "migrate-reviewed",
+    RequiredMember = nameof(MigrateReviewedRunAsync),
+    TestBinding = "Bifrost.Durable.Tests.WorkflowCoordinatorTests")]
+[Bifrost.Conventions.WorkflowVerb(
+    "abandon-reviewed",
+    RequiredMember = nameof(AbandonReviewedRunAsync),
+    TestBinding = "Bifrost.Durable.Tests.WorkflowCoordinatorTests")]
 public sealed partial class DurableCoordinator(
     WorkflowTransactions transactions,
     PostgresAllocator allocator,

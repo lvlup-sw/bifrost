@@ -70,6 +70,10 @@ internal sealed record KernelGraphEligibility(
 /// Hosts the shared PostgreSQL <see cref="WorkflowKernel"/> inside an embedded <see cref="DurableCoordinator"/> process
 /// (#533 DR-2, DR-3, DR-8, DR-9, DR-10).
 /// </summary>
+[Bifrost.Conventions.WorkflowVerb(
+    "recover-in-flight",
+    RequiredMember = nameof(SweepPoolAsync),
+    TestBinding = "Bifrost.Durable.Tests.WorkflowCoordinatorTests")]
 internal sealed partial class EmbeddedWorkflowKernelService(
     IServiceProvider rootServices,
     IEnumerable<HostActivationCheck> registrations,
@@ -647,7 +651,6 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                 carrierCeiling));
             var poolKernel = acquisition.Value;
             poolKernel.RegisterPool(pool, pendingLimits, allocLimits);
-            await poolKernel.TryHydrateLaneStateAsync(conn, cancellationToken);
             started.Register(poolKernel);
             acquisition.CommitTo(started);
         }
@@ -860,7 +863,6 @@ internal sealed partial class EmbeddedWorkflowKernelService(
             ctrlTracker));
         var ctrlKernel = acquisition.Value;
         ctrlKernel.RegisterPool(ctrlPool, ctrlPending, ctrlLimits);
-        await ctrlKernel.TryHydrateLaneStateAsync(conn, cancellationToken);
         started.Register(ctrlKernel);
         acquisition.CommitTo(started);
         this.controlPoolName = ctrlPool;
@@ -3777,7 +3779,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
             transition = adjustedTransition;
         }
 
-        await this.FinishKernelLeaseTerminalStepAsync(
+        return await this.FinishKernelLeaseTerminalStepAsync(
             state,
             payload,
             kernelRun,
@@ -3786,7 +3788,6 @@ internal sealed partial class EmbeddedWorkflowKernelService(
             transition,
             executedAttempts,
             stoppingToken);
-        return false;
     }
 
     private async Task CompleteKernelLeaseCompensationAsync(
@@ -4132,7 +4133,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
         return (false, transition);
     }
 
-    private async Task FinishKernelLeaseTerminalStepAsync(
+    private async Task<bool> FinishKernelLeaseTerminalStepAsync(
         GrantExecutionState state,
         EmbeddedKernelStepPayload payload,
         WorkflowKernel.Run kernelRun,
@@ -4171,7 +4172,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
         {
             trackedLease.InTransition = false;
             await this.HandleFencedKernelTransitionAsync(state.PoolKernel, state.CurrentGrant, state.CurrentLease, kernelRun, stoppingToken);
-            return;
+            return false;
         }
 
         state.LocalSlotOwned = false;
@@ -4184,6 +4185,8 @@ internal sealed partial class EmbeddedWorkflowKernelService(
         {
             this.HintParentWake();
         }
+
+        return false;
     }
 
     private sealed class GrantExecutionState(
@@ -5914,13 +5917,11 @@ internal sealed partial class EmbeddedWorkflowKernelService(
         private readonly AllocationLimits allocationLimits;
         private readonly EmbeddedPoolWorkerBridge workerPool;
         private readonly GroupCommitLane<RetryLeaseRotationRequest, AllocationLease?> retryRotationLane;
+        private readonly GroupCommitLane<ParkRetryBackoffRequest, DateTimeOffset?> retryBackoffParkLane;
         private readonly GroupCommitLane<SignalIngressBatchItem, WaitInputResult> signalIngressLane;
         private readonly GroupCommitLane<WaitInputProposalBatchItem, WaitInputResult> waitInputProposalLane;
         private readonly GroupCommitLane<WaitRegistration, WaitRegistrationResult> waitRegistrationLane;
         private readonly GroupCommitLane<ChildrenStart, ChildrenStartResult> childrenStartLane;
-        private readonly GroupCommitLane<FusedSignalClaimRequest, FusedWaitClaimResult> fusedSignalClaimLane;
-        private readonly GroupCommitLane<FusedApprovalClaimRequest, FusedWaitClaimResult> fusedApprovalClaimLane;
-        private readonly GroupCommitLane<FinishParallelArmRequest, FoldedParallelArmResult> parallelArmFoldLane;
         private readonly Lock wakeTimerGate = new();
         private ITimer? wakeTimer;
         private long armedWakeUtcTicks = long.MaxValue;
@@ -5958,13 +5959,11 @@ internal sealed partial class EmbeddedWorkflowKernelService(
             this.SlotTracker = slotTracker;
             this.workerPool = new EmbeddedPoolWorkerBridge(this, host, slotTracker, LocalSlotToken);
             this.retryRotationLane = this.CreateRetryRotationLane();
+            this.retryBackoffParkLane = this.CreateRetryBackoffParkLane();
             this.signalIngressLane = this.CreateSignalIngressLane();
             this.waitInputProposalLane = this.CreateWaitInputProposalLane();
             this.waitRegistrationLane = this.CreateWaitRegistrationLane();
             this.childrenStartLane = this.CreateChildrenStartLane();
-            this.fusedSignalClaimLane = this.CreateFusedSignalClaimLane();
-            this.fusedApprovalClaimLane = this.CreateFusedApprovalClaimLane();
-            this.parallelArmFoldLane = this.CreateParallelArmFoldLane();
             this.QueueDeniedStarts = true;
             this.CarrierPoolCeiling = poolCeiling;
             this.Supervised = supervised;
@@ -5978,6 +5977,8 @@ internal sealed partial class EmbeddedWorkflowKernelService(
 
         protected override GroupCommitLane<RetryLeaseRotationRequest, AllocationLease?> RetryRotationLane => this.retryRotationLane;
 
+        protected override GroupCommitLane<ParkRetryBackoffRequest, DateTimeOffset?> RetryBackoffParkLane => this.retryBackoffParkLane;
+
         protected override GroupCommitLane<SignalIngressBatchItem, WaitInputResult> SignalIngressLane => this.signalIngressLane;
 
         protected override GroupCommitLane<WaitInputProposalBatchItem, WaitInputResult> WaitInputProposalLane => this.waitInputProposalLane;
@@ -5985,12 +5986,6 @@ internal sealed partial class EmbeddedWorkflowKernelService(
         protected override GroupCommitLane<WaitRegistration, WaitRegistrationResult> WaitRegistrationLane => this.waitRegistrationLane;
 
         protected override GroupCommitLane<ChildrenStart, ChildrenStartResult> ChildrenStartLane => this.childrenStartLane;
-
-        protected override GroupCommitLane<FusedSignalClaimRequest, FusedWaitClaimResult> FusedSignalClaimLane => this.fusedSignalClaimLane;
-
-        protected override GroupCommitLane<FusedApprovalClaimRequest, FusedWaitClaimResult> FusedApprovalClaimLane => this.fusedApprovalClaimLane;
-
-        protected override GroupCommitLane<FinishParallelArmRequest, FoldedParallelArmResult> ParallelArmFoldLane => this.parallelArmFoldLane;
 
         internal string PoolName => this.pool;
 
@@ -6257,13 +6252,11 @@ internal sealed partial class EmbeddedWorkflowKernelService(
             }
 
             await this.retryRotationLane.DisposeAsync();
+            await this.retryBackoffParkLane.DisposeAsync();
             await this.signalIngressLane.DisposeAsync();
             await this.waitInputProposalLane.DisposeAsync();
             await this.waitRegistrationLane.DisposeAsync();
             await this.childrenStartLane.DisposeAsync();
-            await this.fusedSignalClaimLane.DisposeAsync();
-            await this.fusedApprovalClaimLane.DisposeAsync();
-            await this.parallelArmFoldLane.DisposeAsync();
         }
 
         private void OnWakeTimerFired()

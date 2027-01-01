@@ -612,20 +612,59 @@ internal sealed class WorkflowPlanner(WorkflowTransitionTable table, IContinuati
     /// <param name="definition">The sleep node.</param>
     /// <param name="state">The state at the node.</param>
     /// <returns>The closed duration outcome.</returns>
-    public WorkflowCodeOutcome<TimeSpan> TrySleepDuration(string node, NodeDefinition definition, JsonElement state) =>
-        this.TrySleepDuration(node, definition, state, now: null);
+    public WorkflowCodeOutcome<TimeSpan> TrySleepDuration(string node, NodeDefinition definition, JsonElement state)
+    {
+        if (this.portable is not null && definition.Function is { Expression: not null, OutputSchema: PlatformSchemas.Instant } untilExpression)
+        {
+            return WorkflowCodeOutcome<TimeSpan>.Failed(new WorkflowCodeFailure(
+                new InvalidOperationException($"Sleep node '{node}' uses an instant target expression and requires an explicit evaluation clock."),
+                "sleep-duration",
+                untilExpression.Id));
+        }
+
+        return this.TrySleepDurationCore(node, definition, state, referenceNow: null);
+    }
 
     internal WorkflowCodeOutcome<TimeSpan> TrySleepDuration(
         string node,
         NodeDefinition definition,
         JsonElement state,
-        DateTimeOffset? now)
+        DateTimeOffset now) =>
+        this.TrySleepDurationCore(node, definition, state, now);
+
+    /// <summary>Evaluates the target instant of a portable <c>Sleep.until</c> node, or returns <see langword="null"/> when the node sleeps for a relative duration.</summary>
+    internal WorkflowCodeOutcome<DateTimeOffset?> TrySleepTargetInstant(
+        NodeDefinition definition,
+        JsonElement state,
+        DateTimeOffset now)
     {
-        if (this.portable is { } functions && definition.Function is { Expression: not null, OutputSchema: PlatformSchemas.Instant } untilExpression)
+        if (this.portable is not { } functions || definition.Function is not { Expression: not null, OutputSchema: PlatformSchemas.Instant } untilExpression)
         {
-            DateTimeOffset referenceNow = now ?? DateTimeOffset.UnixEpoch;
-            return WorkflowCodeGateway.EvaluatePortableInstant(functions, untilExpression, state, referenceNow).Match(
-                (Node: node, Id: untilExpression.Id, Now: referenceNow),
+            return WorkflowCodeOutcome<DateTimeOffset?>.Succeeded(null);
+        }
+
+        return WorkflowCodeGateway.EvaluatePortableInstant(functions, untilExpression, state, now).Match(
+            static target => WorkflowCodeOutcome<DateTimeOffset?>.Succeeded(target),
+            static failure => WorkflowCodeOutcome<DateTimeOffset?>.Failed(failure));
+    }
+
+    internal DateTimeOffset? SleepTargetInstant(NodeDefinition definition, JsonElement state, DateTimeOffset now) =>
+        this.TrySleepTargetInstant(definition, state, now).Match(
+            static value => value,
+            static failure => Rethrow<DateTimeOffset?>(failure));
+
+    private WorkflowCodeOutcome<TimeSpan> TrySleepDurationCore(
+        string node,
+        NodeDefinition definition,
+        JsonElement state,
+        DateTimeOffset? referenceNow)
+    {
+        if (this.portable is { } functions &&
+            referenceNow is { } clockNow &&
+            definition.Function is { Expression: not null, OutputSchema: PlatformSchemas.Instant } untilExpression)
+        {
+            return WorkflowCodeGateway.EvaluatePortableInstant(functions, untilExpression, state, clockNow).Match(
+                (Node: node, Id: untilExpression.Id, Now: clockNow),
                 static (ctx, target) => ValidateSleepDuration(ctx.Node, target > ctx.Now ? target - ctx.Now : TimeSpan.Zero, ctx.Id),
                 static (_, failure) => WorkflowCodeOutcome<TimeSpan>.Failed(failure));
         }

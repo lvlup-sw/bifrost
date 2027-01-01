@@ -1183,6 +1183,148 @@ public class DeterministicChecksTests
             hits);
     }
 
+    /// <summary>
+    /// Check 23.4 (U-23): <c>BFI033</c> is registered against <c>U-23</c> and enrolled across all Ring 1
+    /// product assemblies, <c>PG017</c> enforces SQL function reachability, and every <c>internal</c>
+    /// method in <c>src/Shared/</c> has at least one caller in <c>src/</c> (or <c>[TestSeam]</c>).
+    /// </summary>
+    [Test]
+    public async Task Check23_4_LiveProductionWiringEnrolledAndSharedHelpersWired()
+    {
+        var catalogText = File.ReadAllText(RepoTree.RequireFile("eng/Bifrost.Analyzers/BfiCatalog.cs"));
+        var scopesText = File.ReadAllText(RepoTree.RequireFile("eng/Bifrost.Analyzers/scopes.json"));
+        var pgGatesText = File.ReadAllText(RepoTree.RequireFile("tests/Bifrost.Architecture.Tests/PlPgSqlProtocolChecksTests.ConservationGates.cs"));
+
+        await Assert.That(catalogText.Contains("\"BFI033\"", StringComparison.Ordinal)).IsTrue()
+            .Because("Check 23.4: BfiCatalog.cs must define BFI033");
+        await Assert.That(scopesText.Contains("\"BFI033\"", StringComparison.Ordinal)).IsTrue()
+            .Because("Check 23.4: scopes.json must activate BFI033 across Ring 1");
+        await Assert.That(pgGatesText.Contains("Pg017_AllActiveSchemaFunctions_AreReachableFromProductionCodeOrTriggers_WithBrokenControl", StringComparison.Ordinal)).IsTrue()
+            .Because("Check 23.4: PlPgSqlProtocolChecksTests must enforce PG017");
+
+        var wordCounts = CountIdentifiersAcrossSrc();
+        var unwiredShared = FindUnwiredSharedInternalMethods(RepoTree.Files("src/Shared", "*.cs"), wordCounts);
+        await Assert.That(unwiredShared).IsEmpty()
+            .Because("Check 23.4: every internal method in src/Shared/ must have a live caller in src/ or a read-only [TestSeam]:\n" + string.Join("\n", unwiredShared));
+    }
+
+    private static readonly Regex CSharpWordPattern = new(@"\b[A-Za-z_][A-Za-z0-9_]*\b", RegexOptions.CultureInvariant);
+
+    private static readonly Regex SharedInternalMethodPattern = new(
+        @"^[ \t]*internal\s+(?:static\s+|async\s+|sealed\s+|override\s+|virtual\s+|unsafe\s+|readonly\s+|new\s+|partial\s+)*(?:[A-Za-z0-9_<>,.?\[\]() ]+?)\s+(?<name>[A-Za-z_][A-Za-z0-9_]*)\s*(?:<[A-Za-z0-9_,\s]+>)?\s*\(",
+        RegexOptions.CultureInvariant | RegexOptions.Multiline);
+
+    private static readonly Regex SharedTypeDeclPattern = new(
+        @"\b(?:class|record|struct|interface|delegate|enum)\s+(?<name>[A-Za-z_][A-Za-z0-9_]*)",
+        RegexOptions.CultureInvariant);
+
+    private static readonly HashSet<string> SkippedSharedMethodNames = new(StringComparer.Ordinal)
+    {
+        "if",
+        "for",
+        "foreach",
+        "while",
+        "switch",
+        "catch",
+        "using",
+        "lock",
+        "return",
+        "new",
+        "nameof",
+        "typeof",
+        "sizeof",
+        "Dispose",
+        "DisposeAsync",
+        "GetEnumerator",
+        "MoveNext",
+        "MoveNextAsync",
+        "Deconstruct",
+        "ToString",
+        "Equals",
+        "GetHashCode",
+    };
+
+    private static Dictionary<string, int> CountIdentifiersAcrossSrc()
+    {
+        var counts = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (var file in RepoTree.Files("src", "*.cs"))
+        {
+            AddIdentifierCounts(File.ReadAllText(file), counts);
+        }
+
+        return counts;
+    }
+
+    private static void AddIdentifierCounts(string text, Dictionary<string, int> counts)
+    {
+        foreach (Match match in CSharpWordPattern.Matches(text))
+        {
+            string word = match.Value;
+            counts[word] = counts.GetValueOrDefault(word) + 1;
+        }
+    }
+
+    private static List<string> FindUnwiredSharedInternalMethods(
+        IEnumerable<string> sharedFiles,
+        Dictionary<string, int> wordCounts)
+    {
+        var unwired = new List<string>();
+        foreach (var file in sharedFiles)
+        {
+            CollectUnwiredSharedMethodsInFile(file, wordCounts, unwired);
+        }
+
+        return unwired;
+    }
+
+    private static void CollectUnwiredSharedMethodsInFile(
+        string file,
+        Dictionary<string, int> wordCounts,
+        List<string> unwired)
+    {
+        string text = File.ReadAllText(file);
+        var declaredTypes = CollectDeclaredTypeNames(text);
+        foreach (Match match in SharedInternalMethodPattern.Matches(text))
+        {
+            if (IsUnwiredSharedMethodMatch(text, match, declaredTypes, wordCounts, out string name))
+            {
+                unwired.Add($"{RepoTree.Relative(file)}: internal method '{name}' has zero callers in src/.");
+            }
+        }
+    }
+
+    private static HashSet<string> CollectDeclaredTypeNames(string text)
+    {
+        var set = new HashSet<string>(StringComparer.Ordinal);
+        foreach (Match match in SharedTypeDeclPattern.Matches(text))
+        {
+            set.Add(match.Groups["name"].Value);
+        }
+
+        return set;
+    }
+
+    private static bool IsUnwiredSharedMethodMatch(
+        string text,
+        Match match,
+        HashSet<string> declaredTypes,
+        Dictionary<string, int> wordCounts,
+        out string name)
+    {
+        name = match.Groups["name"].Value;
+        if (SkippedSharedMethodNames.Contains(name)
+            || declaredTypes.Contains(name)
+            || SharedTypeDeclPattern.IsMatch(match.Value))
+        {
+            return false;
+        }
+
+        int prefixStart = Math.Max(0, match.Index - 240);
+        string prefix = text.Substring(prefixStart, match.Index - prefixStart);
+        return !prefix.Contains("TestSeam", StringComparison.Ordinal)
+            && wordCounts.GetValueOrDefault(name) <= 1;
+    }
+
     private static bool IsCommentLine(string line)
     {
         var trimmed = line.TrimStart();

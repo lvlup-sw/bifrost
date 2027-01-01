@@ -373,8 +373,7 @@ public static partial class BifrostServerRegistration
         private void Configure(PostgresWorkDispatcherOptions dispatcherOptions)
         {
             int workers = WorkersOf(capacity);
-            dispatcherOptions.RequireCommittedLease = true;
-            dispatcherOptions.ExcludedRecoveryScopePrefix = ServerWorkflowRuntime.WorkflowScopePrefix;
+            ServerWorkflowRuntime.ConfigureCommittedPoolDispatcherOptions(dispatcherOptions);
             dispatcherOptions.WorkerCount = workers;
             dispatcherOptions.PrefetchPerWorker = Math.Max(1, (capacity / workers) - 1);
             dispatcherOptions.LeaseDuration = options.StepLeaseDuration;

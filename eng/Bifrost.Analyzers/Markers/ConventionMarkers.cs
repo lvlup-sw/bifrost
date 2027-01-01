@@ -269,3 +269,17 @@ internal sealed class HotExecutionPathAttribute : System.Attribute
 internal sealed class SingleRowStoreCommandAttribute : System.Attribute
 {
 }
+
+/// <summary>
+/// Marks a pure read-only inspection probe or diagnostic hook exposed exclusively to tests (U-23, BFI033).
+/// Requires a non-empty <see cref="Reason"/> and is forbidden on SQL store commands, database persistence
+/// wrappers, and <c>GroupCommitLane&lt;TIn, TOut&gt;</c> paths.
+/// </summary>
+[System.AttributeUsage(
+    System.AttributeTargets.Method | System.AttributeTargets.Property | System.AttributeTargets.Field | System.AttributeTargets.Event,
+    Inherited = false)]
+internal sealed class TestSeamAttribute : System.Attribute
+{
+    /// <summary>Gets or sets the non-empty rationale explaining why this read-only test seam exists.</summary>
+    public string? Reason { get; set; }
+}

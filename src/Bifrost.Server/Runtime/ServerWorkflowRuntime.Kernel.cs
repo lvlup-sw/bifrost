@@ -6,6 +6,7 @@
 
 using System.Globalization;
 using System.Text.Json;
+using Bifrost.Concurrency;
 using Bifrost.Contracts.Generated;
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow;
@@ -60,19 +61,22 @@ public sealed partial class ServerWorkflowRuntime
     internal long KernelLaneBusyRetryCount => this.kernel.BusyRetryCount;
 
     /// <summary>
-    /// Registers the limits of a pool with the kernel of the default lane. When the pool is a served lane, that lane takes
-    /// the same limits, so that its queued drain, its wait inputs and the hand-offs into it reserve under the one set of
-    /// limits that the kernel admits with (U-14). Before, a lane kept the limits of its dispatcher, and a drain under load
-    /// could admit a third run of a tenant whose limit was two.
+    /// A served pool belongs to its own lane. Registering it on the default kernel as well would claim
+    /// the same queue twice and charge the wrong dispatcher for recovered work. The default kernel
+    /// handles additional pools without a dedicated lane.
     /// </summary>
     internal void RegisterKernelPool(
         string pool,
         WorkflowPendingLimits? pendingLimits = null,
         AllocationLimits? allocationLimits = null)
     {
-        this.kernel.RegisterPool(pool, pendingLimits, allocationLimits);
-        if (pendingLimits is { } pending && allocationLimits is { } allocation &&
-            this.lanesByPool.TryGetValue(pool, out var served))
+        if (!this.lanesByPool.TryGetValue(pool, out var served))
+        {
+            this.kernel.RegisterPool(pool, pendingLimits, allocationLimits);
+            return;
+        }
+
+        if (pendingLimits is { } pending && allocationLimits is { } allocation)
         {
             served.UseLimits(pending, allocation);
         }
@@ -148,8 +152,11 @@ public sealed partial class ServerWorkflowRuntime
         /// <summary>Gets the kernel of the pool. Its lanes start, hand off and finish the steps of the pool.</summary>
         internal ServerKernel Kernel { get; }
 
+        /// <summary>Gets or sets the most recent due-wake horizon observed by this pool's timed sweep.</summary>
+        internal DateTimeOffset? KnownWakeHorizon { get; set; }
+
         /// <summary>Gets or sets a value indicating whether the last timed sweep left a due wake, which is a delayed retry in the queue.</summary>
-        /// <remarks>Only the timed sweep of the host reads and writes it, under its gate.</remarks>
+        /// <remarks>Only the timed sweep of the pool reads and writes it while holding this pool's sweep lease.</remarks>
         internal bool RetryDue { get; set; }
 
         private int placeWait;
@@ -203,13 +210,10 @@ public sealed partial class ServerWorkflowRuntime
         private readonly ServerPoolLane lane;
         private readonly DispatcherKernelWorkerPool workerPool;
         private readonly GroupCommitLane<RetryLeaseRotationRequest, AllocationLease?> retryRotationLane;
-        private readonly GroupCommitLane<SignalIngressBatchItem, WaitInputResult> signalIngressLane;
+        private readonly GroupCommitLane<ParkRetryBackoffRequest, DateTimeOffset?> retryBackoffParkLane;
         private readonly GroupCommitLane<WaitInputProposalBatchItem, WaitInputResult> waitInputProposalLane;
         private readonly GroupCommitLane<WaitRegistration, WaitRegistrationResult> waitRegistrationLane;
         private readonly GroupCommitLane<ChildrenStart, ChildrenStartResult> childrenStartLane;
-        private readonly GroupCommitLane<FusedSignalClaimRequest, FusedWaitClaimResult> fusedSignalClaimLane;
-        private readonly GroupCommitLane<FusedApprovalClaimRequest, FusedWaitClaimResult> fusedApprovalClaimLane;
-        private readonly GroupCommitLane<FinishParallelArmRequest, FoldedParallelArmResult> parallelArmFoldLane;
 
         internal ServerKernel(ServerWorkflowRuntime runtime, ServerPoolLane lane)
         {
@@ -217,30 +221,23 @@ public sealed partial class ServerWorkflowRuntime
             this.lane = lane;
             this.workerPool = new DispatcherKernelWorkerPool(lane.Dispatcher);
             runtime.resources.AttachLane(this.CreateRetryRotationLane(), out this.retryRotationLane);
-            runtime.resources.AttachLane(this.CreateSignalIngressLane(), out this.signalIngressLane);
+            runtime.resources.AttachLane(this.CreateRetryBackoffParkLane(), out this.retryBackoffParkLane);
             runtime.resources.AttachLane(this.CreateWaitInputProposalLane(), out this.waitInputProposalLane);
             runtime.resources.AttachLane(this.CreateWaitRegistrationLane(), out this.waitRegistrationLane);
             runtime.resources.AttachLane(this.CreateChildrenStartLane(), out this.childrenStartLane);
-            runtime.resources.AttachLane(this.CreateFusedSignalClaimLane(), out this.fusedSignalClaimLane);
-            runtime.resources.AttachLane(this.CreateFusedApprovalClaimLane(), out this.fusedApprovalClaimLane);
-            runtime.resources.AttachLane(this.CreateParallelArmFoldLane(), out this.parallelArmFoldLane);
         }
 
         protected override GroupCommitLane<RetryLeaseRotationRequest, AllocationLease?> RetryRotationLane => this.retryRotationLane;
 
-        protected override GroupCommitLane<SignalIngressBatchItem, WaitInputResult> SignalIngressLane => this.signalIngressLane;
+        protected override GroupCommitLane<ParkRetryBackoffRequest, DateTimeOffset?> RetryBackoffParkLane => this.retryBackoffParkLane;
+
+        protected override GroupCommitLane<SignalIngressBatchItem, WaitInputResult>? SignalIngressLane => this.runtime.signalIngressLane;
 
         protected override GroupCommitLane<WaitInputProposalBatchItem, WaitInputResult> WaitInputProposalLane => this.waitInputProposalLane;
 
         protected override GroupCommitLane<WaitRegistration, WaitRegistrationResult> WaitRegistrationLane => this.waitRegistrationLane;
 
         protected override GroupCommitLane<ChildrenStart, ChildrenStartResult> ChildrenStartLane => this.childrenStartLane;
-
-        protected override GroupCommitLane<FusedSignalClaimRequest, FusedWaitClaimResult> FusedSignalClaimLane => this.fusedSignalClaimLane;
-
-        protected override GroupCommitLane<FusedApprovalClaimRequest, FusedWaitClaimResult> FusedApprovalClaimLane => this.fusedApprovalClaimLane;
-
-        protected override GroupCommitLane<FinishParallelArmRequest, FoldedParallelArmResult> ParallelArmFoldLane => this.parallelArmFoldLane;
 
         protected override CancellationToken LifetimeToken => this.runtime.Detached.Token;
 
@@ -298,7 +295,7 @@ public sealed partial class ServerWorkflowRuntime
             this.runtime.DrainBufferedSignalsAsync(tenant, workflowName, workflowVersion, scope, cancellationToken);
 
         protected override DispatchedGrantPayload? TryHydrateQueuedStepPayload(RecoveredStep step) =>
-            this.runtime.TryHydrateClaimedKernelStepPayload(step, hydratePriorMemos: false);
+            this.runtime.TryHydrateClaimedKernelStepPayload(step, hydratePriorMemos: step.Attempt > 0);
 
         protected override void OnTimedWaitScheduled(string pool, DateTimeOffset wakeAtUtc)
         {
@@ -361,7 +358,8 @@ public sealed partial class ServerWorkflowRuntime
             DateTimeOffset? admissionDeadline,
             EmbeddedWorkflowKernelStore.KernelCompositionPlan.Start? children,
             bool endsFailed,
-            bool isPortableProgram)
+            bool isPortableProgram,
+            DateTimeOffset? sleepUntil)
         {
             this.runtime = runtime;
             this.continuation = continuation;
@@ -376,6 +374,7 @@ public sealed partial class ServerWorkflowRuntime
             this.Children = children;
             this.EndsFailed = endsFailed;
             this.isPortableProgram = isPortableProgram;
+            this.SleepUntil = sleepUntil;
         }
 
         public static ServerTransition FromContinuation(
@@ -395,7 +394,8 @@ public sealed partial class ServerWorkflowRuntime
                 admissionDeadline: admissionDeadline,
                 children: null,
                 endsFailed: false,
-                isPortableProgram: false);
+                isPortableProgram: false,
+                sleepUntil: null);
 
         /// <summary>Gets a value indicating whether this transition belongs to a published portable program.</summary>
         internal bool IsPortableProgram => this.isPortableProgram;
@@ -403,11 +403,11 @@ public sealed partial class ServerWorkflowRuntime
         /// <summary>Gets the checked state of the transition.</summary>
         internal ValidatedStateEnvelope ValidatedState => this.validatedState;
 
-        /// <summary>
-        /// Gets the served pool of the next dispatch, or null for the default pool. The planner of a published program
-        /// sets it from the pool that the program states for the job (DR-12).
-        /// </summary>
+        /// <summary>Gets the served pool of the next dispatch, or null for the default pool. The planner of a published program sets it from the pool that the program states for the job (DR-12).</summary>
         internal string? Pool { get; }
+
+        /// <summary>Gets the exact target instant of a portable <c>Sleep.until</c> wait, or null when the wait is relative or not an instant sleep.</summary>
+        internal DateTimeOffset? SleepUntil { get; }
 
         /// <summary>
         /// Gets or sets the served pool whose timers hold a wait that the transition enters, or null for the default

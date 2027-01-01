@@ -256,7 +256,8 @@ public sealed partial class DurableCoordinator
         string? SignalSchema = null,
         string? ApprovalGrant = null,
         Guid? WakeToken = null,
-        TimeSpan? WaitTimeout = null)
+        TimeSpan? WaitTimeout = null,
+        DateTimeOffset? SleepTargetInstant = null)
     {
         internal EmbeddedKernelTransition Transition(
             WorkflowRunIdentity run, WorkflowActivationInputs inputs, string? actor, WorkflowWorkClass? workClass,
@@ -284,7 +285,10 @@ public sealed partial class DurableCoordinator
                 approvalRequiredGrant: this.ApprovalGrant,
                 wakeToken: this.WakeToken,
                 terminalEndNode: cursor.End,
-                waitTimeout: this.WaitTimeout);
+                waitTimeout: this.WaitTimeout)
+            {
+                WaitUntil = this.SleepTargetInstant,
+            };
     }
 
     private KernelStartPlan? PlanKernelStart(
@@ -300,9 +304,9 @@ public sealed partial class DurableCoordinator
         var node = execution.Table.Nodes[key];
         if (node.Kind == NodeKind.Sleep)
         {
-            var (duration, wakeAt) = ComputeSleepDurationAndWake(execution, node, cursor.State, now);
+            var (duration, wakeAt, targetInstant) = ComputeSleepDurationAndWake(execution, node, cursor.State, now);
             return new KernelStartPlan(defaultPool, cursorId, WaitKind: KernelWaitKind.Sleep, WaitNode: key,
-                SleepDuration: duration, WakeAt: wakeAt, WaitTimeout: node.Timeout);
+                SleepDuration: duration, WakeAt: wakeAt, WaitTimeout: node.Timeout, SleepTargetInstant: targetInstant);
         }
 
         if (node.Kind == NodeKind.Signal && node.Signal is { } signal)
@@ -1509,15 +1513,21 @@ public sealed partial class DurableCoordinator
     /// (<see cref="WorkflowPlanner.SleepDuration"/>). A format 4 program evaluates its duration expression there, and a
     /// legacy catalog calls its binding.
     /// </summary>
-    private static (TimeSpan Duration, DateTimeOffset WakeAt) ComputeSleepDurationAndWake(
+    private static (TimeSpan Duration, DateTimeOffset WakeAt, DateTimeOffset? TargetInstant) ComputeSleepDurationAndWake(
         CoordinatorExecution execution,
         NodeDefinition sleepNode,
         JsonElement state,
         DateTimeOffset now)
     {
+        if (execution.Walker.SleepTargetInstant(sleepNode, state, now) is { } target)
+        {
+            TimeSpan untilDelay = target > now ? target - now : TimeSpan.Zero;
+            return (untilDelay, target, target);
+        }
+
         TimeSpan duration = execution.Walker.SleepDuration(sleepNode.Key, sleepNode, state, now);
         DateTimeOffset wakeAt = duration < DateTimeOffset.MaxValue - now ? now + duration : DateTimeOffset.MaxValue;
-        return (duration, wakeAt);
+        return (duration, wakeAt, null);
     }
 
     /// <summary>
@@ -1986,7 +1996,7 @@ public sealed partial class DurableCoordinator
         var targetNode = execution.Table.Nodes[cursor.Node];
         if (targetNode.Kind == NodeKind.Sleep)
         {
-            (TimeSpan dur, DateTimeOffset wakeAt) = ComputeSleepDurationAndWake(execution, targetNode, cursor.State, now);
+            (TimeSpan dur, DateTimeOffset wakeAt, DateTimeOffset? targetInstant) = ComputeSleepDurationAndWake(execution, targetNode, cursor.State, now);
             return new EmbeddedKernelTransition(
                 expectedRunRevision,
                 runIdentity,
@@ -2004,7 +2014,10 @@ public sealed partial class DurableCoordinator
                 sleepDuration: dur,
                 sleepWakeAt: wakeAt,
                 waitKind: KernelWaitKind.Sleep,
-                previousStepOutcome: previousStepOutcome);
+                previousStepOutcome: previousStepOutcome)
+            {
+                WaitUntil = targetInstant,
+            };
         }
 
         if (targetNode.Kind == NodeKind.Signal && targetNode.Signal is { } sigDef)
@@ -2488,6 +2501,8 @@ public sealed partial class DurableCoordinator
 
         internal TimeSpan? WaitDelay => this.waitKind == KernelWaitKind.Sleep ? this.sleepDuration : this.waitTimeout;
 
+        internal DateTimeOffset? WaitUntil { get; init; }
+
         internal string? TerminalEndNode => this.terminalEndNode;
 
         /// <summary>
@@ -2540,6 +2555,7 @@ public sealed partial class DurableCoordinator
                 this.waitTimeout)
             {
                 Failure = this.Failure,
+                WaitUntil = this.WaitUntil,
             };
 
         internal WorkflowRunIdentity RunIdentity => this.runIdentity;

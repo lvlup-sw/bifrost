@@ -2416,9 +2416,6 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
             return true;
         }
 
-        internal QueuedAttempt Any() =>
-            this.Concurrent?.Any() ?? (this.Ordered!.Count > 0 ? this.Ordered.Select() : this.growing!.Any());
-
         internal int CancelMatching(CallerRelay? relay, LocalPool pool)
         {
             if (this.Concurrent is { } concurrent)

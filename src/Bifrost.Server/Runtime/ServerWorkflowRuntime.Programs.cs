@@ -378,8 +378,92 @@ public sealed partial class ServerWorkflowRuntime
             return (begun, null);
         }
 
+        var run = DescribeRun(currentPayload);
+        planned = await this.TryFoldPortableBufferedSignalAsync(
+            lane, program, currentGrant.Tenant, run, currentPayload, planned, cancellationToken);
         return await this.CommitPortableTransitionAsync(
-            lane, grant, currentGrant, currentLease, DescribeRun(currentPayload), planned, outcome, fromDispatcherWorker, cancellationToken);
+            lane, grant, currentGrant, currentLease, run, planned, outcome, fromDispatcherWorker, cancellationToken);
+    }
+
+    private async ValueTask<ServerTransition> TryFoldPortableBufferedSignalAsync(
+        ServerPoolLane lane,
+        ServerProgram program,
+        string tenant,
+        WorkflowKernel.Run run,
+        DispatchedGrantPayload currentPayload,
+        ServerTransition planned,
+        CancellationToken cancellationToken)
+    {
+        if (planned.RunStatus != ServerWorkflowRunStatus.Waiting
+            || planned.Continuation.NextNode is not { } waitNode
+            || program.Table(run.WorkflowName, run.WorkflowVersion) is not { } table
+            || !table.Nodes.TryGetValue(waitNode, out var nodeDef)
+            || nodeDef.Kind != NodeKind.Signal
+            || nodeDef.Signal is not { } signalDef
+            || string.IsNullOrEmpty(signalDef.SignalName))
+        {
+            return planned;
+        }
+
+        var key = WorkflowKernel.RunKey.From(tenant, run.WorkflowName, run.WorkflowVersion, run.Scope);
+        WorkflowKernel.BufferedSignal? buffered = await lane.Kernel.TryReadNextBufferedSignalAsync(
+            key,
+            run.Generation,
+            signalDef.SignalName,
+            signalDef.PayloadSchema,
+            cancellationToken);
+        if (buffered is null)
+        {
+            return planned;
+        }
+
+        JsonElement rawPayload = DetachedJson.ParseElement(buffered.PayloadJson);
+        if (!program.TryAdmitSignal(run.WorkflowName, run.WorkflowVersion, waitNode, rawPayload, out var admitted))
+        {
+            return planned;
+        }
+
+        var identity = program.Run(run.Scope, run.Generation, run.WorkflowName, run.WorkflowVersion);
+        var waitState = UnwrapOrSerializeJsonElement(planned.Continuation.NextState.Payload);
+        var waitLoops = LoopsOf(planned.Continuation.LoopIterations);
+        var folded = program.PlanSignal(
+            identity,
+            planned.ExpectedRunRevision,
+            waitNode,
+            waitState,
+            waitLoops,
+            admitted,
+            buffered.Delivery.Value,
+            this.clock.GetUtcNow());
+        if (folded is null
+            || folded.Failure is not null
+            || (!folded.HasDispatch && !folded.IsSettled)
+            || EmbeddedWorkflowKernelStore.EntersComposition(folded))
+        {
+            return planned;
+        }
+
+        if (planned.SideRecords is { Count: > 0 } priorRecords)
+        {
+            folded.Carry(priorRecords);
+        }
+
+        string waitStateJson = SerializeStoredStateEnvelope(planned.Continuation.NextState);
+        string waitLoopsJson = planned.Continuation.LoopIterations.Count == 0
+            ? "{}"
+            : JsonSerializer.Serialize(planned.Continuation.LoopIterations, WireOptions);
+        folded.Carry([WorkflowKernel.KernelSideRecord.ConsumedBufferedSignal(
+            signalDef.SignalName,
+            buffered.Delivery.Value,
+            waitNode,
+            waitStateJson,
+            waitLoopsJson)]);
+        return this.ToServerTransition(
+            program,
+            currentPayload.DeploymentId!,
+            folded,
+            planned.Continuation.NextState,
+            planned.ExpectedRunRevision);
     }
 
     /// <summary>
@@ -673,7 +757,8 @@ public sealed partial class ServerWorkflowRuntime
             admissionDeadline: null,
             children: null,
             endsFailed: planned.Status == "Failed",
-            isPortableProgram: true);
+            isPortableProgram: true,
+            sleepUntil: planned.WaitKind == KernelWaitKind.Sleep ? planned.WaitUntil : null);
     }
 
     /// <summary>Turns a planned dispatch into the staged dispatch that the server stores and sends.</summary>

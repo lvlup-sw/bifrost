@@ -2243,14 +2243,6 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
         this.runtimeResources.Clear();
     }
 
-    internal static void SerializeToBuffer<T>(IBufferWriter<byte> bufferWriter, T value)
-    {
-        using var jsonScope = PooledJsonWriterScope.RentForTarget(bufferWriter);
-        var writer = jsonScope.Writer;
-        JsonSerializer.Serialize(writer, value, WireOptions);
-        writer.Flush();
-    }
-
     internal static void SerializeToBuffer<T>(IBufferWriter<byte> bufferWriter, T value, JsonTypeInfo<T> typeInfo)
     {
         using var jsonScope = PooledJsonWriterScope.RentForTarget(bufferWriter);

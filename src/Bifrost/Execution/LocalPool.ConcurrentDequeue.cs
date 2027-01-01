@@ -527,8 +527,6 @@ internal sealed partial class LocalPool
             return true;
         }
 
-        internal QueuedAttempt Any() => this.lanes.First(lane => lane.Count > 0).Any();
-
         internal int CancelMatching(CallerRelay? relay, LocalPool ownerPool)
         {
             int cancelled = 0;
@@ -852,24 +850,6 @@ internal sealed partial class LocalPool
             }
 
             return Interlocked.CompareExchange(ref cell, null, attempt) == attempt ? attempt : null;
-        }
-
-        internal QueuedAttempt Any()
-        {
-            var table = this.pages;
-            int capacity = this.pageCount << PageShift;
-            while (this.abortSlot < capacity)
-            {
-                var candidate = Volatile.Read(ref table[this.abortSlot >> PageShift]![this.abortSlot & PageMask]);
-                if (candidate is not null)
-                {
-                    return candidate;
-                }
-
-                ++this.abortSlot;
-            }
-
-            throw new InvalidOperationException("Expected at least one queued attempt in non-empty lane.");
         }
 
         internal int CancelMatching(CallerRelay? relay, LocalPool pool)

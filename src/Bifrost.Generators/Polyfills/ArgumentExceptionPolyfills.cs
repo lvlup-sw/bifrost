@@ -49,33 +49,4 @@ internal static class ThrowHelper
             throw new ArgumentException("Value cannot be null or whitespace.", paramName);
         }
     }
-
-    /// <summary>
-    /// Throws an <see cref="ArgumentException"/> if <paramref name="argument"/> is empty or whitespace.
-    /// </summary>
-    /// <param name="argument">The string argument to validate.</param>
-    /// <param name="paramName">The name of the parameter with which <paramref name="argument"/> corresponds.</param>
-    /// <exception cref="ArgumentException"><paramref name="argument"/> is empty or whitespace.</exception>
-    public static void ThrowIfEmpty(string? argument, string paramName)
-    {
-        if (string.IsNullOrEmpty(argument))
-        {
-            throw new ArgumentException("Value cannot be null or empty.", paramName);
-        }
-    }
-
-    /// <summary>
-    /// Throws an <see cref="ArgumentOutOfRangeException"/> if <paramref name="value"/> is less than <paramref name="other"/>.
-    /// </summary>
-    /// <param name="value">The value to validate.</param>
-    /// <param name="other">The minimum value (exclusive lower bound).</param>
-    /// <param name="paramName">The name of the parameter with which <paramref name="value"/> corresponds.</param>
-    /// <exception cref="ArgumentOutOfRangeException"><paramref name="value"/> is less than <paramref name="other"/>.</exception>
-    public static void ThrowIfLessThan(int value, int other, string paramName)
-    {
-        if (value < other)
-        {
-            throw new ArgumentOutOfRangeException(paramName, value, $"Value must be greater than or equal to {other}.");
-        }
-    }
 }

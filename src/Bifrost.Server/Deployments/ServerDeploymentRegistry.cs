@@ -1599,6 +1599,12 @@ public sealed class ServerDeploymentRegistry : IDisposable
 
     internal string? TryResolveJobDeploymentForNewStart(string tenant, string jobName, int jobVersion, string? deploymentOverride)
     {
+        if (!string.IsNullOrWhiteSpace(deploymentOverride) && this.QuarantineReason(tenant, deploymentOverride) is { } quarantineReason)
+        {
+            throw new DeploymentConflictException(
+                $"Deployment '{deploymentOverride}' is quarantined ({quarantineReason}) and does not accept new job admissions.");
+        }
+
         string jobKey = FormatVersionedKey(jobName, jobVersion);
         lock (this.routingGate)
         {

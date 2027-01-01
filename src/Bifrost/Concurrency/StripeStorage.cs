@@ -999,6 +999,7 @@ internal sealed class StripeStorage<TPayload, TPriority>
         }
     }
 
+#if !DEBUG
     [MethodImpl(MethodImplOptions.NoInlining)]
     private bool TryEnterLockPoliteSpin()
     {
@@ -1033,6 +1034,7 @@ internal sealed class StripeStorage<TPayload, TPriority>
 
         return false;
     }
+#endif
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private bool TryEnterOwnedLock()

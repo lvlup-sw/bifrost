@@ -69,6 +69,7 @@ internal sealed record StoreDefinition(string Name, string Schema, string LockKe
                 ("20261225000054_OperationsWorkflowProjection", "5e7a57accc8b59be77bc10f2132bb6f2ac81368385a2e2d353786fe987b46a59"),
                 ("20261225000055_DropCoordinatorRecord", "d3fad676079e3b125509564832ce39dd3a4cd90141247f96ebd940daf373d35b"),
                 ("20261231000056_Utf8ByteaVisitAndResultPayloads", "3847c4332d331080506fedcc8adcfe606bdbbe50156d9dc0faa63ac57504f932"),
+                ("20270101000057_DropUnwiredAllocatorFunctions", "158d871e0cbd087889064bed6c014b978b9151e7e24ec869a9223139fa142fcf"),
             ]),
         "effects" => new("effects", "bifrost_effects", "903188073508112117", true,
             connection => new Effects.EffectsContext(new DbContextOptionsBuilder<Effects.EffectsContext>()
@@ -152,6 +153,7 @@ internal sealed record StoreDefinition(string Name, string Schema, string LockKe
                 ("20261230000022_FusedWakeAndParallelJoin", "0b85a5727d50040d676d282f1b1f0e2f003001b9541bbe61323d4ad630a24c67"),
                 ("20261230000023_LockFreeCallerAdmissionAndServerEmit", "a660957e10737c52b1fdd42fd2b5fb2856d1484a85f37b074afc560551d0ee26"),
                 ("20261231000024_AmortizedUtf8KernelAndGenericPlans", "ef4bce1c8c76c2f4d2769280ce1af7e6b9dcc8a49c1d190fc1d523b21eb2fa72"),
+                ("20270101000025_DropUnwiredWorkflowFunctionsAndFoldJoinSideRecord", "d6613bf36a4f6efe775d50706e463809e86ae7ce1303398c03349be4d48d0db5"),
             ]),
         _ => throw new ArgumentException("Unknown schema store.", nameof(store)),
     };

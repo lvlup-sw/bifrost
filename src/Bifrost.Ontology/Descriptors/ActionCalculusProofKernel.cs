@@ -3083,19 +3083,6 @@ internal static partial class ActionCalculusProofKernel
 
         internal int Hash { get; }
 
-        internal bool Matches(ReadOnlySpan<int> other)
-        {
-            for (var i = 0; i < Count; i++)
-            {
-                if (pool[Start + i] != other[i])
-                {
-                    return false;
-                }
-            }
-
-            return true;
-        }
-
         public bool Equals(JunctionKey other)
         {
             if (Hash != other.Hash || Kind != other.Kind || Count != other.Count)

@@ -42,6 +42,26 @@ namespace Bifrost.Server;
 /// <see cref="HttpStepExecutor"/>, and <see cref="HttpRemoteContinuationBindings"/>.
 /// </summary>
 [Bifrost.Conventions.WorkflowVerb(
+    "start",
+    RequiredMember = nameof(StartWorkflowAsync),
+    TestBinding = "Bifrost.Server.Tests.BifrostServerTests")]
+[Bifrost.Conventions.WorkflowVerb(
+    "signal",
+    RequiredMember = nameof(SignalWorkflowAsync),
+    TestBinding = "Bifrost.Server.Tests.BifrostServerTests")]
+[Bifrost.Conventions.WorkflowVerb(
+    "approve",
+    RequiredMember = nameof(DecideServerApprovalAsync),
+    TestBinding = "Bifrost.Server.Tests.BifrostServerTests")]
+[Bifrost.Conventions.WorkflowVerb(
+    "migrate-reviewed",
+    RequiredMember = nameof(MigrateWorkflowAsync),
+    TestBinding = "Bifrost.Server.Tests.BifrostServerTests")]
+[Bifrost.Conventions.WorkflowVerb(
+    "abandon-reviewed",
+    RequiredMember = nameof(AbandonWorkflowAsync),
+    TestBinding = "Bifrost.Server.Tests.BifrostServerTests")]
+[Bifrost.Conventions.WorkflowVerb(
     "recover-in-flight",
     RequiredMember = nameof(RecoverInFlightWorkflowsAsync),
     TestBinding = "Bifrost.Server.Tests.BifrostServerTests")]
@@ -74,6 +94,8 @@ public sealed partial class ServerWorkflowRuntime
         "The host could not finish the step of the invocation {InvocationId}. The step runs again when its lease ends.");
 
     private readonly ServerKernel kernel;
+    private readonly GroupCommitLane<WorkflowKernel.SignalIngressBatchItem, WorkflowKernel.WaitInputResult> signalIngressLane;
+    private readonly GroupCommitLane<WorkflowKernel.RunKey, ServerWorkflowStore.WorkflowRunReadRow?> runReadLane;
     private readonly ServerPoolLane defaultLane;
     private readonly FrozenDictionary<string, ServerPoolLane> lanesByPool;
     private readonly ServerPoolLane[] lanes;
@@ -108,7 +130,7 @@ public sealed partial class ServerWorkflowRuntime
     internal DurableWorkerDrain? Drain { get; init; }
 
     internal bool IsTimedSweepQuiescent =>
-        this.resources.Sweep.IsAvailable && Volatile.Read(ref this.pendingTimedResweep) == 0;
+        this.resources.AreAllSweepsAvailable() && Volatile.Read(ref this.pendingTimedResweep) == 0;
 
     internal Action? CrossDomainRelayWake { get; set; }
 
@@ -181,8 +203,10 @@ public sealed partial class ServerWorkflowRuntime
         this.residentRingLocks = ringLocks;
         stepExecutor.AttachRuntimeResources(new RuntimeResources(), out this.resources);
         this.resources.AttachLane(this.CreateJobAdmissionLane(), out this.jobAdmissionLane);
+        this.resources.AttachLane(this.CreateRunReadLane(), out this.runReadLane);
         this.defaultLane = new ServerPoolLane(this, options.DefaultPool, dispatcher, this.pendingLimits, this.allocationLimits);
         this.kernel = this.defaultLane.Kernel;
+        this.resources.AttachLane(this.kernel.CreateSignalIngressLane(), out this.signalIngressLane);
         var lanes = new List<ServerPoolLane> { this.defaultLane };
         foreach (var (pool, poolDispatcher) in (poolDispatchers ?? FrozenDictionary<string, PostgresWorkDispatcher>.Empty).OrderBy(static pair => pair.Key, StringComparer.Ordinal))
         {
@@ -197,6 +221,11 @@ public sealed partial class ServerWorkflowRuntime
 
         this.lanes = [.. lanes];
         this.lanesByPool = lanes.ToFrozenDictionary(static lane => lane.Name, StringComparer.Ordinal);
+        for (int i = 1; i < this.lanes.Length; i++)
+        {
+            var additional = this.lanes[i];
+            this.RegisterKernelPool(additional.Name, additional.PendingLimits, additional.AllocationLimits);
+        }
     }
 
     /// <summary>
@@ -336,6 +365,14 @@ public sealed partial class ServerWorkflowRuntime
         CancellationToken cancellationToken) =>
         ServerWorkflowStore.SeedPoolAsync(connection, pool, pendingCapacity, tenantPendingCapacity, limits, cancellationToken);
 
+    internal static void ConfigureCommittedPoolDispatcherOptions(PostgresWorkDispatcherOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        options.RequireCommittedLease = true;
+        options.ExcludedRecoveryScopePrefix = WorkflowScopePrefix;
+    }
+
+    [Bifrost.Conventions.TestSeam(Reason = "In-process pool dispatcher construction helper sharing production committed-lease options for server tests.")]
     internal static PostgresWorkDispatcher CreateCommittedPoolDispatcher(
         NpgsqlDataSource dataSource,
         string pool,
@@ -343,8 +380,7 @@ public sealed partial class ServerWorkflowRuntime
         Func<AllocatedWorkGrant, CancellationToken, ValueTask<AllocationOutcome>> handler,
         PostgresWorkDispatcherOptions options)
     {
-        options.RequireCommittedLease = true;
-        options.ExcludedRecoveryScopePrefix = WorkflowScopePrefix;
+        ConfigureCommittedPoolDispatcherOptions(options);
         return new PostgresWorkDispatcher(dataSource, pool, limits, handler, options);
     }
 
@@ -1318,6 +1354,38 @@ public sealed partial class ServerWorkflowRuntime
         CancellationToken cancellationToken) =>
         this.ReadRunAsync(tenant, workflowName, workflowVersion, scope, checkKey: operationKey is not null, operationKey, cancellationToken);
 
+    private GroupCommitLane<WorkflowKernel.RunKey, ServerWorkflowStore.WorkflowRunReadRow?> CreateRunReadLane() =>
+        new(
+            this.ExecuteRunReadBatchAsync,
+            clock: this.clock,
+            maxBatchSize: 64,
+            maxConcurrency: 2,
+            minLinger: TimeSpan.Zero,
+            maxLinger: TimeSpan.FromMicroseconds(500),
+            lifetimeToken: this.Detached.Token);
+
+    private ValueTask ExecuteRunReadBatchAsync(
+        ReadOnlyMemory<WorkflowKernel.RunKey> keys,
+        Memory<ServerWorkflowStore.WorkflowRunReadRow?> outputs,
+        CancellationToken cancellationToken) =>
+        ServerWorkflowStore.ReadRunRowsBatchAsync(this.dataSource, keys, outputs, cancellationToken);
+
+    private async ValueTask<ServerWorkflowStore.WorkflowRunReadRow?> ReadLocalRunRowAsync(
+        string tenant,
+        string workflowName,
+        int workflowVersion,
+        string scope,
+        CancellationToken cancellationToken)
+    {
+        if (!Volatile.Read(ref this.resources.TimersDisposed) && !this.HostStopped)
+        {
+            return await this.runReadLane.EnqueueAsync(KeyOf(tenant, workflowName, workflowVersion, scope), cancellationToken);
+        }
+
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(this.dataSource, cancellationToken);
+        return await ServerWorkflowStore.ReadRunRowAsync(connectionScope.Connection, tenant, workflowName, workflowVersion, scope, cancellationToken);
+    }
+
     private async ValueTask<ServerWorkflowSnapshot?> ReadRunAsync(
         string tenant,
         string workflowName,
@@ -1327,21 +1395,14 @@ public sealed partial class ServerWorkflowRuntime
         string? operationKey,
         CancellationToken cancellationToken)
     {
-        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(this.dataSource, cancellationToken);
-        var connection = connectionScope.Connection;
-        var row = await ServerWorkflowStore.ReadRunRowAsync(
-            connection,
-            tenant,
-            workflowName,
-            workflowVersion,
-            scope,
-            cancellationToken);
+        var row = await this.ReadLocalRunRowAsync(tenant, workflowName, workflowVersion, scope, cancellationToken);
         if (row is not { } run)
         {
             if (this.TryResolvePeerTargetDomain(scope, out _))
             {
+                await using var connectionScope = await WorkflowConnectionScope.OpenAsync(this.dataSource, cancellationToken);
                 return await TryReadCrossDomainForwardedRunOnConnectionAsync(
-                    connection,
+                    connectionScope.Connection,
                     tenant,
                     workflowName,
                     workflowVersion,
@@ -2028,6 +2089,7 @@ public sealed partial class ServerWorkflowRuntime
 
     internal long SettledWorkflowRunCount => Interlocked.Read(ref this.settledWorkflowRunCount);
 
+    [Bifrost.Conventions.TestSeam(Reason = "Read-only settled workflow counter wait probe for benchmark completion barriers.")]
     internal Task<long> WaitForSettledWorkflowCountAsync(long targetCount, CancellationToken cancellationToken = default)
     {
         long current = Interlocked.Read(ref this.settledWorkflowRunCount);
@@ -2210,9 +2272,9 @@ public sealed partial class ServerWorkflowRuntime
     }
 
     /// <summary>
-    /// Commits a new run. A start with a dispatch or a terminal start goes through the start lane. A start that waits,
-    /// and a start with a signal, commit in one transaction of this host: the run row, its first checkpoint, the
-    /// signal, and the wait with its visit and its timer through <c>register_wait_v1</c>.
+    /// Enqueues simple starts in the start lane. A start with a wait, signal, or side records commits them
+    /// in one transaction with the run row and its first checkpoint. The lane only carries side records for
+    /// existing runs, so an immediate terminal emission must use the transaction as well.
     /// </summary>
     private async ValueTask<ServerWorkflowSnapshot> CommitNewWorkflowRunAsync(
         string tenant,
@@ -2229,8 +2291,7 @@ public sealed partial class ServerWorkflowRuntime
         ServerTransition? planned = null)
     {
         bool startsInWait = IsWaitContinuation(continuation);
-        bool hasSideRecords = planned?.SideRecords is { Count: > 0 };
-        if (initialSignal is null && !startsInWait && !hasSideRecords)
+        if (initialSignal is null && !startsInWait && planned?.SideRecords is not { Count: > 0 } && planned?.Failure is null)
         {
             var startTransition = planned is null
                 ? ServerTransition.FromContinuation(this, continuation, validatedNext, admissionDeadline)
@@ -2246,7 +2307,8 @@ public sealed partial class ServerWorkflowRuntime
                     admissionDeadline,
                     children: null,
                     endsFailed: false,
-                    isPortableProgram: planned.IsPortableProgram);
+                    isPortableProgram: planned.IsPortableProgram,
+                    sleepUntil: planned.SleepUntil);
             return await this.LaneOf(planned?.Pool).Kernel.EnqueueNewWorkflowRunCommitAsync(
                 tenant,
                 new WorkflowKernel.Run(workflowName, workflowVersion, scope, binding.DeploymentId, binding.GraphDigest, 1),
@@ -2285,6 +2347,13 @@ public sealed partial class ServerWorkflowRuntime
 
             if (inserted)
             {
+                string? compactStaged = continuation.NextDispatch is { } stagedNextDispatch
+                    ? BuildStagedDispatchEnvelope(
+                        stagedNextDispatch,
+                        continuation.NextState,
+                        UnwrapOrSerializeJsonElement(continuation.NextState.Payload),
+                        ServerProgramPlanner.IsProgramDeployment(binding.DeploymentId)).ToStoredJson()
+                    : null;
                 await RecordCheckpointAsync(
                     tx,
                     runId,
@@ -2295,7 +2364,8 @@ public sealed partial class ServerWorkflowRuntime
                     stateJson,
                     loopsJson,
                     continuation.NextDispatch,
-                    cancellationToken);
+                    cancellationToken,
+                    compactStaged);
 
                 await WriteInitialSideRecordsAsync(tenant, workflowName, workflowVersion, scope, cancellationToken, planned, runId, tx);
             }
@@ -2821,12 +2891,13 @@ public sealed partial class ServerWorkflowRuntime
         string stateJson,
         string loopsJson,
         StagedDispatchIntentV1? stagedDispatch,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string? precomputedStagedJson = null)
     {
         using var checkpoint = new CheckpointPublication(stagedDispatch is not null);
-        string? stagedJson = stagedDispatch is not null
+        string? stagedJson = precomputedStagedJson ?? (stagedDispatch is not null
             ? SerializeStoredStagedDispatch(stagedDispatch)
-            : null;
+            : null);
         await ServerWorkflowStore.RecordCheckpointInTransactionAsync(
             tx,
             runId,
@@ -3017,6 +3088,7 @@ public sealed partial class ServerWorkflowRuntime
     /// Synthesizes step-level execution history for a workflow run directly from <c>bifrost_server.workflow_checkpoint</c>
     /// when a single carrier <c>bifrost_allocation.intent</c> row is rotated in place across sequential steps (<c>D-1</c>).
     /// </summary>
+    [Bifrost.Conventions.TestSeam(Reason = "Read-only checkpoint step history projection verified by carrier rotation tests.")]
     internal ValueTask<IReadOnlyList<(int Revision, long Generation, string NodeKey, string EffectScope, DateTimeOffset RecordedAtUtc)>> ReadSynthesizedStepWorkHistoryAsync(
         string tenant,
         string workflowName,
@@ -3615,7 +3687,8 @@ public sealed partial class ServerWorkflowRuntime
         this.resources.ArmTimer(this, wakeAtUtc);
     }
 
-    internal ValueTask DisposeTimersAsync() => this.resources.StopTimersAsync();
+    internal ValueTask DisposeTimersAsync() =>
+        this.resources.StopTimersAsync([.. this.lanes.Select(static lane => lane.Name)]);
 
     /// <summary>
     /// The runtime borrows synchronization resources from its executor. The hosted service drains the timer
@@ -3638,11 +3711,13 @@ public sealed partial class ServerWorkflowRuntime
 
         internal CancellationToken StopToken { get; }
 
-        internal AsyncMutex Sweep { get; } = new();
-
         internal KeyedAsyncMutex<(string Tenant, string Workflow, int Version, string Scope)> Signals { get; } = new();
 
+        internal KeyedAsyncMutex<string> PoolSweeps { get; } = new(StringComparer.Ordinal);
+
         internal EmbeddedWorkflowKernelService.KernelGeneration Detached { get; } = new();
+
+        internal bool AreAllSweepsAvailable() => this.PoolSweeps.ActiveKeyCount == 0;
 
         internal void AttachLane<TIn, TOut>(
             GroupCommitLane<TIn, TOut> lane,
@@ -3686,21 +3761,29 @@ public sealed partial class ServerWorkflowRuntime
             return !this.TimersDisposed;
         }
 
-        internal ValueTask StopTimersAsync() =>
-            this.TakeTimer(out var held) ? this.DrainTimerAsync(held) : new ValueTask(this.stopped.Task);
+        internal ValueTask StopTimersAsync(string[] poolNames) =>
+            this.TakeTimer(out var held) ? this.DrainTimerAsync(held, poolNames) : new ValueTask(this.stopped.Task);
 
-        private async ValueTask DrainTimerAsync(ITimer? held)
+        private async ValueTask DrainTimerAsync(ITimer? held, string[] poolNames)
         {
             try
             {
                 await using var timer = held;
                 await this.timerStop.CancelAsync();
-                using var lease = await this.Sweep.AcquireAsync();
+                await this.DrainPoolSweepsAsync(poolNames);
                 await this.DisposeOwnedLanesAsync();
             }
             finally
             {
                 this.FinishTimerStop();
+            }
+        }
+
+        private async ValueTask DrainPoolSweepsAsync(string[] poolNames)
+        {
+            for (int i = 0; i < poolNames.Length; i++)
+            {
+                using var lease = await this.PoolSweeps.AcquireAsync(poolNames[i]);
             }
         }
 
@@ -3786,7 +3869,7 @@ public sealed partial class ServerWorkflowRuntime
         private void FinishTimerStop()
         {
             this.timerStop.Dispose();
-            this.Sweep.Dispose();
+            this.PoolSweeps.Dispose();
             this.stopped.TrySetResult();
         }
     }

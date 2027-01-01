@@ -702,3 +702,9 @@ Expected: exit 0 from `PlPgSqlProtocolChecksTests`.
 `BfiCatalog.cs` registers `BFI032` bound to `U-23`, `eng/Bifrost.Analyzers/scopes.json` activates `BFI032` across Rings 1–3, `tools/conventions/bifrost-ts-rules/` enforces `BFT009`, and `eng/conventions/exceptions.json` remains empty.
 
 Expected: exit 0 with zero convention findings and zero exceptions.
+
+### Check 23.4: Live production wiring enrollment and shared helper reachability (`BFI033`, `PG017`)
+
+`BfiCatalog.cs` registers `BFI033` bound to `U-23`, `eng/Bifrost.Analyzers/scopes.json` activates `BFI033` across every Ring 1 product assembly, `PlPgSqlProtocolChecksTests.ConservationGates.cs` enforces `PG017` across all active schema stores, `WorkflowCapabilityMatrixTests` enforces dual-host `[WorkflowVerb]` parity, and every `internal` method in `src/Shared/` has at least one caller in `src/` (or a read-only `[TestSeam(Reason = "...")]`).
+
+Expected: exit 0 with zero unwired Ring 1 methods, zero unreachable SQL functions, and symmetric dual-host workflow verbs.

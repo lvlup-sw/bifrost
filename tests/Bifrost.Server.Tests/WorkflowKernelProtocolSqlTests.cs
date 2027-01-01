@@ -311,6 +311,40 @@ public sealed partial class WorkflowKernelProtocolSqlTests
         await Assert.That(await db.TextAsync(epochs)).IsEqualTo("a=3,b=5");
     }
 
+    /// <summary>The embedded caller maps one-based results to work IDs and rejects stale tokens and generations.</summary>
+    [Test]
+    public async Task EmbeddedLeaseRenewalReturnsOnlyTheWorkThatStillBelongsToTheHost()
+    {
+        await using var db = await KernelDatabase.CreateAsync();
+        await db.ExecuteAsync("""
+            SELECT kt.start('stale', 100);
+            SELECT kt.start('live', 200);
+            SELECT kt.start('stopped', 300);
+            UPDATE bifrost_server.workflow_run SET service_schema = 'svc';
+            INSERT INTO bifrost_allocation.generation (tenant, scope, generation)
+            VALUES ('t', 'stale', 1), ('t', 'live', 1), ('t', 'stopped', 2)
+            ON CONFLICT (tenant, scope) DO UPDATE SET generation = EXCLUDED.generation;
+            """);
+        var live = Guid.Parse(await db.TextAsync("SELECT kt.u(202)::text"));
+        var renewed = await Bifrost.Durable.Workflow.EmbeddedWorkflowKernelStore.RenewKernelLeasesAsync(
+            db.Source,
+            ["t", "t", "t"],
+            ["flow", "flow", "flow"],
+            [1, 1, 1],
+            ["stale", "live", "stopped"],
+            [Guid.Parse(await db.TextAsync("SELECT kt.u(102)::text")), live, Guid.Parse(await db.TextAsync("SELECT kt.u(302)::text"))],
+            [Guid.Empty, Guid.Parse(await db.TextAsync("SELECT kt.u(203)::text")), Guid.Parse(await db.TextAsync("SELECT kt.u(303)::text"))],
+            TimeSpan.FromHours(2),
+            CancellationToken.None);
+
+        await Assert.That(renewed.Count).IsEqualTo(1);
+        await Assert.That(renewed.Contains(live)).IsTrue();
+        await Assert.That(await db.TextAsync("""
+            SELECT string_agg(scope, ',') FROM bifrost_server.workflow_run
+            WHERE lease_expires_at > clock_timestamp() + interval '1 hour'
+            """)).IsEqualTo("live");
+    }
+
     /// <summary>A start stores the format of its program, and a start without a format stores 0.</summary>
     [Test]
     public async Task StartStoresTheFormatOfThePinnedProgram()

@@ -456,6 +456,130 @@ public sealed partial class PlPgSqlProtocolChecksTests
             .Contains(static p => p.Contains("advance_leases_v1", StringComparison.OrdinalIgnoreCase));
     }
 
+    /// <summary>
+    /// PG017 (U-23): every active SQL function across all schema stores must be reachable from production
+    /// C# code in <c>src/</c> (excluding <c>src/Bifrost.Schema/</c>), an active trigger, or another active SQL function.
+    /// </summary>
+    [Test]
+    public async Task Pg017_AllActiveSchemaFunctions_AreReachableFromProductionCodeOrTriggers_WithBrokenControl()
+    {
+        var schema = ReplayActiveSchema(AllSchemaMigrationDirectories);
+        var productionWords = CollectProductionSourceIdentifiers();
+        var triggerTargets = CollectActiveTriggerFunctionNames(schema.Triggers.Values);
+        var activeFunctions = schema.Functions.Values.ToList();
+
+        var unreachable = FindUnreachableSchemaFunctions(activeFunctions, productionWords, triggerTargets);
+        await Assert.That(unreachable).IsEmpty()
+            .Because("PG017 (U-23): every active SQL function must be reachable from src/ production code, an active trigger, or another active SQL function:\n" + string.Join("\n", unreachable));
+
+        var brokenFunctions = new List<ActiveSchemaFunction>(activeFunctions)
+        {
+            new(
+                "bifrost_server.unwired_phantom_helper_v1",
+                string.Empty,
+                "BEGIN RETURN; END;",
+                "CREATE FUNCTION bifrost_server.unwired_phantom_helper_v1() RETURNS void LANGUAGE plpgsql AS $$ BEGIN RETURN; END; $$;",
+                [],
+                "src/Bifrost.Schema/Workflow/Migrations/Fake.cs"),
+        };
+        await Assert.That(FindUnreachableSchemaFunctions(brokenFunctions, productionWords, triggerTargets))
+            .Contains(static p => p.Contains("unwired_phantom_helper_v1", StringComparison.OrdinalIgnoreCase));
+    }
+
+    private static HashSet<string> CollectProductionSourceIdentifiers()
+    {
+        var words = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var file in RepoTree.Files("src", "*.cs"))
+        {
+            if (!RepoTree.Relative(file).StartsWith("src/Bifrost.Schema/", StringComparison.Ordinal))
+            {
+                AddIdentifiersFromFile(file, words);
+            }
+        }
+
+        return words;
+    }
+
+    private static void AddIdentifiersFromFile(string file, HashSet<string> words)
+    {
+        string text = File.ReadAllText(file);
+        foreach (Match match in SqlIdentifierWordRegex().Matches(text))
+        {
+            words.Add(match.Value);
+        }
+    }
+
+    private static HashSet<string> CollectActiveTriggerFunctionNames(IEnumerable<ActiveSchemaTrigger> triggers)
+    {
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var trigger in triggers)
+        {
+            var match = TriggerExecuteFunctionRegex().Match(trigger.DefinitionSql);
+            if (match.Success)
+            {
+                names.Add(match.Groups[1].Value);
+            }
+        }
+
+        return names;
+    }
+
+    private static List<string> FindUnreachableSchemaFunctions(
+        IReadOnlyList<ActiveSchemaFunction> activeFunctions,
+        HashSet<string> productionWords,
+        HashSet<string> triggerTargets)
+    {
+        var problems = new List<string>();
+        foreach (var fn in activeFunctions.OrderBy(static f => f.Name, StringComparer.OrdinalIgnoreCase))
+        {
+            if (!IsActiveSchemaFunctionReachable(fn, activeFunctions, productionWords, triggerTargets))
+            {
+                problems.Add($"PG017: active SQL function '{fn.Name}' ({fn.SourceFile}) has no caller in src/, active triggers, or other active SQL functions.");
+            }
+        }
+
+        return problems;
+    }
+
+    private static bool IsActiveSchemaFunctionReachable(
+        ActiveSchemaFunction candidate,
+        IReadOnlyList<ActiveSchemaFunction> allFunctions,
+        HashSet<string> productionWords,
+        HashSet<string> triggerTargets)
+    {
+        string shortName = UnqualifiedFunctionName(candidate.Name);
+        if (productionWords.Contains(shortName) || triggerTargets.Contains(candidate.Name))
+        {
+            return true;
+        }
+
+        return IsCalledByAnotherSqlFunction(candidate.Name, shortName, allFunctions);
+    }
+
+    private static bool IsCalledByAnotherSqlFunction(
+        string qualifiedName,
+        string shortName,
+        IReadOnlyList<ActiveSchemaFunction> allFunctions)
+    {
+        var pattern = new Regex(@"\b" + Regex.Escape(shortName) + @"\b", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+        foreach (var other in allFunctions)
+        {
+            if (!string.Equals(other.Name, qualifiedName, StringComparison.OrdinalIgnoreCase)
+                && pattern.IsMatch(other.BodySql))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static string UnqualifiedFunctionName(string qualifiedName)
+    {
+        int dot = qualifiedName.IndexOf('.');
+        return dot >= 0 ? qualifiedName[(dot + 1)..] : qualifiedName;
+    }
+
     private static List<string> CheckPg018SingleFunctionGenerations(
         IReadOnlySet<string> activeCallableFunctions,
         IReadOnlySet<string> scopeTargets)
@@ -692,6 +816,12 @@ public sealed partial class PlPgSqlProtocolChecksTests
     [GeneratedRegex(@"_v\d+$", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
     private static partial Regex VersionSuffixRegex();
 
+    [GeneratedRegex(@"\b[a-z_][a-z0-9_]*\b", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
+    private static partial Regex SqlIdentifierWordRegex();
+
+    [GeneratedRegex(@"EXECUTE\s+FUNCTION\s+([a-z0-9_]+\.[a-z0-9_]+)", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
+    private static partial Regex TriggerExecuteFunctionRegex();
+
     [GeneratedRegex(@"CREATE\s+(?:OR\s+REPLACE\s+)?FUNCTION\s+([a-z0-9_]+\.[a-z0-9_]+)\s*\(([\s\S]*?)\)(?:(?!CREATE\s+(?:OR\s+REPLACE\s+)?FUNCTION)[\s\S])*?AS\s+\$([a-z0-9_]*)\$([\s\S]*?)\$\3\$[^;]*;", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
     private static partial Regex ActiveCreateFunctionRegex();
 
@@ -701,7 +831,7 @@ public sealed partial class PlPgSqlProtocolChecksTests
     [GeneratedRegex(@"DROP\s+FUNCTION\s+(?:IF\s+EXISTS\s+)?([a-z0-9_]+\.[a-z0-9_]+)", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
     private static partial Regex ActiveDropFunctionRegex();
 
-    [GeneratedRegex(@"CREATE\s+(?:OR\s+REPLACE\s+)?TRIGGER\s+([a-z0-9_]+)[\s\S]*?ON\s+([a-z0-9_]+\.[a-z0-9_]+)[\s\S]*?EXECUTE\s+FUNCTION[^;]+;", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"CREATE\s+(?:OR\s+REPLACE\s+)?(?:CONSTRAINT\s+)?TRIGGER\s+([a-z0-9_]+)[\s\S]*?ON\s+([a-z0-9_]+\.[a-z0-9_]+)[\s\S]*?EXECUTE\s+FUNCTION[^;]+;", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
     private static partial Regex ActiveCreateTriggerRegex();
 
     [GeneratedRegex(@"DROP\s+TRIGGER\s+(?:IF\s+EXISTS\s+)?([a-z0-9_]+)\s+ON\s+([a-z0-9_]+\.[a-z0-9_]+)", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]

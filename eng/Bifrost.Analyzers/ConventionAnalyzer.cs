@@ -265,6 +265,12 @@ public sealed class ConventionAnalyzer : DiagnosticAnalyzer
                 CleanBreakRule.Register(start, cleanBreak, reporter, ruleProblems);
             }
 
+            if (configuration.ActiveFor(BfiCatalog.Bfi033, project) is { } liveWiring)
+            {
+                active = true;
+                LiveProductionWiringRule.Register(start, liveWiring, configuration, reporter, ruleProblems);
+            }
+
             foreach (var problem in ruleProblems)
             {
                 problems.Add((ScopeFile.RelativePath, problem));

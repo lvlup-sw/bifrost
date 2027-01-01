@@ -396,7 +396,7 @@ internal static partial class EmbeddedWorkflowKernelStore
         var host = KernelWaitHost.For(transactions, activations, routes, run, callerTransaction);
         var kernelRun = new WorkflowKernel.Run(run.Workflow.Name, run.Workflow.Version, run.Scope, run.ActivationId ?? string.Empty, run.GraphDigest, run.Generation);
         var ignored = (new DurableSignalDeliveryResult(DurableSignalDeliveryStatus.Ignored), (KernelInputOutcome?)null, kernelRun, host);
-        var result = (await ReaderKernelFor(transactions).ApplyWaitInputsAsync([input], host.Options(host.Pool), cancellationToken))[0];
+        var result = await host.Kernel.EnqueueSignalIngressAsync(input, host.Options(host.Pool), cancellationToken);
         switch (result.Code)
         {
             case WorkflowKernel.WaitInputCode.NotFound:

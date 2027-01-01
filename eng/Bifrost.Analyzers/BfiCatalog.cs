@@ -123,6 +123,9 @@ internal static class BfiCatalog
     /// <summary>The id of the rule against [Obsolete] attributes, unowned Legacy/Backcompat/Deprecated declarations, coexisting V1/V2 sibling types, and internal out-discarding forwarding shims.</summary>
     public const string Bfi032 = "BFI032";
 
+    /// <summary>The id of the rule enforcing live production wiring and read-only [TestSeam] discipline across Ring 1 assemblies.</summary>
+    public const string Bfi033 = "BFI033";
+
     /// <summary>The diagnostic category of every BFI rule.</summary>
     public const string Category = "Bifrost.Conventions";
 
@@ -138,7 +141,7 @@ internal static class BfiCatalog
     public const string ConservationInvariant = "U-22";
 
     /// <summary>
-    /// The invariant of BFI032: U-23, <c>single-path-cutover-live-wiring-and-optimal-defaults</c>.
+    /// The invariant of BFI032 to BFI033: U-23, <c>single-path-cutover-live-wiring-and-optimal-defaults</c>.
     /// </summary>
     public const string CutoverInvariant = "U-23";
 
@@ -439,6 +442,15 @@ internal static class BfiCatalog
         "a single clean-break declaration without [Obsolete], Legacy* naming, coexisting V1/V2 types, or out-discarding forwarding shims",
         implemented: true);
 
+    /// <summary>Gets BFI033, the live production wiring and test-seam discipline rule for U-23.</summary>
+    public static BfiRule LiveProductionWiring { get; } = new(
+        Bfi033,
+        CutoverInvariant,
+        "Unwired Ring 1 callable or invalid [TestSeam] on a store command, persistence wrapper, or GroupCommitLane",
+        "'{0}' is unwired or misuses [TestSeam] in {1}; use {2} instead",
+        "a live production caller, deletion of dead code, or a read-only [TestSeam(Reason = \"...\")] inspection probe",
+        implemented: true);
+
     /// <summary>Gets every entry, in id order.</summary>
     public static ImmutableArray<BfiRule> All { get; } = ImmutableArray.Create(
         Configuration,
@@ -473,7 +485,8 @@ internal static class BfiCatalog
         LookupAndIdentifierSubstrate,
         HotPathAsyncAndTelemetry,
         DigestMatchAndValidatedIdentity,
-        CleanBreak);
+        CleanBreak,
+        LiveProductionWiring);
 
     /// <summary>Gets the descriptors of every implemented entry.</summary>
     public static ImmutableArray<DiagnosticDescriptor> Supported { get; } =

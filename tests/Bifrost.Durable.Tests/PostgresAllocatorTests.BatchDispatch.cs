@@ -31,7 +31,16 @@ public sealed partial class PostgresAllocatorTests
             FROM unnest($1::bigint[]) AS p(pos)
             CROSS JOIN unnest($2::integer[]) AS c(stripes)
             CROSS JOIN LATERAL (SELECT p.pos, c.stripes) AS s
-            CROSS JOIN LATERAL bifrost_allocation.workflow_relaxed_draw(s.pos, s.stripes) AS d
+            CROSS JOIN LATERAL (
+                SELECT trunc((((1559595546 + s.pos * 1121899819) % 2147483647)::float8 * (1.0::float8 / 2147483647.0::float8)) * s.stripes::float8)::integer AS a,
+                       trunc((((1755192844 + s.pos * 630111683) % 2147483647)::float8 * (1.0::float8 / 2147483647.0::float8)) * s.stripes::float8)::integer AS b,
+                       trunc((((1649316166 + s.pos * 1501065279) % 2147483647)::float8 * (1.0::float8 / 2147483647.0::float8)) * s.stripes::float8)::integer AS origin
+                WHERE s.pos BETWEEN 0 AND 161803398
+                UNION ALL
+                SELECT slow.a, slow.b, slow.origin
+                FROM bifrost_allocation.workflow_relaxed_draw_slow(s.pos, s.stripes) AS slow
+                WHERE s.pos > 161803398
+            ) AS d
             """, connection);
         PgParamBuilder.For(cmd.Parameters).Array(NpgsqlDbType.Bigint, PooledUnnestColumn<long>.WrapBorrowed(seeds));
         PgParamBuilder.For(cmd.Parameters).Array(NpgsqlDbType.Integer, PooledUnnestColumn<int>.WrapBorrowed(stripeCounts));
