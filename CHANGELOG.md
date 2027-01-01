@@ -34,6 +34,12 @@ Each release candidate has its own section. `[Unreleased]` holds the changes on 
   `ActionSemanticSummary.Requires` and `ActionSemanticSummary.Ensures` now contain the generated
   `ActionRequirementV1` and `ActionGuaranteeV1` records, respectively.
 - **Bifrost.Agents** removes `RagConfiguration`. Configure vector search through `IObjectSetProvider`.
+- **Bifrost.Durable** removes `EnableEagerAdmission`, `EnableEagerOutcomeResume`, and `FuseContinuationInOutcomeTransaction`
+  from `DurableWorkflowOptions`. Remove these settings. Eligible workflows use those paths automatically.
+- **Bifrost.Server.Sdk** removes `BifrostHandlerSdkOptions.EnableFusedStepSession`.
+  The SDK advertises fused step sessions during discovery.
+- **Bifrost.Caching.Fusion** changes `BifrostFusionCacheOptions.MemoryCacheSizeLimit` from `long?` to `long`.
+  Set a positive limit or omit it to use the default of 10,000 entries.
 
 ## [4.2.0-rc.1] - 2026-12-29
 
