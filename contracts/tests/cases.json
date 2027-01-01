@@ -384,18 +384,6 @@
     "json": "{\"schemaVersion\":1,\"receipt\":{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"invocationId\":\"visit-0001\",\"operationKey\":\"orders:west-01\",\"workId\":\"work-1\",\"generation\":1,\"acceptedAt\":\"2028-02-29T12:00:09.1234567Z\",\"admissionDeadline\":\"2028-02-29T12:10:09Z\"},\"entries\":{\"revision\":1,\"outcome\":\"reviewRequired\",\"recordedAt\":\"2028-02-29T12:03:09Z\"},\"nextAfter\":1}"
   },
   {
-    "name": "tracked attempt history page",
-    "contract": "JobAttemptHistoryV1",
-    "valid": true,
-    "json": "{\"schemaVersion\":1,\"receipt\":{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"invocationId\":\"visit-0001\",\"operationKey\":\"orders:west-01\",\"workId\":\"work-1\",\"generation\":1,\"acceptedAt\":\"2028-02-29T12:00:09.1234567Z\",\"admissionDeadline\":\"2028-02-29T12:10:09Z\"},\"entries\":[{\"sequence\":1,\"attempt\":1,\"kind\":\"claimed\",\"recordedAt\":\"2028-02-29T12:03:09Z\"}]}"
-  },
-  {
-    "name": "attempt history refuses fence details",
-    "contract": "JobAttemptHistoryV1",
-    "valid": false,
-    "json": "{\"schemaVersion\":1,\"receipt\":{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"invocationId\":\"visit-0001\",\"operationKey\":\"orders:west-01\",\"workId\":\"work-1\",\"generation\":1,\"acceptedAt\":\"2028-02-29T12:00:09.1234567Z\",\"admissionDeadline\":\"2028-02-29T12:10:09Z\"},\"entries\":[{\"sequence\":1,\"attempt\":1,\"kind\":\"claimed\",\"recordedAt\":\"2028-02-29T12:03:09Z\",\"leaseId\":\"private\"}]}"
-  },
-  {
     "name": "exact scope search",
     "contract": "JobScopeSearchV1",
     "valid": true,
@@ -490,12 +478,6 @@
     "contract": "JobAttemptHistoryV2",
     "valid": false,
     "json": "{\"schemaVersion\":2,\"receipt\":{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"invocationId\":\"visit-0001\",\"operationKey\":\"orders:west-01\",\"workId\":\"work-1\",\"generation\":1,\"acceptedAt\":\"2028-02-29T12:00:09.1234567Z\",\"admissionDeadline\":\"2028-02-29T12:10:09Z\"},\"entries\":[{\"sequence\":4,\"attempt\":2,\"kind\":\"finished\",\"outcomeRevision\":0,\"recordedAt\":\"2028-02-29T12:06:00Z\"}]}"
-  },
-  {
-    "name": "old attempt contract excludes completion entries",
-    "contract": "JobAttemptHistoryV1",
-    "valid": false,
-    "json": "{\"schemaVersion\":1,\"receipt\":{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"invocationId\":\"visit-0001\",\"operationKey\":\"orders:west-01\",\"workId\":\"work-1\",\"generation\":1,\"acceptedAt\":\"2028-02-29T12:00:09.1234567Z\",\"admissionDeadline\":\"2028-02-29T12:10:09Z\"},\"entries\":[{\"sequence\":4,\"attempt\":2,\"kind\":\"finished\",\"outcomeRevision\":1,\"recordedAt\":\"2028-02-29T12:06:00Z\"}]}"
   },
   {
     "name": "exact work action audit",
@@ -622,84 +604,6 @@
     "contract": "JobEffectFreeRerunReceiptWireV1",
     "valid": false,
     "json": "{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"parentWorkId\":\"6edf0db2-f7b6-43a8-9e9a-afa21fc67b21\",\"childWorkId\":\"9c955baf-da70-469a-8183-ea5bf9000e89\",\"decisionId\":\"13afc79a-fbdb-406a-97fe-61cd6ce3c770\",\"committedParentRevision\":2,\"evidence\":\"private\"}"
-  },
-  {
-    "name": "legacy retained status uses original casing and flags",
-    "contract": "LegacyWorkStatusV2",
-    "valid": true,
-    "json": "{\"workId\":\"9c955baf-da70-469a-8183-ea5bf9000e89\",\"state\":\"NeedsReview\",\"attempts\":1,\"acceptedAt\":\"2028-02-29T12:00:09Z\",\"jobType\":\"send-invoice\",\"cancellationRequested\":true,\"revision\":1}"
-  },
-  {
-    "name": "legacy status rejects numeric cancellation",
-    "contract": "LegacyWorkStatusV2",
-    "valid": false,
-    "json": "{\"workId\":\"9c955baf-da70-469a-8183-ea5bf9000e89\",\"state\":\"NeedsReview\",\"attempts\":1,\"acceptedAt\":\"2028-02-29T12:00:09Z\",\"jobType\":\"send-invoice\",\"cancellationRequested\":1,\"revision\":1}"
-  },
-  {
-    "name": "legacy status rejects typed outcome vocabulary",
-    "contract": "LegacyWorkStatusV2",
-    "valid": false,
-    "json": "{\"workId\":\"9c955baf-da70-469a-8183-ea5bf9000e89\",\"state\":\"reviewRequired\",\"attempts\":1,\"acceptedAt\":\"2028-02-29T12:00:09Z\",\"jobType\":\"send-invoice\",\"cancellationRequested\":true,\"revision\":1}"
-  },
-  {
-    "name": "legacy status excludes internal effect identifiers",
-    "contract": "LegacyWorkStatusV2",
-    "valid": false,
-    "json": "{\"workId\":\"9c955baf-da70-469a-8183-ea5bf9000e89\",\"state\":\"NeedsReview\",\"attempts\":1,\"acceptedAt\":\"2028-02-29T12:00:09Z\",\"jobType\":\"send-invoice\",\"cancellationRequested\":true,\"revision\":1,\"providerEvidence\":\"internal\"}"
-  },
-  {
-    "name": "legacy recorded stop audit preserves the original action",
-    "contract": "LegacyWorkStopAudit",
-    "valid": true,
-    "json": "{\"actor\":\"operator\",\"action\":{\"actionId\":\"9c955baf-da70-469a-8183-ea5bf9000e89\",\"kind\":\"Cancel\",\"reason\":\"No longer needed.\"},\"receipt\":{\"outcome\":\"Applied\",\"revision\":1,\"state\":\"Cancelled\"}}"
-  },
-  {
-    "name": "legacy recorded stop audit can require review",
-    "contract": "LegacyWorkStopAudit",
-    "valid": true,
-    "json": "{\"actor\":\"operator\",\"action\":{\"actionId\":\"9c955baf-da70-469a-8183-ea5bf9000e89\",\"kind\":\"Cancel\",\"reason\":\"No longer needed.\"},\"receipt\":{\"outcome\":\"Applied\",\"revision\":1,\"state\":\"NeedsReview\"}}"
-  },
-  {
-    "name": "legacy stop audit excludes unmapped action kinds",
-    "contract": "LegacyWorkStopAudit",
-    "valid": false,
-    "json": "{\"actor\":\"operator\",\"action\":{\"actionId\":\"9c955baf-da70-469a-8183-ea5bf9000e89\",\"kind\":\"ResolveReview\",\"reason\":\"No longer needed.\"},\"receipt\":{\"outcome\":\"Applied\",\"revision\":1,\"state\":\"Cancelled\"}}"
-  },
-  {
-    "name": "legacy stop audit excludes internal evidence",
-    "contract": "LegacyWorkStopAudit",
-    "valid": false,
-    "json": "{\"actor\":\"operator\",\"action\":{\"actionId\":\"9c955baf-da70-469a-8183-ea5bf9000e89\",\"kind\":\"Cancel\",\"reason\":\"No longer needed.\",\"evidence\":\"internal\"},\"receipt\":{\"outcome\":\"Applied\",\"revision\":1,\"state\":\"Cancelled\"}}"
-  },
-  {
-    "name": "legacy committed stop audit excludes unsuccessful receipts",
-    "contract": "LegacyWorkStopAudit",
-    "valid": false,
-    "json": "{\"actor\":\"operator\",\"action\":{\"actionId\":\"9c955baf-da70-469a-8183-ea5bf9000e89\",\"kind\":\"Cancel\",\"reason\":\"No longer needed.\"},\"receipt\":{\"outcome\":\"Conflict\",\"revision\":1,\"state\":\"Cancelled\"}}"
-  },
-  {
-    "name": "legacy effect-free rerun audit retains expected revision and child",
-    "contract": "LegacyWorkRerunAudit",
-    "valid": true,
-    "json": "{\"actor\":\"operator\",\"action\":{\"actionId\":\"9c955baf-da70-469a-8183-ea5bf9000e89\",\"kind\":\"Rerun\",\"reason\":\"Verified effect-free.\",\"expectedRevision\":1},\"receipt\":{\"outcome\":\"Applied\",\"revision\":2,\"state\":\"Failed\",\"childWorkId\":\"6edf0db2-f7b6-43a8-9e9a-afa21fc67b21\"}}"
-  },
-  {
-    "name": "legacy effect-free rerun audit refuses stop action",
-    "contract": "LegacyWorkRerunAudit",
-    "valid": false,
-    "json": "{\"actor\":\"operator\",\"action\":{\"actionId\":\"9c955baf-da70-469a-8183-ea5bf9000e89\",\"kind\":\"Cancel\",\"reason\":\"Verified effect-free.\",\"expectedRevision\":1},\"receipt\":{\"outcome\":\"Applied\",\"revision\":2,\"state\":\"Failed\",\"childWorkId\":\"6edf0db2-f7b6-43a8-9e9a-afa21fc67b21\"}}"
-  },
-  {
-    "name": "legacy effect-free rerun audit requires child work",
-    "contract": "LegacyWorkRerunAudit",
-    "valid": false,
-    "json": "{\"actor\":\"operator\",\"action\":{\"actionId\":\"9c955baf-da70-469a-8183-ea5bf9000e89\",\"kind\":\"Rerun\",\"reason\":\"Verified effect-free.\",\"expectedRevision\":1},\"receipt\":{\"outcome\":\"Applied\",\"revision\":2,\"state\":\"Failed\"}}"
-  },
-  {
-    "name": "legacy effect-free rerun audit excludes effect evidence",
-    "contract": "LegacyWorkRerunAudit",
-    "valid": false,
-    "json": "{\"actor\":\"operator\",\"action\":{\"actionId\":\"9c955baf-da70-469a-8183-ea5bf9000e89\",\"kind\":\"Rerun\",\"reason\":\"Verified effect-free.\",\"expectedRevision\":1,\"evidence\":\"private\"},\"receipt\":{\"outcome\":\"Applied\",\"revision\":2,\"state\":\"Failed\",\"childWorkId\":\"6edf0db2-f7b6-43a8-9e9a-afa21fc67b21\"}}"
   },
   {
     "name": "tenant admission counts span reservations and retained work",

@@ -376,13 +376,6 @@ public sealed class PortableServiceDefinitionTests
         await Assert.That(secondPass.Diagnostics).IsEmpty();
         await Assert.That(secondPass.Service!.Digest).IsEqualTo(roundTripped.Service.Digest);
 
-        bool hasOverriddenSleepUntilDuration = original.Graph.Workflows.Any(static wf =>
-            wf.Nodes.Any(static n => n.Kind == NodeKind.Sleep && n.Function?.OutputSchema == PlatformSchemas.Instant));
-        if (hasOverriddenSleepUntilDuration)
-        {
-            return;
-        }
-
         var normalizedInput = (JsonObject)document.DeepClone();
         var requiredSchemas = PortableServiceWriter.RequiredSchemas(original.Graph);
         var schemasById = normalizedInput["schemas"]!.AsArray()
@@ -763,8 +756,7 @@ public sealed class PortableServiceDefinitionTests
 
     /// <summary>
     /// Verifies that writing a compiled <c>Sleep.until</c> service graph via <see cref="PortableServiceWriter"/>
-    /// emits both the required <c>duration</c> literal and <c>until</c> so <see cref="ServiceCompiler.CompileJson"/>
-    /// round-trips the Instant-output sleep step cleanly.
+    /// emits <c>until</c> without a dummy <c>duration</c> literal and round-trips cleanly.
     /// </summary>
     [Test]
     public async Task SleepUntilRoundTripsThroughPortableServiceWriterAndReader()
@@ -774,9 +766,18 @@ public sealed class PortableServiceDefinitionTests
         var shapes = original.Graph.Schemas.ToDictionary(static s => s.Id, static s => s.Shape, StringComparer.Ordinal);
         string rewritten = PortableServiceWriter.Write(original.Graph, expressions, shapes);
 
+        var sleepStepJson = JsonNode.Parse(rewritten)!["workflows"]![1]!["steps"]!.AsArray()
+            .Single(static s => (string)s!["kind"]! == "Sleep")!.AsObject();
+        await Assert.That(sleepStepJson.ContainsKey("duration")).IsFalse();
+        await Assert.That(sleepStepJson.ContainsKey("until")).IsTrue();
+
         var roundTripped = ServiceCompiler.CompileJson(rewritten);
         await Assert.That(roundTripped.Diagnostics).IsEmpty();
-        var sleepNode = roundTripped.Service!.Graph.Workflows[1].Nodes.Single(static n => n.Kind == NodeKind.Sleep);
+        string secondRewrite = PortableServiceWriter.Write(roundTripped.Service!.Graph, expressions, shapes);
+        var secondPass = ServiceCompiler.CompileJson(secondRewrite);
+        await Assert.That(secondPass.Diagnostics).IsEmpty();
+        await Assert.That(secondPass.Service!.Digest).IsEqualTo(roundTripped.Service.Digest);
+        var sleepNode = roundTripped.Service.Graph.Workflows[1].Nodes.Single(static n => n.Kind == NodeKind.Sleep);
         await Assert.That(sleepNode.Function).IsNotNull();
         await Assert.That(sleepNode.Function!.OutputSchema).IsEqualTo(PlatformSchemas.Instant);
         await Assert.That(sleepNode.Function.Expression).IsNotNull();

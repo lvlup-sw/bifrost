@@ -30,7 +30,6 @@ internal static class JobHttpProtocol
     internal const string WorkRerunLineagePattern = WorkPattern + "/rerun-lineage";
     internal const string WorkHistoryPattern = WorkPattern + "/history";
     internal const string AttemptHistoryPattern = WorkPattern + "/attempts";
-    internal const string AttemptHistoryV2Pattern = WorkPattern + "/attempts/v2";
     internal const string WorkTimelinePattern = WorkPattern + "/work-history";
     internal const string DependencyHistoryPattern = WorkPattern + "/dependency-history";
     internal const string ExternalWaitHistoryPattern = WorkPattern + "/external-waits";
@@ -147,9 +146,8 @@ internal static class JobHttpProtocol
     internal static string WorkHistoryPath(JobKeyV1 job, Guid workId, long after, int limit) =>
         WorkPath(job, workId) + string.Create(CultureInfo.InvariantCulture, $"/history?after={after}&limit={limit}");
 
-    internal static string AttemptHistoryPath(JobKeyV1 job, Guid workId, long after, int limit, bool includeFinished = false) =>
-        WorkPath(job, workId) + (includeFinished ? "/attempts/v2" : "/attempts") +
-        string.Create(CultureInfo.InvariantCulture, $"?after={after}&limit={limit}");
+    internal static string AttemptHistoryPath(JobKeyV1 job, Guid workId, long after, int limit) =>
+        WorkPath(job, workId) + string.Create(CultureInfo.InvariantCulture, $"/attempts?after={after}&limit={limit}");
 
     internal static string WorkTimelinePath(JobKeyV1 job, Guid workId, long after, int limit) =>
         WorkPath(job, workId) + string.Create(CultureInfo.InvariantCulture, $"/work-history?after={after}&limit={limit}");
@@ -188,29 +186,6 @@ internal static class JobHttpProtocol
             }
 
             previous = item.Revision;
-        }
-
-        return page.NextAfter is null || (page.Entries.Length == limit && page.NextAfter == previous);
-    }
-
-    internal static bool Matches(JobKeyV1 job, Guid workId, long after, int limit, JobAttemptHistoryV1 page)
-    {
-        if (!Matches(job, workId, page.Receipt) || page.Entries is null || page.Entries.Length > limit)
-        {
-            return false;
-        }
-
-        long previous = after;
-        long attempt = 0;
-        foreach (var item in page.Entries)
-        {
-            if (item is null || item.Sequence <= previous || item.Attempt < attempt || item.Attempt > item.Sequence)
-            {
-                return false;
-            }
-
-            previous = item.Sequence;
-            attempt = item.Attempt;
         }
 
         return page.NextAfter is null || (page.Entries.Length == limit && page.NextAfter == previous);

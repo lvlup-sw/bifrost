@@ -401,14 +401,6 @@ namespace Bifrost.Contracts.Generated
             "failed",
         };
 
-        /// <summary>The 3 wire values of the closed <c>StepRuntime</c> enum.</summary>
-        public static readonly string[] StepRuntime = new[]
-        {
-            "remit",
-            "bifrost",
-            "remote",
-        };
-
         /// <summary>The 3 wire values of the closed <c>TddPhase</c> enum.</summary>
         public static readonly string[] TddPhase = new[]
         {

@@ -826,10 +826,10 @@ namespace ServiceDefinitions {
     key: ServiceIdentifierV4;
     routes: WorkflowRouteV4[];
 
-    /** Sleep. Input `state` (and optional recorded `now`), result duration. A fixed sleep is a duration literal. */
-    duration: PortableExpressionV1;
+    /** Optional sleep duration. Input `state` (and optional recorded `now`), result duration. A fixed sleep is a duration literal. */
+    duration?: PortableExpressionV1;
 
-    /** Optional target wake deadline. Input `state` (and optional recorded `now`), result `PortableInstantV1`. Overrides `duration` when present. */
+    /** Optional target wake deadline. Input `state` (and optional recorded `now`), result `PortableInstantV1`. */
     until?: PortableExpressionV1;
 
     retry?: ServiceRetryPolicyV4;

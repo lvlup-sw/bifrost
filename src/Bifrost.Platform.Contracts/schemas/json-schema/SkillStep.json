@@ -23,10 +23,6 @@
             "type": "boolean",
             "description": "Whether this step terminates the workflow."
         },
-        "runtime": {
-            "$ref": "StepRuntime.json",
-            "description": "Reserved federation placement (default `remit`); no behavior in 0.2.0."
-        },
         "configuration": {
             "$ref": "StepConfigurationDefinition.json",
             "description": "Optional step configuration (confidence / retry / compensation / …)."

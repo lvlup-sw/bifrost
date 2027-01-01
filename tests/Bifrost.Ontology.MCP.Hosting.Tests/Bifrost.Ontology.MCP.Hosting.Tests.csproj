@@ -24,6 +24,7 @@
     <ProjectReference Include="..\..\src\Bifrost.Ontology.MCP.Hosting\Bifrost.Ontology.MCP.Hosting.csproj" />
     <ProjectReference Include="..\..\src\Bifrost.Ontology.Npgsql\Bifrost.Ontology.Npgsql.csproj" />
     <ProjectReference Include="..\..\src\Bifrost.Agents\Bifrost.Agents.csproj" />
+    <ProjectReference Include="..\..\src\Bifrost.Platform.Contracts\Bifrost.Platform.Contracts.csproj" />
   </ItemGroup>
   <Import Project="../../src/Shared/Postgres/Consumer.props" />
 </Project>

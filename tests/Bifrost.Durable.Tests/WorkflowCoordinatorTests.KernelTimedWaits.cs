@@ -184,7 +184,7 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(kernelObs.FirstMemoExecutions).IsEqualTo(1);
         await Assert.That(peer.FirstMemoExecutions).IsEqualTo(1);
         await Assert.That(kernelObs.ParkedAttemptHistoryCount).IsEqualTo(1);
-        await Assert.That(kernelObs.SettledAttemptHistoryCount).IsEqualTo(2);
+        await Assert.That(kernelObs.SettledAttemptHistoryCount).IsEqualTo(3);
         await Assert.That(kernelObs.MartenDocumentCount).IsEqualTo(0);
         await Assert.That(kernelObs.AllocatorIntentCount).IsEqualTo(0L);
     }

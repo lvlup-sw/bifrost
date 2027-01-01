@@ -1,1 +1,116 @@
 #nullable enable
+*REMOVED*Bifrost.Contracts.JobAttemptEventKindV1
+*REMOVED*Bifrost.Contracts.JobAttemptEventKindV1.Claimed = 0 -> Bifrost.Contracts.JobAttemptEventKindV1
+*REMOVED*Bifrost.Contracts.JobAttemptEventKindV1.Expired = 1 -> Bifrost.Contracts.JobAttemptEventKindV1
+*REMOVED*Bifrost.Contracts.JobAttemptEventV1
+*REMOVED*Bifrost.Contracts.JobAttemptEventV1.Attempt.get -> long
+*REMOVED*Bifrost.Contracts.JobAttemptEventV1.Attempt.init -> void
+*REMOVED*Bifrost.Contracts.JobAttemptEventV1.JobAttemptEventV1(long Sequence, long Attempt, Bifrost.Contracts.JobAttemptEventKindV1 Kind, System.DateTimeOffset RecordedAt) -> void
+*REMOVED*Bifrost.Contracts.JobAttemptEventV1.Kind.get -> Bifrost.Contracts.JobAttemptEventKindV1
+*REMOVED*Bifrost.Contracts.JobAttemptEventV1.Kind.init -> void
+*REMOVED*Bifrost.Contracts.JobAttemptEventV1.RecordedAt.get -> System.DateTimeOffset
+*REMOVED*Bifrost.Contracts.JobAttemptEventV1.RecordedAt.init -> void
+*REMOVED*Bifrost.Contracts.JobAttemptEventV1.Sequence.get -> long
+*REMOVED*Bifrost.Contracts.JobAttemptEventV1.Sequence.init -> void
+*REMOVED*Bifrost.Contracts.JobAttemptHistoryV1
+*REMOVED*Bifrost.Contracts.JobAttemptHistoryV1.Entries.get -> Bifrost.Contracts.JobAttemptEventV1![]!
+*REMOVED*Bifrost.Contracts.JobAttemptHistoryV1.Entries.init -> void
+*REMOVED*Bifrost.Contracts.JobAttemptHistoryV1.JobAttemptHistoryV1(long SchemaVersion, Bifrost.Contracts.ReceiptV1! Receipt, Bifrost.Contracts.JobAttemptEventV1![]! Entries, long? NextAfter = null) -> void
+*REMOVED*Bifrost.Contracts.JobAttemptHistoryV1.NextAfter.get -> long?
+*REMOVED*Bifrost.Contracts.JobAttemptHistoryV1.NextAfter.init -> void
+*REMOVED*Bifrost.Contracts.JobAttemptHistoryV1.Receipt.get -> Bifrost.Contracts.ReceiptV1!
+*REMOVED*Bifrost.Contracts.JobAttemptHistoryV1.Receipt.init -> void
+*REMOVED*Bifrost.Contracts.JobAttemptHistoryV1.SchemaVersion.get -> long
+*REMOVED*Bifrost.Contracts.JobAttemptHistoryV1.SchemaVersion.init -> void
+*REMOVED*Bifrost.Contracts.LegacyWorkRerunAction
+*REMOVED*Bifrost.Contracts.LegacyWorkRerunAction.ActionId.get -> string!
+*REMOVED*Bifrost.Contracts.LegacyWorkRerunAction.ActionId.init -> void
+*REMOVED*Bifrost.Contracts.LegacyWorkRerunAction.ExpectedRevision.get -> long
+*REMOVED*Bifrost.Contracts.LegacyWorkRerunAction.ExpectedRevision.init -> void
+*REMOVED*Bifrost.Contracts.LegacyWorkRerunAction.Kind.get -> string!
+*REMOVED*Bifrost.Contracts.LegacyWorkRerunAction.Kind.init -> void
+*REMOVED*Bifrost.Contracts.LegacyWorkRerunAction.LegacyWorkRerunAction(string! ActionId, string! Kind, string! Reason, long ExpectedRevision) -> void
+*REMOVED*Bifrost.Contracts.LegacyWorkRerunAction.Reason.get -> string!
+*REMOVED*Bifrost.Contracts.LegacyWorkRerunAction.Reason.init -> void
+*REMOVED*Bifrost.Contracts.LegacyWorkRerunAudit
+*REMOVED*Bifrost.Contracts.LegacyWorkRerunAudit.Action.get -> Bifrost.Contracts.LegacyWorkRerunAction!
+*REMOVED*Bifrost.Contracts.LegacyWorkRerunAudit.Action.init -> void
+*REMOVED*Bifrost.Contracts.LegacyWorkRerunAudit.Actor.get -> string!
+*REMOVED*Bifrost.Contracts.LegacyWorkRerunAudit.Actor.init -> void
+*REMOVED*Bifrost.Contracts.LegacyWorkRerunAudit.LegacyWorkRerunAudit(string! Actor, Bifrost.Contracts.LegacyWorkRerunAction! Action, Bifrost.Contracts.LegacyWorkRerunReceipt! Receipt) -> void
+*REMOVED*Bifrost.Contracts.LegacyWorkRerunAudit.Receipt.get -> Bifrost.Contracts.LegacyWorkRerunReceipt!
+*REMOVED*Bifrost.Contracts.LegacyWorkRerunAudit.Receipt.init -> void
+*REMOVED*Bifrost.Contracts.LegacyWorkRerunReceipt
+*REMOVED*Bifrost.Contracts.LegacyWorkRerunReceipt.ChildWorkId.get -> string!
+*REMOVED*Bifrost.Contracts.LegacyWorkRerunReceipt.ChildWorkId.init -> void
+*REMOVED*Bifrost.Contracts.LegacyWorkRerunReceipt.LegacyWorkRerunReceipt(string! Outcome, long Revision, string! State, string! ChildWorkId) -> void
+*REMOVED*Bifrost.Contracts.LegacyWorkRerunReceipt.Outcome.get -> string!
+*REMOVED*Bifrost.Contracts.LegacyWorkRerunReceipt.Outcome.init -> void
+*REMOVED*Bifrost.Contracts.LegacyWorkRerunReceipt.Revision.get -> long
+*REMOVED*Bifrost.Contracts.LegacyWorkRerunReceipt.Revision.init -> void
+*REMOVED*Bifrost.Contracts.LegacyWorkRerunReceipt.State.get -> string!
+*REMOVED*Bifrost.Contracts.LegacyWorkRerunReceipt.State.init -> void
+*REMOVED*Bifrost.Contracts.LegacyWorkState
+*REMOVED*Bifrost.Contracts.LegacyWorkState.Cancelled = 5 -> Bifrost.Contracts.LegacyWorkState
+*REMOVED*Bifrost.Contracts.LegacyWorkState.Failed = 3 -> Bifrost.Contracts.LegacyWorkState
+*REMOVED*Bifrost.Contracts.LegacyWorkState.NeedsReview = 4 -> Bifrost.Contracts.LegacyWorkState
+*REMOVED*Bifrost.Contracts.LegacyWorkState.Pending = 0 -> Bifrost.Contracts.LegacyWorkState
+*REMOVED*Bifrost.Contracts.LegacyWorkState.Running = 1 -> Bifrost.Contracts.LegacyWorkState
+*REMOVED*Bifrost.Contracts.LegacyWorkState.Succeeded = 2 -> Bifrost.Contracts.LegacyWorkState
+*REMOVED*Bifrost.Contracts.LegacyWorkStatusV2
+*REMOVED*Bifrost.Contracts.LegacyWorkStatusV2.AcceptedAt.get -> System.DateTimeOffset
+*REMOVED*Bifrost.Contracts.LegacyWorkStatusV2.AcceptedAt.init -> void
+*REMOVED*Bifrost.Contracts.LegacyWorkStatusV2.Attempts.get -> long
+*REMOVED*Bifrost.Contracts.LegacyWorkStatusV2.Attempts.init -> void
+*REMOVED*Bifrost.Contracts.LegacyWorkStatusV2.CancellationRequested.get -> bool
+*REMOVED*Bifrost.Contracts.LegacyWorkStatusV2.CancellationRequested.init -> void
+*REMOVED*Bifrost.Contracts.LegacyWorkStatusV2.JobType.get -> string!
+*REMOVED*Bifrost.Contracts.LegacyWorkStatusV2.JobType.init -> void
+*REMOVED*Bifrost.Contracts.LegacyWorkStatusV2.LegacyWorkStatusV2(string! WorkId, Bifrost.Contracts.LegacyWorkState State, long Attempts, System.DateTimeOffset AcceptedAt, string! JobType, bool CancellationRequested, long Revision, string? ParentWorkId = null, string? RootWorkId = null) -> void
+*REMOVED*Bifrost.Contracts.LegacyWorkStatusV2.ParentWorkId.get -> string?
+*REMOVED*Bifrost.Contracts.LegacyWorkStatusV2.ParentWorkId.init -> void
+*REMOVED*Bifrost.Contracts.LegacyWorkStatusV2.Revision.get -> long
+*REMOVED*Bifrost.Contracts.LegacyWorkStatusV2.Revision.init -> void
+*REMOVED*Bifrost.Contracts.LegacyWorkStatusV2.RootWorkId.get -> string?
+*REMOVED*Bifrost.Contracts.LegacyWorkStatusV2.RootWorkId.init -> void
+*REMOVED*Bifrost.Contracts.LegacyWorkStatusV2.State.get -> Bifrost.Contracts.LegacyWorkState
+*REMOVED*Bifrost.Contracts.LegacyWorkStatusV2.State.init -> void
+*REMOVED*Bifrost.Contracts.LegacyWorkStatusV2.WorkId.get -> string!
+*REMOVED*Bifrost.Contracts.LegacyWorkStatusV2.WorkId.init -> void
+*REMOVED*Bifrost.Contracts.LegacyWorkStopAction
+*REMOVED*Bifrost.Contracts.LegacyWorkStopAction.ActionId.get -> string!
+*REMOVED*Bifrost.Contracts.LegacyWorkStopAction.ActionId.init -> void
+*REMOVED*Bifrost.Contracts.LegacyWorkStopAction.Kind.get -> string!
+*REMOVED*Bifrost.Contracts.LegacyWorkStopAction.Kind.init -> void
+*REMOVED*Bifrost.Contracts.LegacyWorkStopAction.LegacyWorkStopAction(string! ActionId, string! Kind, string! Reason) -> void
+*REMOVED*Bifrost.Contracts.LegacyWorkStopAction.Reason.get -> string!
+*REMOVED*Bifrost.Contracts.LegacyWorkStopAction.Reason.init -> void
+*REMOVED*Bifrost.Contracts.LegacyWorkStopAudit
+*REMOVED*Bifrost.Contracts.LegacyWorkStopAudit.Action.get -> Bifrost.Contracts.LegacyWorkStopAction!
+*REMOVED*Bifrost.Contracts.LegacyWorkStopAudit.Action.init -> void
+*REMOVED*Bifrost.Contracts.LegacyWorkStopAudit.Actor.get -> string!
+*REMOVED*Bifrost.Contracts.LegacyWorkStopAudit.Actor.init -> void
+*REMOVED*Bifrost.Contracts.LegacyWorkStopAudit.LegacyWorkStopAudit(string! Actor, Bifrost.Contracts.LegacyWorkStopAction! Action, Bifrost.Contracts.LegacyWorkStopReceipt! Receipt) -> void
+*REMOVED*Bifrost.Contracts.LegacyWorkStopAudit.Receipt.get -> Bifrost.Contracts.LegacyWorkStopReceipt!
+*REMOVED*Bifrost.Contracts.LegacyWorkStopAudit.Receipt.init -> void
+*REMOVED*Bifrost.Contracts.LegacyWorkStopReceipt
+*REMOVED*Bifrost.Contracts.LegacyWorkStopReceipt.LegacyWorkStopReceipt(string! Outcome, long Revision, Bifrost.Contracts.LegacyWorkStopState State) -> void
+*REMOVED*Bifrost.Contracts.LegacyWorkStopReceipt.Outcome.get -> string!
+*REMOVED*Bifrost.Contracts.LegacyWorkStopReceipt.Outcome.init -> void
+*REMOVED*Bifrost.Contracts.LegacyWorkStopReceipt.Revision.get -> long
+*REMOVED*Bifrost.Contracts.LegacyWorkStopReceipt.Revision.init -> void
+*REMOVED*Bifrost.Contracts.LegacyWorkStopReceipt.State.get -> Bifrost.Contracts.LegacyWorkStopState
+*REMOVED*Bifrost.Contracts.LegacyWorkStopReceipt.State.init -> void
+*REMOVED*Bifrost.Contracts.LegacyWorkStopState
+*REMOVED*Bifrost.Contracts.LegacyWorkStopState.Cancelled = 0 -> Bifrost.Contracts.LegacyWorkStopState
+*REMOVED*Bifrost.Contracts.LegacyWorkStopState.NeedsReview = 1 -> Bifrost.Contracts.LegacyWorkStopState
+*REMOVED*Bifrost.Execution.IRemoteJobAttemptHistory.FindAttemptHistoryAsync(Bifrost.Execution.RemoteJobPrincipal! principal, Bifrost.Contracts.JobKeyV1! job, System.Guid workId, long after, int limit, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Bifrost.Contracts.JobAttemptHistoryV1?>
+*REMOVED*Bifrost.Execution.IRemoteJobAttemptHistoryV2
+*REMOVED*Bifrost.Execution.IRemoteJobAttemptHistoryV2.FindAttemptHistoryV2Async(Bifrost.Execution.RemoteJobPrincipal! principal, Bifrost.Contracts.JobKeyV1! job, System.Guid workId, long after, int limit, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Bifrost.Contracts.JobAttemptHistoryV2?>
+*REMOVED*Bifrost.Execution.IRemoteLegacyWorkRerunAudit
+*REMOVED*Bifrost.Execution.IRemoteLegacyWorkRerunAudit.FindLegacyWorkRerunAuditAsync(Bifrost.Execution.RemoteJobPrincipal! principal, Bifrost.Contracts.JobKeyV1! job, string! physicalPool, System.Guid workId, System.Guid actionId, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Bifrost.Contracts.LegacyWorkRerunAudit?>
+*REMOVED*Bifrost.Execution.IRemoteLegacyWorkStatus
+*REMOVED*Bifrost.Execution.IRemoteLegacyWorkStatus.FindLegacyWorkStatusAsync(Bifrost.Execution.RemoteJobPrincipal! principal, Bifrost.Contracts.JobKeyV1! job, string! physicalPool, System.Guid workId, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Bifrost.Contracts.LegacyWorkStatusV2?>
+*REMOVED*Bifrost.Execution.IRemoteLegacyWorkStopAudit
+*REMOVED*Bifrost.Execution.IRemoteLegacyWorkStopAudit.FindLegacyWorkStopAuditAsync(Bifrost.Execution.RemoteJobPrincipal! principal, Bifrost.Contracts.JobKeyV1! job, string! physicalPool, System.Guid workId, System.Guid actionId, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Bifrost.Contracts.LegacyWorkStopAudit?>
+Bifrost.Execution.IRemoteJobAttemptHistory.FindAttemptHistoryAsync(Bifrost.Execution.RemoteJobPrincipal! principal, Bifrost.Contracts.JobKeyV1! job, System.Guid workId, long after, int limit, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Bifrost.Contracts.JobAttemptHistoryV2?>

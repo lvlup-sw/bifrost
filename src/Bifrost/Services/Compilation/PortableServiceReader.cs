@@ -323,7 +323,7 @@ internal static class PortableServiceReader
                     Required("projection", Expression),
                     Required("messageSchema", Identifier),
                     Required("messageVersion", Positive)))),
-        Step("WorkflowSleepStepV4", "Sleep", true, false, Required("duration", Expression), Optional("until", Expression)),
+        Step("WorkflowSleepStepV4", "Sleep", true, false, Optional("duration", Expression), Optional("until", Expression)),
         Step(
             "WorkflowSignalStepV4",
             "Signal",
@@ -733,12 +733,7 @@ internal static class PortableServiceReader
             var steps = workflows[w].GetProperty("steps");
             for (var s = 0; s < steps.GetArrayLength(); s++)
             {
-                if (!steps[s].TryGetProperty("routes", out var routes))
-                {
-                    continue;
-                }
-
-                if (CheckStepRoutes(routes, w, s) is { } fault)
+                if (CheckStep(steps[s], w, s) is { } fault)
                 {
                     return fault;
                 }
@@ -746,6 +741,23 @@ internal static class PortableServiceReader
         }
 
         return null;
+    }
+
+    private static CompilerDiagnostic? CheckStep(JsonElement step, int workflowIndex, int stepIndex)
+    {
+        if (step.GetProperty("kind").GetString() == "Sleep"
+            && !step.TryGetProperty("duration", out _)
+            && !step.TryGetProperty("until", out _))
+        {
+            return Fault("BF001", $"/workflows/{Index(workflowIndex)}/steps/{Index(stepIndex)}", "A sleep step requires duration or until.");
+        }
+
+        if (!step.TryGetProperty("routes", out var routes))
+        {
+            return null;
+        }
+
+        return CheckStepRoutes(routes, workflowIndex, stepIndex);
     }
 
     private static CompilerDiagnostic? CheckStepRoutes(JsonElement routes, int workflowIndex, int stepIndex)

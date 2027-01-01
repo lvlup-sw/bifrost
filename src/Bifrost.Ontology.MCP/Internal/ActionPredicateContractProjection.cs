@@ -6,50 +6,67 @@
 
 using System.Collections.Immutable;
 
+using Bifrost.Contracts.Generated;
 using Bifrost.Ontology.Descriptors;
 
 namespace Bifrost.Ontology.MCP.Internal;
 
 /// <summary>
-/// Projects the runtime predicate model into the MCP-local wire twin of the
-/// Contracts 0.10 schema. This keeps the production assembly independent of the
-/// contracts package while preserving one schema-tested JSON vocabulary.
+/// Projects the runtime predicate model onto the canonical generated
+/// <c>Bifrost.Contracts.Generated</c> action-predicate wire contracts.
 /// </summary>
 internal static class ActionPredicateContractProjection
 {
     internal static ActionRequirementV1 Requirement(ActionPrecondition requirement) =>
-        new(
-            Predicate(requirement.Predicate),
-            requirement.Expression,
-            requirement.Strength == ConstraintStrength.Hard
+        new()
+        {
+            Predicate = Predicate(requirement.Predicate),
+            Expression = requirement.Expression,
+            Strength = requirement.Strength == ConstraintStrength.Hard
                 ? ActionRequirementStrengthV1.Hard
                 : ActionRequirementStrengthV1.Soft,
-            requirement.Description);
+            Description = requirement.Description,
+        };
 
     internal static ActionGuaranteeV1 Guarantee(ActionGuarantee guarantee) =>
-        new(Predicate(guarantee.Predicate), guarantee.Expression, guarantee.Description);
+        new()
+        {
+            Predicate = Predicate(guarantee.Predicate),
+            Expression = guarantee.Expression,
+            Description = guarantee.Description,
+        };
 
     internal static ActionPredicateV1 Predicate(ActionPredicate predicate) => predicate switch
     {
         ConstantActionPredicate { Value: true } => new ActionTruePredicateV1(),
         ConstantActionPredicate => new ActionFalsePredicateV1(),
-        PropertyComparisonPredicate comparison => new ActionPropertyComparisonPredicateV1(
-            Property(comparison.PropertyReference),
-            Operator(comparison.Operator),
-            Literal(comparison.Value)),
-        LinkExistsPredicate link => new ActionLinkExistsPredicateV1(link.LinkName),
-        RelationHoldsPredicate relation => new ActionRelationHoldsPredicateV1(
-            relation.RelationName,
-            relation.LinkPath),
-        AllPredicate all => new ActionAllPredicateV1(
-            all.Operands.Select(Predicate).ToImmutableArray()),
-        AnyPredicate any => new ActionAnyPredicateV1(
-            any.Operands.Select(Predicate).ToImmutableArray()),
-        NotPredicate not => new ActionNotPredicateV1(Predicate(not.Operand)),
-        CustomPredicate custom => new ActionCustomPredicateV1(
-            custom.EvaluatorKey,
-            custom.Arguments.Select(Literal).ToImmutableArray(),
-            custom.ReadSet.Select(Resource).ToImmutableArray()),
+        PropertyComparisonPredicate comparison => new ActionPropertyComparisonPredicateV1
+        {
+            Property = Property(comparison.PropertyReference),
+            Operator = Operator(comparison.Operator),
+            Value = Literal(comparison.Value),
+        },
+        LinkExistsPredicate link => new ActionLinkExistsPredicateV1 { LinkName = link.LinkName },
+        RelationHoldsPredicate relation => new ActionRelationHoldsPredicateV1
+        {
+            RelationName = relation.RelationName,
+            LinkPath = relation.LinkPath,
+        },
+        AllPredicate all => new ActionAllPredicateV1
+        {
+            Predicates = all.Operands.Select(Predicate).ToArray(),
+        },
+        AnyPredicate any => new ActionAnyPredicateV1
+        {
+            Predicates = any.Operands.Select(Predicate).ToArray(),
+        },
+        NotPredicate not => new ActionNotPredicateV1 { Predicate = Predicate(not.Operand) },
+        CustomPredicate custom => new ActionCustomPredicateV1
+        {
+            EvaluatorKey = custom.EvaluatorKey,
+            Arguments = custom.Arguments.Select(Literal).ToArray(),
+            ReadSet = custom.ReadSet.Select(Resource).ToArray(),
+        },
         _ => throw new InvalidOperationException(
             $"Unknown action predicate runtime type '{predicate.GetType().FullName}'."),
     };
@@ -69,8 +86,6 @@ internal static class ActionPredicateContractProjection
         return relations.Values.ToImmutableArray();
     }
 
-    // A negated relation is not a positive authorization requirement.
-    // Non-relation atoms and opaque predicates add no safe flat facade.
     private static IReadOnlyDictionary<string, ActionAuthorizationRequirement> MandatoryRelations(
         ActionPredicate predicate) => predicate switch
     {
@@ -139,11 +154,13 @@ internal static class ActionPredicateContractProjection
     }
 
     private static ActionPropertyReferenceV1 Property(PredicatePropertyReference property) =>
-        new(
-            property.Name,
-            ScalarKind(property.ScalarKind),
-            property.IsNullable,
-            property.EnumTypeName);
+        new()
+        {
+            Name = property.Name,
+            ScalarKind = ScalarKind(property.ScalarKind),
+            IsNullable = property.IsNullable,
+            EnumTypeName = property.EnumTypeName,
+        };
 
     private static ActionPredicateScalarKindV1 ScalarKind(PredicateScalarKind kind) => kind switch
     {
@@ -170,21 +187,21 @@ internal static class ActionPredicateContractProjection
     private static ActionLiteralV1 Literal(PredicateLiteral literal) => literal.Kind switch
     {
         PredicateLiteralKind.Null => new ActionNullLiteralV1(),
-        PredicateLiteralKind.Boolean => new ActionBooleanLiteralV1(literal.BooleanValue),
-        PredicateLiteralKind.Integer => new ActionIntegerLiteralV1(literal.CanonicalValue),
-        PredicateLiteralKind.Decimal => new ActionDecimalLiteralV1(literal.CanonicalValue),
-        PredicateLiteralKind.String => new ActionStringLiteralV1(literal.CanonicalValue),
-        PredicateLiteralKind.Enum => new ActionEnumLiteralV1(literal.TypeName!, literal.EnumMemberName),
-        PredicateLiteralKind.Symbol => new ActionSymbolLiteralV1(literal.CanonicalValue),
+        PredicateLiteralKind.Boolean => new ActionBooleanLiteralV1 { Value = literal.BooleanValue },
+        PredicateLiteralKind.Integer => new ActionIntegerLiteralV1 { Value = literal.CanonicalValue },
+        PredicateLiteralKind.Decimal => new ActionDecimalLiteralV1 { Value = literal.CanonicalValue },
+        PredicateLiteralKind.String => new ActionStringLiteralV1 { Value = literal.CanonicalValue },
+        PredicateLiteralKind.Enum => new ActionEnumLiteralV1 { TypeName = literal.TypeName!, MemberName = literal.EnumMemberName },
+        PredicateLiteralKind.Symbol => new ActionSymbolLiteralV1 { Value = literal.CanonicalValue },
         _ => throw new ArgumentOutOfRangeException(nameof(literal), literal.Kind, "Unknown predicate literal kind."),
     };
 
     private static ActionResourceV1 Resource(ActionResource resource) => resource.Kind switch
     {
-        ActionResourceKind.Property => new ActionPropertyResourceV1(resource.Name),
-        ActionResourceKind.Link => new ActionLinkResourceV1(resource.Name),
-        ActionResourceKind.Event => new ActionEventResourceV1(resource.Name),
-        ActionResourceKind.External => new ActionExternalResourceV1(resource.Name),
+        ActionResourceKind.Property => new ActionPropertyResourceV1 { Name = resource.Name },
+        ActionResourceKind.Link => new ActionLinkResourceV1 { Name = resource.Name },
+        ActionResourceKind.Event => new ActionEventResourceV1 { Name = resource.Name },
+        ActionResourceKind.External => new ActionExternalResourceV1 { Name = resource.Name },
         _ => throw new ArgumentOutOfRangeException(nameof(resource), resource.Kind, "Unknown action resource kind."),
     };
 }

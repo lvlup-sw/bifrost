@@ -30,12 +30,8 @@ public interface IBifrostInspection : IJobCapabilities
     Task<JobOutcomeHistoryV1?> FindOutcomeHistoryByWorkIdAsync(JobKeyV1 job, Guid workId,
         long after = 0, int limit = JobOutcomeHistoryPaging.DefaultLimit, CancellationToken cancellationToken = default);
 
-    /// <summary>Reads tracked lease activity after the exclusive attempt-event sequence for retained, authorized work.</summary>
-    Task<JobAttemptHistoryV1?> FindAttemptHistoryByWorkIdAsync(JobKeyV1 job, Guid workId,
-        long after = 0, int limit = JobOutcomeHistoryPaging.DefaultLimit, CancellationToken cancellationToken = default);
-
     /// <summary>Reads tracked lease activity and committed outcome correlations after the exclusive event sequence for retained, authorized work.</summary>
-    Task<JobAttemptHistoryV2?> FindAttemptHistoryV2ByWorkIdAsync(JobKeyV1 job, Guid workId,
+    Task<JobAttemptHistoryV2?> FindAttemptHistoryByWorkIdAsync(JobKeyV1 job, Guid workId,
         long after = 0, int limit = JobOutcomeHistoryPaging.DefaultLimit, CancellationToken cancellationToken = default);
 
     /// <summary>Reads retained supervisor launches after the exclusive launch number for authorized work.</summary>

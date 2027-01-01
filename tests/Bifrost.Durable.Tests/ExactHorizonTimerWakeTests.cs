@@ -92,7 +92,7 @@ public sealed class ExactHorizonTimerWakeTests
          "schemas":[{"id":"sleep.state.v1","digest":"{{{{shapeDigest}}}}","shape":{{{{stateShape}}}}}],
          "pools":[],"jobs":[],
          "workflows":[{"key":{"name":"sleep-until","version":1},"stateSchema":"sleep.state.v1","entry":"nap","steps":[
-          {"kind":"Sleep","key":"nap","duration":{"kind":"literal","value":{"type":"duration","value":"PT3600S"}},"until":{{{{untilExpr}}}},
+          {"kind":"Sleep","key":"nap","until":{{{{untilExpr}}}},
            "routes":[{"kind":"Next","label":"next","target":"finish"}]},
           {"kind":"End","key":"finish"}]}],
          "schedules":[],"requiredCapabilities":[],"roleContracts":[],"imports":[]}

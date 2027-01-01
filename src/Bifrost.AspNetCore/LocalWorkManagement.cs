@@ -45,7 +45,6 @@ public static class LocalWorkManagementRegistration
         services.TryAddScoped<LocalWorkManagement>();
         services.TryAddScoped<IRemoteJobStatusByWorkId>(p => p.GetRequiredService<LocalWorkManagement>());
         services.TryAddScoped<IRemoteJobOutcomeHistory>(p => p.GetRequiredService<LocalWorkManagement>());
-        services.TryAddScoped<IRemoteJobAttemptHistoryV2>(p => p.GetRequiredService<LocalWorkManagement>());
         services.TryAddScoped<IRemoteJobAttemptHistory>(p => p.GetRequiredService<LocalWorkManagement>());
         services.TryAddScoped<IRemoteWorkflowPoolWorkSearch>(p => p.GetRequiredService<LocalWorkManagement>());
         services.TryAddScoped<IRemoteWorkflowWorkSearch>(p => p.GetRequiredService<LocalWorkManagement>());
@@ -60,7 +59,7 @@ public static class LocalWorkManagementRegistration
 }
 
 internal sealed partial class LocalWorkManagement(LocalDispatcher dispatcher, ILocalWorkManagementAccess access) :
-    IRemoteJobStatusByWorkId, IRemoteJobOutcomeHistory, IRemoteJobAttemptHistoryV2, IRemoteJobAttemptHistory,
+    IRemoteJobStatusByWorkId, IRemoteJobOutcomeHistory, IRemoteJobAttemptHistory,
     IRemoteWorkflowPoolWorkSearch, IRemoteWorkflowWorkSearch, IRemoteTenantCounts, IRemoteRevisionCheckedJobWorkStop, IRemoteJobActionAudit,
     IRemoteJobEffectFreeRerun, IRemoteJobRerunLineage
 {
@@ -105,22 +104,7 @@ internal sealed partial class LocalWorkManagement(LocalDispatcher dispatcher, IL
             changes.Length > limit ? page[^1].Revision : null));
     }
 
-    public ValueTask<JobAttemptHistoryV1?> FindAttemptHistoryAsync(RemoteJobPrincipal principal, JobKeyV1 job, Guid workId,
-        long after, int limit, CancellationToken cancellationToken = default)
-    {
-        CheckPage(after, limit);
-        var hit = this.Find(principal, job, workId, LocalManagementOperation.Read, cancellationToken);
-        if (hit is not { } found)
-        {
-            return ValueTask.FromResult<JobAttemptHistoryV1?>(null);
-        }
-
-        var start = found.Item.History.FirstOrDefault(e => e.State == LocalWorkState.Running);
-        JobAttemptEventV1[] entries = start is not null && after == 0 ? [new(1, 1, JobAttemptEventKindV1.Claimed, start.At)] : [];
-        return ValueTask.FromResult<JobAttemptHistoryV1?>(new(1, Receipt(job, found.Item), entries));
-    }
-
-    public ValueTask<JobAttemptHistoryV2?> FindAttemptHistoryV2Async(RemoteJobPrincipal principal, JobKeyV1 job, Guid workId,
+    public ValueTask<JobAttemptHistoryV2?> FindAttemptHistoryAsync(RemoteJobPrincipal principal, JobKeyV1 job, Guid workId,
         long after, int limit, CancellationToken cancellationToken = default)
     {
         CheckPage(after, limit);

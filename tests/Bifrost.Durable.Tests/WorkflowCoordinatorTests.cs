@@ -224,8 +224,6 @@ public sealed partial class WorkflowCoordinatorTests
 
         public IRemoteJobAttemptHistory RemoteAttemptHistory => scope.ServiceProvider.GetRequiredService<IRemoteJobAttemptHistory>();
 
-        public IRemoteJobAttemptHistoryV2 RemoteAttemptHistoryV2 => scope.ServiceProvider.GetRequiredService<IRemoteJobAttemptHistoryV2>();
-
         public IRemoteJobEffectFreeRerun? EffectFreeReruns => scope.ServiceProvider.GetService<IRemoteJobEffectFreeRerun>();
 
         public IRemoteJobWorkStop? WorkStop => scope.ServiceProvider.GetService<IRemoteJobWorkStop>();

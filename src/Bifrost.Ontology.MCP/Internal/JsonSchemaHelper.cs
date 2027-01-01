@@ -5,6 +5,8 @@ using System.Text.Json.Nodes;
 using System.Text.Json.Schema;
 using System.Text.Json.Serialization;
 
+using Bifrost.Contracts.Generated;
+
 namespace Bifrost.Ontology.MCP.Internal;
 
 /// <summary>
@@ -197,29 +199,12 @@ internal static class JsonSchemaHelper
     {
         TransformSchemaNode = static (context, node) => context.TypeInfo.Type switch
         {
-            var type when type == typeof(ActionComparisonOperatorV1) => ExactStringEnumSchema(
-            [
-                "equal",
-                "not-equal",
-                "less-than",
-                "less-than-or-equal",
-                "greater-than",
-                "greater-than-or-equal",
-            ]),
-            var type when type == typeof(ActionPredicateScalarKindV1) => ExactStringEnumSchema(
-            [
-                "boolean",
-                "integer",
-                "decimal",
-                "string",
-                "enum",
-                "symbol",
-            ]),
-            var type when type == typeof(ActionRequirementStrengthV1) => ExactStringEnumSchema(
-            [
-                "hard",
-                "soft",
-            ]),
+            var type when type == typeof(ActionComparisonOperatorV1) =>
+                ExactStringEnumSchema(WireEnumVocabularies.ActionComparisonOperatorV1),
+            var type when type == typeof(ActionPredicateScalarKindV1) =>
+                ExactStringEnumSchema(WireEnumVocabularies.ActionPredicateScalarKindV1),
+            var type when type == typeof(ActionRequirementStrengthV1) =>
+                ExactStringEnumSchema(WireEnumVocabularies.ActionRequirementStrengthV1),
             _ => node,
         },
     };

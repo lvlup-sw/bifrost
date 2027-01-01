@@ -2186,14 +2186,13 @@ public sealed record WorkflowSleepStepV4 : WorkflowStepV4, IJsonOnDeserialized, 
     public IReadOnlyList<WorkflowRouteV4> Routes { get; init; } = default!;
 
     /// <summary>
-    /// Sleep. Input `state` (and optional recorded `now`), result duration. A fixed sleep is a duration literal.
+    /// Optional sleep duration. Input `state` (and optional recorded `now`), result duration. A fixed sleep is a duration literal.
     /// </summary>
     [JsonPropertyName("duration")]
-    [JsonRequired]
-    public PortableExpressionV1 Duration { get; init; } = default!;
+    public PortableExpressionV1? Duration { get; init; }
 
     /// <summary>
-    /// Optional target wake deadline. Input `state` (and optional recorded `now`), result `PortableInstantV1`. Overrides `duration` when present.
+    /// Optional target wake deadline. Input `state` (and optional recorded `now`), result `PortableInstantV1`.
     /// </summary>
     [JsonPropertyName("until")]
     public PortableExpressionV1? Until { get; init; }
@@ -2223,7 +2222,6 @@ public sealed record WorkflowSleepStepV4 : WorkflowStepV4, IJsonOnDeserialized, 
     {
         global::Bifrost.Contracts.ContractJsonValidation.RequireNotNull(Key, "WorkflowSleepStepV4.key");
         global::Bifrost.Contracts.ContractJsonValidation.RequireNoNullElements(Routes, "WorkflowSleepStepV4.routes");
-        global::Bifrost.Contracts.ContractJsonValidation.RequireNotNull(Duration, "WorkflowSleepStepV4.duration");
     }
 }
 

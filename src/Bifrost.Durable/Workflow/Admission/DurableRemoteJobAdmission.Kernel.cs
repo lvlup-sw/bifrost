@@ -166,7 +166,6 @@ internal sealed partial class DurableRemoteJobAdmission
         Guid workId,
         long after,
         int limit,
-        bool includeFinished,
         CancellationToken cancellationToken)
     {
         var resolved = await this.TryResolveAuthorizedKernelWorkAsync(principal, job, workId, cancellationToken, includeRetriedHistory: true);
@@ -193,7 +192,7 @@ internal sealed partial class DurableRemoteJobAdmission
             allEntries.Add(new AttemptHistoryEntry(attemptNumber, attemptNumber, Kind: 1, recordedAt, OutcomeRevision: null));
         }
 
-        if (includeFinished && (found.Work.TerminalOutcome is not null || found.Work.HandoffAt.HasValue))
+        if (found.Work.TerminalOutcome is not null || found.Work.HandoffAt.HasValue)
         {
             DateTimeOffset finishedAt = found.Work.HandoffAt ?? found.Work.StopRecordedAt ?? found.Work.RunRow.UpdatedAt;
             allEntries.Add(new AttemptHistoryEntry(totalAttempts + 1, totalAttempts, Kind: 3, finishedAt, found.Work.StepRevision));
