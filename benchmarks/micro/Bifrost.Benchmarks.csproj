@@ -29,6 +29,7 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\Bifrost.Durable\Bifrost.Durable.csproj" />
     <ProjectReference Include="..\..\src\Bifrost.Infrastructure\Bifrost.Infrastructure.csproj" />
+    <ProjectReference Include="../../src/Bifrost.Platform.Contracts/Bifrost.Platform.Contracts.csproj" />
     <ProjectReference Include="..\..\src\Bifrost.Ontology\Bifrost.Ontology.csproj" />
     <ProjectReference Include="..\..\src\Bifrost\Bifrost.csproj" />
   </ItemGroup>

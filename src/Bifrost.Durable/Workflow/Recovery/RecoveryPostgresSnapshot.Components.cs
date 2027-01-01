@@ -297,7 +297,7 @@ internal static partial class RecoveryPostgresSnapshot
         return results;
     }
 
-    private readonly record struct ParsedPinnedVisit(
+    internal readonly record struct ParsedPinnedVisit(
         DispatchAddress Address,
         string ActivationId,
         string ResultSchema,
@@ -310,7 +310,7 @@ internal static partial class RecoveryPostgresSnapshot
         string ResultReaderDigest,
         Guid? WorkId);
 
-    private static ParsedPinnedVisit ParsePinnedVisitUtf8(ReadOnlySpan<byte> utf8, string diagnostic)
+    internal static ParsedPinnedVisit ParsePinnedVisitUtf8(ReadOnlySpan<byte> utf8, string diagnostic)
     {
         try
         {
