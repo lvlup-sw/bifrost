@@ -1033,9 +1033,9 @@ public sealed partial class ServerWorkflowRuntime
             return null;
         }
 
-        using var doc = JsonDocument.Parse(rawJson);
-        if (doc.RootElement.ValueKind != JsonValueKind.Object
-            || !doc.RootElement.TryGetProperty("d", out var durationElement)
+        var root = Bifrost.Buffers.DetachedJson.ParseElement(rawJson);
+        if (root.ValueKind != JsonValueKind.Object
+            || !root.TryGetProperty("d", out var durationElement)
             || durationElement.ValueKind != JsonValueKind.String
             || !TimeSpan.TryParse(durationElement.GetString(), CultureInfo.InvariantCulture, out var duration))
         {

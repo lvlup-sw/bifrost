@@ -241,6 +241,24 @@ public sealed class ConventionAnalyzer : DiagnosticAnalyzer
                 UnbatchedHotPathPersistenceRule.Register(start, hotPersistence, reporter, ruleProblems);
             }
 
+            if (configuration.ActiveFor(BfiCatalog.Bfi029, project) is { } lookupSubstrate)
+            {
+                active = true;
+                LookupAndIdentifierSubstrateRule.Register(start, lookupSubstrate, reporter, ruleProblems);
+            }
+
+            if (configuration.ActiveFor(BfiCatalog.Bfi030, project) is { } hotAsync)
+            {
+                active = true;
+                HotPathAsyncAndTelemetryRule.Register(start, hotAsync, reporter, ruleProblems);
+            }
+
+            if (configuration.ActiveFor(BfiCatalog.Bfi031, project) is { } digestIdentity)
+            {
+                active = true;
+                DigestMatchAndValidatedIdentityRule.Register(start, digestIdentity, reporter, ruleProblems);
+            }
+
             foreach (var problem in ruleProblems)
             {
                 problems.Add((ScopeFile.RelativePath, problem));

@@ -641,3 +641,42 @@ Expected: exit 0. A new project, script or source file that is not enrolled fail
 `eng/Bifrost.Analyzers` is a Ring 4 project, because the analyzer does not load into its own build. The self-host test in `tests/Bifrost.Analyzers.Tests` compiles the source files of `eng/Bifrost.Analyzers` and runs `BFI019` and `BFI025` over them.
 
 Expected: zero diagnostics. The test fails when it finds no source file, so a moved directory cannot pass as an empty run.
+
+## U-22: Representation conservation and amortized execution
+
+The runtime, compilation, and PostgreSQL kernel invariants of U-22 are enforced by Roslyn rules (`BFI005`, `BFI021`, `BFI022`, `BFI028`–`BFI031`), SQL protocol gates (`PG006`, `PG014`–`PG016`), and the mechanical repository checks below.
+
+### Check 22.1: Single-representation `WorkflowResultDocument`
+
+`WorkflowResultDocument` carries `JsonElement Payload` directly without a parallel double-encoded `string Json` property or `JsonbPreserves` fallback shim.
+
+Expected: zero matches in `src/` for `WorkflowResultDocument` carrying `string Json` or `JsonbPreserves`.
+
+### Check 22.2: Compile-time manifest digests without runtime re-hashing flags
+
+`RoleArtifacts` and `RoleArtifactSpec` emit contract-scoped manifest digests at compile time; `CarriesOwnDigest` does not exist in `src/Bifrost/` or `src/Bifrost.Generators/`.
+
+Expected: zero matches for `CarriesOwnDigest` in `src/Bifrost/` and `src/Bifrost.Generators/`.
+
+### Check 22.3: Precomputed compilation/continuation lookups and `EnumMap` budgets
+
+`WorkflowBudget` stores resource usage in `EnumMap<ResourceKind, ...>` rather than cloning `Dictionary<ResourceKind, ...>` in `With*` methods, and compilation/continuation types under `src/Bifrost/Services/Compilation/` and `src/Bifrost/Execution/Continuation/` do not declare `ImmutableDictionary<,>` fields.
+
+Expected: `WorkflowBudget.cs` references `EnumMap` with zero `new Dictionary<` calls, and zero `ImmutableDictionary<` field declarations appear in compilation/continuation sources.
+
+### Check 22.4: Pooled-connection safety in active SQL kernel functions
+
+Active `bifrost_server` functions in `src/Bifrost.Schema/Workflow/Migrations/` execute under `NoResetOnClose=true` pooled connections and never issue `CREATE TEMP TABLE`.
+
+Expected: zero `CREATE TEMP TABLE` statements in active `bifrost_server` kernel functions.
+
+### Check 22.5: `BFI029`–`BFI031` and `PG006`/`PG014`–`PG016` enrollment
+
+`BfiCatalog.cs` registers `BFI029`–`BFI031` bound to `U-22`, `eng/Bifrost.Analyzers/scopes.json` activates all three, `PlPgSqlProtocolChecksTests.cs` enforces `PG006` and `PG014`–`PG016`, and `eng/conventions/exceptions.json` remains empty.
+
+```bash
+dotnet run --project tests/Bifrost.Analyzers.Tests/Bifrost.Analyzers.Tests.csproj -- --treenode-filter "/*/*/CatalogTests/*"
+dotnet run --project tests/Bifrost.Architecture.Tests/Bifrost.Architecture.Tests.csproj -- --treenode-filter "/*/*/PlPgSqlProtocolChecksTests/*"
+```
+
+Expected: exit 0 with zero convention findings and zero exceptions.

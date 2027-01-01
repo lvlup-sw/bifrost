@@ -63,10 +63,13 @@ internal sealed class ScopeFile
             [BfiCatalog.Bfi026] = SubstrateKeys,
             [BfiCatalog.Bfi027] = ImmutableArray.Create("projects", "restrictions", "entryPoint"),
             [BfiCatalog.Bfi028] = SubstrateKeys,
+            [BfiCatalog.Bfi029] = SubstrateKeys,
+            [BfiCatalog.Bfi030] = SubstrateKeys,
+            [BfiCatalog.Bfi031] = SubstrateKeys,
         }.ToImmutableDictionary(StringComparer.Ordinal);
 
     /// <summary>
-    /// The names that <c>lists</c> and <c>settings</c> may carry for each rule of BFI019 to BFI026. Each rule declares
+    /// The names that <c>lists</c> and <c>settings</c> may carry for each rule of BFI019 to BFI031. Each rule declares
     /// its names beside its code, in <c>ListNames</c> and <c>SettingNames</c>, and the parser rejects every other name.
     /// So a misspelled name fails the file; it cannot leave a list silently empty.
     /// </summary>
@@ -82,6 +85,9 @@ internal sealed class ScopeFile
             [BfiCatalog.Bfi025] = new DeclaredNames(RoslynHelperHygieneRule.ListNames, RoslynHelperHygieneRule.SettingNames),
             [BfiCatalog.Bfi026] = new DeclaredNames(UniversalLifecycleAndRetryCeremonyRule.ListNames, UniversalLifecycleAndRetryCeremonyRule.SettingNames),
             [BfiCatalog.Bfi028] = new DeclaredNames(UnbatchedHotPathPersistenceRule.ListNames, UnbatchedHotPathPersistenceRule.SettingNames),
+            [BfiCatalog.Bfi029] = new DeclaredNames(LookupAndIdentifierSubstrateRule.ListNames, LookupAndIdentifierSubstrateRule.SettingNames),
+            [BfiCatalog.Bfi030] = new DeclaredNames(HotPathAsyncAndTelemetryRule.ListNames, HotPathAsyncAndTelemetryRule.SettingNames),
+            [BfiCatalog.Bfi031] = new DeclaredNames(DigestMatchAndValidatedIdentityRule.ListNames, DigestMatchAndValidatedIdentityRule.SettingNames),
         }.ToImmutableDictionary(StringComparer.Ordinal);
 
     private static readonly ImmutableArray<string> RestrictionKeys = ImmutableArray.Create("symbols", "owners", "receipts", "tables", "entryPoint");

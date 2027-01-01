@@ -197,9 +197,6 @@ internal sealed record InferenceCompletion(
         BoundedCache.Lfu<string, FrozenSet<VersionedKey>>(MaxCachedManifestSets, StringComparer.Ordinal);
     private static readonly ConditionalWeakTable<ActivationManifest, FrozenSet<VersionedKey>> CompiledManifestInferenceJobs = new();
 
-    [ThreadStatic]
-    private static (string? Json, FrozenSet<VersionedKey>? Jobs) mruManifestJobs;
-
     internal static bool RequiresEvidence(ActivationManifest manifest, VersionedKey job) =>
         CompiledManifestInferenceJobs.GetValue(manifest, static m => ExtractInferenceJobs(m.EffectiveSettings)).Contains(job);
 
@@ -208,23 +205,13 @@ internal sealed record InferenceCompletion(
 
     internal static bool RequiresEvidence(WorkflowRunDocument run, VersionedKey job) => RequiresEvidence(run.ActivationManifest, job);
 
-    internal static bool RequiresEvidence(string manifestJson, VersionedKey job)
-    {
-        var mru = mruManifestJobs;
-        if (mru.Jobs is not null && string.Equals(mru.Json, manifestJson, StringComparison.Ordinal))
-        {
-            return mru.Jobs.Contains(job);
-        }
-
-        var jobs = ManifestInferenceJobs.GetOrAdd(manifestJson, static json => ParseInferenceJobs(json));
-        mruManifestJobs = (manifestJson, jobs);
-        return jobs.Contains(job);
-    }
+    internal static bool RequiresEvidence(string manifestJson, VersionedKey job) =>
+        ManifestInferenceJobs.GetOrAdd(manifestJson, static json => ParseInferenceJobs(json)).Contains(job);
 
     private static FrozenSet<VersionedKey> ParseInferenceJobs(string manifestJson)
     {
-        using var manifest = JsonDocument.Parse(manifestJson);
-        return TryGet(manifest.RootElement, "settings", out var settings)
+        var root = Bifrost.Buffers.DetachedJson.ParseElement(manifestJson);
+        return TryGet(root, "settings", out var settings)
             ? ExtractInferenceJobs(settings)
             : FrozenSet<VersionedKey>.Empty;
     }
@@ -243,7 +230,7 @@ internal sealed record InferenceCompletion(
             if (!(atIdx > 0 &&
                 atIdx < entry.Name.Length - 1 &&
                 entry.Name[atIdx + 1] != '0' &&
-                IsValidPortableIdentifier(entry.Name.AsSpan(0, atIdx)) &&
+                PortableIdentity.IsValidIdentifier(entry.Name.AsSpan(0, atIdx)) &&
                 int.TryParse(entry.Name.AsSpan(atIdx + 1), NumberStyles.None, CultureInfo.InvariantCulture, out int version) &&
                 version > 0))
             {
@@ -255,25 +242,6 @@ internal sealed record InferenceCompletion(
         }
 
         return set is null ? FrozenSet<VersionedKey>.Empty : set.ToFrozenSet();
-    }
-
-    private static bool IsValidPortableIdentifier(ReadOnlySpan<char> value)
-    {
-        if (value.Length is < 1 or > 128 || !char.IsAsciiLetterOrDigit(value[0]))
-        {
-            return false;
-        }
-
-        for (int i = 0; i < value.Length; i++)
-        {
-            char c = value[i];
-            if (!char.IsAsciiLetterOrDigit(c) && c is not ('.' or '_' or ':' or '-'))
-            {
-                return false;
-            }
-        }
-
-        return true;
     }
 
     private static bool TryGetPin(JsonElement settings, VersionedKey job, out JsonElement pin)

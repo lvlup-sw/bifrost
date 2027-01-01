@@ -910,10 +910,10 @@ public sealed class AttemptSupervisor
 
         try
         {
-            using var json = JsonDocument.Parse(result.GetRawText(), new JsonDocumentOptions { AllowDuplicateProperties = false });
+            DurableOutcomeWriter.ValidateNoDuplicateProperties(result);
             return request.IsBatch
-                ? WorkflowBatchGroup.Accepts(json.RootElement, this.readers, request.ResultSchema, request.Executable.ResultReaderDigest)
-                : this.readers.Accepts(request.ResultSchema, request.Executable.ResultReaderDigest, json.RootElement);
+                ? WorkflowBatchGroup.Accepts(result, this.readers, request.ResultSchema, request.Executable.ResultReaderDigest)
+                : this.readers.Accepts(request.ResultSchema, request.Executable.ResultReaderDigest, result);
         }
         catch (JsonException)
         {

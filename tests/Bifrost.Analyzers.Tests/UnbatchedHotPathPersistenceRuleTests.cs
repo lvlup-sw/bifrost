@@ -95,6 +95,51 @@ public sealed class UnbatchedHotPathPersistenceRuleTests
     }
 
     [Test]
+    public async Task ArrayParametersOnlyCoverTheCommandTheyBindBeforeExecution()
+    {
+        var scope = AnalyzerHarness.Scope(BfiCatalog.Bfi028, """
+            "owners": ["Fixture.GroupCommitLane`2"]
+            """);
+        const string source = """
+            using Bifrost.Conventions;
+            namespace Npgsql
+            {
+                public enum NpgsqlDbType { Array }
+
+                public sealed class Parameters
+                {
+                    public void Add(NpgsqlDbType type) { }
+                }
+
+                public sealed class NpgsqlCommand
+                {
+                    public Parameters Parameters => new();
+                    public int ExecuteNonQuery() => 1;
+                }
+            }
+
+            namespace Fixture
+            {
+                [HotExecutionPath]
+                public sealed class Ingress
+                {
+                    public void Write(Npgsql.NpgsqlCommand batch, Npgsql.NpgsqlCommand single)
+                    {
+                        batch.Parameters.Add(Npgsql.NpgsqlDbType.Array);
+                        batch.ExecuteNonQuery();
+                        single.ExecuteNonQuery();
+                        single.Parameters.Add(Npgsql.NpgsqlDbType.Array);
+                    }
+                }
+            }
+            """;
+
+        var result = await AnalyzerHarness.RunAsync(source, scope, markers: true);
+        await Assert.That(result.CompilerErrors).IsEmpty();
+        await Assert.That(result.Ids).IsEquivalentTo([BfiCatalog.Bfi028]);
+    }
+
+    [Test]
     public async Task RejectsSingleRowStoreCommandInsideHotExecutionPathLocalFunction()
     {
         var scope = AnalyzerHarness.Scope(BfiCatalog.Bfi028, """

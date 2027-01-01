@@ -332,9 +332,12 @@ internal static class JobHttpProtocol
         census.Entries is { Length: <= 1000 } entries && entries.All(entry => entry is not null &&
             (activation is null || entry.ActivationId == activation) && entry.Unfinished >= entry.Sleeping + entry.AwaitingSignal + entry.AwaitingApproval);
 
+    private static readonly System.Buffers.SearchValues<char> IdentifierChars =
+        System.Buffers.SearchValues.Create("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz._:-");
+
     private static bool IsIdentifier(string value) =>
         value.Length is >= 1 and <= 128 && char.IsAsciiLetterOrDigit(value[0]) &&
-        value.All(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '_' or ':' or '-');
+        value.AsSpan().IndexOfAnyExcept(IdentifierChars) < 0;
 
     internal static bool IsValid(JobScopeSearchV1 query) =>
         !string.IsNullOrWhiteSpace(query.Scope) && !query.Scope.Contains('\0') &&

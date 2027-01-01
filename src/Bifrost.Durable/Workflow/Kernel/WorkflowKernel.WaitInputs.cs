@@ -1747,15 +1747,7 @@ internal abstract partial class WorkflowKernel
             index++;
         }
 
-        try
-        {
-            using JsonDocument document = JsonDocument.Parse(json);
-            return true;
-        }
-        catch (JsonException)
-        {
-            return false;
-        }
+        return Bifrost.Buffers.DetachedJson.TryParseElement(json, out _);
     }
 
     /// <summary>

@@ -1456,7 +1456,14 @@ public sealed class BoundedBufferAndArrayPoolRuleTests
         }
         """;
 
-    private static readonly string[] SharedOwnerRoots = ["src/Shared", "src/Bifrost.Server"];
+    private static readonly string[] SharedOwnerRoots =
+    [
+        "src/Shared",
+        "src/Bifrost",
+        "src/Bifrost.Generators",
+        "src/Bifrost.Infrastructure",
+        "src/Bifrost.Server",
+    ];
 
     [Test]
     public async Task RentAndReturnOnTheSharedPoolAreRejected()
@@ -2171,7 +2178,7 @@ public sealed class BoundedBufferAndArrayPoolRuleTests
         var space = owner[..dot];
         var name = tick < 0 ? owner[(dot + 1)..] : owner[(dot + 1)..tick];
         return source.Contains("namespace " + space + ";", StringComparison.Ordinal)
-            && Regex.IsMatch(source, @"\b(class|struct)\s+" + Regex.Escape(name) + @"\b", RegexOptions.CultureInvariant, TimeSpan.FromSeconds(5));
+            && Regex.IsMatch(source, @"\b(class|struct|record)\s+" + Regex.Escape(name) + @"\b", RegexOptions.CultureInvariant, TimeSpan.FromSeconds(5));
     }
 
     private static async Task AssertReportedAsync(FixtureResult result, string source, params Expected[] expected)

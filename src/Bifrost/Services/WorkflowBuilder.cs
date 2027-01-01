@@ -220,7 +220,7 @@ internal sealed class WorkflowBuilder<TState>
             {
                 Signal = new SignalDefinition(
                     PortableIdentity.RequireIdentifier(signalName),
-                    PortableIdentity.RequireIdentifier(payload.Id)),
+                    payload.Id),
             },
             policy);
     }

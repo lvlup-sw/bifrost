@@ -869,8 +869,8 @@ public sealed partial class DurableCoordinator
                 return new WorkflowStartResult.Rejected(JobStartFailure.Conflict);
             }
 
-            using var savedInitialDoc = JsonDocument.Parse(row.InitialStateJson);
-            if (!JsonElement.DeepEquals(savedInitialDoc.RootElement, state))
+            var savedInitial = DetachedJson.ParseElement(row.InitialStateJson);
+            if (!JsonElement.DeepEquals(savedInitial, state))
             {
                 return new WorkflowStartResult.Rejected(JobStartFailure.Conflict);
             }
@@ -953,11 +953,11 @@ public sealed partial class DurableCoordinator
                 ? origin.ToActivationInputs()
                 : new WorkflowActivationInputs(row.StartedAt, "{}");
 
-            using var savedInitialDoc = JsonDocument.Parse(row.InitialStateJson);
+            var savedInitial = DetachedJson.ParseElement(row.InitialStateJson);
             if (!string.Equals(row.ServiceSchema, expectedSchema, StringComparison.Ordinal) ||
                 existingRun with { ActivationId = requested.ActivationId } != requested ||
                 (requested.ActivationId is not null && !string.Equals(row.ActivationId, requested.ActivationId, StringComparison.Ordinal)) ||
-                !JsonElement.DeepEquals(savedInitialDoc.RootElement, initialState) ||
+                !JsonElement.DeepEquals(savedInitial, initialState) ||
                 existingInputs != inputs)
             {
                 throw new WorkflowStartConflictException();
@@ -981,7 +981,7 @@ public sealed partial class DurableCoordinator
                 existingInputs,
                 ingressActor: row.Origin.IngressActor,
                 workClass: row.Origin.WorkClass is { } wc ? (WorkflowWorkClass)wc : null);
-            var cursor = ResolveCursor(execution, execution.Table.Entry, savedInitialDoc.RootElement, ImmutableDictionary<string, int>.Empty);
+            var cursor = ResolveCursor(execution, execution.Table.Entry, savedInitial, ImmutableDictionary<string, int>.Empty);
             if (cursor.Node is null)
             {
                 return (true, null);
@@ -1054,7 +1054,7 @@ public sealed partial class DurableCoordinator
         var inputs = row.Origin is { } origin
             ? origin.ToActivationInputs()
             : new WorkflowActivationInputs(row.StartedAt, "{}");
-        using var stateDoc = JsonDocument.Parse(work.StepStateJson);
+        var stateElement = DetachedJson.ParseElement(work.StepStateJson);
         Guid cursorId = work.StepStaged?.CursorId ?? work.InvocationId;
         var plan = DurableActivationExecutionCache.ResolveCurrent(
             activations,
@@ -1079,7 +1079,7 @@ public sealed partial class DurableCoordinator
                 runIdentity,
                 work.StepNode,
                 cursorId,
-                stateDoc.RootElement,
+                stateElement,
                 compCtx,
                 deadline,
                 Math.Max(1, work.StepStaged.CompensationAttempt ?? (work.Attempt + 1))).Match(
@@ -1097,7 +1097,7 @@ public sealed partial class DurableCoordinator
             return WorkflowCodeOutcome<DispatchIntent?>.Succeeded(null);
         }
 
-        return plan.Planner.TryPrepare(runIdentity, work.StepNode, cursorId, stateDoc.RootElement).Match(
+        return plan.Planner.TryPrepare(runIdentity, work.StepNode, cursorId, stateElement).Match(
             (InvocationId: work.InvocationId, OperationKey: work.StepStaged?.OperationKey),
             static (ctx, prepared) => WorkflowCodeOutcome<DispatchIntent?>.Succeeded(prepared with
             {

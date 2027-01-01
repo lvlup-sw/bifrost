@@ -23,7 +23,14 @@ internal static class PortablePlatform
         value is >= 'A' and <= 'Z' or >= 'a' and <= 'z' or >= '0' and <= '9';
 
     internal static bool IsDefined<T>(T value)
-        where T : struct, Enum => Enum.IsDefined(typeof(T), value);
+        where T : struct, Enum
+    {
+#if BIFROST_ANALYZER
+        return Enum.IsDefined(typeof(T), value);
+#else
+        return Enum.IsDefined(value);
+#endif
+    }
 
     internal static string Sha256Hex(byte[] bytes)
     {
