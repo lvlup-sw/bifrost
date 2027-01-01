@@ -1,4 +1,3 @@
-using System.Linq.Expressions;
 using Bifrost.Ontology.Builder;
 
 namespace Bifrost.Ontology.Tests.Builder;
@@ -12,93 +11,6 @@ public record TestTradeExecutionResult(bool Success);
 
 public class IObjectTypeBuilderTests
 {
-    // Interface method exists and is callable
-    [Test]
-    public async Task IObjectTypeBuilder_Key_AcceptsExpression()
-    {
-        var substitute = Substitute.For<IObjectTypeBuilder<TestPosition>>();
-
-        substitute.Key(Arg.Any<Expression<Func<TestPosition, object>>>());
-
-        await Assert.That(true).IsTrue();
-    }
-
-    [Test]
-    public async Task IObjectTypeBuilder_Property_ReturnsPropertyBuilder()
-    {
-        var substitute = Substitute.For<IObjectTypeBuilder<TestPosition>>();
-        var propertyBuilder = Substitute.For<IPropertyBuilder<TestPosition>>();
-        substitute.Property(Arg.Any<Expression<Func<TestPosition, object>>>())
-            .Returns(propertyBuilder);
-
-        var result = substitute.Property(p => p.Symbol);
-
-        await Assert.That(result).IsEqualTo(propertyBuilder);
-    }
-
-    [Test]
-    public async Task IObjectTypeBuilder_HasOne_AcceptsLinkName()
-    {
-        var substitute = Substitute.For<IObjectTypeBuilder<TestPosition>>();
-
-        substitute.HasOne<TestStrategy>("Strategy");
-
-        await Assert.That(true).IsTrue();
-    }
-
-    [Test]
-    public async Task IObjectTypeBuilder_HasMany_AcceptsLinkName()
-    {
-        var substitute = Substitute.For<IObjectTypeBuilder<TestPosition>>();
-
-        substitute.HasMany<TestTradeOrder>("Orders");
-
-        await Assert.That(true).IsTrue();
-    }
-
-    [Test]
-    public async Task IObjectTypeBuilder_ManyToMany_AcceptsLinkName()
-    {
-        var substitute = Substitute.For<IObjectTypeBuilder<TestPosition>>();
-
-        substitute.ManyToMany<TestTradeOrder>("RelatedOrders");
-
-        await Assert.That(true).IsTrue();
-    }
-
-    [Test]
-    public async Task IObjectTypeBuilder_Action_ReturnsActionBuilder()
-    {
-        var substitute = Substitute.For<IObjectTypeBuilder<TestPosition>>();
-        var actionBuilder = Substitute.For<IActionBuilder<TestPosition>>();
-        substitute.Action("ExecuteTrade").Returns(actionBuilder);
-
-        var result = substitute.Action("ExecuteTrade");
-
-        await Assert.That(result).IsEqualTo(actionBuilder);
-    }
-
-    [Test]
-    public async Task IObjectTypeBuilder_Event_ReturnsEventBuilder()
-    {
-        var substitute = Substitute.For<IObjectTypeBuilder<TestPosition>>();
-
-        substitute.Event<TestTradeExecuted>(Arg.Any<Action<IEventBuilder<TestTradeExecuted>>>());
-
-        await Assert.That(true).IsTrue();
-    }
-
-    [Test]
-    public async Task IObjectTypeBuilder_Implements_AcceptsMapping()
-    {
-        var substitute = Substitute.For<IObjectTypeBuilder<TestPosition>>();
-
-        substitute.Implements<ITestSearchable>(
-            Arg.Any<Action<IInterfaceMapping<TestPosition, ITestSearchable>>>());
-
-        await Assert.That(true).IsTrue();
-    }
-
     // Arrange — build a real ontology with a described link
     //
     // Act
