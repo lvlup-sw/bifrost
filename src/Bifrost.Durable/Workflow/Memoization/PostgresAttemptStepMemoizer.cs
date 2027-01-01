@@ -158,6 +158,22 @@ public sealed class PostgresAttemptStepMemoizer : IAttemptStepMemoizer
         ) AS m ON TRUE
         """;
 
+    /// <summary>
+    /// A concurrent insert can win a unique-key conflict after the statement took its snapshot.
+    /// One fresh read fills the gaps without replacing results already observed.
+    /// </summary>
+    private const string ReadBatchWinnersSql = """
+        SELECT r.ord, m.payload::text, m.schema_id,
+               CASE WHEN m.schema_id = 'bifrost:operation-quota.v1' AND length(r.effect_scope) = 32 THEN EXISTS (
+                   SELECT 1 FROM bifrost_effects.attempt_step_memo AS b
+                   WHERE b.tenant = r.tenant AND b.effect_scope = '' AND b.step_key = 'bind:' || r.effect_scope || ':' || r.step_key
+               ) ELSE false END
+        FROM unnest($1::integer[], $2::text[], $3::text[], $4::text[])
+             AS r(ord, tenant, effect_scope, step_key)
+        JOIN bifrost_effects.attempt_step_memo AS m
+          ON m.tenant = r.tenant AND m.effect_scope = r.effect_scope AND m.step_key = r.step_key
+        """;
+
     private readonly NpgsqlDataSource dataSource;
     private readonly PostgresMemoWriteLane? memoLane;
 
@@ -323,17 +339,43 @@ public sealed class PostgresAttemptStepMemoizer : IAttemptStepMemoizer
             .Array(NpgsqlTypes.NpgsqlDbType.Text, schemas)
             .Array(NpgsqlTypes.NpgsqlDbType.Text, payloads);
 
-        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-        while (await reader.ReadAsync(cancellationToken))
+        bool complete = true;
+        await using (var reader = await command.ExecuteReaderAsync(cancellationToken))
         {
-            var row = PgRowReader.Over(reader);
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                var row = PgRowReader.Over(reader);
+                var winner = ReadBatchWinner(row);
+                outputs.Span[row.Int32(0)] = winner;
+                complete &= winner.Json is not null;
+            }
+        }
+
+        if (complete)
+        {
+            return;
+        }
+
+        await using var winners = new NpgsqlCommand(ReadBatchWinnersSql, connectionScope.Connection);
+        PgParamBuilder.For(winners.Parameters)
+            .Array(NpgsqlTypes.NpgsqlDbType.Integer, ords)
+            .Array(NpgsqlTypes.NpgsqlDbType.Text, tenants)
+            .Array(NpgsqlTypes.NpgsqlDbType.Text, scopes)
+            .Array(NpgsqlTypes.NpgsqlDbType.Text, keys);
+        await using var fresh = await winners.ExecuteReaderAsync(cancellationToken);
+        while (await fresh.ReadAsync(cancellationToken))
+        {
+            var row = PgRowReader.Over(fresh);
             int ord = row.Int32(0);
-            outputs.Span[ord] = new PostgresMemoWriteLane.MemoWriteOutcome(
-                row.StringOrNull(1),
-                row.StringOrNull(2),
-                row.Boolean(3));
+            if (outputs.Span[ord].Json is null)
+            {
+                outputs.Span[ord] = ReadBatchWinner(row);
+            }
         }
     }
+
+    private static PostgresMemoWriteLane.MemoWriteOutcome ReadBatchWinner(PgRowReader row) =>
+        new(row.StringOrNull(1), row.StringOrNull(2), row.Boolean(3));
 
     // Only ordinary keys with a nonempty scope are public. The ownership row distinguishes
     // internal reservations from legacy user schemas. Both rows commit in the same transaction.
