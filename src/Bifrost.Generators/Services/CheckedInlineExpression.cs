@@ -219,7 +219,7 @@ internal sealed partial class DeclarationInterpreter
 
             internal static string Canonical(object expression)
             {
-                using var jsonScope = PooledJsonWriterScope.Rent();
+                using var jsonScope = PooledJsonWriterScope.RentDefaultEscaping();
                 Write(jsonScope.Writer, expression);
                 return CanonicalGraphJson.TryCanonicalize(jsonScope.WrittenSpan, out var canonical, out _)
                     ? Encoding.UTF8.GetString(canonical)

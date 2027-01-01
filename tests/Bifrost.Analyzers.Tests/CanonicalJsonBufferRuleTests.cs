@@ -857,6 +857,56 @@ public sealed class CanonicalJsonBufferRuleTests
             .IsEquivalentTo(CanonicalJsonBufferRule.SettingNames.Order(StringComparer.Ordinal).ToList());
     }
 
+    [Test]
+    public async Task RejectsRelaxedJsonWritersUsedForSha256IdentityKey()
+    {
+        const string source = """
+            using System;
+            namespace Fixture
+            {
+                public struct PooledJsonWriterScope : IDisposable
+                {
+                    public ReadOnlySpan<byte> WrittenSpan => default;
+                    public static PooledJsonWriterScope RentRelaxed() => default;
+                    public static PooledJsonWriterScope RentValidatedRelaxed() => default;
+                    public static PooledJsonWriterScope RentDefaultEscaping() => default;
+                    public void Dispose() { }
+                }
+
+                public static class Utf8Sha256
+                {
+                    public static string HexLower(ReadOnlySpan<byte> bytes) => string.Empty;
+                }
+
+                public sealed class IdentityHasher
+                {
+                    public string BadUnvalidatedRelaxedHash()
+                    {
+                        using var scope = PooledJsonWriterScope.RentRelaxed();
+                        return Utf8Sha256.HexLower(scope.WrittenSpan);
+                    }
+
+                    public string BadValidatedRelaxedHash()
+                    {
+                        using var scope = PooledJsonWriterScope.RentValidatedRelaxed();
+                        return Utf8Sha256.HexLower(scope.WrittenSpan);
+                    }
+
+                    public string GoodDefaultEscapingHash()
+                    {
+                        using var scope = PooledJsonWriterScope.RentDefaultEscaping();
+                        return Utf8Sha256.HexLower(scope.WrittenSpan);
+                    }
+                }
+            }
+            """;
+
+        var result = await AnalyzerHarness.RunAsync(source, Scope);
+
+        await Assert.That(result.CompilerErrors).IsEmpty();
+        await Assert.That(result.Ids).IsEquivalentTo([BfiCatalog.Bfi022, BfiCatalog.Bfi022]);
+    }
+
     private static string WithMember(string declaration) => Usings + $$"""
         namespace Fixture;
 

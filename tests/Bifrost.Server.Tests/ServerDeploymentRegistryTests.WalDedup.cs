@@ -274,6 +274,158 @@ public sealed partial class ServerDeploymentRegistryTests
         await Assert.That(receiptCount).IsEqualTo(1L);
     }
 
+    /// <summary>
+    /// Verifies that an elapsed <c>admissionDeadline</c> throws <see cref="TimeoutException"/> and rolls back
+    /// with zero persisted runs, emission receipts, timers, or signal cursors across every start shape:
+    /// dispatch (lane), immediate <c>End</c> (lane), immediate <c>End.Emit</c> (direct side-record tx),
+    /// initial <c>Sleep</c> wait (direct wait tx), and initial <c>Signal</c> wait (direct wait tx).
+    /// </summary>
+    [Test]
+    public async Task StartWithDeadlineAsyncRejectsElapsedDeadlineAcrossAllStartShapes()
+    {
+        await using var db = await PrivateDatabase.CreateAsync(RequireDatabase());
+        await using var server = await StartClientHostAsync(db.ConnectionString);
+        var runtime = server.App.Services.GetRequiredService<ServerWorkflowRuntime>();
+        string immediateEndFlow = $$$$"""
+            {"key":{"name":"end-immediate","version":1},"stateSchema":"{{{{PayloadSchemaId}}}}","entry":"finish","steps":[
+             {"kind":"End","key":"finish"}]}
+            """;
+        string immediateEmitFlow = $$$$"""
+            {"key":{"name":"emit-immediate","version":1},"stateSchema":"{{{{PayloadSchemaId}}}}","entry":"finish","steps":[
+             {"kind":"End","key":"finish","emit":{"messageSchema":"{{{{PayloadSchemaId}}}}","messageVersion":1,"projection":{{{{Field()}}}}} }]}
+            """;
+        string immediateSleepFlow = $$$$"""
+            {"key":{"name":"sleep-immediate","version":1},"stateSchema":"{{{{PayloadSchemaId}}}}","entry":"nap","steps":[
+             {"kind":"Sleep","key":"nap","duration":{"kind":"literal","value":{"type":"duration","value":"PT60S"}},"routes":[{"kind":"Next","label":"next","target":"finish"}]},
+             {"kind":"End","key":"finish"}]}
+            """;
+        string immediateSignalFlow = $$$$"""
+            {"key":{"name":"signal-immediate","version":1},"stateSchema":"{{{{PayloadSchemaId}}}}","entry":"wait","steps":[
+             {"kind":"Signal","key":"wait","timeout":"PT3600S","signal":{"signalName":"go","payloadSchema":"{{{{PayloadSchemaId}}}}"},"routes":[
+              {"kind":"Signaled","label":"signaled","target":"finish","expression":{"kind":"field","input":"payload","path":[]}},
+              {"kind":"TimedOut","label":"timed-out","target":"finish","expression":{{{{Field()}}}} }]},
+             {"kind":"End","key":"finish"}]}
+            """;
+        await PublishAndActivateAsync(
+            server.BaseUri,
+            PayloadProgram(string.Join(',', PayloadChainFlow(), immediateEndFlow, immediateEmitFlow, immediateSleepFlow, immediateSignalFlow)));
+
+        DateTimeOffset elapsed = DateTimeOffset.UtcNow.AddSeconds(-5);
+        string[] workflows = ["payload-chain", "end-immediate", "emit-immediate", "sleep-immediate", "signal-immediate"];
+        foreach (string workflow in workflows)
+        {
+            string scope = $"expired-{workflow}";
+            await Assert.That(() => runtime.StartWithDeadlineAsync(
+                PortableTenant,
+                PayloadStart(workflow, scope, "expired-payload"),
+                elapsed,
+                CancellationToken.None).AsTask()).Throws<TimeoutException>();
+        }
+
+        long persistedRuns = await CountAsync(
+            db.ConnectionString,
+            "SELECT count(*) FROM bifrost_server.workflow_run WHERE tenant = $1 AND scope LIKE 'expired-%'",
+            PortableTenant);
+        long persistedReceipts = await CountAsync(
+            db.ConnectionString,
+            "SELECT count(*) FROM bifrost_server.workflow_emission_receipt WHERE tenant = $1 AND scope LIKE 'expired-%'",
+            PortableTenant);
+        long persistedTimers = await CountAsync(
+            db.ConnectionString,
+            "SELECT count(*) FROM bifrost_server.workflow_timer WHERE tenant = $1 AND scope LIKE 'expired-%'",
+            PortableTenant);
+        long persistedCursors = await CountAsync(
+            db.ConnectionString,
+            "SELECT count(*) FROM bifrost_server.workflow_signal_cursor WHERE tenant = $1 AND scope LIKE 'expired-%'",
+            PortableTenant);
+        await Assert.That(persistedRuns).IsEqualTo(0L);
+        await Assert.That(persistedReceipts).IsEqualTo(0L);
+        await Assert.That(persistedTimers).IsEqualTo(0L);
+        await Assert.That(persistedCursors).IsEqualTo(0L);
+    }
+
+    /// <summary>
+    /// Verifies compact staged-dispatch serialization and recovery round-trips preserve JSON <c>null</c>
+    /// (never <c>JsonValueKind.Undefined</c>) for <c>"r":"s"</c> state-reference dispatches and preserve
+    /// <c>NeedsProgramInputReconstruction</c> across grant-payload serialization (M14, m1_server).
+    /// </summary>
+    [Test]
+    public async Task StagedDispatchRecoveryRoundTripMatrixPreservesNullStateAndProgramFlags()
+    {
+        using var nullDoc = JsonDocument.Parse("null");
+        JsonElement nullElement = nullDoc.RootElement.Clone();
+        var nullStateEnvelope = new StateEnvelopeV1
+        {
+            SchemaId = PayloadSchemaId,
+            SchemaVersion = 1,
+            Digest = ServerStepStore.ComputePrefixedSha256(nullElement),
+            Encoding = "inline",
+            MaxInlineBytes = 262_144,
+            Payload = null,
+        };
+        var baseIntent = new StagedDispatchIntentV1
+        {
+            JobName = "work",
+            JobVersion = 1,
+            OperationKey = "op-null",
+            RequestSchemaId = PayloadSchemaId,
+            DeadlineUtc = "9000-01-01T00:00:00.000Z",
+            Request = nullElement,
+        };
+
+        var stateRef = ServerWorkflowRuntime.BuildStagedDispatchEnvelope(
+            baseIntent,
+            nullStateEnvelope,
+            nullElement,
+            isPortableProgram: false);
+        await Assert.That(stateRef is StagedDispatchEnvelope.ReconstructibleFromCheckpoint).IsTrue();
+        string stateRefJson = stateRef.ToStoredJson();
+        await Assert.That(stateRefJson.Contains("\"r\":\"s\"", StringComparison.Ordinal)).IsTrue();
+
+        var restoredNullState = ServerWorkflowRuntime.DeserializeStoredStagedDispatch(
+            stateRefJson,
+            statePayload: null,
+            out bool needsProgramForNullState);
+        await Assert.That(needsProgramForNullState).IsFalse();
+        await Assert.That(restoredNullState).IsNotNull();
+        await Assert.That(restoredNullState!.Request).IsTypeOf<JsonElement>();
+        await Assert.That(((JsonElement)restoredNullState.Request!).ValueKind).IsEqualTo(JsonValueKind.Null);
+
+        JsonElement projectedRequest = JsonSerializer.SerializeToElement(new { count = 7 });
+        var projectedIntent = baseIntent with { OperationKey = "op-prog", Request = projectedRequest };
+        var programRef = ServerWorkflowRuntime.BuildStagedDispatchEnvelope(
+            projectedIntent,
+            nullStateEnvelope,
+            nullElement,
+            isPortableProgram: true);
+        await Assert.That(programRef is StagedDispatchEnvelope.ReconstructibleFromCheckpoint).IsTrue();
+        string programRefJson = programRef.ToStoredJson();
+        await Assert.That(programRefJson.Contains("\"r\":\"p\"", StringComparison.Ordinal)).IsTrue();
+
+        var restoredProgram = ServerWorkflowRuntime.DeserializeStoredStagedDispatch(
+            programRefJson,
+            statePayload: null,
+            out bool needsProgramForProgramRef);
+        await Assert.That(needsProgramForProgramRef).IsTrue();
+        await Assert.That(restoredProgram).IsNotNull();
+        await Assert.That(restoredProgram!.OperationKey).IsEqualTo("op-prog");
+
+        var explicitEnv = ServerWorkflowRuntime.BuildStagedDispatchEnvelope(
+            projectedIntent,
+            nullStateEnvelope,
+            nullElement,
+            isPortableProgram: false);
+        await Assert.That(explicitEnv is StagedDispatchEnvelope.ExplicitPayload).IsTrue();
+        string explicitJson = explicitEnv.ToStoredJson();
+        var restoredExplicit = ServerWorkflowRuntime.DeserializeStoredStagedDispatch(
+            explicitJson,
+            statePayload: null,
+            out bool needsProgramForExplicit);
+        await Assert.That(needsProgramForExplicit).IsFalse();
+        await Assert.That(restoredExplicit).IsNotNull();
+        await Assert.That(((JsonElement)restoredExplicit!.Request!).GetProperty("count").GetInt32()).IsEqualTo(7);
+    }
+
     private static string CreateIncompressiblePayload(int targetBytes, int seed)
     {
         int rawLen = (targetBytes * 3) / 4;

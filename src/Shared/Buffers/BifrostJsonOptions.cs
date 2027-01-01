@@ -73,4 +73,36 @@ internal static class BifrostJsonOptions
         options.Encoder ??= RelaxedEncoder;
         return options;
     }
+
+    /// <summary>
+    /// Returns <paramref name="source"/> with <see cref="RelaxedEncoder"/> applied whenever no explicit encoder was configured,
+    /// preserving all resolvers, converters, and policies.
+    /// </summary>
+    /// <param name="source">The source serializer options.</param>
+    /// <returns>The options instance guaranteed to avoid unnecessary <c>\uXXXX</c> escaping when no custom encoder is set.</returns>
+    public static JsonSerializerOptions EnsureRelaxedEscaping(JsonSerializerOptions source)
+    {
+        ArgumentNullException.ThrowIfNull(source);
+        if (source.Encoder is not null)
+        {
+            return source;
+        }
+
+        if (!source.IsReadOnly)
+        {
+            source.Encoder = RelaxedEncoder;
+            return source;
+        }
+
+        var cloned = new JsonSerializerOptions(source)
+        {
+            Encoder = RelaxedEncoder,
+        };
+        if (cloned.TypeInfoResolver is not null)
+        {
+            cloned.MakeReadOnly();
+        }
+
+        return cloned;
+    }
 }

@@ -60,7 +60,7 @@ public sealed class LockFreeCallerAdmissionTests
             await FencedCommit.CommitAsync(tx1, ct);
 
             long runCount = await CountScalarAsync(source, "SELECT count(*)::bigint FROM bifrost_server.workflow_run WHERE tenant = $1", tenant, ct);
-            long queueCount = await CountScalarAsync(source, "SELECT count(*)::bigint FROM bifrost_server.workflow_queue WHERE tenant = $1 AND queue_kind = 3", tenant, ct);
+            long queueCount = await CountScalarAsync(source, "SELECT count(*)::bigint FROM bifrost_server.workflow_queue WHERE tenant = $1 AND queue_kind = 0", tenant, ct);
             await Assert.That(runCount).IsEqualTo(2L);
             await Assert.That(queueCount).IsEqualTo(2L);
         }

@@ -133,6 +133,23 @@ internal sealed class PoolGrantRegistry
         return executor.ExecuteAsync(request, cancellationToken);
     }
 
+    /// <summary>
+    /// Waits for any strictly older active execution of <paramref name="runId"/> on this host (for example, a stale
+    /// lease that was just cancelled upon reclaim) to finish releasing its token before activating a newer lease.
+    /// </summary>
+    internal async ValueTask WaitForSupersededActiveAsync(
+        Guid runId,
+        int revision,
+        int attempt,
+        Guid leaseId,
+        CancellationToken cancellationToken)
+    {
+        while (this.active.TryGetValue(runId, out var existing) && IsStrictlyNewer(existing, revision, attempt, leaseId))
+        {
+            await existing.WaitForReleaseAsync(cancellationToken);
+        }
+    }
+
     internal void Release(ActiveEntry? entry)
     {
         if (entry is null || !entry.TryComplete(out bool wasYielded))
@@ -153,7 +170,12 @@ internal sealed class PoolGrantRegistry
         }
 
         this.active.TryRemove(new KeyValuePair<Guid, ActiveEntry>(entry.RunId, entry));
+        entry.SignalReleased();
     }
+
+    private static bool IsStrictlyNewer(ActiveEntry existing, int revision, int attempt, Guid leaseId) =>
+        existing.LeaseId != leaseId
+        && (revision > existing.Revision || (revision == existing.Revision && attempt > existing.Attempt));
 
     private bool IsStaleOrDuplicate(Guid runId, int revision, int attempt, Guid leaseId)
     {
@@ -195,6 +217,7 @@ internal sealed class PoolGrantRegistry
         private const int StateCompleted = 2;
 
         private int state;
+        private TaskCompletionSource? released;
 
         internal Guid RunId { get; } = runId;
 
@@ -216,5 +239,31 @@ internal sealed class PoolGrantRegistry
             wasYielded = previous == StateYielded;
             return previous != StateCompleted;
         }
+
+        internal Task WaitForReleaseAsync(CancellationToken cancellationToken)
+        {
+            if (Volatile.Read(ref this.state) == StateCompleted)
+            {
+                return Task.CompletedTask;
+            }
+
+            TaskCompletionSource? signal = Volatile.Read(ref this.released);
+            if (signal is null)
+            {
+                var created = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                signal = Interlocked.CompareExchange(ref this.released, created, null) ?? created;
+            }
+
+            if (Volatile.Read(ref this.state) == StateCompleted)
+            {
+                signal.TrySetResult();
+                return Task.CompletedTask;
+            }
+
+            return signal.Task.WaitAsync(cancellationToken);
+        }
+
+        internal void SignalReleased() =>
+            Volatile.Read(ref this.released)?.TrySetResult();
     }
 }

@@ -112,7 +112,7 @@ internal sealed class CarrierIntent
         int stripeCount = topology?.StripeCount ?? 0;
         int firstStripe = ResolveFirstStripe(limits, stripeCount);
 
-        using var writerScope = PooledJsonWriterScope.Rent();
+        using var writerScope = PooledJsonWriterScope.RentValidatedRelaxed();
         var writer = writerScope.Writer;
         writer.WriteStartObject();
         writer.WriteString("s", request.Scope);
@@ -201,7 +201,7 @@ internal sealed class CarrierIntent
     internal static string KernelPayload(WorkflowKernel.Run run, PinnedSelection selection)
     {
         ArgumentNullException.ThrowIfNull(selection);
-        using var writerScope = PooledJsonWriterScope.Rent();
+        using var writerScope = PooledJsonWriterScope.RentValidatedRelaxed();
         var writer = writerScope.Writer;
         writer.WriteStartObject();
         writer.WriteStartObject("bifrost.kernel.run");
@@ -366,7 +366,7 @@ internal sealed record PinnedSelection
     /// <returns>The JSON text.</returns>
     internal string Describe()
     {
-        using var writerScope = PooledJsonWriterScope.Rent();
+        using var writerScope = PooledJsonWriterScope.RentValidatedRelaxed();
         var writer = writerScope.Writer;
         this.Write(writer);
         writer.Flush();

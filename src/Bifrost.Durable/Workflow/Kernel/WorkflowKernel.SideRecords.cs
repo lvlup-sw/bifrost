@@ -123,11 +123,43 @@ internal abstract partial class WorkflowKernel
         internal const short ConsumedBufferedSignalKind = 7;
 
         /// <summary>Marks a pre-buffered signal consumed atomically inside a folded step handoff or terminal commit.</summary>
-        internal static KernelSideRecord ConsumedBufferedSignal(string signalName, string deduplicationId)
+        internal static KernelSideRecord ConsumedBufferedSignal(
+            string signalName,
+            string deduplicationId,
+            string? waitNode = null,
+            string? waitStateJson = null,
+            string? waitLoopsJson = null)
         {
             ArgumentException.ThrowIfNullOrEmpty(signalName);
             ArgumentException.ThrowIfNullOrEmpty(deduplicationId);
-            return new(ConsumedBufferedSignalKind) { Text1 = signalName, Text2 = deduplicationId };
+            return new(ConsumedBufferedSignalKind)
+            {
+                Text1 = signalName,
+                Text2 = deduplicationId,
+                Text3 = waitNode,
+                Text4 = waitStateJson,
+                Text5 = waitLoopsJson,
+            };
+        }
+
+        /// <summary>Returns whether a transition's side records insert an intermediate wait checkpoint that advances revision by 2 instead of 1.</summary>
+        internal static bool HasFoldedWaitCheckpoint(IReadOnlyList<KernelSideRecord>? sideRecords)
+        {
+            if (sideRecords is null)
+            {
+                return false;
+            }
+
+            for (int i = 0; i < sideRecords.Count; i++)
+            {
+                KernelSideRecord record = sideRecords[i];
+                if (record.Kind == ConsumedBufferedSignalKind && !string.IsNullOrEmpty(record.Text3))
+                {
+                    return true;
+                }
+            }
+
+            return false;
         }
 
         /// <summary>Returns the reason for which PostgreSQL cannot store the record, or null.</summary>

@@ -105,14 +105,22 @@ public sealed class CanonicalJsonZeroAllocTests
         await Assert.That(serialized).Contains("a+b/c=d<e>&f'g");
         await Assert.That(serialized).DoesNotContain("\\u002B");
 
-        using var scope = PooledJsonWriterScope.Rent();
-        scope.Writer.WriteStartObject();
-        scope.Writer.WriteString("v", sample);
-        scope.Writer.WriteEndObject();
-        scope.Writer.Flush();
-        string written = Encoding.UTF8.GetString(scope.WrittenSpan);
-        await Assert.That(written).Contains("a+b/c=d<e>&f'g");
-        await Assert.That(written).DoesNotContain("\\u002B");
+        using var relaxed = PooledJsonWriterScope.RentValidatedRelaxed();
+        relaxed.Writer.WriteStartObject();
+        relaxed.Writer.WriteString("v", sample);
+        relaxed.Writer.WriteEndObject();
+        relaxed.Writer.Flush();
+        string writtenRelaxed = Encoding.UTF8.GetString(relaxed.WrittenSpan);
+        await Assert.That(writtenRelaxed).Contains("a+b/c=d<e>&f'g");
+        await Assert.That(writtenRelaxed).DoesNotContain("\\u002B");
+
+        using var identity = PooledJsonWriterScope.RentDefaultEscaping();
+        identity.Writer.WriteStartObject();
+        identity.Writer.WriteString("v", sample);
+        identity.Writer.WriteEndObject();
+        identity.Writer.Flush();
+        string writtenIdentity = Encoding.UTF8.GetString(identity.WrittenSpan);
+        await Assert.That(writtenIdentity).Contains("\\u002B");
         await Assert.That(ReferenceEquals(BifrostJsonOptions.WebRelaxed.Encoder, JavaScriptEncoder.UnsafeRelaxedJsonEscaping)).IsTrue();
     }
 }

@@ -622,9 +622,10 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
             state.NextEffectScopes[i] = nextEffectScope;
             state.StagedJsons[i] = entry.Continuation.StagedDispatch.ToStoredJson();
             state.NextLeaseIds[i] = Guid.CreateVersion7();
+            int nextRevStep = KernelSideRecord.HasFoldedWaitCheckpoint(entry.Continuation.SideRecords) ? 2 : 1;
             state.NextPayloadObjects[i] = entry.Continuation.CreatePayload(
                 entry.Run,
-                expectedRev + 1,
+                expectedRev + nextRevStep,
                 carrierInvId,
                 nextEffectId,
                 nextEffectScope);
@@ -1378,9 +1379,10 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
             DateTimeOffset committedAt = row.DateTimeOffset(3);
             this.ObserveDatabaseTime(committedAt);
             DateTimeOffset expiresAt = row.DateTimeOffset(4);
+            int nextRevStep = KernelSideRecord.HasFoldedWaitCheckpoint(entry.Continuation.SideRecords) ? 2 : 1;
             var nextPayload = entry.Continuation.CreatePayload(
                 entry.Run,
-                state.ExpectedRevs[ord] + 1,
+                state.ExpectedRevs[ord] + nextRevStep,
                 state.NextInvocationIds[ord],
                 state.NextEffectIds[ord],
                 state.NextEffectScopes[ord]);

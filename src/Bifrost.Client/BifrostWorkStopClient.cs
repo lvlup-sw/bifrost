@@ -48,7 +48,7 @@ public sealed class BifrostWorkStopClient
         }
 
         _ = WireJson.Serialize(job);
-        using var body = PooledJsonWriterScope.Rent();
+        using var body = PooledJsonWriterScope.RentValidatedRelaxed();
         body.Writer.WriteStringValue(reason);
         body.Writer.Flush();
         using var content = new ReadOnlyMemoryContent(body.WrittenMemory);

@@ -1857,7 +1857,10 @@ internal sealed partial class EmbeddedWorkflowKernelService(
     /// <summary>Collects undispatched expired-lease claims during a batch read and settles them on scope disposal.</summary>
     [MustScopeResource]
     [ResourcePrimitive]
-    private sealed class ExpiredClaimCleanupScope(EmbeddedWorkflowKernelService host, EmbeddedPoolKernel poolKernel) : IAsyncDisposable
+    private sealed class ExpiredClaimCleanupScope(
+        EmbeddedWorkflowKernelService host,
+        EmbeddedPoolKernel poolKernel,
+        ReservedPoolSlotsScope slots) : IAsyncDisposable
     {
         private List<(WorkflowKernel.RecoveredStep Step, PayloadReconstructionStatus Status, WorkflowCodeFailure? Failure)>? deferred;
 
@@ -1873,11 +1876,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
             if (status == PayloadReconstructionStatus.RestingPosition)
             {
                 step.Grant.ResidentPayload = new KernelRestingRun(step);
-                if (!poolKernel.TryDispatchClaimedStep(step.Grant))
-                {
-                    this.Defer(step, PayloadReconstructionStatus.NoLocalSlot, null);
-                }
-
+                this.DispatchOrDefer(step);
                 return;
             }
 
@@ -1888,10 +1887,18 @@ internal sealed partial class EmbeddedWorkflowKernelService(
             }
 
             step.Grant.ResidentPayload = hydrated;
-            if (!poolKernel.TryDispatchClaimedStep(step.Grant))
+            this.DispatchOrDefer(step);
+        }
+
+        private void DispatchOrDefer(WorkflowKernel.RecoveredStep step)
+        {
+            if (poolKernel.DispatchWithAlreadyReservedSlot(step.Grant))
             {
-                this.Defer(step, PayloadReconstructionStatus.NoLocalSlot, null);
+                slots.ConsumeOne();
+                return;
             }
+
+            this.Defer(step, PayloadReconstructionStatus.NoLocalSlot, null);
         }
 
         public async ValueTask DisposeAsync()
@@ -1986,17 +1993,24 @@ internal sealed partial class EmbeddedWorkflowKernelService(
 
     private async Task ReclaimExpiredPoolLeasesAsync(EmbeddedPoolKernel poolKernel, CancellationToken cancellationToken)
     {
-        int room = poolKernel.SlotTracker.AvailableSlots;
-        if (room <= 0)
+        int available = poolKernel.SlotTracker.AvailableSlots;
+        if (available <= 0)
         {
             return;
         }
 
-        await using var cleanup = new ExpiredClaimCleanupScope(this, poolKernel);
+        int reserved = poolKernel.SlotTracker.TryReserve(Math.Min(available, 64));
+        if (reserved <= 0)
+        {
+            return;
+        }
+
+        using var slots = new ReservedPoolSlotsScope(poolKernel.SlotTracker, reserved);
+        await using var cleanup = new ExpiredClaimCleanupScope(this, poolKernel, slots);
         _ = await poolKernel.ClaimExpiredLeasesAsync(
             cancellationToken,
-            Math.Min(room, 64),
-            room,
+            reserved,
+            reserved,
             cleanup.HandleClaimedStep);
     }
 
@@ -2495,11 +2509,13 @@ internal sealed partial class EmbeddedWorkflowKernelService(
             return;
         }
 
+        var current = this.CurrentGeneration;
         DateTimeOffset now = clock.GetUtcNow();
         foreach (var pool in this.poolKernels.Values)
         {
             pool.RecordTimedWaitParked();
             pool.ArmLocalWakeTimer(now, notifyPeers: true);
+            _ = this.TriggerTimedPoolSweep(pool.PoolName, current);
         }
     }
 
@@ -3435,6 +3451,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
             return (false, null);
         }
 
+        await this.grantRegistry.WaitForSupersededActiveAsync(runId, revision, attempt, request.LeaseId, leaseToken);
         using var dispatchToken = this.grantRegistry.TryActivate(runId, revision, attempt, request.LeaseId);
         if (!dispatchToken.IsValid)
         {
@@ -4009,7 +4026,12 @@ internal sealed partial class EmbeddedWorkflowKernelService(
             folded.Carry(priorRecords);
         }
 
-        folded.Carry([WorkflowKernel.KernelSideRecord.ConsumedBufferedSignal(waitTransition.SignalName, buffered.Delivery.Value)]);
+        folded.Carry([WorkflowKernel.KernelSideRecord.ConsumedBufferedSignal(
+            waitTransition.SignalName,
+            buffered.Delivery.Value,
+            waitNode,
+            waitTransition.StateJson,
+            waitTransition.LoopsJson)]);
         return folded;
     }
 
@@ -5893,6 +5915,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
         private readonly EmbeddedPoolWorkerBridge workerPool;
         private readonly GroupCommitLane<RetryLeaseRotationRequest, AllocationLease?> retryRotationLane;
         private readonly GroupCommitLane<SignalIngressBatchItem, WaitInputResult> signalIngressLane;
+        private readonly GroupCommitLane<WaitInputProposalBatchItem, WaitInputResult> waitInputProposalLane;
         private readonly Lock wakeTimerGate = new();
         private ITimer? wakeTimer;
         private long armedWakeUtcTicks = long.MaxValue;
@@ -5931,6 +5954,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
             this.workerPool = new EmbeddedPoolWorkerBridge(this, host, slotTracker, LocalSlotToken);
             this.retryRotationLane = this.CreateRetryRotationLane();
             this.signalIngressLane = this.CreateSignalIngressLane();
+            this.waitInputProposalLane = this.CreateWaitInputProposalLane();
             this.QueueDeniedStarts = true;
             this.CarrierPoolCeiling = poolCeiling;
             this.Supervised = supervised;
@@ -5945,6 +5969,8 @@ internal sealed partial class EmbeddedWorkflowKernelService(
         protected override GroupCommitLane<RetryLeaseRotationRequest, AllocationLease?> RetryRotationLane => this.retryRotationLane;
 
         protected override GroupCommitLane<SignalIngressBatchItem, WaitInputResult> SignalIngressLane => this.signalIngressLane;
+
+        protected override GroupCommitLane<WaitInputProposalBatchItem, WaitInputResult> WaitInputProposalLane => this.waitInputProposalLane;
 
         internal string PoolName => this.pool;
 
@@ -6212,6 +6238,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
 
             await this.retryRotationLane.DisposeAsync();
             await this.signalIngressLane.DisposeAsync();
+            await this.waitInputProposalLane.DisposeAsync();
         }
 
         private void OnWakeTimerFired()

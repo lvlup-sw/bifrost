@@ -8,6 +8,7 @@ using System.Collections.Concurrent;
 using Bifrost.Builders;
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow;
+using Bifrost.Durable.Workflow.Kernel;
 using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
 using Bifrost.Services;
@@ -188,6 +189,91 @@ public sealed class FusedBatchSingleMintConcurrencyTests
         await Assert.That(noKernelOwners["pool-direct"]).IsTypeOf<PoolExecutionOwner.LegacyDocument>();
         await Assert.That(noKernelOwners["pool-carried"]).IsTypeOf<PoolExecutionOwner.LegacyDocument>();
         await Assert.That(noKernelOwners["pool-supervised"]).IsTypeOf<PoolExecutionOwner.Supervised>();
+    }
+
+    [Test]
+    public async Task ResolvePoolOwners_DowngradesMixedGraphsWithNonCarriedSupervisedPools()
+    {
+        var compiled = CompileMultiPoolService();
+        var jobs = compiled.Dispatcher.Jobs.ToDictionary(static j => j.Key.Name, StringComparer.Ordinal);
+        var routes = new DurableDispatchRoutes(
+            [compiled.Dispatcher],
+            [
+                new DurableJobRoute(compiled.Digest, jobs["plain"].Key, "pool-direct", new AllocationLimits { Pool = 16, PerTenant = 8 }),
+                new DurableJobRoute(compiled.Digest, jobs["fifo"].Key, "pool-carried", new AllocationLimits { Pool = 16, PerTenant = 8, FirstInFirstOut = true }),
+                new DurableJobRoute(compiled.Digest, jobs["spent"].Key, "pool-supervised", new AllocationLimits { Pool = 16, PerTenant = 8 })
+                {
+                    LaunchSpend = 1,
+                    HandlerReentryPolicy = "reentry-v1",
+                },
+            ]);
+        var activations = CreateActivations(compiled);
+        var graphs = new HashSet<string>(StringComparer.Ordinal) { compiled.Digest };
+
+        var owners = routes.ResolvePoolOwners(
+            graphs,
+            customLaunchers: null,
+            recoveryEnabled: false,
+            activations: activations,
+            customEffectReconciler: false,
+            kernelTimedRetries: true,
+            kernelEnabled: true,
+            hasStandaloneJobs: false);
+
+        await Assert.That(owners["pool-direct"]).IsTypeOf<PoolExecutionOwner.LegacyDocument>();
+        await Assert.That(owners["pool-carried"]).IsTypeOf<PoolExecutionOwner.LegacyDocument>();
+        await Assert.That(owners["pool-supervised"]).IsTypeOf<PoolExecutionOwner.Supervised>();
+    }
+
+    [Test]
+    public async Task ToReviewDecision_PreservesCarriedRecordsWithoutLeakingAttemptedTerminalSettlement()
+    {
+        string childScope = $"{DurableCoordinator.ChildScopePrefix}{Guid.CreateVersion7():N}";
+        var childRun = new WorkflowRunIdentity("t-review", childScope, 1, new VersionedKey("child-flow", 1), new string('a', 64));
+        using var stateDoc = System.Text.Json.JsonDocument.Parse("{\"v\":1}");
+        var completedChild = new DurableCoordinator.EmbeddedKernelTransition(
+            expectedRunRevision: 1,
+            childRun,
+            new WorkflowActivationInputs(DateTimeOffset.UtcNow, "{}"),
+            ingressActor: null,
+            workClass: null,
+            status: "Succeeded",
+            state: stateDoc.RootElement.Clone(),
+            loopIterations: System.Collections.Immutable.ImmutableDictionary<string, int>.Empty,
+            nextCursorId: null,
+            nextIntent: null,
+            deterministicRunId: null,
+            originJson: null,
+            terminalEndNode: "finish");
+        var priorCarried = WorkflowKernel.KernelSideRecord.TerminalMessage(
+            Guid.CreateVersion7(),
+            1,
+            "prior",
+            Schema,
+            new string('b', 64),
+            new string('c', 64),
+            "{}");
+        completedChild.Carry([priorCarried]);
+
+        var attemptedSides = completedChild.SideRecords!;
+        await Assert.That(attemptedSides.Any(static r => r.IsSettlement)).IsTrue();
+        await Assert.That(attemptedSides.Contains(priorCarried)).IsTrue();
+
+        var review = completedChild.ToReviewDecision(
+            expectedRevision: 1,
+            runOriginJson: null,
+            WorkflowKernel.DecisionFailure.Of(
+                new InvalidOperationException("projection boom"),
+                WorkflowKernel.DecisionInputKind.Position,
+                "finish",
+                "terminal-projection:2"),
+            DateTimeOffset.UtcNow);
+
+        await Assert.That(review.Status).IsEqualTo("ReviewRequired");
+        var reviewSides = review.SideRecords!;
+        await Assert.That(reviewSides.Contains(priorCarried)).IsTrue();
+        await Assert.That(reviewSides.Any(static r => r.IsSettlement)).IsFalse();
+        await Assert.That(reviewSides.Count).IsEqualTo(2);
     }
 
     private static CompiledService CompileMultiPoolService()

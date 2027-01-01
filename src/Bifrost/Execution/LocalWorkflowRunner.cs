@@ -1741,7 +1741,7 @@ public sealed partial class LocalWorkflowRunner : IWorkflowIdentitySource
         TransitionMeter? meter)
     {
         using var budgetScope = Enter(meter);
-        using var writerScope = PooledJsonWriterScope.Rent();
+        using var writerScope = PooledJsonWriterScope.RentValidatedRelaxed();
         var writer = writerScope.Writer;
         writer.WriteStartArray();
         foreach (var arm in arms)

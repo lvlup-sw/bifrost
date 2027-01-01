@@ -209,6 +209,7 @@ internal sealed partial class DirectStepExecutionService(
         int attempt,
         CancellationToken cancellationToken)
     {
+        await this.grantRegistry.WaitForSupersededActiveAsync(runKey, revision: 0, attempt, request.LeaseId, cancellationToken);
         using var dispatchToken = this.grantRegistry.TryActivate(runKey, revision: 0, attempt, request.LeaseId);
         if (!dispatchToken.IsValid)
         {

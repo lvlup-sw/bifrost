@@ -58,9 +58,9 @@ internal struct PooledJsonWriterScope : IDisposable
         }
     }
 
-    /// <summary>Rents an in-memory buffered <see cref="PooledJsonWriterScope"/> using default validated options.</summary>
+    /// <summary>Rents an in-memory buffered <see cref="PooledJsonWriterScope"/> using default validated escaping options.</summary>
     /// <returns>A scoped writer handle.</returns>
-    public static PooledJsonWriterScope Rent()
+    public static PooledJsonWriterScope RentDefaultEscaping()
     {
         var rentedStream = cachedStream;
         cachedStream = null;

@@ -286,7 +286,8 @@ internal abstract partial class WorkflowKernel
         string? StagedJson,
         string? OriginJson,
         Guid InvocationId,
-        KernelSideRecord? Emission = null);
+        KernelSideRecord? Emission = null,
+        string? InitialStateJson = null);
 
     /// <summary>Result of lock-free caller-transaction run admission.</summary>
     internal readonly record struct CallerTxRunResult(bool Admitted, Guid? RunId, DateTimeOffset StartedAt);
@@ -329,7 +330,8 @@ internal abstract partial class WorkflowKernel
             .Int(request.Emission?.Int)
             .Text(request.Emission?.Text3)
             .Text(request.Emission?.Text4)
-            .Text(request.Emission?.Text5);
+            .Text(request.Emission?.Text5)
+            .Text(request.InitialStateJson);
 
         await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
         if (!await reader.ReadAsync(cancellationToken))

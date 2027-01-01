@@ -32,24 +32,24 @@ internal static class CanonicalJson
         return properties;
     }
 
-    internal static void WriteTo(Utf8JsonWriter writer, JsonElement element, bool rejectDuplicateNames = false)
+    internal static void WriteTo(Utf8JsonWriter writer, JsonElement element, bool rejectDuplicateNames = false, bool relaxedEscaping = false)
     {
         switch (element.ValueKind)
         {
             case JsonValueKind.Object:
-                WriteCanonicalObject(writer, element, rejectDuplicateNames);
+                WriteCanonicalObject(writer, element, rejectDuplicateNames, relaxedEscaping);
                 break;
             case JsonValueKind.Array:
                 writer.WriteStartArray();
                 foreach (var item in element.EnumerateArray())
                 {
-                    WriteTo(writer, item, rejectDuplicateNames);
+                    WriteTo(writer, item, rejectDuplicateNames, relaxedEscaping);
                 }
 
                 writer.WriteEndArray();
                 break;
             case JsonValueKind.String:
-                WriteCanonicalString(writer, JsonMarshal.GetRawUtf8Value(element));
+                WriteCanonicalString(writer, JsonMarshal.GetRawUtf8Value(element), relaxedEscaping);
                 break;
             case JsonValueKind.Number:
                 writer.WriteRawValue(JsonMarshal.GetRawUtf8Value(element), skipInputValidation: true);
@@ -66,7 +66,7 @@ internal static class CanonicalJson
         }
     }
 
-    private static void WriteCanonicalObject(Utf8JsonWriter writer, JsonElement element, bool rejectDuplicateNames)
+    private static void WriteCanonicalObject(Utf8JsonWriter writer, JsonElement element, bool rejectDuplicateNames, bool relaxedEscaping)
     {
         writer.WriteStartObject();
         using var enumerator = element.EnumerateObject();
@@ -79,7 +79,7 @@ internal static class CanonicalJson
         JsonProperty first = enumerator.Current;
         if (!enumerator.MoveNext())
         {
-            WriteCanonicalProperty(writer, first, rejectDuplicateNames);
+            WriteCanonicalProperty(writer, first, rejectDuplicateNames, relaxedEscaping);
             writer.WriteEndObject();
             return;
         }
@@ -91,13 +91,13 @@ internal static class CanonicalJson
             RejectDuplicateName(rejectDuplicateNames, order);
             if (order <= 0)
             {
-                WriteCanonicalProperty(writer, first, rejectDuplicateNames);
-                WriteCanonicalProperty(writer, second, rejectDuplicateNames);
+                WriteCanonicalProperty(writer, first, rejectDuplicateNames, relaxedEscaping);
+                WriteCanonicalProperty(writer, second, rejectDuplicateNames, relaxedEscaping);
             }
             else
             {
-                WriteCanonicalProperty(writer, second, rejectDuplicateNames);
-                WriteCanonicalProperty(writer, first, rejectDuplicateNames);
+                WriteCanonicalProperty(writer, second, rejectDuplicateNames, relaxedEscaping);
+                WriteCanonicalProperty(writer, first, rejectDuplicateNames, relaxedEscaping);
             }
 
             writer.WriteEndObject();
@@ -123,7 +123,7 @@ internal static class CanonicalJson
                 RejectDuplicateName(true, CompareCanonicalPropertyNames(values[index - 1], values[index]));
             }
 
-            WriteCanonicalProperty(writer, values[index], rejectDuplicateNames);
+            WriteCanonicalProperty(writer, values[index], rejectDuplicateNames, relaxedEscaping);
         }
 
         writer.WriteEndObject();
@@ -159,11 +159,23 @@ internal static class CanonicalJson
         }
     }
 
-    private static void WriteCanonicalString(Utf8JsonWriter writer, ReadOnlySpan<byte> rawString)
+    private static void WriteCanonicalString(Utf8JsonWriter writer, ReadOnlySpan<byte> rawString, bool relaxedEscaping)
     {
         if (rawString.Length >= 2 && rawString.IndexOf((byte)'\\') < 0)
         {
+            if (relaxedEscaping)
+            {
+                writer.WriteRawValue(rawString, skipInputValidation: true);
+                return;
+            }
+
             writer.WriteStringValue(rawString[1..^1]);
+            return;
+        }
+
+        if (relaxedEscaping && IsCanonicalRelaxedEscapedString(rawString))
+        {
+            writer.WriteRawValue(rawString, skipInputValidation: true);
             return;
         }
 
@@ -172,7 +184,42 @@ internal static class CanonicalJson
         writer.WriteStringValue(buffer.Span[..written]);
     }
 
-    private static void WriteCanonicalProperty(Utf8JsonWriter writer, JsonProperty prop, bool rejectDuplicateNames)
+    private static bool IsCanonicalRelaxedEscapedString(ReadOnlySpan<byte> rawString)
+    {
+        if (rawString.Length < 2 || rawString[0] != (byte)'"' || rawString[^1] != (byte)'"')
+        {
+            return false;
+        }
+
+        ReadOnlySpan<byte> inner = rawString[1..^1];
+        int i = inner.IndexOf((byte)'\\');
+        while (i >= 0)
+        {
+            if (i + 1 >= inner.Length)
+            {
+                return false;
+            }
+
+            byte esc = inner[i + 1];
+            if (esc is not ((byte)'"' or (byte)'\\' or (byte)'b' or (byte)'f' or (byte)'n' or (byte)'r' or (byte)'t'))
+            {
+                return false;
+            }
+
+            int nextStart = i + 2;
+            if (nextStart >= inner.Length)
+            {
+                break;
+            }
+
+            int rel = inner[nextStart..].IndexOf((byte)'\\');
+            i = rel < 0 ? -1 : nextStart + rel;
+        }
+
+        return true;
+    }
+
+    private static void WriteCanonicalProperty(Utf8JsonWriter writer, JsonProperty prop, bool rejectDuplicateNames, bool relaxedEscaping)
     {
         ReadOnlySpan<byte> rawName = JsonMarshal.GetRawUtf8PropertyName(prop);
         if (rawName.IndexOf((byte)'\\') < 0 && Utf8.IsValid(rawName))
@@ -186,7 +233,7 @@ internal static class CanonicalJson
             writer.WritePropertyName(buffer.Span[..written]);
         }
 
-        WriteTo(writer, prop.Value, rejectDuplicateNames);
+        WriteTo(writer, prop.Value, rejectDuplicateNames, relaxedEscaping);
     }
 
     private static int CompareCanonicalPropertyNames(JsonProperty left, JsonProperty right)

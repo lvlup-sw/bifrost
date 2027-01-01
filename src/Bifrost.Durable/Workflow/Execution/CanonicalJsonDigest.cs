@@ -42,7 +42,7 @@ internal static class CanonicalJsonDigest
     {
         try
         {
-            CanonicalJson.WriteTo(writer, element);
+            CanonicalJson.WriteTo(writer, element, relaxedEscaping: true);
             writer.Flush();
         }
         catch (InvalidOperationException error)

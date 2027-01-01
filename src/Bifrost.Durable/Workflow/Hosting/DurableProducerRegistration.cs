@@ -17,12 +17,13 @@ internal static class DurableSerializerContracts
 {
     internal static JsonTypeInfo<T> Reader<T>(JsonSerializerOptions serializers)
     {
-        if (!serializers.IsReadOnly)
+        var effective = Bifrost.Buffers.BifrostJsonOptions.EnsureRelaxedEscaping(serializers);
+        if (!effective.IsReadOnly)
         {
-            serializers.MakeReadOnly(populateMissingResolver: true);
+            effective.MakeReadOnly(populateMissingResolver: true);
         }
 
-        var reader = (JsonTypeInfo<T>)serializers.GetTypeInfo(typeof(T));
+        var reader = (JsonTypeInfo<T>)effective.GetTypeInfo(typeof(T));
         HostPreflight.ValidateSerializerContract(reader);
         return reader;
     }

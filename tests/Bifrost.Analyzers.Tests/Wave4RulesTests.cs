@@ -146,4 +146,66 @@ public sealed class Wave4RulesTests
         await Assert.That(result.CompilerErrors).IsEmpty();
         await Assert.That(result.Ids).IsEquivalentTo([BfiCatalog.Bfi005, BfiCatalog.Bfi005, BfiCatalog.Bfi005, BfiCatalog.Bfi005, BfiCatalog.Bfi005]);
     }
+
+    [Test]
+    public async Task RejectsPgStatDatabaseXactCommitAndParallelWalLsnDiffInTests()
+    {
+        var scope = AnalyzerHarness.Scope(BfiCatalog.Bfi013, """
+            "owners": ["Fixture.ApprovedBenchmarkCounters"],
+            "entryPoint": "ExchangeCounter"
+            """);
+        string xactSql = "SELECT xact" + "_commit::bigint FROM pg_stat" + "_database WHERE datname = current_database()";
+        string walSql = "SELECT pg_wal" + "_lsn_diff(pg_current_wal_lsn(), $1::pg_lsn)::bigint";
+        string deadlockSql = "SELECT deadlocks FROM pg_stat" + "_database WHERE datname = current_database()";
+        string source = $$"""
+            using System;
+            namespace Fixture;
+
+            [AttributeUsage(AttributeTargets.Method)]
+            public sealed class TestAttribute : Attribute { }
+
+            [AttributeUsage(AttributeTargets.Method | AttributeTargets.Class)]
+            public sealed class NotInParallelAttribute : Attribute { }
+
+            public sealed class BadTestSuite
+            {
+                [Test]
+                public string BadXactCommit() =>
+                    "{{xactSql}}";
+
+                [Test]
+                public string BadParallelWal() =>
+                    "{{walSql}}";
+
+                [Test]
+                [NotInParallel]
+                public string GoodIsolatedWal() =>
+                    "{{walSql}}";
+
+                [Test]
+                public string GoodDeadlockCheck() =>
+                    "{{deadlockSql}}";
+            }
+
+            public static class ApprovedBenchmarkCounters
+            {
+                public static string ReadAllowedCounters() =>
+                    "{{xactSql}}";
+            }
+            """;
+        string benchmarkFilenameProbe = $$"""
+            namespace Fixture;
+
+            public sealed class UnapprovedBenchmarkNamedTest
+            {
+                public string BadXactInBenchmarkNamedFile() =>
+                    "{{xactSql}}";
+            }
+            """;
+
+        var result = await AnalyzerHarness.RunAsync(source, scope, others: [("FakeDrainBenchmark.cs", benchmarkFilenameProbe)]);
+
+        await Assert.That(result.CompilerErrors).IsEmpty();
+        await Assert.That(result.Ids).IsEquivalentTo([BfiCatalog.Bfi013, BfiCatalog.Bfi013, BfiCatalog.Bfi013]);
+    }
 }

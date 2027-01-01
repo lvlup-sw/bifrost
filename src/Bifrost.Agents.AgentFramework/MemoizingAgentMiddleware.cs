@@ -416,7 +416,7 @@ public sealed class MemoizingAIFunction : DelegatingAIFunction
             ordered[pair.Key] = SerializeToolResult(pair.Value, options);
         }
 
-        using var writerScope = PooledJsonWriterScope.Rent();
+        using var writerScope = PooledJsonWriterScope.RentDefaultEscaping();
         var writer = writerScope.Writer;
         writer.WriteStartObject();
         foreach (var pair in ordered)

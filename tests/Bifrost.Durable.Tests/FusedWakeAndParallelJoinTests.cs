@@ -88,6 +88,14 @@ public sealed class FusedWakeAndParallelJoinTests
                 ct);
             await Assert.That(dupResult.Code).IsEqualTo(WorkflowKernel.WaitInputCode.Duplicate);
 
+            var conflictNameResult = await kernel.DeliverSignalAndClaimAsync(
+                new WorkflowKernel.FusedSignalClaimRequest(
+                    pool, sigRun.Key, 1, 1, sigRun.CursorId, "dedup-late-1", "different-signal-name",
+                    "sig.v1", "sha-late-1", "{\"ok\":true}", "tester", "Running", "post_signal_step",
+                    nextInv.ToString("N"), "{\"approved\":true}", "{}", null, nextInv, nextWork, nextLease, true),
+                ct);
+            await Assert.That(conflictNameResult.Code).IsEqualTo(WorkflowKernel.WaitInputCode.Conflict);
+
             var appRun = await SeedWaitingApprovalRunAsync(source, tenant, pool, "app-late-1", ct);
             Guid appDecisionId = Guid.CreateVersion7();
             Guid appInv = Guid.CreateVersion7();
@@ -157,11 +165,71 @@ public sealed class FusedWakeAndParallelJoinTests
                 tenant,
                 ct);
             await Assert.That(kind3Rows).IsEqualTo(1L);
+
+            long claimed = await SeedPoolAndClaimQueuedLeaseAsync(source, tenant, pool, "sig-denied-1", ct);
+            await Assert.That(claimed).IsEqualTo(1L);
+
+            long remainingQueueRows = await CountScalarAsync(
+                source,
+                "SELECT count(*)::bigint FROM bifrost_server.workflow_queue WHERE tenant = $1 AND scope = 'sig-denied-1'",
+                tenant,
+                ct);
+            await Assert.That(remainingQueueRows).IsEqualTo(0L);
         }
         finally
         {
             await CleanupTenantAsync(source, tenant, ct);
         }
+    }
+
+    private static async Task<long> SeedPoolAndClaimQueuedLeaseAsync(
+        NpgsqlDataSource source,
+        string tenant,
+        string pool,
+        string scopeName,
+        CancellationToken ct)
+    {
+        await using var connScope = await WorkflowConnectionScope.OpenAsync(source, ct);
+        await using var tx = await connScope.BeginRepeatableAttemptAsync(IsolationLevel.ReadCommitted, ct);
+        await using (var gen = new NpgsqlCommand(
+            """
+            INSERT INTO bifrost_allocation.generation (tenant, scope, generation)
+            VALUES ($1, $2, 1)
+            ON CONFLICT (tenant, scope) DO NOTHING
+            """,
+            connScope.Connection,
+            tx.Transaction))
+        {
+            PgParamBuilder.For(gen.Parameters).Text(tenant).Text($"wf:FuseWf@1:{scopeName}");
+            await gen.ExecuteNonQueryAsync(ct);
+        }
+
+        await using (var cfg = new NpgsqlCommand(
+            """
+            INSERT INTO bifrost_allocation.pool (pool, active_count, workflow_capacity, workflow_tenant_capacity, virtual_policy)
+            VALUES ($1, 0, 64, 16, 'fifo:1')
+            ON CONFLICT (pool) DO UPDATE
+            SET workflow_capacity = 64, workflow_tenant_capacity = 16, virtual_policy = 'fifo:1'
+            """,
+            connScope.Connection,
+            tx.Transaction))
+        {
+            PgParamBuilder.For(cfg.Parameters).Text(pool);
+            await cfg.ExecuteNonQueryAsync(ct);
+        }
+
+        await using var claim = new NpgsqlCommand(
+            """
+            SELECT count(*)::bigint
+            FROM bifrost_server.claim_queued_leases_v2($1, 64, 16, 16, 8, interval '30 seconds', 4, 'fifo:1', false, NULL, NULL, NULL)
+            WHERE o_tenant = $2 AND o_scope = $3
+            """,
+            connScope.Connection,
+            tx.Transaction);
+        PgParamBuilder.For(claim.Parameters).Text(pool).Text(tenant).Text(scopeName);
+        long count = (long)(await claim.ExecuteScalarAsync(ct))!;
+        await FencedCommit.CommitAsync(tx, ct);
+        return count;
     }
 
     [Test]

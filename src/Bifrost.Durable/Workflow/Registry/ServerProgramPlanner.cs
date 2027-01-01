@@ -684,7 +684,7 @@ internal sealed class ServerProgram
                 failed.Throw();
             }
 
-            return BuildProjectionReviewTransition(run, expectedRevision, committedRevision, endNode, transition, failed, now);
+            return BuildProjectionReviewTransition(expectedRevision, committedRevision, endNode, transition, failed, now);
         }
 
         string payloadJson = projected.GetRawText();
@@ -711,33 +711,21 @@ internal sealed class ServerProgram
     }
 
     private static DurableCoordinator.EmbeddedKernelTransition BuildProjectionReviewTransition(
-        WorkflowRunIdentity run,
         int expectedRevision,
         int committedRevision,
         string endNode,
         DurableCoordinator.EmbeddedKernelTransition transition,
         WorkflowCodeFailure failed,
-        DateTimeOffset now)
-    {
-        var review = DurableCoordinator.ReviewEmbeddedKernelDecision(
+        DateTimeOffset now) =>
+        transition.ToReviewDecision(
             expectedRevision,
-            run,
             runOriginJson: null,
-            transition.StateElement,
-            transition.LoopIterations,
             WorkflowKernel.DecisionFailure.Of(
                 failed.Exception,
                 WorkflowKernel.DecisionInputKind.Position,
                 endNode,
                 "terminal-projection:" + committedRevision.ToString(CultureInfo.InvariantCulture)),
             now);
-        if (transition.CarriedRecords is { Count: > 0 } carried)
-        {
-            review.Carry(carried);
-        }
-
-        return review;
-    }
 
     /// <summary>
     /// Decides on the payload of a signal for a run of the program (DR-5): it must fit the payload schema that the

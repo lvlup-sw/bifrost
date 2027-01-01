@@ -59,7 +59,7 @@ public sealed partial class DurableStandaloneJobStore(
         string jobName = job.Job;
         long version = job.Version;
 
-        using var json = PooledJsonWriterScope.Rent();
+        using var json = PooledJsonWriterScope.RentDefaultEscaping();
         var writer = json.Writer;
         writer.WriteStartObject();
         writer.WriteString(TenantProperty, tenant);

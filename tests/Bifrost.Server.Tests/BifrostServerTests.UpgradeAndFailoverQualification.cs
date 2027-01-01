@@ -41,6 +41,7 @@ public sealed partial class BifrostServerTests
     /// duplicating work.
     /// </summary>
     [Test]
+    [NotInParallel]
     public async Task FiveStoreCutoverVerifiesFenceAlertsMetricInstrumentsAndPostBackupReconciliation()
     {
         await using var db = await PrivateDatabase.CreateEmptyAsync(RequireWaitProtocolDatabase());
@@ -401,6 +402,7 @@ public sealed partial class BifrostServerTests
     /// completion parity, bounded WAL/storage growth, and alert headroom across BFA001-BFA007.
     /// </summary>
     [Test]
+    [NotInParallel]
     public async Task MultiReplicaMixedTrafficQuietTenantSloAndStorageGrowthQualification()
     {
         await using var db = await PrivateDatabase.CreateEmptyAsync(RequireWaitProtocolDatabase());

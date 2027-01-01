@@ -163,7 +163,7 @@ internal static partial class ServiceDeclarationPipeline
             .Append("        /// <param name=\"json\">Options that read and write every application type the bindings exchange.</param>\n")
             .Append("        public @").Append(bindingsClass).Append('(').Append(Json).Append("JsonSerializerOptions json)\n        {\n")
             .Append("            global::System.ArgumentNullException.ThrowIfNull(json);\n")
-            .Append("            this.json = json;\n");
+            .Append("            this.json = json.Encoder is null ? new ").Append(Json).Append("JsonSerializerOptions(json) { Encoder = global::System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping } : json;\n");
         if (signals.Length != 0)
         {
             var interpreter = new DeclarationInterpreter(compilation, null, CancellationToken.None);

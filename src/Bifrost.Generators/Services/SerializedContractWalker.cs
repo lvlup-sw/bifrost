@@ -237,7 +237,7 @@ internal sealed class SerializedContractWalker(Compilation compilation)
     /// <returns>The RFC 8785 canonical text of the shape, or null when the type has no portable shape.</returns>
     internal string? Shape(ITypeSymbol type, out string? refusal)
     {
-        using var jsonScope = PooledJsonWriterScope.Rent();
+        using var jsonScope = PooledJsonWriterScope.RentDefaultEscaping();
         refusal = this.WriteShape(jsonScope.Writer, type, [], 0);
         if (refusal is not null)
         {

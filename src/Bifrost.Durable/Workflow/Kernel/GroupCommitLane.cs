@@ -22,6 +22,8 @@ namespace Bifrost.Durable.Workflow.Kernel;
 internal sealed class GroupCommitLane<TIn, TOut> : IAsyncDisposable
 {
     private readonly Func<ReadOnlyMemory<TIn>, Memory<TOut>, CancellationToken, ValueTask> executeBatchAsync;
+    private readonly Func<TIn, CancellationToken, ValueTask<TOut>>? isolateItemAsync;
+    private readonly Func<Exception, bool>? isItemFault;
     private readonly TimeProvider clock;
     private readonly int maxBatchSize;
     private readonly int maxConcurrency;
@@ -52,6 +54,8 @@ internal sealed class GroupCommitLane<TIn, TOut> : IAsyncDisposable
     /// <param name="minLinger">Minimum linger delay when idle; <see cref="TimeSpan.Zero"/> flushes solo arrivals immediately.</param>
     /// <param name="maxLinger">Maximum adaptive linger delay under sustained multi-item bursts.</param>
     /// <param name="lifetimeToken">Optional host shutdown token passed to batch executions.</param>
+    /// <param name="isolateItemAsync">Optional per-item fallback executor invoked when a batch fails with an item-scoped fault.</param>
+    /// <param name="isItemFault">Optional predicate selecting batch exceptions that should be isolated per item rather than failing siblings.</param>
     internal GroupCommitLane(
         Func<ReadOnlyMemory<TIn>, Memory<TOut>, CancellationToken, ValueTask> executeBatchAsync,
         TimeProvider? clock = null,
@@ -59,13 +63,21 @@ internal sealed class GroupCommitLane<TIn, TOut> : IAsyncDisposable
         int maxConcurrency = 1,
         TimeSpan? minLinger = null,
         TimeSpan? maxLinger = null,
-        CancellationToken lifetimeToken = default)
+        CancellationToken lifetimeToken = default,
+        Func<TIn, CancellationToken, ValueTask<TOut>>? isolateItemAsync = null,
+        Func<Exception, bool>? isItemFault = null)
     {
         ArgumentNullException.ThrowIfNull(executeBatchAsync);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxBatchSize);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxConcurrency);
+        if ((isolateItemAsync is null) != (isItemFault is null))
+        {
+            throw new ArgumentException("Per-item fault isolation requires both isolateItemAsync and isItemFault.");
+        }
 
         this.executeBatchAsync = executeBatchAsync;
+        this.isolateItemAsync = isolateItemAsync;
+        this.isItemFault = isItemFault;
         this.clock = clock ?? TimeProvider.System;
         this.maxBatchSize = maxBatchSize;
         this.maxConcurrency = maxConcurrency;
@@ -345,8 +357,46 @@ internal sealed class GroupCommitLane<TIn, TOut> : IAsyncDisposable
             failure = ex;
         }
 
+        if (failure is not null
+            && this.isolateItemAsync is { } isolate
+            && this.isItemFault is { } isFault
+            && isFault(failure))
+        {
+            await this.CompleteIsolatedAsync(isolate, inputs.Memory[..count], slots.Memory[..count]);
+            Interlocked.Add(ref this.completedCount, count);
+            return;
+        }
+
         CompleteBatchSlots(slots.Span[..count], outputs.Span[..count], failure);
         Interlocked.Add(ref this.completedCount, count);
+    }
+
+    private async ValueTask CompleteIsolatedAsync(
+        Func<TIn, CancellationToken, ValueTask<TOut>> isolate,
+        ReadOnlyMemory<TIn> inputs,
+        ReadOnlyMemory<CompletionSlot> slots)
+    {
+        for (int i = 0; i < inputs.Length; i++)
+        {
+            await CompleteSingleIsolatedAsync(isolate, inputs.Span[i], slots.Span[i], this.lifetimeToken);
+        }
+    }
+
+    private static async ValueTask CompleteSingleIsolatedAsync(
+        Func<TIn, CancellationToken, ValueTask<TOut>> isolate,
+        TIn item,
+        CompletionSlot slot,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            TOut result = await isolate(item, cancellationToken);
+            slot.CompleteResult(result);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            slot.CompleteException(ex);
+        }
     }
 
     private static void CompleteBatchSlots(Span<CompletionSlot> slots, Span<TOut> outputs, Exception? failure)

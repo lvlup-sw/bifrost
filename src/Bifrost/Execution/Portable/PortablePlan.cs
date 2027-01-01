@@ -229,6 +229,10 @@ internal sealed class PortableFunctions : IContinuationBindings
         ? program
         : throw new InvalidOperationException($"The function '{function.Id}' is not part of this program.");
 
+    internal bool HasCompiledProgram(string id) => this.programs.ContainsKey(id);
+
+    internal int CompiledMigrationCount => this.migrations.Count;
+
     private void CompileWorkflow(WorkflowDefinition workflow)
     {
         var state = this.Shape(workflow.StateSchema);

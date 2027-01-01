@@ -135,4 +135,43 @@ public sealed class UnbatchedHotPathPersistenceRuleTests
         await Assert.That(result.CompilerErrors).IsEmpty();
         await Assert.That(result.Ids).IsEquivalentTo([BfiCatalog.Bfi028]);
     }
+
+    [Test]
+    public async Task RejectsUnscopedEnterFenceAsyncInsideBatchExecutor()
+    {
+        var scope = AnalyzerHarness.Scope(BfiCatalog.Bfi028, """
+            "owners": ["Fixture.GroupCommitLane`2"]
+            """);
+        const string source = """
+            using System;
+            using System.Threading;
+            using System.Threading.Tasks;
+            namespace Fixture;
+
+            public sealed class GroupCommitLane<TIn, TOut>
+            {
+            }
+
+            public sealed class BatchKernel
+            {
+                private ValueTask<int> EnterFenceAsync(CancellationToken ct) => ValueTask.FromResult(0);
+                private ValueTask<int> EnterFenceAsync(CancellationToken ct, ReadOnlySpan<string> tenants, ReadOnlySpan<string> scopes) => ValueTask.FromResult(0);
+
+                public async ValueTask BadBatchAsync(ReadOnlyMemory<string> inputs, CancellationToken ct)
+                {
+                    _ = await this.EnterFenceAsync(ct);
+                }
+
+                public async ValueTask GoodBatchAsync(ReadOnlyMemory<string> inputs, CancellationToken ct)
+                {
+                    _ = await this.EnterFenceAsync(ct, ReadOnlySpan<string>.Empty, ReadOnlySpan<string>.Empty);
+                }
+            }
+            """;
+
+        var result = await AnalyzerHarness.RunAsync(source, scope, markers: true);
+
+        await Assert.That(result.CompilerErrors).IsEmpty();
+        await Assert.That(result.Ids).IsEquivalentTo([BfiCatalog.Bfi028]);
+    }
 }

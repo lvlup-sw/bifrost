@@ -879,6 +879,41 @@ public sealed class DurableDispatchRoutes
         {
             changed = this.RunMixedGraphDowngradePass(graphPools.Values, owners);
         }
+
+        this.AssertPoolOwnershipCoherent(graphPools.Values, owners);
+    }
+
+    private void AssertPoolOwnershipCoherent(
+        IEnumerable<List<string>> graphPoolLists,
+        Dictionary<string, PoolExecutionOwner> owners)
+    {
+        foreach (var list in graphPoolLists)
+        {
+            if (this.GraphHasFallbackDocumentPool(list, owners) && GraphHasKernelPool(list, owners))
+            {
+                throw new InvalidOperationException("Incoherent pool ownership plan: a kernel pool shares a workflow graph with a fallback document pool.");
+            }
+        }
+    }
+
+    private static bool GraphHasKernelPool(
+        List<string> pools,
+        Dictionary<string, PoolExecutionOwner> owners)
+    {
+        foreach (string pool in pools)
+        {
+            if (!owners.TryGetValue(pool, out var owner))
+            {
+                continue;
+            }
+
+            if (owner.Match(static () => true, static () => true, static () => false, static () => false))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private bool RunMixedGraphDowngradePass(
