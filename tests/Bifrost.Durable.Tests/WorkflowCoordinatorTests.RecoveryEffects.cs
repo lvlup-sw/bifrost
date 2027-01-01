@@ -1,6 +1,8 @@
 using Bifrost.Postgres;
+using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
 
+using Bifrost.Durable.Workflow;
 using Bifrost.Durable.Workflow.Effects;
 using Bifrost.Durable.Workflow.Recovery;
 using Bifrost.Execution.Continuation;
@@ -9,9 +11,13 @@ namespace Bifrost.Durable.Tests;
 
 public sealed partial class WorkflowCoordinatorTests
 {
+    /// <summary>
+    /// The restore interval must contain only the scoped effect writes. A background kernel sweep
+    /// records an unscoped batch permit, which correctly prevents the scope from clearing.
+    /// </summary>
     [Test]
     [RecoveryRuntimeTests.IndependentRecoveryRequired]
-    public async Task ProtectedExternalSendSurvivesAnOmissionFromBothTheProviderCensusAndRestoredWorkload()
+    public async Task ProtectedExternalSendSurvivesAnOmissionFromBothTheProviderCensusAndRestoredWorkload(CancellationToken ct)
     {
         await using var workload = BifrostNpgsqlDataSourceDefaults.CreatePooled(Environment.GetEnvironmentVariable(ConnectionVariable) ?? throw new InvalidOperationException("Expected non-null value."));
         await using var control = BifrostNpgsqlDataSourceDefaults.CreatePooled(Environment.GetEnvironmentVariable("BIFROST_RECOVERY_CONTROL_TEST_CONN") ?? throw new InvalidOperationException("Expected non-null value."));
@@ -22,6 +28,9 @@ public sealed partial class WorkflowCoordinatorTests
         DispatchAddress address = claim.Address;
         Guid workId = claim.WorkId;
         var scope = new RecoveryScope(address.Tenant, address.Scope);
+        var kernel = fixture.Services.GetRequiredService<EmbeddedWorkflowKernelService>();
+        await kernel.StopAsync(ct);
+        await kernel.WaitForIdleAsync(ct);
         var restore = await ReadControlClockAsync();
         var effect = NewEffect("protected-rewind") with { ReplayWindow = TimeSpan.FromMinutes(5) };
 
