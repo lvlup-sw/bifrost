@@ -135,53 +135,9 @@ internal static partial class EmbeddedWorkflowKernelStore
           AND NOT EXISTS (SELECT 1 FROM upserted)
         """;
 
-    private const string LockKernelLeasesForRenewalSql = """
-        WITH input AS (
-            SELECT DISTINCT tenant COLLATE "C" AS tenant, wf_name COLLATE "C" AS wf_name, wf_ver, scope COLLATE "C" AS scope, work_id, lease_id
-            FROM unnest($1::text[], $2::text[], $3::int[], $4::text[], $5::uuid[], $6::uuid[])
-                AS u(tenant, wf_name, wf_ver, scope, work_id, lease_id)
-            ORDER BY 1, 2, 3, 4
-        )
-        SELECT 1
-        FROM input AS inp
-        CROSS JOIN LATERAL (
-            SELECT 1
-            FROM bifrost_server.workflow_run AS wr
-            WHERE wr.tenant = inp.tenant
-              AND wr.workflow_name = inp.wf_name
-              AND wr.workflow_version = inp.wf_ver
-              AND wr.scope = inp.scope
-              AND wr.status = 'Running'
-              AND wr.active_work_id = inp.work_id
-              AND wr.lease_id = inp.lease_id
-            FOR NO KEY UPDATE
-        ) AS locked
-        """;
-
     private const string RenewKernelLeasesSql = """
-        WITH input AS (
-            SELECT tenant, wf_name, wf_ver, scope, work_id, lease_id
-            FROM unnest($1::text[], $2::text[], $3::int[], $4::text[], $5::uuid[], $6::uuid[])
-                AS u(tenant, wf_name, wf_ver, scope, work_id, lease_id)
-        )
-        UPDATE bifrost_server.workflow_run AS wr
-        SET lease_expires_at = clock_timestamp() + $7
-        FROM input AS inp
-        WHERE wr.tenant = inp.tenant
-          AND wr.workflow_name = inp.wf_name
-          AND wr.workflow_version = inp.wf_ver
-          AND wr.scope = inp.scope
-          AND wr.status = 'Running'
-          AND wr.active_work_id = inp.work_id
-          AND wr.lease_id = inp.lease_id
-          AND wr.lease_expires_at > clock_timestamp()
-          AND EXISTS (
-              SELECT 1
-              FROM bifrost_allocation.generation AS g
-              WHERE g.tenant = wr.tenant
-                AND g.scope = wr.scope
-                AND g.generation = wr.generation)
-        RETURNING wr.active_work_id
+        SELECT o_ord, o_code = 1 AS renewed
+        FROM bifrost_server.renew_leases_v1($1, $2, $3, $4, $5, $6, $7, true, true)
         """;
 
     private const string ExpireOwnedKernelLeasesSql = """
@@ -2958,26 +2914,18 @@ internal static partial class EmbeddedWorkflowKernelStore
         using var columns = LeaseArrayColumns.Wrap(tenants, workflowNames, workflowVersions, scopes, workIds, leaseIds);
         await using var call = await EnterFenceAsync(dataSource, cancellationToken);
         await using var connScope = await WorkflowConnectionScope.OpenAsync(dataSource, cancellationToken);
-        var conn = connScope.Connection;
-        await using var tx = await conn.BeginTransactionAsync(cancellationToken);
-        await call.StageAsync(tx, cancellationToken);
-        await using (var lockCmd = new NpgsqlCommand(LockKernelLeasesForRenewalSql, conn, tx))
+        await using var cmd = new NpgsqlCommand(RenewKernelLeasesSql, connScope.Connection);
+        _ = columns.BindTo(cmd.Parameters).Interval(leaseDuration);
+        await using var fenced = await call.ReadFunctionAsync(cmd, cancellationToken);
+        while (await fenced.Reader.ReadAsync(cancellationToken))
         {
-            _ = columns.BindTo(lockCmd.Parameters);
-            _ = await call.ScalarInTransactionAsync(lockCmd, cancellationToken);
-        }
-
-        await using (var cmd = new NpgsqlCommand(RenewKernelLeasesSql, conn, tx))
-        {
-            _ = columns.BindTo(cmd.Parameters).Interval(leaseDuration);
-            await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
-            while (await reader.ReadAsync(cancellationToken))
+            var row = PgRowReader.Over(fenced.Reader);
+            if (row.Boolean(1))
             {
-                renewed.Add(PgRowReader.Over(reader).Guid(0));
+                renewed.Add(workIds[row.Int32(0) - 1]);
             }
         }
 
-        await call.CommitAsync(tx, cancellationToken);
         return renewed;
     }
 

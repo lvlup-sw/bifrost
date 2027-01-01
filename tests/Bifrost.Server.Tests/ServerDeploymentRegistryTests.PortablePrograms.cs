@@ -287,7 +287,6 @@ public sealed partial class ServerDeploymentRegistryTests
         "hand_off_lease_v2(",
         "hand_off_v2(",
         "finish_carriers_v2(",
-        "finish_parallel_arms_and_fold_joins_batch_v1(",
         "claim_queued_leases_v2(",
         "hand_off_cross_pool_v1(",
     ];

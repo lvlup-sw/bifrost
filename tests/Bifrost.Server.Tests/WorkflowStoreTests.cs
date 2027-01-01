@@ -40,12 +40,12 @@ public sealed class WorkflowStoreTests
             "'claim_expired_leases_v2', 'claim_queued_leases_v2', 'park_timed_wait_v1', " +
             "'claim_due_waits_v2', 'materialize_carrier_v2', 'lower_pool_counts_v1', " +
             "'read_workflow_snapshots_v1', 'register_waits_batch_v1', 'start_children_batch_v1', 'apply_wait_inputs_v1', 'commit_transition_v1', " +
-            "'finish_parallel_arms_and_fold_joins_batch_v1', " +
+            "'deliver_signals_batch_v1', 'renew_leases_v1', " +
             "'hand_off_cross_pool_v1', 'migrate_run_v1', 'abandon_run_v1', " +
             "'claim_emission_relays_v1', 'settle_emission_relays_v1', 'publish_program_v1', 'activate_program_v1', " +
             "'retire_program_v1', 'publish_adapter_v1', 'claim_workflow_names_v1', 'read_program_catalog_v1', " +
             "'raise_catalog_epoch_v1', 'require_recovery_epoch_v1', 'read_wake_plan_v1')"))
-            .IsEqualTo(31L);
+            .IsEqualTo(32L);
         await Assert.That(await ScalarAsync<long>(
             dataSource,
             "SELECT count(*) FROM pg_proc WHERE pronamespace = 'bifrost_server'::regnamespace AND proname IN (" +
@@ -53,7 +53,8 @@ public sealed class WorkflowStoreTests
             "'hand_off_v1', 'finish_carriers_v1', 'hand_off_lease_v1', 'advance_leases_v1', 'release_slot_v1', " +
             "'claim_expired_leases_v1', 'claim_queued_leases_v1', 'claim_due_waits_v1', 'register_wait_v1', 'start_children_v1', " +
             "'deliver_signal_and_claim_v1', 'record_approval_and_claim_v1', 'finish_parallel_arm_and_fold_join_v1', " +
-            "'deliver_signals_and_claim_batch_v1', 'record_approvals_and_claim_batch_v1', 'renew_leases_v1', 'lock_children_parents_v1', 'commit_lane_batch_v1', " +
+            "'deliver_signals_and_claim_batch_v1', 'record_approvals_and_claim_batch_v1', 'lock_children_parents_v1', 'commit_lane_batch_v1', " +
+            "'finish_parallel_arms_and_fold_joins_batch_v1', " +
             "'materialize_carrier_v1', 'claim_due_sleeps_v1')"))
             .IsEqualTo(0L);
         await Assert.That(await ScalarAsync<long>(dataSource, "SELECT count(*) FROM bifrost_server.workflow_slot")).IsEqualTo(0L);
