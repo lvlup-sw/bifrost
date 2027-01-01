@@ -146,7 +146,6 @@
               "bifrost_server.domain_invocation_outbox",
               "bifrost_server.enqueue_caller_tx_run_v1",
               "bifrost_server.finish_carriers_v2",
-              "bifrost_server.finish_parallel_arms_and_fold_joins_batch_v1",
               "bifrost_server.hand_off_cross_pool_v1",
               "bifrost_server.hand_off_lease_compact_v1",
               "bifrost_server.hand_off_lease_v2",

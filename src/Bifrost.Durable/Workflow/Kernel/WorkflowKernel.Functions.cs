@@ -311,13 +311,6 @@ internal abstract partial class WorkflowKernel
         "o_staged_json, o_origin_json, o_next_due_at, o_earliest_lease_expires_at " +
         "FROM bifrost_server.claim_due_waits_v2($1, $2, $3, $4, $5, $6, $7)";
 
-    /// <summary>Completes a batch of parallel arms and atomically transfers final-arm slots to parent joins with tabular arm rows.</summary>
-    internal const string FinishParallelArmsAndFoldJoinsBatchCallSql =
-        "SELECT o_row_kind, o_ord, o_arm_applied, o_join_folded, o_parent_run_id, o_parent_tenant, o_parent_wf_name, " +
-        "o_parent_wf_ver, o_parent_scope, o_parent_generation, o_parent_revision, o_parent_node, o_parent_state, " +
-        "o_parent_loops, o_parent_lease_expires_at, o_arm_index, o_arm_outcome, o_arm_final_revision, o_arm_state " +
-        "FROM bifrost_server.finish_parallel_arms_and_fold_joins_batch_v1(" + Arguments20 + ")";
-
     /// <summary>Lock-free append-only caller-transaction run admission taking zero shared pool-row locks (PG010).</summary>
     internal const string EnqueueCallerTxRunCallSql =
         "SELECT o_admitted, o_run_id, o_started_at " +

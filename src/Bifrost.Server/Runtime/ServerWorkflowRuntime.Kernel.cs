@@ -211,7 +211,6 @@ public sealed partial class ServerWorkflowRuntime
         private readonly GroupCommitLane<WaitInputProposalBatchItem, WaitInputResult> waitInputProposalLane;
         private readonly GroupCommitLane<WaitRegistration, WaitRegistrationResult> waitRegistrationLane;
         private readonly GroupCommitLane<ChildrenStart, ChildrenStartResult> childrenStartLane;
-        private readonly GroupCommitLane<FinishParallelArmRequest, FoldedParallelArmResult> parallelArmFoldLane;
 
         internal ServerKernel(ServerWorkflowRuntime runtime, ServerPoolLane lane)
         {
@@ -223,7 +222,6 @@ public sealed partial class ServerWorkflowRuntime
             runtime.resources.AttachLane(this.CreateWaitInputProposalLane(), out this.waitInputProposalLane);
             runtime.resources.AttachLane(this.CreateWaitRegistrationLane(), out this.waitRegistrationLane);
             runtime.resources.AttachLane(this.CreateChildrenStartLane(), out this.childrenStartLane);
-            runtime.resources.AttachLane(this.CreateParallelArmFoldLane(), out this.parallelArmFoldLane);
         }
 
         protected override GroupCommitLane<RetryLeaseRotationRequest, AllocationLease?> RetryRotationLane => this.retryRotationLane;
@@ -237,8 +235,6 @@ public sealed partial class ServerWorkflowRuntime
         protected override GroupCommitLane<WaitRegistration, WaitRegistrationResult> WaitRegistrationLane => this.waitRegistrationLane;
 
         protected override GroupCommitLane<ChildrenStart, ChildrenStartResult> ChildrenStartLane => this.childrenStartLane;
-
-        protected override GroupCommitLane<FinishParallelArmRequest, FoldedParallelArmResult> ParallelArmFoldLane => this.parallelArmFoldLane;
 
         protected override CancellationToken LifetimeToken => this.runtime.Detached.Token;
 
@@ -409,22 +405,6 @@ public sealed partial class ServerWorkflowRuntime
 
         /// <summary>Gets the exact target instant of a portable <c>Sleep.until</c> wait, or null when the wait is relative or not an instant sleep.</summary>
         internal DateTimeOffset? SleepUntil { get; }
-
-        internal ServerTransition WithSideRecord(WorkflowKernel.KernelSideRecord record) =>
-            new(
-                this.runtime,
-                this.continuation,
-                this.validatedState,
-                this.resolvedStatus,
-                this.Failure,
-                this.sideRecords is { Count: > 0 } existing ? [.. existing, record] : [record],
-                this.Pool,
-                this.SleepDelay,
-                this.AdmissionDeadline,
-                this.Children,
-                this.EndsFailed,
-                this.isPortableProgram,
-                this.SleepUntil);
 
         /// <summary>
         /// Gets or sets the served pool whose timers hold a wait that the transition enters, or null for the default

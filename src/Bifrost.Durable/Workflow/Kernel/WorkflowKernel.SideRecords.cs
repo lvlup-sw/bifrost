@@ -142,13 +142,6 @@ internal abstract partial class WorkflowKernel
             };
         }
 
-        /// <summary>The kind of <see cref="FoldedJoinBarrier"/>.</summary>
-        internal const short FoldedJoinBarrierKind = 8;
-
-        /// <summary>Closes a parallel join barrier and stamps arm settlement history inside an inline folded parent transition.</summary>
-        internal static KernelSideRecord FoldedJoinBarrier(VisitId barrier) =>
-            new(FoldedJoinBarrierKind) { Uuid1 = barrier.Value };
-
         /// <summary>Returns whether a transition's side records insert an intermediate wait checkpoint that advances revision by 2 instead of 1.</summary>
         internal static bool HasFoldedWaitCheckpoint(IReadOnlyList<KernelSideRecord>? sideRecords)
         {

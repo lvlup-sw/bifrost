@@ -125,10 +125,10 @@ public sealed class PostgresAttemptStepMemoizer : IAttemptStepMemoizer
             ORDER BY u.tenant COLLATE "C", u.effect_scope COLLATE "C", u.step_key COLLATE "C", u.ord
         ),
         dedup AS MATERIALIZED (
-            SELECT DISTINCT ON (r.tenant, r.effect_scope, r.step_key)
+            SELECT DISTINCT ON (r.tenant COLLATE "C", r.effect_scope COLLATE "C", r.step_key COLLATE "C")
                    r.tenant, r.effect_scope, r.step_key, r.schema_id, r.payload
             FROM req AS r
-            ORDER BY r.tenant, r.effect_scope, r.step_key, r.ord
+            ORDER BY r.tenant COLLATE "C", r.effect_scope COLLATE "C", r.step_key COLLATE "C", r.ord
         ),
         inserted AS MATERIALIZED (
             INSERT INTO bifrost_effects.attempt_step_memo (tenant, effect_scope, step_key, schema_id, payload)
@@ -264,11 +264,15 @@ public sealed class PostgresAttemptStepMemoizer : IAttemptStepMemoizer
         PostgresMemoWriteLane.MemoWriteItem item,
         CancellationToken cancellationToken)
     {
-        using var singleIn = Buffers.PooledArrayLease<PostgresMemoWriteLane.MemoWriteItem>.Rent(1);
-        using var singleOut = Buffers.PooledArrayLease<PostgresMemoWriteLane.MemoWriteOutcome>.Rent(1);
-        singleIn.Span[0] = item;
-        await ExecuteMemoWriteBatchAsync(dataSource, singleIn.Memory[..1], singleOut.Memory[..1], cancellationToken);
-        return singleOut.Span[0];
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(dataSource, cancellationToken);
+        var connection = connectionScope.Connection;
+        var inserted = await ReadOutcomeRowAsync(connection, InsertSql, item, includePayload: true, cancellationToken);
+        if (inserted.Json is not null || inserted.Metered)
+        {
+            return inserted;
+        }
+
+        return await ReadOutcomeRowAsync(connection, SelectSql, item, includePayload: false, cancellationToken);
     }
 
     internal static async ValueTask ExecuteMemoWriteBatchAsync(
@@ -281,6 +285,13 @@ public sealed class PostgresAttemptStepMemoizer : IAttemptStepMemoizer
         int count = inputs.Length;
         if (count == 0)
         {
+            return;
+        }
+
+        if (count == 1)
+        {
+            var single = await ExecuteSingleMemoWriteAsync(dataSource, inputs.Span[0], cancellationToken);
+            outputs.Span[0] = single;
             return;
         }
 
@@ -405,6 +416,36 @@ public sealed class PostgresAttemptStepMemoizer : IAttemptStepMemoizer
         string json = reader.GetString(0);
         string? storedSchema = PgRowReader.Over(reader).StringOrNull(1);
         return (json, storedSchema);
+    }
+
+    private static async ValueTask<PostgresMemoWriteLane.MemoWriteOutcome> ReadOutcomeRowAsync(
+        NpgsqlConnection connection,
+        string sql,
+        PostgresMemoWriteLane.MemoWriteItem item,
+        bool includePayload,
+        CancellationToken cancellationToken)
+    {
+        await using var command = new NpgsqlCommand(sql, connection);
+        var builder = PgParamBuilder.For(command.Parameters)
+            .Text(item.Tenant)
+            .Text(item.EffectScope)
+            .Text(item.StepKey);
+        if (includePayload)
+        {
+            builder.Text(item.SchemaId).Text(item.RawJson);
+        }
+
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        if (!await reader.ReadAsync(cancellationToken))
+        {
+            return default;
+        }
+
+        var row = PgRowReader.Over(reader);
+        return new PostgresMemoWriteLane.MemoWriteOutcome(
+            row.StringOrNull(0),
+            row.StringOrNull(1),
+            row.Boolean(2));
     }
 
     private static void ValidateKey(AttemptStepKey key)

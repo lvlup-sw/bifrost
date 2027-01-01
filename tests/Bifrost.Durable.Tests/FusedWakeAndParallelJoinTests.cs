@@ -245,91 +245,6 @@ public sealed class FusedWakeAndParallelJoinTests
         return count;
     }
 
-    [Test]
-    [NotInParallel]
-    public async Task SinglePoolFork4FinalArmFoldsIntoParentJoinWithZeroRunReadyQueueRows(CancellationToken ct)
-    {
-        string baseConn = Environment.GetEnvironmentVariable(ConnectionVariable)!;
-        string tenant = "t-fork-" + Guid.NewGuid().ToString("N")[..10];
-        string pool = "p-" + tenant;
-
-        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(baseConn);
-        await EnsureStoresAsync(source, ct);
-
-        await using var kernel = new TestFusedKernel(source, pool);
-        try
-        {
-            var fork = await SeedFork4Async(source, tenant, pool, ct);
-            for (int i = 0; i < 3; i++)
-            {
-                var nonFinal = await kernel.FinishParallelArmAndFoldJoinAsync(
-                    new WorkflowKernel.FinishParallelArmRequest(
-                        pool,
-                        fork.Arms[i].Key,
-                        ExpectedGeneration: 1,
-                        ExpectedRevision: 1,
-                        fork.Arms[i].WorkId,
-                        fork.Arms[i].LeaseId,
-                        ArmStatus: "Completed",
-                        ArmStateJson: $"{{\"arm\":{i}}}",
-                        ArmLoopsJson: "{}",
-                        fork.BarrierId,
-                        ArmIndex: i,
-                        ParentWorkId: Guid.CreateVersion7(),
-                        ParentLeaseId: Guid.CreateVersion7()),
-                    ct);
-                await Assert.That(nonFinal.ArmApplied).IsTrue();
-                await Assert.That(nonFinal.JoinFolded).IsFalse();
-            }
-
-            Guid parentWork = Guid.CreateVersion7();
-            Guid parentLease = Guid.CreateVersion7();
-            var finalArm = await kernel.FinishParallelArmAndFoldJoinAsync(
-                new WorkflowKernel.FinishParallelArmRequest(
-                    pool,
-                    fork.Arms[3].Key,
-                    ExpectedGeneration: 1,
-                    ExpectedRevision: 1,
-                    fork.Arms[3].WorkId,
-                    fork.Arms[3].LeaseId,
-                    ArmStatus: "Completed",
-                    ArmStateJson: "{\"arm\":3}",
-                    ArmLoopsJson: "{}",
-                    fork.BarrierId,
-                    ArmIndex: 3,
-                    ParentWorkId: parentWork,
-                    ParentLeaseId: parentLease),
-                ct);
-
-            await Assert.That(finalArm.ArmApplied).IsTrue();
-            await Assert.That(finalArm.JoinFolded).IsTrue();
-            await Assert.That(finalArm.ParentRunId).IsEqualTo(fork.ParentRunId);
-            await Assert.That(finalArm.ParentLeaseExpiresAt).IsNotNull();
-            await Assert.That(finalArm.ArmOutcomes).IsNotNull();
-            await Assert.That(finalArm.ArmOutcomes!.Count).IsEqualTo(4);
-
-            long runReadyQueueRows = await CountScalarAsync(
-                source,
-                "SELECT count(*)::bigint FROM bifrost_server.workflow_queue WHERE tenant = $1 AND queue_kind = 6",
-                tenant,
-                ct);
-            await Assert.That(runReadyQueueRows).IsEqualTo(0L).Because(
-                "single-pool fork4 final-arm fold must transfer the slot directly to the parent join with 0 QueueKindRunReady rows");
-
-            long parentSlots = await CountScalarAsync(
-                source,
-                "SELECT count(*)::bigint FROM bifrost_server.workflow_slot WHERE tenant = $1 AND work_id = $2",
-                tenant,
-                parentWork,
-                ct);
-            await Assert.That(parentSlots).IsEqualTo(1L);
-        }
-        finally
-        {
-            await CleanupTenantAsync(source, tenant, ct);
-        }
-    }
-
     private static async Task EnsureStoresAsync(NpgsqlDataSource source, CancellationToken ct)
     {
         await using var connScope = await WorkflowConnectionScope.OpenAsync(source, ct);
@@ -423,83 +338,6 @@ public sealed class FusedWakeAndParallelJoinTests
         return (WorkflowKernel.RunKey.From(tenant, "FuseWf", 1, scopeName), approvalId);
     }
 
-    private static async Task<SeededFork4> SeedFork4Async(
-        NpgsqlDataSource source,
-        string tenant,
-        string pool,
-        CancellationToken ct)
-    {
-        Guid parentRunId = Guid.CreateVersion7();
-        Guid barrierId = Guid.CreateVersion7();
-        var arms = new SeededArm[4];
-
-        await using var scope = await WorkflowConnectionScope.OpenAsync(source, ct);
-        await using var tx = await scope.BeginRepeatableAttemptAsync(IsolationLevel.ReadCommitted, ct);
-
-        await InsertRunAndCheckpointAsync(scope.Connection, tx.Transaction, parentRunId, tenant, "ForkWf", "parent-1", "Waiting", "join_node", null, null, ct);
-
-        await using (var bar = new NpgsqlCommand(
-            """
-            INSERT INTO bifrost_server.workflow_join_barrier (
-                barrier_id, service_schema, parent_run_id, tenant, workflow_name, workflow_version, scope,
-                generation, parent_revision, fork_node, join_node, seed_state, loop_iterations,
-                total_arms, remaining_arms, arm_states, pool)
-            VALUES (
-                $1, '', $2, $3, 'ForkWf', 1, 'parent-1',
-                1, 1, 'fork_node', 'join_node', '{}'::jsonb, '{}'::jsonb,
-                4, 4, '{}'::jsonb, $4)
-            """,
-            scope.Connection,
-            tx.Transaction))
-        {
-            PgParamBuilder.For(bar.Parameters).Uuid(barrierId).Uuid(parentRunId).Text(tenant).Text(pool);
-            await bar.ExecuteNonQueryAsync(ct);
-        }
-
-        await using (var poolCmd = new NpgsqlCommand(
-            "INSERT INTO bifrost_allocation.pool (pool, active_count) VALUES ($1, 4) ON CONFLICT (pool) DO UPDATE SET active_count = bifrost_allocation.pool.active_count + 4",
-            scope.Connection,
-            tx.Transaction))
-        {
-            PgParamBuilder.For(poolCmd.Parameters).Text(pool);
-            await poolCmd.ExecuteNonQueryAsync(ct);
-        }
-
-        await using (var ptaCmd = new NpgsqlCommand(
-            "INSERT INTO bifrost_allocation.pool_tenant_active (pool, tenant, active_count) VALUES ($1, $2, 4) ON CONFLICT (pool, tenant) DO UPDATE SET active_count = bifrost_allocation.pool_tenant_active.active_count + 4",
-            scope.Connection,
-            tx.Transaction))
-        {
-            PgParamBuilder.For(ptaCmd.Parameters).Text(pool).Text(tenant);
-            await ptaCmd.ExecuteNonQueryAsync(ct);
-        }
-
-        for (int i = 0; i < 4; i++)
-        {
-            Guid armRunId = Guid.CreateVersion7();
-            Guid workId = Guid.CreateVersion7();
-            Guid leaseId = Guid.CreateVersion7();
-            string armScope = $"parent-1:arm:{i}";
-            await InsertRunAndCheckpointAsync(scope.Connection, tx.Transaction, armRunId, tenant, "ForkWf", armScope, "Running", "arm_step", workId, leaseId, ct);
-
-            await using var slotCmd = new NpgsqlCommand(
-                """
-                INSERT INTO bifrost_server.workflow_slot (
-                    tenant, work_id, invocation_id, pool, workflow_name, workflow_version, scope, taken_at)
-                VALUES ($1, $2, $2, $3, 'ForkWf', 1, $4, clock_timestamp())
-                """,
-                scope.Connection,
-                tx.Transaction);
-            PgParamBuilder.For(slotCmd.Parameters).Text(tenant).Uuid(workId).Text(pool).Text(armScope);
-            await slotCmd.ExecuteNonQueryAsync(ct);
-
-            arms[i] = new SeededArm(WorkflowKernel.RunKey.From(tenant, "ForkWf", 1, armScope), workId, leaseId);
-        }
-
-        await FencedCommit.CommitAsync(tx, ct);
-        return new SeededFork4(parentRunId, barrierId, arms);
-    }
-
     private static async Task InsertRunAndCheckpointAsync(
         NpgsqlConnection conn,
         NpgsqlTransaction tx,
@@ -568,14 +406,6 @@ public sealed class FusedWakeAndParallelJoinTests
         return Convert.ToInt64(await cmd.ExecuteScalarAsync(ct));
     }
 
-    private static async Task<long> CountScalarAsync(NpgsqlDataSource source, string sql, string tenant, Guid workId, CancellationToken ct)
-    {
-        await using var scope = await WorkflowConnectionScope.OpenAsync(source, ct);
-        await using var cmd = new NpgsqlCommand(sql, scope.Connection);
-        PgParamBuilder.For(cmd.Parameters).Text(tenant).Uuid(workId);
-        return Convert.ToInt64(await cmd.ExecuteScalarAsync(ct));
-    }
-
     private static async Task CleanupTenantAsync(NpgsqlDataSource source, string tenant, CancellationToken ct)
     {
         await using var scope = await WorkflowConnectionScope.OpenAsync(source, ct);
@@ -620,23 +450,17 @@ public sealed class FusedWakeAndParallelJoinTests
             notDue: static _ => null,
             invalid: static _ => null);
 
-    private sealed record SeededArm(WorkflowKernel.RunKey Key, Guid WorkId, Guid LeaseId);
-
-    private sealed record SeededFork4(Guid ParentRunId, Guid BarrierId, SeededArm[] Arms);
-
     private sealed class TestFusedKernel : WorkflowKernel, IAsyncDisposable
     {
         private readonly NpgsqlDataSource dataSource;
         private readonly string pool;
         private readonly GroupCommitLane<WaitInputProposalBatchItem, WaitInputResult> waitInputProposalLane;
-        private readonly GroupCommitLane<FinishParallelArmRequest, FoldedParallelArmResult> parallelArmFoldLane;
 
         public TestFusedKernel(NpgsqlDataSource dataSource, string pool)
         {
             this.dataSource = dataSource;
             this.pool = pool;
             this.waitInputProposalLane = this.CreateWaitInputProposalLane();
-            this.parallelArmFoldLane = this.CreateParallelArmFoldLane();
         }
 
         protected override NpgsqlDataSource DataSource => this.dataSource;
@@ -651,14 +475,11 @@ public sealed class FusedWakeAndParallelJoinTests
 
         protected override GroupCommitLane<WaitInputProposalBatchItem, WaitInputResult> WaitInputProposalLane => this.waitInputProposalLane;
 
-        protected override GroupCommitLane<FinishParallelArmRequest, FoldedParallelArmResult> ParallelArmFoldLane => this.parallelArmFoldLane;
-
         protected override string SerializeCarrierStubPayload(string workflowName, int workflowVersion) => "{}";
 
         public async ValueTask DisposeAsync()
         {
             await this.waitInputProposalLane.DisposeAsync();
-            await this.parallelArmFoldLane.DisposeAsync();
         }
     }
 }
