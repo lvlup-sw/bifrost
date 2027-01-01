@@ -418,7 +418,7 @@ SQL
         assert_current_on "$logical_db" "$store"
     done
     [[ $(sql "$logical_db" -c "SELECT count(*)=1 FROM bifrost_server.workflow_run WHERE scope='scope-r' AND revision=3 AND generation=2") == t ]]
-    [[ $(sql "$logical_db" -c "SELECT count(*)=1 FROM bifrost_server.workflow_checkpoint WHERE state_envelope='{\"order\":9}'::jsonb AND revision=3") == t ]]
+    [[ $(sql "$logical_db" -c "SELECT count(*)=1 FROM bifrost_server.workflow_checkpoint WHERE state_envelope::jsonb='{\"order\":9}'::jsonb AND revision=3") == t ]]
     echo "Verified fresh and v4.1.0-upgraded 4-store logical pg_dump/pg_restore, physical copy, and drift rejection."
 )
 verify_logical_and_physical_restore
