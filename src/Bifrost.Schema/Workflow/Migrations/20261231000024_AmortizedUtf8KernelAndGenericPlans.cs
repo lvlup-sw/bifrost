@@ -1070,6 +1070,10 @@ internal sealed class AmortizedUtf8KernelAndGenericPlans : Microsoft.EntityFrame
         $function$;
         """;
 
+    /// <summary>
+    /// Scalar eligibility probes retain the tenant restriction and the ordered limit. PostgreSQL can turn a
+    /// correlated EXISTS into a hash of the entire pool, including tenants that have no capacity.
+    /// </summary>
     private const string ClaimQueuedLeasesV2 = """
         CREATE OR REPLACE FUNCTION bifrost_server.claim_queued_leases_v2(text, integer, integer, integer, integer, interval, integer, text DEFAULT 'fifo:1'::text, boolean DEFAULT false, p_service_schema text DEFAULT NULL::text, p_recovery_installation text DEFAULT NULL::text, p_recovery_epoch bigint DEFAULT NULL::bigint)
          RETURNS TABLE(o_tenant text, o_workflow_name text, o_workflow_version integer, o_scope text, o_work_id uuid, o_invocation_id uuid, o_taken_at timestamp with time zone, o_lease_id uuid, o_lease_expires_at timestamp with time zone, o_attempt integer, o_deployment_id text, o_graph_digest text, o_generation bigint, o_revision integer, o_current_node text, o_effect_scope text, o_state text, o_loops text, o_staged text, o_run_origin text)
@@ -1261,15 +1265,15 @@ internal sealed class AmortizedUtf8KernelAndGenericPlans : Microsoft.EntityFrame
                            tr.tenant_room
                     FROM tenants_with_room AS tr
                     CROSS JOIN timing AS t
-                    WHERE EXISTS (
-                              SELECT 1
+                    WHERE (
+                              SELECT true
                               FROM bifrost_server.workflow_queue AS qr
                               WHERE qr.pool = $1::text
                                 AND qr.tenant = tr.tenant
                                 AND qr.not_before IS NULL
                                 AND qr.queue_kind IN (0, 1, 3)
-                                AND ($10 IS NULL OR EXISTS (
-                                    SELECT 1
+                                AND ($10 IS NULL OR (
+                                    SELECT true
                                     FROM bifrost_server.workflow_run AS wr_r
                                     WHERE wr_r.tenant = qr.tenant
                                       AND wr_r.workflow_name = qr.workflow_name
@@ -1281,16 +1285,16 @@ internal sealed class AmortizedUtf8KernelAndGenericPlans : Microsoft.EntityFrame
                                     LIMIT 1))
                               ORDER BY qr.queued_seq ASC
                               LIMIT 1)
-                       OR EXISTS (
-                              SELECT 1
+                       OR (
+                              SELECT true
                               FROM bifrost_server.workflow_queue AS qd
                               WHERE qd.pool = $1::text
                                 AND qd.tenant = tr.tenant
                                 AND qd.not_before IS NOT NULL
                                 AND qd.not_before <= t.now
                                 AND qd.queue_kind IN (0, 1, 3)
-                                AND ($10 IS NULL OR EXISTS (
-                                    SELECT 1
+                                AND ($10 IS NULL OR (
+                                    SELECT true
                                     FROM bifrost_server.workflow_run AS wr_d
                                     WHERE wr_d.tenant = qd.tenant
                                       AND wr_d.workflow_name = qd.workflow_name
