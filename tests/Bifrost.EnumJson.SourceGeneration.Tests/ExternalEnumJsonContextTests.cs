@@ -6,6 +6,9 @@
 
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Text.Json.Serialization.Metadata;
+
+using Bifrost.Contracts;
 
 namespace Bifrost.EnumJson.SourceGeneration.Tests;
 
@@ -18,27 +21,34 @@ public sealed class ExternalEnumJsonContextTests
     [Test]
     public async Task ExactEnumConverters_AreUsableFromExternalSourceGeneratedContext()
     {
-        var outcome = JsonSerializer.Serialize(
+        await AssertWireToken(
             global::Bifrost.Contracts.Generated.CodingAttemptOutcome.TestsFailed,
-            ExternalEnumJsonContext.Default.ContractsCodingAttemptOutcome);
-        var diagnostic = JsonSerializer.Serialize(
+            ExternalEnumJsonContext.Default.ContractsCodingAttemptOutcome,
+            "\"tests_failed\"");
+        await AssertWireToken(
             global::Bifrost.Contracts.Generated.AgwfCode.DuplicateCompensationSeed,
-            ExternalEnumJsonContext.Default.ContractsAgwfCode);
-        var contractsOperator = JsonSerializer.Serialize(
+            ExternalEnumJsonContext.Default.ContractsAgwfCode,
+            "\"AGWF038\"");
+        await AssertWireToken(
             global::Bifrost.Contracts.Generated.ActionComparisonOperatorV1.GreaterThanOrEqual,
-            ExternalEnumJsonContext.Default.ContractsComparisonOperator);
-        var contractsScalar = JsonSerializer.Serialize(
+            ExternalEnumJsonContext.Default.ContractsComparisonOperator,
+            "\"greater-than-or-equal\"");
+        await AssertWireToken(
             global::Bifrost.Contracts.Generated.ActionPredicateScalarKindV1.Enum,
-            ExternalEnumJsonContext.Default.ContractsScalarKind);
-        var contractsStrength = JsonSerializer.Serialize(
+            ExternalEnumJsonContext.Default.ContractsScalarKind,
+            "\"enum\"");
+        await AssertWireToken(
             global::Bifrost.Contracts.Generated.ActionRequirementStrengthV1.Soft,
-            ExternalEnumJsonContext.Default.ContractsRequirementStrength);
+            ExternalEnumJsonContext.Default.ContractsRequirementStrength,
+            "\"soft\"");
+    }
 
-        await Assert.That(outcome).IsEqualTo("\"tests_failed\"");
-        await Assert.That(diagnostic).IsEqualTo("\"AGWF038\"");
-        await Assert.That(contractsOperator).IsEqualTo("\"greater-than-or-equal\"");
-        await Assert.That(contractsScalar).IsEqualTo("\"enum\"");
-        await Assert.That(contractsStrength).IsEqualTo("\"soft\"");
+    private static async Task AssertWireToken<T>(T value, JsonTypeInfo<T> metadata, string expected)
+        where T : struct, Enum
+    {
+        var token = JsonSerializer.Serialize(value, metadata);
+        await Assert.That(token).IsEqualTo(expected);
+        await Assert.That(token).IsEqualTo(ContractsJson.Serialize(value));
     }
 }
 
