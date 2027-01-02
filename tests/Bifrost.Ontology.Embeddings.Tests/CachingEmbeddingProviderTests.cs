@@ -648,6 +648,30 @@ public class CachingEmbeddingProviderTests
         await Assert.That(context.Posts).IsEqualTo(0);
     }
 
+    [Test]
+    public async Task InflightEntry_TryAcquireWaiter_RejectsLateWaiterAfterSoleOwnerClaim()
+    {
+        using var soleEntry = new CachingEmbeddingProvider.InflightEntry(allocateOwnCts: false);
+        float[] original = [1.0f, 2.0f];
+        float[] claimed = soleEntry.MaterializeForCaller(original);
+
+        await Assert.That(ReferenceEquals(claimed, original)).IsTrue();
+        claimed[0] = 999.0f;
+        await Assert.That(soleEntry.TryAcquireWaiter()).IsFalse();
+
+        using var sharedEntry = new CachingEmbeddingProvider.InflightEntry(allocateOwnCts: false);
+        await Assert.That(sharedEntry.TryAcquireWaiter()).IsTrue();
+        float[] source = [3.0f, 4.0f];
+        float[] firstCopy = sharedEntry.MaterializeForCaller(source);
+        float[] secondCopy = sharedEntry.MaterializeForCaller(source);
+
+        await Assert.That(ReferenceEquals(firstCopy, source)).IsFalse();
+        await Assert.That(ReferenceEquals(secondCopy, source)).IsFalse();
+        await Assert.That(ReferenceEquals(firstCopy, secondCopy)).IsFalse();
+        firstCopy[0] = -1.0f;
+        await Assert.That(secondCopy[0]).IsEqualTo(3.0f);
+    }
+
     /// <summary>Observe cancellation in the delay itself so its continuation cannot dispose a competing callback.</summary>
     private static async Task WaitForCancellationAsync(CancellationToken token, Action observed)
     {

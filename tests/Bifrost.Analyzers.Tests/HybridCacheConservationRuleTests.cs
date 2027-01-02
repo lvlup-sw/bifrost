@@ -182,7 +182,18 @@ public sealed class HybridCacheConservationRuleTests
                             | HybridCacheEntryFlags.DisableDistributedCacheWrite,
                     };
 
+                    public static HybridCacheEntryFlags DynamicOuter(HybridCacheEntryFlags extraFlags) =>
+                        (HybridCacheEntryFlags.DisableUnderlyingData | HybridCacheEntryFlags.DisableLocalCacheWrite) | extraFlags;
+
+                    public static System.Func<string, MutablePayload, HybridCacheEntryOptions?, System.Collections.Generic.IEnumerable<string>?, System.Threading.CancellationToken, System.Threading.Tasks.ValueTask> BindDelegate(HybridCache cache) =>
+                        cache.SetAsync<MutablePayload>;
+
                     public static (HybridCacheEntryOptions, HybridCacheEntryOptions) Read() => (TwoFlags, ThreeFlags);
+                }
+
+                public sealed class MutablePayload
+                {
+                    public string Name { get; set; } = string.Empty;
                 }
 
                 public static class ValidL1PopulatingProbeStore
@@ -209,7 +220,12 @@ public sealed class HybridCacheConservationRuleTests
         var result = await AnalyzerHarness.RunAsync(source, DefaultScope);
 
         await Assert.That(result.CompilerErrors).IsEmpty();
-        await Assert.That(result.Ids).IsEquivalentTo([BfiCatalog.Bfi036, BfiCatalog.Bfi036]);
+        await Assert.That(result.Ids).IsEquivalentTo([
+            BfiCatalog.Bfi036,
+            BfiCatalog.Bfi036,
+            BfiCatalog.Bfi036,
+            BfiCatalog.Bfi036,
+        ]);
     }
 
     [Test]

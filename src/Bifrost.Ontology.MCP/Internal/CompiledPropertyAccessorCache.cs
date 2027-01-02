@@ -132,12 +132,13 @@ internal static class CompiledPropertyAccessorCache
     {
         var properties = declaringView.GetProperties(flags);
         var seenNamesOnLevel = new HashSet<string>(StringComparer.Ordinal);
+        var acceptedOnLevel = new HashSet<string>(StringComparer.Ordinal);
         for (var i = 0; i < properties.Length; i++)
         {
             var property = properties[i];
             if (!seenNamesOnLevel.Add(property.Name))
             {
-                destination.Remove(property.Name);
+                _ = acceptedOnLevel.Remove(property.Name) && destination.Remove(property.Name);
                 continue;
             }
 
@@ -147,17 +148,23 @@ internal static class CompiledPropertyAccessorCache
             }
 
             var compiled = TryCompilePropertyAccessor(targetType, property, isDictionaryLike);
-            if (compiled is not null)
+            if (compiled is null)
             {
-                destination[property.Name] = compiled;
+                continue;
             }
+
+            destination[property.Name] = compiled;
+            acceptedOnLevel.Add(property.Name);
         }
     }
 
     [RequiresUnreferencedCode("Compiles an expression tree for a validated public instance property.")]
     private static Func<object, object?>? TryCompilePropertyAccessor(Type targetType, PropertyInfo property, bool isDictionaryLike)
     {
-        if (property.GetIndexParameters().Length > 0 || property.GetMethod is not { IsPublic: true } getter)
+        if (property.GetIndexParameters().Length > 0
+            || property.GetMethod is not { IsPublic: true } getter
+            || property.PropertyType.IsByRefLike
+            || property.PropertyType.IsPointer)
         {
             return null;
         }

@@ -127,6 +127,11 @@ internal sealed class SharedRedisConnection : IAsyncDisposable, IDisposable
     internal Task<IConnectionMultiplexer> GetAsync(CancellationToken waitCancellation = default)
     {
         waitCancellation.ThrowIfCancellationRequested();
+        return GetOrStartConnectionTask(waitCancellation);
+    }
+
+    private Task<IConnectionMultiplexer> GetOrStartConnectionTask(CancellationToken waitCancellation)
+    {
         TaskCompletionSource<IConnectionMultiplexer> completion;
         lock (_gate)
         {
@@ -141,7 +146,8 @@ internal sealed class SharedRedisConnection : IAsyncDisposable, IDisposable
             _connection = completion;
         }
 
-        return OpenAsync(completion, waitCancellation).WaitAsync(waitCancellation);
+        StartOpen(completion);
+        return completion.Task.WaitAsync(waitCancellation);
     }
 
     private bool TryGetCompletedConnection([System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out IConnectionMultiplexer? multiplexer)
@@ -163,13 +169,14 @@ internal sealed class SharedRedisConnection : IAsyncDisposable, IDisposable
 
     private IConnectionMultiplexer TryOpenCompletedFactorySync()
     {
-        var opening = _factory() ?? throw new InvalidOperationException("The Redis connection factory returned no task.");
-        if (!opening.IsCompletedSuccessfully)
+        var opening = GetOrStartConnectionTask(CancellationToken.None);
+        if (opening.IsCompleted)
         {
-            throw new InvalidOperationException("Synchronous distributed cache operations require an open connection or a RedisConnectionString.");
+            return opening.GetAwaiter().GetResult();
         }
 
-        return PublishSyncOpen(opening.Result);
+        throw new InvalidOperationException(
+            "Synchronous distributed cache operations require an open Redis connection (warm the cache with an async call such as RefreshAsync first, return a completed Task from ConnectionMultiplexerFactory, or configure RedisConnectionString).");
     }
 
     private IConnectionMultiplexer PublishSyncOpen(IConnectionMultiplexer opened)
@@ -207,9 +214,7 @@ internal sealed class SharedRedisConnection : IAsyncDisposable, IDisposable
     /// <remarks>
     /// A failure on the published result must also be observed when no caller joined.
     /// </remarks>
-    private async Task<IConnectionMultiplexer> OpenAsync(
-        TaskCompletionSource<IConnectionMultiplexer> completion,
-        CancellationToken waitCancellation)
+    private void StartOpen(TaskCompletionSource<IConnectionMultiplexer> completion)
     {
         Task<IConnectionMultiplexer> opening;
         try
@@ -221,7 +226,19 @@ internal sealed class SharedRedisConnection : IAsyncDisposable, IDisposable
             opening = Task.FromException<IConnectionMultiplexer>(error);
         }
 
-        await ((Task)opening).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+        if (opening.IsCompleted)
+        {
+            CompleteOpen(completion, opening);
+            return;
+        }
+
+        opening.GetAwaiter().UnsafeOnCompleted(() => CompleteOpen(completion, opening));
+    }
+
+    private void CompleteOpen(
+        TaskCompletionSource<IConnectionMultiplexer> completion,
+        Task<IConnectionMultiplexer> opening)
+    {
         bool dispose;
         lock (_gate)
         {
@@ -235,8 +252,6 @@ internal sealed class SharedRedisConnection : IAsyncDisposable, IDisposable
         }
 
         _ = completion.Task.Exception;
-        waitCancellation.ThrowIfCancellationRequested();
-        return await opening;
     }
 
     /// <inheritdoc/>

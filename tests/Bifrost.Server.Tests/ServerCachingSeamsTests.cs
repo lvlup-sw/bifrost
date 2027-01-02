@@ -448,6 +448,25 @@ public sealed class ServerCachingSeamsTests
         await Assert.That(paused.Status).IsEqualTo(ServerWorkflowRunStatus.Paused);
     }
 
+    [Test]
+    public async Task BindStartContent_PreservesRelaxedEscapingByteCompatibilityWithServerWireJson()
+    {
+        var request = new ServerWorkflowStartRequest
+        {
+            WorkflowName = "orders",
+            WorkflowVersion = 1,
+            Scope = "order-é+café",
+            OperationKey = "op-key-1",
+            InitialState = MakeOrderStateEnvelope("tenant-é", count: 3),
+        };
+
+        string legacyJson = JsonSerializer.Serialize(request with { OperationKey = null }, ServerWireJson.Options);
+        string expectedKey = "op-key-1" + ServerWorkflowRuntime.StartContentMark + Bifrost.Buffers.Utf8Sha256.HexLower(legacyJson);
+
+        var bound = ServerWorkflowRuntime.BindStartContent(request);
+        await Assert.That(bound.OperationKey).IsEqualTo(expectedKey);
+    }
+
     private static string RequirePostgresConnection() =>
         Environment.GetEnvironmentVariable("BIFROST_ALLOCATION_TEST_CONN") is { Length: > 0 } allocConn
             ? allocConn

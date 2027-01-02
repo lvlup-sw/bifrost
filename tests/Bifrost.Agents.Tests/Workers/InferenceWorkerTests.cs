@@ -418,6 +418,27 @@ public sealed class InferenceWorkerTests
         }
     }
 
+    [Test]
+    public async Task ChatAgentProvider_ComputePromptDigest_MatchesAIJsonUtilitiesDefaultOptionsBytes()
+    {
+        ChatMessage[][] cases =
+        [
+            [new ChatMessage(ChatRole.User, "hello")],
+            [
+                new ChatMessage(ChatRole.System, "Use café & <tag> + 'quote'."),
+                new ChatMessage(ChatRole.User, "Order order-é status"),
+            ],
+        ];
+
+        foreach (var messages in cases)
+        {
+            string expectedJson = JsonSerializer.Serialize(messages, AIJsonUtilities.DefaultOptions);
+            string expectedDigest = Bifrost.Buffers.Utf8Sha256.HexLower(expectedJson);
+
+            await Assert.That(ChatAgentProvider<string, string, string>.ComputePromptDigest(messages)).IsEqualTo(expectedDigest);
+        }
+    }
+
     private sealed class FixtureChatClient(ChatResponse response) : IChatClient
     {
         public ChatOptions? Options { get; private set; }

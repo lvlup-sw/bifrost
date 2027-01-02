@@ -472,6 +472,58 @@ public sealed class BifrostFusionCacheTests
     }
 
     [Test]
+    public async Task BifrostRedisBufferDistributedCache_RetainsSingleAsyncFactoryTaskAndAllowsSyncAfterRefreshAsync()
+    {
+        int factoryCalls = 0;
+        var pending = new TaskCompletionSource<IConnectionMultiplexer>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var fakeMultiplexer = Substitute.For<IConnectionMultiplexer>();
+        var fakeDatabase = Substitute.For<IDatabase>();
+        fakeMultiplexer.IsConnected.Returns(true);
+        fakeMultiplexer.GetDatabase(Arg.Any<int>(), Arg.Any<object>()).Returns(fakeDatabase);
+
+        Task<IConnectionMultiplexer> HostFactory()
+        {
+            Interlocked.Increment(ref factoryCalls);
+            return pending.Task.WaitAsync(CancellationToken.None);
+        }
+
+        await using var shared = new SharedRedisConnection(HostFactory, owned: false);
+        using var cache = BifrostRedisBufferDistributedCache.CreateShared(shared, "p:");
+
+        await Assert.That(() => cache.Get("k")).Throws<InvalidOperationException>();
+        await Assert.That(() => cache.Get("k")).Throws<InvalidOperationException>();
+        await Assert.That(factoryCalls).IsEqualTo(1);
+
+        var warmTask = cache.RefreshAsync("warmup");
+        pending.SetResult(fakeMultiplexer);
+        await warmTask;
+
+        await Assert.That(cache.Get("k")).IsNull();
+        await Assert.That(factoryCalls).IsEqualTo(1);
+
+        Expiration capturedExpiration = default;
+        fakeDatabase
+            .When(db => db.StringSet(
+                Arg.Any<RedisKey>(),
+                Arg.Any<RedisValue>(),
+                Arg.Any<Expiration>(),
+                Arg.Any<ValueCondition>(),
+                Arg.Any<CommandFlags>()))
+            .Do(call => capturedExpiration = call.Arg<Expiration>());
+
+        cache.Set(
+            "ttl-key",
+            [1, 2, 3],
+            new DistributedCacheEntryOptions
+            {
+                AbsoluteExpirationRelativeToNow = TimeSpan.FromHours(1),
+                SlidingExpiration = TimeSpan.FromMinutes(1),
+            });
+
+        await Assert.That(capturedExpiration).IsEqualTo(new Expiration(TimeSpan.FromMinutes(1)));
+    }
+
+    [Test]
     public async Task HybridCache_FailSafe_ReturnsStaleValueWhenUpstreamThrowsAfterExpiry()
     {
         var services = new ServiceCollection();

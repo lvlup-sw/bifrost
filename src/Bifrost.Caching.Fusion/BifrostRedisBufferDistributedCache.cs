@@ -20,6 +20,11 @@ namespace Bifrost.Caching.Fusion;
 /// Stores FusionCache binary payloads directly as native Redis strings (<c>GET</c>, <c>SET ... PX</c>, <c>DEL</c>)
 /// instead of <c>StackExchangeRedisCache</c>'s 3-field Hash wrapper (<c>HMGET</c>+<c>HGET</c> and <c>HMSET</c>+<c>EXPIRE</c>).
 /// </summary>
+/// <remarks>
+/// Entries use a single fixed Redis TTL (<c>min(absolute, sliding)</c> at write time) tailored for FusionCache's
+/// self-framed <see cref="IBufferDistributedCache"/> payloads without per-read <c>EXPIRE</c> round-trips.
+/// <see cref="RefreshAsync"/> warms the underlying multiplexer connection when not yet open.
+/// </remarks>
 internal sealed class BifrostRedisBufferDistributedCache : IBufferDistributedCache, IAsyncDisposable, IDisposable
 {
     private readonly SharedRedisConnection? _sharedConnection;
@@ -30,6 +35,7 @@ internal sealed class BifrostRedisBufferDistributedCache : IBufferDistributedCac
     private readonly bool _ownsReconnectConnections;
     private readonly Lock _reconnectGate = new();
     private IConnectionMultiplexer? _reconnectMultiplexer;
+    private TaskCompletionSource<IConnectionMultiplexer>? _reconnectOpening;
     private bool _disposed;
 
     private BifrostRedisBufferDistributedCache(
@@ -209,11 +215,11 @@ internal sealed class BifrostRedisBufferDistributedCache : IBufferDistributedCac
     public void Refresh(string key) => ArgumentNullException.ThrowIfNull(key);
 
     /// <inheritdoc/>
-    public Task RefreshAsync(string key, CancellationToken token = default)
+    public async Task RefreshAsync(string key, CancellationToken token = default)
     {
         ArgumentNullException.ThrowIfNull(key);
         token.ThrowIfCancellationRequested();
-        return Task.CompletedTask;
+        _ = await GetDatabaseAsync(token);
     }
 
     /// <inheritdoc/>
@@ -255,10 +261,16 @@ internal sealed class BifrostRedisBufferDistributedCache : IBufferDistributedCac
 
     private static Expiration ResolveExpiration(DistributedCacheEntryOptions options)
     {
+        TimeSpan? sliding = options.SlidingExpiration;
+        if (sliding is { } slidingValue)
+        {
+            ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(slidingValue, TimeSpan.Zero, nameof(options));
+        }
+
         if (options.AbsoluteExpirationRelativeToNow is { } relative)
         {
             ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(relative, TimeSpan.Zero, nameof(options));
-            return new Expiration(relative);
+            return new Expiration(MinLifetime(relative, sliding));
         }
 
         if (options.AbsoluteExpiration is { } absolute)
@@ -272,17 +284,14 @@ internal sealed class BifrostRedisBufferDistributedCache : IBufferDistributedCac
                     "The absolute expiration value must be in the future.");
             }
 
-            return new Expiration(remaining);
+            return new Expiration(MinLifetime(remaining, sliding));
         }
 
-        if (options.SlidingExpiration is not { } sliding)
-        {
-            return default;
-        }
-
-        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(sliding, TimeSpan.Zero, nameof(options));
-        return new Expiration(sliding);
+        return sliding is { } onlySliding ? new Expiration(onlySliding) : default;
     }
+
+    private static TimeSpan MinLifetime(TimeSpan primary, TimeSpan? secondary) =>
+        secondary is { } other && other < primary ? other : primary;
 
     private static IDatabase DatabaseOf(IConnectionMultiplexer multiplexer) => multiplexer.GetDatabase();
 
@@ -296,7 +305,7 @@ internal sealed class BifrostRedisBufferDistributedCache : IBufferDistributedCac
             return DatabaseOf(await _sharedConnection.GetAsync(token));
         }
 
-        return await GetForceReconnectDatabaseAsync();
+        return await GetForceReconnectDatabaseAsync(token);
     }
 
     private IDatabase GetDatabaseSync()
@@ -309,14 +318,14 @@ internal sealed class BifrostRedisBufferDistributedCache : IBufferDistributedCac
         return GetForceReconnectDatabaseSync();
     }
 
-    private async ValueTask<IDatabase> GetForceReconnectDatabaseAsync()
+    private async ValueTask<IDatabase> GetForceReconnectDatabaseAsync(CancellationToken token)
     {
         if (TryGetActiveReconnectDatabase(out var existing))
         {
             return existing;
         }
 
-        return InstallReconnectDatabase(await _connectionFactory());
+        return DatabaseOf(await GetOrStartReconnectTask(token));
     }
 
     private IDatabase GetForceReconnectDatabaseSync()
@@ -331,13 +340,132 @@ internal sealed class BifrostRedisBufferDistributedCache : IBufferDistributedCac
             return InstallReconnectDatabase(ConnectionMultiplexer.Connect(_reconnectConfiguration));
         }
 
-        var opening = _connectionFactory();
-        if (!opening.IsCompletedSuccessfully)
+        var opening = GetOrStartReconnectTask(CancellationToken.None);
+        if (opening.IsCompleted)
         {
-            throw new InvalidOperationException("Synchronous distributed cache operations require an open connection or a RedisConnectionString.");
+            return DatabaseOf(opening.GetAwaiter().GetResult());
         }
 
-        return InstallReconnectDatabase(opening.Result);
+        throw new InvalidOperationException(
+            "Synchronous distributed cache operations require an open Redis connection (warm the cache with an async call such as RefreshAsync first, return a completed Task from ConnectionMultiplexerFactory, or configure RedisConnectionString).");
+    }
+
+    private Task<IConnectionMultiplexer> GetOrStartReconnectTask(CancellationToken token)
+    {
+        TaskCompletionSource<IConnectionMultiplexer> completion;
+        lock (_reconnectGate)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (_reconnectMultiplexer is { IsConnected: true } current)
+            {
+                return Task.FromResult(current);
+            }
+
+            if (_reconnectOpening is { Task.IsFaulted: false, Task.IsCanceled: false } inflight)
+            {
+                return inflight.Task.WaitAsync(token);
+            }
+
+            completion = new TaskCompletionSource<IConnectionMultiplexer>(TaskCreationOptions.RunContinuationsAsynchronously);
+            _reconnectOpening = completion;
+        }
+
+        StartReconnectOpen(completion);
+        return completion.Task.WaitAsync(token);
+    }
+
+    private void StartReconnectOpen(TaskCompletionSource<IConnectionMultiplexer> completion)
+    {
+        Task<IConnectionMultiplexer> opening;
+        try
+        {
+            opening = _connectionFactory() ?? throw new InvalidOperationException("The Redis connection factory returned no task.");
+        }
+        catch (Exception error)
+        {
+            opening = Task.FromException<IConnectionMultiplexer>(error);
+        }
+
+        if (opening.IsCompleted)
+        {
+            CompleteReconnectOpen(completion, opening);
+            return;
+        }
+
+        opening.GetAwaiter().UnsafeOnCompleted(() => CompleteReconnectOpen(completion, opening));
+    }
+
+    private void CompleteReconnectOpen(
+        TaskCompletionSource<IConnectionMultiplexer> completion,
+        Task<IConnectionMultiplexer> opening)
+    {
+        if (!opening.IsCompletedSuccessfully)
+        {
+            ClearFailedReconnectOpen(completion, opening);
+            return;
+        }
+
+        CompleteSuccessfulReconnectOpen(completion, opening.Result);
+    }
+
+    private void ClearFailedReconnectOpen(
+        TaskCompletionSource<IConnectionMultiplexer> completion,
+        Task<IConnectionMultiplexer> opening)
+    {
+        lock (_reconnectGate)
+        {
+            if (ReferenceEquals(_reconnectOpening, completion))
+            {
+                _reconnectOpening = null;
+            }
+
+            completion.SetFromTask(opening);
+        }
+
+        _ = completion.Task.Exception;
+    }
+
+    private void CompleteSuccessfulReconnectOpen(
+        TaskCompletionSource<IConnectionMultiplexer> completion,
+        IConnectionMultiplexer opened)
+    {
+        IConnectionMultiplexer? toDispose = null;
+        IConnectionMultiplexer? chosen = null;
+        bool disposed;
+        lock (_reconnectGate)
+        {
+            if (ReferenceEquals(_reconnectOpening, completion))
+            {
+                _reconnectOpening = null;
+            }
+
+            disposed = _disposed;
+            if (disposed)
+            {
+                toDispose = opened;
+            }
+            else if (_reconnectMultiplexer is { IsConnected: true } active)
+            {
+                chosen = active;
+                toDispose = opened;
+            }
+            else
+            {
+                toDispose = _reconnectMultiplexer;
+                _reconnectMultiplexer = opened;
+                chosen = opened;
+            }
+        }
+
+        DisposeReconnectMultiplexerIfOwned(toDispose);
+        if (disposed || chosen is null)
+        {
+            completion.TrySetException(new ObjectDisposedException(nameof(BifrostRedisBufferDistributedCache)));
+            _ = completion.Task.Exception;
+            return;
+        }
+
+        completion.TrySetResult(chosen);
     }
 
     private bool TryGetActiveReconnectDatabase([System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out IDatabase? database)
@@ -363,26 +491,33 @@ internal sealed class BifrostRedisBufferDistributedCache : IBufferDistributedCac
 
     private IDatabase InstallReconnectDatabase(IConnectionMultiplexer opened)
     {
-        IConnectionMultiplexer? previous = null;
+        IConnectionMultiplexer? toDispose = null;
+        IConnectionMultiplexer? chosen = null;
         bool disposed;
         lock (_reconnectGate)
         {
             disposed = _disposed;
-            if (!disposed)
+            if (disposed)
             {
-                previous = _reconnectMultiplexer;
+                toDispose = opened;
+            }
+            else if (_reconnectMultiplexer is { IsConnected: true } active)
+            {
+                chosen = active;
+                toDispose = opened;
+            }
+            else
+            {
+                toDispose = _reconnectMultiplexer;
                 _reconnectMultiplexer = opened;
+                chosen = opened;
             }
         }
 
-        DisposeReconnectMultiplexerIfOwned(previous);
-        if (!disposed)
-        {
-            return opened.GetDatabase();
-        }
-
-        DisposeReconnectMultiplexerIfOwned(opened);
-        throw new ObjectDisposedException(nameof(BifrostRedisBufferDistributedCache));
+        DisposeReconnectMultiplexerIfOwned(toDispose);
+        ObjectDisposedException.ThrowIf(disposed, this);
+        var selected = chosen ?? throw new ObjectDisposedException(nameof(BifrostRedisBufferDistributedCache));
+        return selected.GetDatabase();
     }
 
     private void InvalidateReconnectMultiplexer(IConnectionMultiplexer faulted)
@@ -410,6 +545,7 @@ internal sealed class BifrostRedisBufferDistributedCache : IBufferDistributedCac
         lock (_reconnectGate)
         {
             _disposed = true;
+            _reconnectOpening = null;
             var active = _reconnectMultiplexer;
             _reconnectMultiplexer = null;
             return _ownsReconnectConnections ? active : null;

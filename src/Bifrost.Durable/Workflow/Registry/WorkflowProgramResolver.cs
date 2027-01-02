@@ -578,6 +578,11 @@ internal sealed class WorkflowProgramResolver
     {
         lock (this.heldDigestsGate)
         {
+            if (!this.published.TryGet((tenant, graphDigest), out _))
+            {
+                return;
+            }
+
             if (!this.heldDigestsByTenant.TryGetValue(tenant, out var digests))
             {
                 digests = new HashSet<string>(StringComparer.Ordinal);
@@ -590,13 +595,13 @@ internal sealed class WorkflowProgramResolver
 
     private void OnPublishedRemoved(object? sender, ItemRemovedEventArgs<(string Tenant, string Digest), ResolvedProgram.Published> removal)
     {
-        if (this.published.TryGet(removal.Key, out _))
-        {
-            return;
-        }
-
         lock (this.heldDigestsGate)
         {
+            if (this.published.TryGet(removal.Key, out _))
+            {
+                return;
+            }
+
             if (this.heldDigestsByTenant.TryGetValue(removal.Key.Tenant, out var digests)
                 && digests.Remove(removal.Key.Digest)
                 && digests.Count == 0)

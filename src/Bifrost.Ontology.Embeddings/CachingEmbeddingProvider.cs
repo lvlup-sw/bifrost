@@ -1062,12 +1062,15 @@ public sealed class CachingEmbeddingProvider : IEmbeddingProvider
 
     internal sealed class InflightEntry(bool allocateOwnCts) : IDisposable
     {
+        private const int ClaimUnclaimedSole = 0;
+        private const int ClaimSoleOwner = 1;
+        private const int ClaimSharedCopy = 2;
+
         private readonly Lock? _gate = allocateOwnCts ? new Lock() : null;
         private readonly CancellationTokenSource? _cts = allocateOwnCts ? new CancellationTokenSource() : null;
         private BatchCancellationHub? _batchHub;
         private int _waiters = 1;
-        private int _shared;
-        private int _claimed;
+        private int _claimState;
         private int _abandoned;
         private bool _disposed;
 
@@ -1076,10 +1079,11 @@ public sealed class CachingEmbeddingProvider : IEmbeddingProvider
 
         public CancellationToken Token => _cts?.Token ?? CancellationToken.None;
 
-        public void MarkShared() => Volatile.Write(ref _shared, 1);
+        public void MarkShared() =>
+            Interlocked.CompareExchange(ref _claimState, ClaimSharedCopy, ClaimUnclaimedSole);
 
         public float[] MaterializeForCaller(float[] vector) =>
-            Volatile.Read(ref _shared) == 0 && Interlocked.CompareExchange(ref _claimed, 1, 0) == 0
+            Interlocked.CompareExchange(ref _claimState, ClaimSoleOwner, ClaimUnclaimedSole) == ClaimUnclaimedSole
                 ? vector
                 : CopyVector(vector);
 
@@ -1097,7 +1101,7 @@ public sealed class CachingEmbeddingProvider : IEmbeddingProvider
             while (true)
             {
                 var current = Volatile.Read(ref _waiters);
-                if (current <= 0)
+                if (current <= 0 || !this.TryTransitionToShared())
                 {
                     return false;
                 }
@@ -1107,9 +1111,24 @@ public sealed class CachingEmbeddingProvider : IEmbeddingProvider
                     continue;
                 }
 
-                Volatile.Write(ref _shared, 1);
                 return true;
             }
+        }
+
+        private bool TryTransitionToShared()
+        {
+            var state = Volatile.Read(ref _claimState);
+            if (state == ClaimSoleOwner)
+            {
+                return false;
+            }
+
+            if (state == ClaimSharedCopy)
+            {
+                return true;
+            }
+
+            return Interlocked.CompareExchange(ref _claimState, ClaimSharedCopy, ClaimUnclaimedSole) != ClaimSoleOwner;
         }
 
         /// <summary>Releases one waiter and reports whether it was the last one.</summary>

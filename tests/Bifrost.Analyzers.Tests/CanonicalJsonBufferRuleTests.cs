@@ -1048,6 +1048,15 @@ public sealed class CanonicalJsonBufferRuleTests
                     return DetachedJson.ParseElement(bytes.AsSpan());
                 }
 
+                public static JsonTokenType AliasedSpanReader(string json)
+                {
+                    var bytes = Encoding.UTF8.GetBytes(json);
+                    var span = bytes.AsSpan();
+                    var reader = new Utf8JsonReader(span);
+                    reader.Read();
+                    return reader.TokenType;
+                }
+
                 public static (byte[] Stored, JsonElement Parsed) LegalSharedBytes(string json)
                 {
                     byte[] payload = Encoding.UTF8.GetBytes(json);
@@ -1075,6 +1084,7 @@ public sealed class CanonicalJsonBufferRuleTests
 
         await Assert.That(result.CompilerErrors).IsEmpty();
         await Assert.That(result.Ids).IsEquivalentTo([
+            BfiCatalog.Bfi022,
             BfiCatalog.Bfi022,
             BfiCatalog.Bfi022,
             BfiCatalog.Bfi022,

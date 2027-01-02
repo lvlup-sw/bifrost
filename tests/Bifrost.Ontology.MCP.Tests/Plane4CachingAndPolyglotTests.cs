@@ -320,6 +320,41 @@ public sealed class Plane4CachingAndPolyglotTests
         await Assert.That(unfiltered.Endpoints[0].EdgeAttributes.ContainsKey("OptionalNote")).IsFalse();
     }
 
+    [Test]
+    public async Task CompiledPropertyAccessorCache_SkipsByRefLikeGettersAndPreservesDerivedItemOverOverloadedBaseIndexers()
+    {
+        var spanCarrier = new EntityWithSpanGetter { Id = "span-ok" };
+        await Assert.That(CompiledPropertyAccessorCache.ExtractStringProperty(spanCarrier, "Id")).IsEqualTo("span-ok");
+        await Assert.That(CompiledPropertyAccessorCache.TryReadValue(spanCarrier, "PayloadSpan", out _)).IsFalse();
+
+        var derived = new DerivedWithItemProperty { Id = "derived-1", Item = "kept-item" };
+        await Assert.That(CompiledPropertyAccessorCache.ExtractStringProperty(derived, "Id")).IsEqualTo("derived-1");
+        await Assert.That(CompiledPropertyAccessorCache.ExtractStringProperty(derived, "Item")).IsEqualTo("kept-item");
+    }
+
+    private sealed class EntityWithSpanGetter
+    {
+        private readonly byte[] payload = [1, 2, 3];
+
+        public string Id { get; init; } = string.Empty;
+
+        public ReadOnlySpan<byte> PayloadSpan => this.payload;
+    }
+
+    private class BaseWithOverloadedIndexers
+    {
+        public string this[int index] => index.ToString(System.Globalization.CultureInfo.InvariantCulture);
+
+        public string this[string key] => key;
+    }
+
+    private sealed class DerivedWithItemProperty : BaseWithOverloadedIndexers
+    {
+        public string Id { get; init; } = string.Empty;
+
+        public string Item { get; init; } = string.Empty;
+    }
+
     private sealed class DictionaryDerivedDoc : Dictionary<string, object?>
     {
         public string Id { get; init; } = string.Empty;

@@ -83,6 +83,7 @@ internal static class HybridCacheConservationRule
         if (!hybridCaches.IsEmpty)
         {
             start.RegisterOperationAction(checks.CheckInvocation, OperationKind.Invocation);
+            start.RegisterOperationAction(checks.CheckMethodReference, OperationKind.MethodReference);
         }
 
         if (!entryFlags.IsEmpty && forbiddenFlagsMask != 0)
@@ -233,7 +234,17 @@ internal static class HybridCacheConservationRule
         public void CheckInvocation(OperationAnalysisContext context)
         {
             var invocation = (IInvocationOperation)context.Operation;
-            var method = invocation.TargetMethod;
+            this.CheckMethod(context, invocation.TargetMethod, invocation.Syntax.GetLocation());
+        }
+
+        public void CheckMethodReference(OperationAnalysisContext context)
+        {
+            var methodRef = (IMethodReferenceOperation)context.Operation;
+            this.CheckMethod(context, methodRef.Method, methodRef.Syntax.GetLocation());
+        }
+
+        private void CheckMethod(OperationAnalysisContext context, IMethodSymbol method, Location location)
+        {
             if (method.Name is not ("GetOrCreateAsync" or "SetAsync")
                 || method.TypeArguments.IsEmpty
                 || !DerivesFromAny(this.hybridCaches, method.ContainingType)
@@ -253,7 +264,7 @@ internal static class HybridCacheConservationRule
             this.reporter.Report(
                 context.ReportDiagnostic,
                 BfiCatalog.HybridCacheConservation,
-                invocation.Syntax.GetLocation(),
+                location,
                 "HybridCache." + method.Name + "<" + display + ">",
                 Place(context.ContainingSymbol),
                 ImmutableTypeDropIn);
@@ -292,7 +303,7 @@ internal static class HybridCacheConservationRule
         }
 
         private static bool IsNestedFlagsBinary(IBinaryOperation binary, ImmutableArray<INamedTypeSymbol> flagsTypes) =>
-            RoslynUnwrap.FirstConsumingParent(binary) is IBinaryOperation { OperatorKind: BinaryOperatorKind.Or } parent
+            RoslynUnwrap.FirstConsumingParent(binary) is IBinaryOperation { OperatorKind: BinaryOperatorKind.Or, ConstantValue.HasValue: true } parent
             && MatchesAny(flagsTypes, parent.Type);
     }
 }

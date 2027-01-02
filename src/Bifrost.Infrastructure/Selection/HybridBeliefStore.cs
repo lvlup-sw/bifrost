@@ -5,6 +5,8 @@
 // =============================================================================
 
 using System.ComponentModel;
+using System.Text.Json;
+using System.Text.Json.Serialization;
 
 using Bifrost.Abstractions;
 using Bifrost.Buffers;
@@ -32,7 +34,8 @@ namespace Bifrost.Infrastructure.Selection;
 /// last-writer-wins: observations and index memberships are lost under cross-instance contention.
 /// When more than one node updates beliefs, use <c>PostgresBeliefStore</c> from
 /// <c>LevelUp.Bifrost.Durable</c> (<c>AddPostgresBeliefStore</c>), which applies each update as one
-/// atomic increment.
+/// atomic increment. When sharing an L2 cache across read replicas, keep the FusionCache backplane
+/// enabled (the <c>AddBifrostFusionCache</c> default) so peer L1 caches receive invalidations on updates.
 /// </para>
 /// <para>
 /// <strong>Not durable.</strong> Entries are written with an explicit one-year expiration, so beliefs
@@ -356,12 +359,12 @@ public sealed class HybridBeliefStore : IBeliefStore, IDisposable
 
         using (await _agentIndexLocks[SingleKeyStripe(agentId)].AcquireAsync(cancellationToken))
         {
-            await AddToIndexSetAsync(FormatAgentIndexKey(agentId), taskCategory, refreshExisting: hadStamp, cancellationToken);
+            await AddToIndexSetAsync(FormatAgentIndexKey(agentId), taskCategory, cancellationToken);
         }
 
         using (await _categoryIndexLocks[SingleKeyStripe(taskCategory)].AcquireAsync(cancellationToken))
         {
-            await AddToIndexSetAsync(FormatCategoryIndexKey(taskCategory), agentId, refreshExisting: hadStamp, cancellationToken);
+            await AddToIndexSetAsync(FormatCategoryIndexKey(taskCategory), agentId, cancellationToken);
         }
 
         _indexedMemberships.AddOrUpdate(pair, now);
@@ -378,7 +381,6 @@ public sealed class HybridBeliefStore : IBeliefStore, IDisposable
     private async ValueTask AddToIndexSetAsync(
         string indexKey,
         string item,
-        bool refreshExisting,
         CancellationToken cancellationToken)
     {
         var existing = await _hybridCache.GetOrCreateAsync<BeliefIndexSet?>(
@@ -395,11 +397,7 @@ public sealed class HybridBeliefStore : IBeliefStore, IDisposable
 
         if (ContainsOrdinal(existing.Items, item))
         {
-            if (refreshExisting)
-            {
-                await _hybridCache.SetAsync(indexKey, existing, WriteOptions, cancellationToken: cancellationToken);
-            }
-
+            await _hybridCache.SetAsync(indexKey, existing, WriteOptions, cancellationToken: cancellationToken);
             return;
         }
 
@@ -410,5 +408,51 @@ public sealed class HybridBeliefStore : IBeliefStore, IDisposable
     }
 
     [ImmutableObject(true)]
+    [JsonConverter(typeof(BeliefIndexSetJsonConverter))]
     internal sealed record BeliefIndexSet(string[] Items);
+
+    private sealed class BeliefIndexSetJsonConverter : JsonConverter<BeliefIndexSet>
+    {
+        public override BeliefIndexSet? Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+        {
+            if (reader.TokenType == JsonTokenType.Null)
+            {
+                return null;
+            }
+
+            if (reader.TokenType != JsonTokenType.StartArray)
+            {
+                throw new JsonException("Expected JSON array for belief index set.");
+            }
+
+            var items = new List<string>();
+            while (reader.Read() && reader.TokenType != JsonTokenType.EndArray)
+            {
+                if (reader.TokenType != JsonTokenType.String || reader.GetString() is not { } element)
+                {
+                    throw new JsonException("Expected string element in belief index set.");
+                }
+
+                items.Add(element);
+            }
+
+            if (reader.TokenType != JsonTokenType.EndArray)
+            {
+                throw new JsonException("Unterminated JSON array for belief index set.");
+            }
+
+            return new BeliefIndexSet(items.ToArray());
+        }
+
+        public override void Write(Utf8JsonWriter writer, BeliefIndexSet value, JsonSerializerOptions options)
+        {
+            writer.WriteStartArray();
+            for (var i = 0; i < value.Items.Length; i++)
+            {
+                writer.WriteStringValue(value.Items[i]);
+            }
+
+            writer.WriteEndArray();
+        }
+    }
 }

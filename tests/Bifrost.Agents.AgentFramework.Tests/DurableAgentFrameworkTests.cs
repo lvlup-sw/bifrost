@@ -639,6 +639,28 @@ public sealed class DurableAgentFrameworkTests
         await Assert.That(completed.ResponseText).IsEqualTo("Completed: ticket=T-777;run=1 | audited=T-777");
     }
 
+    [Test]
+    public async Task ComputePromptDigest_MatchesAIJsonUtilitiesDefaultOptionsBytesForAsciiAndUnicodePrompts()
+    {
+        ChatMessage[][] cases =
+        [
+            [new ChatMessage(ChatRole.User, "hello")],
+            [
+                new ChatMessage(ChatRole.System, "Use café & <tag> + 'quote'."),
+                new ChatMessage(ChatRole.User, "Order order-é status"),
+            ],
+        ];
+
+        foreach (var messages in cases)
+        {
+            string expectedJson = JsonSerializer.Serialize(messages, AIJsonUtilities.DefaultOptions);
+            string expectedDigest = Convert.ToHexStringLower(
+                System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(expectedJson)));
+
+            await Assert.That(MemoizingAgentChatClient.ComputePromptDigest(messages)).IsEqualTo(expectedDigest);
+        }
+    }
+
     private static JobAttemptContext CreateAttemptContext(string tenant, Guid effectId, IAttemptStepMemoizer memoizer)
     {
         Guid invocationId = Guid.NewGuid();

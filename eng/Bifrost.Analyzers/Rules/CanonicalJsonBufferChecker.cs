@@ -393,7 +393,7 @@ internal sealed partial class CanonicalJsonBufferChecker
         if (value is ILocalReferenceOperation local && hops > 0)
         {
             return this.LocalContainsAllocatedEncodingBytes(local, hops - 1)
-                && this.OnlyUsedForJsonParseOrRead(Root(local), local.Local);
+                && this.OnlyUsedForJsonParseOrRead(Root(local), local.Local, hops - 1);
         }
 
         if (value is not IInvocationOperation call)
@@ -426,13 +426,13 @@ internal sealed partial class CanonicalJsonBufferChecker
         return false;
     }
 
-    private bool OnlyUsedForJsonParseOrRead(IOperation root, ILocalSymbol local)
+    private bool OnlyUsedForJsonParseOrRead(IOperation root, ILocalSymbol local, int hops)
     {
         foreach (var operation in root.Descendants())
         {
             if (operation is ILocalReferenceOperation localRef
                 && SymbolEqualityComparer.Default.Equals(localRef.Local, local)
-                && !this.IsJsonParseOrReadConsumer(localRef))
+                && !this.IsJsonParseOrReadConsumer(root, localRef, hops))
             {
                 return false;
             }
@@ -441,12 +441,24 @@ internal sealed partial class CanonicalJsonBufferChecker
         return true;
     }
 
-    private bool IsJsonParseOrReadConsumer(ILocalReferenceOperation localRef)
+    private bool IsJsonParseOrReadConsumer(IOperation root, ILocalReferenceOperation localRef, int hops)
     {
         var consumer = RoslynUnwrap.FirstConsumingParent(localRef, includeExplicitConversions: true);
         if (consumer is ISimpleAssignmentOperation assignment)
         {
-            return RoslynUnwrap.AllConversions(assignment.Target) == localRef;
+            if (RoslynUnwrap.AllConversions(assignment.Target) == localRef)
+            {
+                return true;
+            }
+
+            return hops > 0
+                && RoslynUnwrap.AllConversions(assignment.Target) is ILocalReferenceOperation assignedLocal
+                && this.OnlyUsedForJsonParseOrRead(root, assignedLocal.Local, hops - 1);
+        }
+
+        if (consumer is IVariableInitializerOperation { Parent: IVariableDeclaratorOperation alias } && hops > 0)
+        {
+            return this.OnlyUsedForJsonParseOrRead(root, alias.Symbol, hops - 1);
         }
 
         if (consumer is IArgumentOperation { Parent: IObjectCreationOperation creation })
@@ -465,6 +477,10 @@ internal sealed partial class CanonicalJsonBufferChecker
 
         return consumer switch
         {
+            IVariableInitializerOperation { Parent: IVariableDeclaratorOperation sliceAlias } when hops > 0 =>
+                this.OnlyUsedForJsonParseOrRead(root, sliceAlias.Symbol, hops - 1),
+            ISimpleAssignmentOperation sliceAssign when hops > 0 && RoslynUnwrap.AllConversions(sliceAssign.Target) is ILocalReferenceOperation sliceTarget =>
+                this.OnlyUsedForJsonParseOrRead(root, sliceTarget.Local, hops - 1),
             IArgumentOperation { Parent: IObjectCreationOperation readerCreation } => this.types.IsReader(readerCreation.Type),
             IArgumentOperation { Parent: IInvocationOperation parseCall } =>
                 (parseCall.TargetMethod.Name is "Parse" or "ParseValue" or "TryParseValue" && this.types.IsDocument(parseCall.TargetMethod.ContainingType))
