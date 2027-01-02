@@ -618,11 +618,8 @@ public sealed class BifrostInspectorEndpointTests
 
         public Uri BaseAddress { get; } = baseAddress;
 
-        public async ValueTask DisposeAsync()
-        {
-            await Bifrost.Tests.Shared.AsyncResourceStack.StopWebApplicationAsync(this.App);
-            await this.App.DisposeAsync();
-        }
+        public ValueTask DisposeAsync() =>
+            Bifrost.Tests.Shared.AsyncResourceStack.StopAndDisposeWebApplicationAsync(this.App);
     }
 
     private sealed class TestOperatorAuthHandler(

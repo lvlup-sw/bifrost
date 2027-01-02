@@ -152,12 +152,17 @@ public sealed partial class ServiceDeclarationTests
             var program = Path.Combine(temp.FullName, "Program.cs");
             var sample = Path.Combine(root.FullName, "tests", "Bifrost.Contracts.Tests", "PaymentUnionTests.cs");
             var fixture = Path.Combine(root.FullName, "contracts", "tests", "payment-union.json");
-            await File.WriteAllTextAsync(project, """
+            var configuration = (typeof(ServiceDeclarationTests).Assembly.GetCustomAttribute<AssemblyConfigurationAttribute>() ?? throw new InvalidOperationException("Expected non-null value.")).Configuration;
+            var hasNet11Outputs = HasBuiltNet11ProductOutputs(root.FullName, configuration);
+            var net11TargetLine = hasNet11Outputs
+                ? "    <TargetFrameworks Condition=\"$([MSBuild]::VersionGreaterThanOrEquals('$(NETCoreSdkVersion)', '11.0.100'))\">net10.0;net11.0</TargetFrameworks>"
+                : string.Empty;
+            await File.WriteAllTextAsync(project, $$"""
                 <Project Sdk="Microsoft.NET.Sdk">
                   <PropertyGroup>
                     <OutputType>Exe</OutputType>
                     <TargetFrameworks>net10.0</TargetFrameworks>
-                    <TargetFrameworks Condition="$([MSBuild]::VersionGreaterThanOrEquals('$(NETCoreSdkVersion)', '11.0.100'))">net10.0;net11.0</TargetFrameworks>
+                {{net11TargetLine}}
                     <LangVersion Condition="'$(TargetFramework)' == 'net10.0'">14</LangVersion>
                     <ImplicitUsings>enable</ImplicitUsings>
                     <Nullable>enable</Nullable>
@@ -190,7 +195,6 @@ public sealed partial class ServiceDeclarationTests
             File.Copy(sample, Path.Combine(temp.FullName, "Cases.cs"));
             var repo = "-p:Repo=" + root.FullName;
             var runtimeDeps = "-p:RuntimeDepsDir=" + AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar);
-            var configuration = (typeof(ServiceDeclarationTests).Assembly.GetCustomAttribute<AssemblyConfigurationAttribute>() ?? throw new InvalidOperationException("Expected non-null value.")).Configuration;
             var artifacts = "-p:ArtifactsPath=" + Path.Combine(temp.FullName, "artifacts");
             var build = await RunPaymentProbe(root.FullName, "build", project, repo, runtimeDeps, artifacts, "-c", configuration, "--nologo");
             await Assert.That(build.Exit).IsEqualTo(0).Because(build.Text);
@@ -202,7 +206,7 @@ public sealed partial class ServiceDeclarationTests
             await Assert.That(legacy.Text).Contains(" approved ").And.Contains(" refused ").And.Contains(" manual ");
             var sdk = await RunPaymentProbe(root.FullName, "--version");
             await Assert.That(sdk.Exit).IsEqualTo(0).Because(sdk.Text);
-            if (sdk.Text.Trim().StartsWith("10.", StringComparison.Ordinal))
+            if (!hasNet11Outputs || sdk.Text.Trim().StartsWith("10.", StringComparison.Ordinal))
             {
                 return;
             }
@@ -345,4 +349,9 @@ public sealed partial class ServiceDeclarationTests
             TimeSpan.FromMinutes(2));
         return (exitCode, stdout + stderr);
     }
+
+    private static bool HasBuiltNet11ProductOutputs(string root, string configuration) =>
+        File.Exists(Path.Combine(root, "src", "Bifrost", "bin", configuration, "net11.0", "Bifrost.dll"))
+        && File.Exists(Path.Combine(root, "src", "Bifrost.Contracts", "bin", configuration, "net11.0", "Bifrost.Contracts.dll"))
+        && File.Exists(Path.Combine(root, "src", "Bifrost.Platform.Contracts", "bin", configuration, "net11.0", "Bifrost.Platform.Contracts.dll"));
 }

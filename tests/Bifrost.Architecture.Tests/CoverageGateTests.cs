@@ -30,6 +30,7 @@ public sealed class CoverageGateTests
                 "Bifrost.Server.Tests",
                 "Bifrost.Analyzers",
                 "Bifrost.Coverage",
+                "Bifrost.RuntimeParity",
                 "CustomProbe",
                 "JasperFx.Core",
                 "Wolverine",

@@ -27,8 +27,25 @@
       <Exclude>
         <ModulePath>.*\.Tests\.dll$</ModulePath>
         <ModulePath>.*Bifrost\.Analyzers\.dll$</ModulePath>
+        <ModulePath>.*Bifrost\.Benchmarks\.dll$</ModulePath>
         <ModulePath>.*Bifrost\.Coverage\.dll$</ModulePath>
+        <ModulePath>.*Bifrost\.DbsfOracle\.dll$</ModulePath>
+        <ModulePath>.*Bifrost\.PackageConsumers\.dll$</ModulePath>
+        <ModulePath>.*Bifrost\.QueueMutationProof\.dll$</ModulePath>
+        <ModulePath>.*Bifrost\.Recovery\.dll$</ModulePath>
+        <ModulePath>.*Bifrost\.Recovery\.Rehearsal\.dll$</ModulePath>
         <ModulePath>.*Bifrost\.Release\.dll$</ModulePath>
+        <ModulePath>.*Bifrost\.Release\.Verification\.dll$</ModulePath>
+        <ModulePath>.*Bifrost\.Scenarios\.dll$</ModulePath>
+        <ModulePath>.*Bifrost\.AgentFramework\.dll$</ModulePath>
+        <ModulePath>.*Bifrost\.EntityFrameworkCore\.dll$</ModulePath>
+        <ModulePath>.*Bifrost\.IncidentMcp\.dll$</ModulePath>
+        <ModulePath>.*Bifrost\.ManagedWork\.dll$</ModulePath>
+        <ModulePath>.*Bifrost\.PrAssurance\.dll$</ModulePath>
+        <ModulePath>.*Bifrost\.RelaxedDispatch\.dll$</ModulePath>
+        <ModulePath>.*Bifrost\.RuntimeParity\.dll$</ModulePath>
+        <ModulePath>.*Bifrost\.SleepAndSignals\.dll$</ModulePath>
+        <ModulePath>.*Bifrost\.Wolverine\.dll$</ModulePath>
         <ModulePath>.*Probe\.dll$</ModulePath>
       </Exclude>
     </ModulePaths>

@@ -17,13 +17,25 @@ internal static class Program
     private static readonly string[] ForbiddenNonShippingExact =
     [
         "Bifrost.Analyzers",
+        "Bifrost.Benchmarks",
         "Bifrost.Coverage",
-        "Bifrost.Release",
         "Bifrost.DbsfOracle",
         "Bifrost.PackageConsumers",
         "Bifrost.QueueMutationProof",
-        "Bifrost.Scenarios",
+        "Bifrost.Recovery",
         "Bifrost.Recovery.Rehearsal",
+        "Bifrost.Release",
+        "Bifrost.Release.Verification",
+        "Bifrost.Scenarios",
+        "Bifrost.AgentFramework",
+        "Bifrost.EntityFrameworkCore",
+        "Bifrost.IncidentMcp",
+        "Bifrost.ManagedWork",
+        "Bifrost.PrAssurance",
+        "Bifrost.RelaxedDispatch",
+        "Bifrost.RuntimeParity",
+        "Bifrost.SleepAndSignals",
+        "Bifrost.Wolverine",
     ];
 
     private static readonly string[] ForbiddenThirdPartyPrefixes =

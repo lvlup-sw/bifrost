@@ -164,7 +164,15 @@ public sealed class AnalyzerWiringTests
 
             var items = string.Join(
                 Environment.NewLine,
-                projectPaths.Select(static p => $"    <TargetProject Include=\"{System.Security.SecurityElement.Escape(Path.GetFullPath(p))}\" />"));
+                projectPaths.Select(static p =>
+                {
+                    var full = Path.GetFullPath(p);
+                    var escaped = System.Security.SecurityElement.Escape(full);
+                    var isNetStandard = File.ReadAllText(full).Contains("<TargetFramework>netstandard2.0</TargetFramework>", StringComparison.Ordinal);
+                    return isNetStandard
+                        ? $"    <TargetProject Include=\"{escaped}\" />"
+                        : $"    <TargetProject Include=\"{escaped}\" AdditionalProperties=\"TargetFramework=net10.0\" />";
+                }));
             await File.WriteAllTextAsync(batchProj, $$"""
                 <Project>
                   <ItemGroup>

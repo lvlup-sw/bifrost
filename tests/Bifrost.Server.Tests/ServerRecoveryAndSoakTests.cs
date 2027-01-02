@@ -1524,6 +1524,7 @@ public sealed class ServerRecoveryAndSoakTests
         string baseConn = GetBaseConnectionString()!;
 
         await using var db = await PrivateDatabase.CreateAsync(baseConn);
+        long baselineOpenWorkWrites = await ReadOpenWorkWriteCountAsync(db.ConnectionString);
         var parkedCancelStep = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         var releaseCancelStep = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -1666,7 +1667,7 @@ public sealed class ServerRecoveryAndSoakTests
             await Assert.That(reader.GetInt32(0)).IsEqualTo(0);
             await Assert.That(reader.GetInt32(1)).IsEqualTo(0);
             await Assert.That(reader.GetInt64(2)).IsEqualTo(0L);
-            await Assert.That(reader.GetInt64(3)).IsEqualTo(0L);
+            await Assert.That(reader.GetInt64(3) - baselineOpenWorkWrites).IsEqualTo(0L);
             await Assert.That(reader.GetInt64(4)).IsEqualTo(0L).Because("the pause released the slot of the kernel lease in its transaction");
             await Assert.That(reader.GetInt64(5)).IsEqualTo(0L).Because("the pause cleared the lease on the run row");
         }
@@ -1691,6 +1692,20 @@ public sealed class ServerRecoveryAndSoakTests
 
             await Assert.That(receipt?.Status).IsEqualTo("Succeeded");
         }
+    }
+
+    private static async Task<long> ReadOpenWorkWriteCountAsync(string connectionString)
+    {
+        await using var connScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(connectionString);
+        await using var cmd = new NpgsqlCommand(
+            """
+            SELECT pg_stat_force_next_flush(), pg_stat_clear_snapshot();
+            SELECT coalesce((SELECT n_tup_ins + n_tup_del FROM pg_stat_user_tables WHERE schemaname = 'bifrost_allocation' AND relname = 'open_work'), 0)::bigint;
+            """,
+            connScope.Connection);
+        await using var reader = await cmd.ExecuteReaderAsync();
+        await reader.NextResultAsync();
+        return await reader.ReadAsync() ? reader.GetInt64(0) : 0L;
     }
 
     [Test]

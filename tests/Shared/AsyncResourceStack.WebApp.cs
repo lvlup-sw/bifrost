@@ -76,6 +76,29 @@ internal sealed partial class AsyncResourceStack
     }
 
     /// <summary>
+    /// Stops and disposes a <see cref="WebApplication"/> test host, guaranteeing disposal even if bounded shutdown times out.
+    /// </summary>
+    /// <param name="app">The web application instance to stop and dispose.</param>
+    /// <param name="mode">Whether to stop gracefully within a bounded budget or simulate an immediate crash.</param>
+    /// <param name="timeout">Optional timeout override for <see cref="ShutdownMode.GracefulBounded"/>; defaults to 2 seconds.</param>
+    /// <returns>A value task completing after stop and disposal.</returns>
+    public static async ValueTask StopAndDisposeWebApplicationAsync(
+        WebApplication app,
+        ShutdownMode mode = ShutdownMode.GracefulBounded,
+        TimeSpan? timeout = null)
+    {
+        ArgumentNullException.ThrowIfNull(app);
+        try
+        {
+            await StopWebApplicationAsync(app, mode, timeout);
+        }
+        finally
+        {
+            await app.DisposeAsync();
+        }
+    }
+
+    /// <summary>
     /// Starts a <see cref="WebApplication"/> and registers LIFO asynchronous stop + disposal on this stack.
     /// </summary>
     /// <param name="app">The web application instance.</param>

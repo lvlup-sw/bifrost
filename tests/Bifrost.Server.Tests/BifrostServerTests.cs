@@ -2760,11 +2760,8 @@ public sealed partial class BifrostServerTests
 
     private sealed record RunningApp(WebApplication App, Uri BaseUri) : IAsyncDisposable
     {
-        public async ValueTask DisposeAsync()
-        {
-            await Bifrost.Tests.Shared.AsyncResourceStack.StopWebApplicationAsync(this.App);
-            await this.App.DisposeAsync();
-        }
+        public ValueTask DisposeAsync() =>
+            Bifrost.Tests.Shared.AsyncResourceStack.StopAndDisposeWebApplicationAsync(this.App);
     }
 
     internal sealed class PrivateDatabase : IAsyncDisposable

@@ -340,15 +340,17 @@ internal static class PostgresTestTemplateDatabase
             return false;
         }
 
-        if (snapshot.TruncateSql.Length == 0)
+        if (snapshot.TruncateSql.Length > 0)
         {
-            return true;
+            string truncateSql = snapshot.TruncateSql;
+            await using var truncate = new NpgsqlCommand(truncateSql, connection);
+            truncate.CommandTimeout = 4;
+            await truncate.ExecuteNonQueryAsync(cancellationToken);
         }
 
-        string truncateSql = snapshot.TruncateSql;
-        await using var truncate = new NpgsqlCommand(truncateSql, connection);
-        truncate.CommandTimeout = 4;
-        await truncate.ExecuteNonQueryAsync(cancellationToken);
+        await using var resetStats = new NpgsqlCommand("SELECT pg_stat_reset(), pg_stat_clear_snapshot()", connection);
+        resetStats.CommandTimeout = 4;
+        await resetStats.ExecuteNonQueryAsync(cancellationToken);
         return true;
     }
 
