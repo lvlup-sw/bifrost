@@ -285,6 +285,10 @@ public static class FusionCacheServiceCollectionExtensions
 
     private sealed class PrefixRoutedEntryOptionsProvider : FusionCacheEntryOptionsProvider
     {
+        private FusionCacheEntryOptions? immutableOptions;
+        private FusionCacheEntryOptions? pointerOptions;
+        private FusionCacheEntryOptions? queryOptions;
+
         public override FusionCacheEntryOptions? GetEntryOptions(
             FusionCacheEntryOptionsProviderContext ctx,
             string key,
@@ -294,20 +298,12 @@ public static class FusionCacheServiceCollectionExtensions
             var logicalKey = key.AsSpan();
             if (IsImmutablePrefix(logicalKey))
             {
-                canMutate = true;
-                var immutable = ctx.DuplicateDefaultEntryOptions();
-                immutable.SkipBackplaneNotifications = true;
-                return immutable;
+                return Volatile.Read(ref this.immutableOptions) ?? this.CreateImmutableOptions(ctx);
             }
 
             if (logicalKey.StartsWith("ptr:", StringComparison.Ordinal))
             {
-                canMutate = true;
-                var pointer = ctx.DuplicateDefaultEntryOptions();
-                pointer.IsFailSafeEnabled = false;
-                pointer.DistributedCacheSoftTimeout = Timeout.InfiniteTimeSpan;
-                pointer.DistributedCacheHardTimeout = TimeSpan.FromMilliseconds(250);
-                return pointer;
+                return Volatile.Read(ref this.pointerOptions) ?? this.CreatePointerOptions(ctx);
             }
 
             if (!logicalKey.StartsWith("qry:", StringComparison.Ordinal))
@@ -315,15 +311,35 @@ public static class FusionCacheServiceCollectionExtensions
                 return null;
             }
 
-            canMutate = true;
-            var query = ctx.DuplicateDefaultEntryOptions();
-            query.IsFailSafeEnabled = false;
-            query.SkipDistributedCacheRead = true;
-            query.SkipDistributedCacheWrite = true;
-            query.SkipBackplaneNotifications = false;
-            query.MemoryCacheDuration = TimeSpan.FromSeconds(10);
-            query.JitterMaxDuration = TimeSpan.FromMilliseconds(500);
-            return query;
+            return Volatile.Read(ref this.queryOptions) ?? this.CreateQueryOptions(ctx);
+        }
+
+        private FusionCacheEntryOptions CreateImmutableOptions(FusionCacheEntryOptionsProviderContext ctx)
+        {
+            var options = ctx.DuplicateDefaultEntryOptions();
+            options.SkipBackplaneNotifications = true;
+            return Interlocked.CompareExchange(ref this.immutableOptions, options, null) ?? options;
+        }
+
+        private FusionCacheEntryOptions CreatePointerOptions(FusionCacheEntryOptionsProviderContext ctx)
+        {
+            var options = ctx.DuplicateDefaultEntryOptions();
+            options.IsFailSafeEnabled = false;
+            options.DistributedCacheSoftTimeout = Timeout.InfiniteTimeSpan;
+            options.DistributedCacheHardTimeout = TimeSpan.FromMilliseconds(250);
+            return Interlocked.CompareExchange(ref this.pointerOptions, options, null) ?? options;
+        }
+
+        private FusionCacheEntryOptions CreateQueryOptions(FusionCacheEntryOptionsProviderContext ctx)
+        {
+            var options = ctx.DuplicateDefaultEntryOptions();
+            options.IsFailSafeEnabled = false;
+            options.SkipDistributedCacheRead = true;
+            options.SkipDistributedCacheWrite = true;
+            options.SkipBackplaneNotifications = false;
+            options.MemoryCacheDuration = TimeSpan.FromSeconds(10);
+            options.JitterMaxDuration = TimeSpan.FromMilliseconds(500);
+            return Interlocked.CompareExchange(ref this.queryOptions, options, null) ?? options;
         }
 
         private static bool IsImmutablePrefix(ReadOnlySpan<char> key) =>

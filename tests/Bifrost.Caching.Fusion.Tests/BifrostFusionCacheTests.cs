@@ -958,6 +958,81 @@ public sealed class BifrostFusionCacheTests
         await Assert.That(store.BufferSetCalls).IsEqualTo(setsBefore);
     }
 
+    [Test]
+    public async Task DefaultEntryOptionsProvider_CachesReadOnlyPrefixOptionsAndIsolatesPerCallOverrides()
+    {
+        var store = new CountingBufferDistributedCache();
+        var backplane = new RecordingBackplane();
+        ObservingEntryOptionsProvider? observer = null;
+        var services = new ServiceCollection();
+        services.AddSingleton<IDistributedCache>(store);
+        services.AddSingleton<IFusionCacheBackplane>(backplane);
+        services.AddBifrostFusionCache(options =>
+        {
+            options.JitterMaxDuration = TimeSpan.Zero;
+            options.AllowBackgroundDistributedCacheOperations = false;
+            options.AllowBackgroundBackplaneOperations = false;
+            options.ConfigureFusionCache = fc =>
+            {
+                var inner = fc.DefaultEntryOptionsProvider
+                    ?? throw new InvalidOperationException("Expected default entry options provider.");
+                observer = new ObservingEntryOptionsProvider(inner);
+                fc.DefaultEntryOptionsProvider = observer;
+            };
+        });
+
+        using var provider = services.BuildServiceProvider();
+        var fusionCache = provider.GetRequiredService<IFusionCache>();
+        var hybridCache = provider.GetRequiredService<HybridCache>();
+
+        await hybridCache.SetAsync("imm:digest:1", ImmutableCacheBytes.CopyFrom("a"u8));
+        await hybridCache.SetAsync("imm:digest:2", ImmutableCacheBytes.CopyFrom("b"u8));
+        await hybridCache.SetAsync("ptr:deploy:1", "v1");
+        await hybridCache.SetAsync("ptr:deploy:2", "v2");
+        await hybridCache.SetAsync("qry:run:t1:r1", "snap-1");
+        await hybridCache.SetAsync("qry:run:t1:r2", "snap-2");
+
+        await Assert.That(observer).IsNotNull();
+        var recorded = observer ?? throw new InvalidOperationException("Expected observer to be configured.");
+        await Assert.That(recorded.Records["imm:digest:1"].CanMutate).IsFalse();
+        await Assert.That(recorded.Records["imm:digest:2"].CanMutate).IsFalse();
+        await Assert.That(ReferenceEquals(recorded.Records["imm:digest:1"].Options, recorded.Records["imm:digest:2"].Options)).IsTrue();
+        await Assert.That(recorded.Records["ptr:deploy:1"].CanMutate).IsFalse();
+        await Assert.That(ReferenceEquals(recorded.Records["ptr:deploy:1"].Options, recorded.Records["ptr:deploy:2"].Options)).IsTrue();
+        await Assert.That(recorded.Records["qry:run:t1:r1"].CanMutate).IsFalse();
+        await Assert.That(ReferenceEquals(recorded.Records["qry:run:t1:r1"].Options, recorded.Records["qry:run:t1:r2"].Options)).IsTrue();
+
+        int setsBeforeOverride = store.BufferSetCalls;
+        await fusionCache.SetAsync("qry:run:t1:override", "snap-override", static o => o.SkipDistributedCacheWrite = false);
+        await Assert.That(store.BufferSetCalls).IsEqualTo(setsBeforeOverride + 1);
+
+        await hybridCache.SetAsync("qry:run:t1:after", "snap-after");
+        await Assert.That(store.BufferSetCalls).IsEqualTo(setsBeforeOverride + 1);
+
+        int publishesBeforeOverride = backplane.PublishedKeys.Count;
+        await fusionCache.SetAsync("imm:digest:override", ImmutableCacheBytes.CopyFrom("c"u8), static o => o.SkipBackplaneNotifications = false);
+        await Assert.That(backplane.PublishedKeys.Count).IsGreaterThan(publishesBeforeOverride);
+
+        int publishesAfterOverride = backplane.PublishedKeys.Count;
+        await hybridCache.SetAsync("imm:digest:after", ImmutableCacheBytes.CopyFrom("d"u8));
+        await Assert.That(backplane.PublishedKeys.Count).IsEqualTo(publishesAfterOverride);
+    }
+
+    private sealed class ObservingEntryOptionsProvider(FusionCacheEntryOptionsProvider inner) : FusionCacheEntryOptionsProvider
+    {
+        public Dictionary<string, (FusionCacheEntryOptions? Options, bool CanMutate)> Records { get; } = new(StringComparer.Ordinal);
+
+        public override FusionCacheEntryOptions? GetEntryOptions(
+            FusionCacheEntryOptionsProviderContext ctx,
+            string key,
+            out bool canMutate)
+        {
+            var options = inner.GetEntryOptions(ctx, key, out canMutate);
+            this.Records[key] = (options, canMutate);
+            return options;
+        }
+    }
+
     private static ServiceProvider BuildWithBufferCache(CountingBufferDistributedCache store)
     {
         var services = new ServiceCollection();
