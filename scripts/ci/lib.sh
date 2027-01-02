@@ -115,7 +115,7 @@ use_dual_target_sdk() {
   [[ -x /opt/dotnet11/dotnet ]] || die "SDK 11 is required for dual-target checks"
   # The SDK 11 root gets the image's .NET 10 runtimes and targeting packs beside it for net10.0,
   # the same layout lvlup-sw/.github ci/workloads/unified-release-pack.sh builds for a release.
-  local sdk="$1/dotnet-sdk11" image_root kind version
+  local sdk="$1/dotnet-sdk11" image_root kind version host_pack
   mkdir "$sdk"
   cp -a /opt/dotnet11/. "$sdk/"
   image_root=$(dirname "$(readlink -f "$(command -v dotnet)")")
@@ -123,6 +123,14 @@ use_dual_target_sdk() {
     [[ -d "$image_root/$kind" ]] || continue
     mkdir -p "$sdk/$kind"
     for version in "$image_root/$kind"/*; do
+      [[ -e "$sdk/$kind/${version##*/}" ]] || ln -s "$version" "$sdk/$kind/${version##*/}"
+    done
+  done
+  for host_pack in "$image_root"/packs/Microsoft.NETCore.App.Host.*; do
+    [[ -d "$host_pack" ]] || continue
+    kind="packs/${host_pack##*/}"
+    mkdir -p "$sdk/$kind"
+    for version in "$host_pack"/*; do
       [[ -e "$sdk/$kind/${version##*/}" ]] || ln -s "$version" "$sdk/$kind/${version##*/}"
     done
   done

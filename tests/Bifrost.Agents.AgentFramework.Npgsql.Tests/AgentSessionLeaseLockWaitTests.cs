@@ -31,6 +31,9 @@ public sealed class AgentSessionLeaseLockWaitTests
 
     private static readonly TimeSpan Lease = TimeSpan.FromSeconds(3);
 
+    [Before(Class)]
+    public static Task WarmTemplateAsync() => SessionBench.WarmTemplateAsync();
+
     [Test]
     public async Task ACommitWhoseLeaseExpiresDuringTheLockWaitIsStaleAndStoresNothing()
     {
@@ -402,30 +405,36 @@ public sealed class AgentSessionLeaseLockWaitTests
 
         public string WorkloadConnectionString => this.role.ConnectionString;
 
+        public static async Task WarmTemplateAsync()
+        {
+            string? baseConnectionString = Environment.GetEnvironmentVariable("BIFROST_ALLOCATION_TEST_CONN");
+            if (string.IsNullOrWhiteSpace(baseConnectionString))
+            {
+                return;
+            }
+
+            await using var leased = await PostgresTestTemplateDatabase.LeaseFromTemplateAsync(
+                baseConnectionString,
+                "agent_session_lease",
+                "agent_lease",
+                InitializeTemplateAsync);
+        }
+
         public static async Task<SessionBench> CreateAsync(TimeSpan leaseDuration)
         {
             string baseConnectionString = LockWaitHarness.RequireConnectionString();
-            NpgsqlConnectionStringBuilder admin = new(baseConnectionString) { Database = "postgres", Pooling = false };
-            string databaseName = "agent_lease_" + Guid.NewGuid().ToString("N");
-            await ExecuteAsync(admin.ConnectionString, Bifrost.Tests.Shared.AsyncResourceStack.CreateDatabaseSql(databaseName));
-            string owner = new NpgsqlConnectionStringBuilder(baseConnectionString) { Database = databaseName, Pooling = false }.ConnectionString;
+            (string databaseName, string owner, string adminConnectionString) = await PostgresTestTemplateDatabase.CreateFromTemplateAsync(
+                baseConnectionString,
+                "agent_session_lease",
+                "agent_lease",
+                InitializeTemplateAsync);
             LockWaitWorkloadRole? role = null;
             NpgsqlDataSource? workloadSource = null;
             try
             {
-                await using (NpgsqlDataSource ownerSource = BifrostNpgsqlDataSourceDefaults.CreatePooled(owner))
-                await using (PostgresDurableAgentSessionStore installer = new(ownerSource))
-                await using (var connectionScope = await WorkflowConnectionScope.OpenAsync(ownerSource))
-                await using (NpgsqlTransaction transaction = await connectionScope.Connection.BeginTransactionAsync(IsolationLevel.ReadCommitted))
-                {
-                    await new PostgresAllocator().InitializeAsync(transaction);
-                    await installer.InitializeAsync(transaction);
-                    await FencedCommit.CommitOnceAsync(transaction);
-                }
-
                 role = await LockWaitWorkloadRole.CreateAsync(owner, "bifrost_effects");
                 workloadSource = BifrostNpgsqlDataSourceDefaults.CreatePooled(role.ConnectionString);
-                return new SessionBench(admin.ConnectionString, databaseName, owner, role, workloadSource, leaseDuration);
+                return new SessionBench(adminConnectionString, databaseName, owner, role, workloadSource, leaseDuration);
             }
             catch
             {
@@ -441,7 +450,7 @@ public sealed class AgentSessionLeaseLockWaitTests
 
                 try
                 {
-                    await ExecuteAsync(admin.ConnectionString, $"DROP DATABASE IF EXISTS {PgIdentifier.Quote(databaseName)} WITH (FORCE)");
+                    await ExecuteAsync(adminConnectionString, $"DROP DATABASE IF EXISTS {PgIdentifier.Quote(databaseName)} WITH (FORCE)");
                 }
                 catch
                 {
@@ -540,6 +549,17 @@ public sealed class AgentSessionLeaseLockWaitTests
             await this.workload.DisposeAsync();
             await this.role.DisposeAsync();
             await ExecuteAsync(this.adminConnectionString, $"DROP DATABASE IF EXISTS {PgIdentifier.Quote(this.databaseName)} WITH (FORCE)");
+        }
+
+        private static async Task InitializeTemplateAsync(string connectionString, CancellationToken cancellationToken)
+        {
+            await using NpgsqlDataSource ownerSource = BifrostNpgsqlDataSourceDefaults.CreatePooled(connectionString);
+            await using PostgresDurableAgentSessionStore installer = new(ownerSource);
+            await using var connectionScope = await WorkflowConnectionScope.OpenAsync(ownerSource, cancellationToken);
+            await using NpgsqlTransaction transaction = await connectionScope.Connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
+            await new PostgresAllocator().InitializeAsync(transaction, cancellationToken);
+            await installer.InitializeAsync(transaction, cancellationToken);
+            await FencedCommit.CommitOnceAsync(transaction, cancellationToken);
         }
 
         private static async Task ExecuteAsync(string connectionString, string sql)

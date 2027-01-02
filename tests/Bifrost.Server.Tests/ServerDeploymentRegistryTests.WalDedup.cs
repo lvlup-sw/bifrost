@@ -103,6 +103,21 @@ public sealed partial class ServerDeploymentRegistryTests
         await Assert.That(((JsonElement)hydratedExplicit!.Request!).GetProperty("count").GetInt32()).IsEqualTo(99);
     }
 
+    /// <summary>Malformed checkpoint references or unavailable checkpoint state cannot be treated as an empty request.</summary>
+    [Test]
+    [Arguments("\"r\":\"unrecognized\"", true)]
+    [Arguments("\"r\":\"s\"", false)]
+    [Arguments("\"r\":\"p\"", false)]
+    [Arguments("\"q\":42,\"r\":\"p\"", true)]
+    [Arguments("\"other\":1", true)]
+    public async Task MissingOrAmbiguousStoredInputIsRejectedBeforeDispatch(string source, bool hasState)
+    {
+        string json = $$$"""{"j":"work","k":"stable","s":"input","u":"2030-01-01T00:00:00Z",{{{source}}}}""";
+        var failure = Assert.Throws<JsonException>(() =>
+            ServerWorkflowRuntime.DeserializeStoredStagedDispatch(json, statePayload: null, out _, hasState: hasState));
+        await Assert.That(failure).IsNotNull();
+    }
+
     /// <summary>
     /// Verifies that both state-identity (<c>"r":"s"</c>) and custom-expression (<c>"r":"p"</c>) 32 KiB
     /// portable runs store compact <c>staged_dispatch</c> rows without <c>"q"</c>, and recover cleanly on a
@@ -195,7 +210,7 @@ public sealed partial class ServerDeploymentRegistryTests
     [NotInParallel]
     public async Task Server32KiBRandomPayloadWalMatchesEmbeddedFloorWithinTenPercent()
     {
-        await using var db = await PrivateDatabase.CreateAsync(RequireDatabase());
+        await using var db = await PrivateDatabase.CreateAsync(ServerPerformanceDatabase.GetConnectionString());
         await using var worker = await StartSdkWorkerAsync("wal-guard-worker", builder => builder
             .AddJobContract(PayloadContract())
             .AddRawJobHandler("work", 1, (_, input, _) => ValueTask.FromResult(
@@ -234,7 +249,10 @@ public sealed partial class ServerDeploymentRegistryTests
         long embeddedWalBytes = await ReadWalBytesSinceAsync(db.ConnectionString, embeddedStartLsn);
 
         long maxStagedBytes = await MaxStagedDispatchBytesAsync(db.ConnectionString);
+        await RecordWalPairAsync(measuredRuns, serverWalBytes, embeddedWalBytes, maxStagedBytes);
         await Assert.That(maxStagedBytes).IsLessThan(512L);
+        await Assert.That(serverWalBytes).IsGreaterThan(0L);
+        await Assert.That(embeddedWalBytes).IsGreaterThan(0L);
         double ratio = (double)serverWalBytes / embeddedWalBytes;
         await Assert.That(ratio).IsLessThanOrEqualTo(1.10).Because(
             $"Server WAL ({serverWalBytes} B, {serverWalBytes / measuredRuns} B/run) exceeded 1.10x Embedded floor ({embeddedWalBytes} B, {embeddedWalBytes / measuredRuns} B/run); ratio={ratio:F3}");
@@ -417,6 +435,18 @@ public sealed partial class ServerDeploymentRegistryTests
         await Assert.That(needsProgramForExplicit).IsFalse();
         await Assert.That(restoredExplicit).IsNotNull();
         await Assert.That(((JsonElement)restoredExplicit!.Request!).GetProperty("count").GetInt32()).IsEqualTo(7);
+    }
+
+    private static async Task RecordWalPairAsync(int runs, long server, long embedded, long staged)
+    {
+        if (Environment.GetEnvironmentVariable("BIFROST_EVIDENCE") is not { Length: > 0 } output)
+        {
+            return;
+        }
+
+        Directory.CreateDirectory(output);
+        await File.WriteAllTextAsync(Path.Combine(output, "staged-dispatch-wal.csv"),
+            FormattableString.Invariant($"runs,server_bytes,embedded_bytes,max_staged_bytes\n{runs},{server},{embedded},{staged}\n"));
     }
 
     private static string CreateIncompressiblePayload(int targetBytes, int seed)

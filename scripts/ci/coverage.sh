@@ -41,7 +41,9 @@ GENERATOR_PARALLELISM=2
 DURABLE_PARALLELISM=4
 SERVER_PARALLELISM=3
 BEHAVIORAL_PARALLELISM=2
+parallel_generators=false
 if command -v nproc >/dev/null && (( $(nproc) >= 8 )); then
+  parallel_generators=true
   GENERATOR_PARALLELISM=4
   DURABLE_PARALLELISM=8
   SERVER_PARALLELISM=4
@@ -77,6 +79,7 @@ PROJECTS=(
   tests/Bifrost.Ontology.Tests/Bifrost.Ontology.Tests.csproj
   tests/Bifrost.Quartz.Tests/Bifrost.Quartz.Tests.csproj
   tests/Bifrost.SampleCatalogs.Tests/Bifrost.SampleCatalogs.Tests.csproj
+  tests/Bifrost.Scenarios/Bifrost.Scenarios.csproj
   tests/Bifrost.Server.Sdk.Tests/Bifrost.Server.Sdk.Tests.csproj
   tests/Bifrost.Server.Tests/Bifrost.Server.Tests.csproj
   tests/Bifrost.Services.Tests/Bifrost.Services.Tests.csproj
@@ -88,14 +91,7 @@ PROJECTS=(
 )
 
 check_roster() {
-  local discovered expected
-  discovered=$(find tests -mindepth 2 -maxdepth 2 -path 'tests/*Tests/*.csproj' \
-    ! -path '*Benchmarks.Tests*' ! -path '*Contracts.Tests*' | LC_ALL=C sort)
-  expected=$(printf '%s\n' "${PROJECTS[@]}" | LC_ALL=C sort)
-  if [[ "$discovered" != "$expected" ]]; then
-    diff <(echo "$expected") <(echo "$discovered") >&2 || true
-    die 'test projects differ from the coverage roster in scripts/ci/coverage.sh'
-  fi
+  python3 -I scripts/ci/coverage_roster.py "${PROJECTS[@]}"
 }
 
 pg_bindir() {
@@ -263,6 +259,7 @@ run_project() {
     require_lock_wait_cases "$output/lock-wait-ledger.tsv" "$(basename "$project" .csproj)"
   fi
   case "$project" in
+    */Bifrost.Scenarios.csproj) python3 -I scripts/ci/coverage_roster.py --scenarios "$output/tests.trx" || return ;;
     */Bifrost.Server.Tests.csproj) require_acceptance_cases "$output/tests.trx" ;;
   esac
 }
@@ -291,24 +288,33 @@ project_index() {
   die "$1 is missing from the coverage roster"
 }
 
-# Transport and Concurrency tests have one-second deadlines, so they run alone
-# first. Then four lanes share the runner:
-# - durable: Durable, Quartz and Templates share the allocation database, so they stay in
-#   one lane.
-# - roslyn: the Roslyn suite uses private test binaries and no database. It
-#   uses at most four processors and leaves room for the other lanes.
+# Transport and Concurrency have one-second deadlines. Redis measures an
+# 800 ms fallback with the wake suppressed. Run each before the busy lanes.
+# - durable: keep the allocation suites in order. Smaller runners run Scenarios
+#   and Durable before the other lanes to avoid competing with Server for the database.
+# - roslyn: the analyzer and in-memory suites use private binaries and no database.
 # - behavioral: the PostgreSQL generator suite, then the small suites.
 # - core: the remaining larger suites.
 # Every roster project must be in exactly one lane; run_tests checks that.
-SOLO=(Bifrost.Concurrency.Tests Bifrost.Transport.Tests)
-LANE_DURABLE=(Bifrost.Durable.Net11.Tests Bifrost.Durable.Tests Bifrost.Durable.Wolverine.Tests Bifrost.Quartz.Tests Bifrost.Templates.Tests)
-LANE_ROSLYN=(Bifrost.Generators.Tests Bifrost.Analyzers.Tests)
+SOLO=(Bifrost.Concurrency.Tests Bifrost.Transport.Tests Bifrost.Durable.Redis.Tests)
+ALLOCATION=(Bifrost.Scenarios Bifrost.Durable.Tests)
+LANE_DURABLE=(Bifrost.Durable.Net11.Tests Bifrost.Durable.Wolverine.Tests Bifrost.Quartz.Tests Bifrost.Templates.Tests)
+LANE_ROSLYN=(Bifrost.Analyzers.Tests Bifrost.Services.Tests Bifrost.Ontology.Tests)
+# The consumer probe builds both target frameworks and three invalid roles.
+# On smaller runners this competes with the database suites for the full
+# four-minute build deadline. Keep the same probe and its original timeout.
+if [[ $parallel_generators == true ]]; then
+  LANE_DURABLE=("${ALLOCATION[@]}" "${LANE_DURABLE[@]}")
+  LANE_ROSLYN=(Bifrost.Generators.Tests "${LANE_ROSLYN[@]}")
+else
+  SOLO+=(Bifrost.Generators.Tests "${ALLOCATION[@]}")
+fi
 LANE_BEHAVIORAL=(Bifrost.Agents.AgentFramework.Npgsql.Tests Bifrost.Agents.AgentFramework.Tests Bifrost.Agents.Mcp.Tests Bifrost.Agents.Tests
-  Bifrost.Architecture.Tests Bifrost.Caching.Fusion.Tests Bifrost.Durable.Redis.Tests Bifrost.EnumJson.SourceGeneration.Tests
+  Bifrost.Architecture.Tests Bifrost.Caching.Fusion.Tests Bifrost.EnumJson.SourceGeneration.Tests
   Bifrost.Inspector.Tests Bifrost.Infrastructure.Tests Bifrost.Ontology.Embeddings.Tests
   Bifrost.Server.Sdk.Tests Bifrost.Testing.Tests
   Bifrost.WorkerRunner.Docker.Tests Bifrost.WorkerRunner.Testing.Tests)
-LANE_CORE=(Bifrost.Server.Tests Bifrost.Tests Bifrost.Services.Tests Bifrost.Ontology.Tests Bifrost.Ontology.Generators.Tests
+LANE_CORE=(Bifrost.Server.Tests Bifrost.Tests Bifrost.Ontology.Generators.Tests
   Bifrost.Ontology.MCP.Hosting.Tests Bifrost.Ontology.MCP.Tests Bifrost.Ontology.Npgsql.Tests Bifrost.SampleCatalogs.Tests)
 
 run_tests() {

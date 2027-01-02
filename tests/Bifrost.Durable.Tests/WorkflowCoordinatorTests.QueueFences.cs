@@ -110,6 +110,11 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(await fixture.ClaimAsync(queue.Tenant, await EnqueueAsync(fixture, queue))).IsNotNull();
     }
 
+    /// <remarks>
+    /// Race admission against both pause requests. Join the admission before taking the
+    /// first claim's shared generation lock. Even a rejected claim holds that lock until
+    /// commit, and the concurrent admission must update the same generation.
+    /// </remarks>
     [Test]
     [Property("Consumer", "320")]
     public async Task QueuePauseFencesAllClaims()
@@ -138,6 +143,7 @@ public sealed partial class WorkflowCoordinatorTests
         var pause = CommandFor(queue, "Pause");
         var enqueue = EnqueueAsync(fixture, queue);
         await Task.WhenAll(ConfirmAsync(client, pause), ConfirmAsync(peer, pause));
+        var admittedDuringPause = await enqueue;
         await Assert.That((await peer.ManageQueueAsync(CommandFor(queue))).Revision).IsEqualTo(2);
         await Bifrost.Tests.Shared.AsyncResourceStack.StopWebApplicationAsync(host);
         await using var dbScope = await WorkflowConnectionScope.OpenAsync(fixture.Database);
@@ -146,7 +152,7 @@ public sealed partial class WorkflowCoordinatorTests
         await using (var tx = await db.BeginTransactionAsync())
         {
             await Assert.That(await allocator.ClaimAsync(tx, queue.Tenant, pending, TimeSpan.FromMinutes(1))).IsNull();
-            await Assert.That(await allocator.ClaimAsync(tx, queue.Tenant, await enqueue, TimeSpan.FromMinutes(1))).IsNull();
+            await Assert.That(await allocator.ClaimAsync(tx, queue.Tenant, admittedDuringPause, TimeSpan.FromMinutes(1))).IsNull();
             var done = await allocator.CompleteAsync(tx, queue.Tenant, active, first.LeaseId, new(AllocationOutcomeKind.Succeeded, "stored"));
             await Assert.That(done.Status).IsEqualTo(OutcomeStatus.Applied);
             await FencedCommit.CommitOnceAsync(tx);

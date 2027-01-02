@@ -33,7 +33,7 @@ internal sealed class ServerMemoWriteLane : IAsyncDisposable
             maxBatchSize: 64,
             maxConcurrency: 2,
             minLinger: TimeSpan.Zero,
-            maxLinger: TimeSpan.FromMicroseconds(500));
+            maxLinger: TimeSpan.FromMilliseconds(1));
     }
 
     /// <summary>Gets the number of coalesced memo-write SQL batches executed.</summary>

@@ -2,8 +2,12 @@
 import copy
 import importlib.util
 import json
+import os
 from pathlib import Path
+import shutil
+import subprocess
 import sys
+import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -165,6 +169,48 @@ steps:
         self.assertEqual(steps[1]['artifact_paths'], ['one', 'two'])
 
 
+class LocalAgentTests(unittest.TestCase):
+    def test_local_list_uses_an_isolated_agent_dry_run(self):
+        with tempfile.TemporaryDirectory() as directory:
+            self.check_agent(Path(directory))
+
+    def check_agent(self, root):
+        env = dict(PATH=str(root) + os.pathsep + os.environ["PATH"], HOME=str(root),
+                   GIT_CONFIG_NOSYSTEM="1", LOCAL_CI_ENGINE="false", BUILDKITE_JOB_ID="inherited",
+                   BUILDKITE_AGENT_ACCESS_TOKEN="inherited", BUILDKITE_AGENT_ENDPOINT="inherited")
+
+        def run(*command):
+            result = subprocess.run(command, cwd=root, capture_output=True, text=True, env=env)
+            self.assertEqual(0, result.returncode, result.stderr)
+            return result.stdout
+
+        agent = root / "buildkite-agent"
+        agent.write_text("""#!/bin/sh
+set -eu
+if [ "$1" = --version ]; then echo 'buildkite-agent version 3.115.0'; exit 0; fi
+test "$1 $2 $3" = 'pipeline upload --dry-run'
+test "$BUILDKITE_AGENT_ACCESS_TOKEN" = offline-parser
+test "$BUILDKITE_AGENT_ENDPOINT" = http://127.0.0.1:1
+test -z "${BUILDKITE_JOB_ID:-}"
+cat .buildkite/pipeline.yml
+""")
+        agent.chmod(0o700)
+        run("git", "init", "-q")
+        run("git", "config", "user.name", "Local test")
+        run("git", "config", "user.email", "test@localhost")
+        run("git", "commit", "--quiet", "--allow-empty", "-m", "base")
+        base = run("git", "rev-parse", "HEAD").strip()
+        (root / ".buildkite").mkdir()
+        pipeline = dict(image="ghcr.io/lvlup-sw/ci-worker-validation:stable", steps=[dict(key="dry", command="true")])
+        (root / ".buildkite/pipeline.yml").write_text(json.dumps(pipeline))
+        for name in ("local.sh", "local_pipeline.py"):
+            shutil.copy(ROOT / "scripts/ci" / name, root / name)
+        run("git", "add", ".buildkite", "local.sh", "local_pipeline.py")
+        run("git", "commit", "--quiet", "-m", "add pipeline")
+        result = run("bash", "local.sh", "--list", "--no-fetch", "--base", base)
+        self.assertIn("dry", result)
+
+
 class BenchDriverTests(unittest.TestCase):
     def test_the_step_of_a_product_change_builds_the_bench_drivers(self):
         """The coverage step runs for src/**, and bifrost.slnx does not have the drivers."""
@@ -187,6 +233,10 @@ class RepositoryPipelineTests(unittest.TestCase):
                 'src/Bifrost.Contracts/WireJson.cs', 'contracts/main.tsp',
             ]),
             ('schema-migrations', 'scripts/ci/durable-validation.sh schema-migrations', [
+                'scripts/ci/workflow-preflight.sh',
+                'docs/operations/service-release.md',
+                'src/Shared/BifrostTransport/DiscoveryContracts.cs',
+                'src/Bifrost.Platform.Contracts/fixtures/service-definition-v4/cases.json',
                 'scripts/ci/services.sh',
                 'scripts/ci/postgres-image.txt',
             ]),

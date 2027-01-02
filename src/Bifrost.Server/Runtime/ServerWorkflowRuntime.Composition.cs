@@ -59,6 +59,7 @@ public sealed partial class ServerWorkflowRuntime
         string deploymentId,
         DurableCoordinator.EmbeddedKernelTransition planned,
         StateEnvelopeV1 envelope,
+        DateTimeOffset now,
         int expectedRevision,
         int? composesFromRevision)
     {
@@ -67,7 +68,6 @@ public sealed partial class ServerWorkflowRuntime
             return (planned, null);
         }
 
-        var now = this.clock.GetUtcNow();
         try
         {
             return EmbeddedWorkflowKernelStore.PlanKernelComposition(
@@ -339,6 +339,7 @@ public sealed partial class ServerWorkflowRuntime
         }
 
         await FencedCommit.CommitOnceAsync(transaction, cancellationToken);
+        await this.EvictObservedSnapshotAsync(input.Run.Tenant, input.Run.WorkflowName, input.Run.WorkflowVersion, input.Run.Scope);
         return (followed.Code, applied.Facts.Now, followed.Committed);
     }
 
@@ -386,19 +387,24 @@ public sealed partial class ServerWorkflowRuntime
             ?? throw new InvalidOperationException("Resting run payload requires ContinuationContext.");
         var currentState = context.CurrentState
             ?? throw new InvalidOperationException("Resting run payload requires CurrentState.");
-        if (await this.ResolveProgramAsync(grant.Tenant, run.DeploymentId, run.GraphDigest, cancellationToken) is not { } program ||
-            program.PlanPosition(
+        if (await this.ResolveProgramAsync(grant.Tenant, run.DeploymentId, run.GraphDigest, cancellationToken) is not { } program)
+        {
+            return (new AllocationOutcome(AllocationOutcomeKind.None, Reason: "PortableProgramUnavailable"), null);
+        }
+
+        var recordedAt = await this.PortablePlanInstantAsync(program, cancellationToken);
+        if (program.PlanPosition(
                 program.Run(run.Scope, run.Generation, run.WorkflowName, run.WorkflowVersion),
                 context.ExpectedRunRevision,
                 string.IsNullOrEmpty(context.CurrentNode) ? null : context.CurrentNode,
                 UnwrapOrSerializeJsonElement(currentState.Payload),
                 LoopsOf(context.LoopIterations),
-                this.clock.GetUtcNow()) is not { } planned)
+                recordedAt) is not { } planned)
         {
             return (new AllocationOutcome(AllocationOutcomeKind.None, Reason: "PortableProgramUnavailable"), null);
         }
 
-        var transition = this.ToServerTransition(program, run.DeploymentId, planned, currentState, context.ExpectedRunRevision);
+        var transition = this.ToServerTransition(program, run.DeploymentId, planned, currentState, recordedAt, context.ExpectedRunRevision);
         return await this.CommitPortableTransitionAsync(
             lane, grant, grant, lease, run, transition, new AllocationOutcome(AllocationOutcomeKind.Succeeded), fromDispatcherWorker, cancellationToken);
     }
@@ -410,22 +416,39 @@ public sealed partial class ServerWorkflowRuntime
     /// again. A locked parent gives <c>Busy</c>, and the same plan goes again.
     /// </summary>
     /// <returns>True when the row is for a parent that waits for children or for a join.</returns>
-    private async ValueTask<bool> TryWakeParentAsync(WorkflowKernel.DueSleepCursor due, CancellationToken cancellationToken)
+    private ValueTask<bool> TryWakeParentAsync(WorkflowKernel.DueSleepCursor due, CancellationToken cancellationToken) =>
+        this.TryWakeParentAsync(due.Tenant, due.Run, null, cancellationToken);
+
+    /// <summary>Serve the exact parent immediately. Its durable deadline covers the loss of the finish reply.</summary>
+    private async ValueTask ResumeInlineJoinAsync(ServerPoolLane lane, WorkflowKernel.InlineJoin claim)
     {
-        if (!ServerProgramPlanner.IsProgramDeployment(due.Run.DeploymentId))
+        this.ArmLocalWakeTimer(claim.Until, notifyPeers: false, lane.Name);
+        try
+        {
+            _ = await this.TryWakeParentAsync(claim.Tenant, claim.Parent, claim, this.resources.StopToken);
+        }
+        catch (Exception error)
+        {
+            WakeTimerFaulted(this.Logger, error);
+        }
+    }
+
+    private async ValueTask<bool> TryWakeParentAsync(string tenant, WorkflowKernel.Run parent, WorkflowKernel.InlineJoin? claim, CancellationToken cancellationToken)
+    {
+        if (!ServerProgramPlanner.IsProgramDeployment(parent.DeploymentId))
         {
             return false;
         }
 
         var stored = await this.kernel.ReadRunSnapshotAsync(
-            KeyOf(due.Tenant, due.Run.WorkflowName, due.Run.WorkflowVersion, due.Run.Scope), callerTransaction: null, cancellationToken);
-        if (stored is null || !IsWaitingParent(stored) ||
-            await this.ResolveProgramAsync(due.Tenant, stored.DeploymentId, stored.GraphDigest, cancellationToken) is not { } program)
+            KeyOf(tenant, parent.WorkflowName, parent.WorkflowVersion, parent.Scope), callerTransaction: null, cancellationToken);
+        if (stored is null || !IsWaitingParent(stored) || (claim is not null && !claim.Matches(stored)) ||
+            await this.ResolveProgramAsync(tenant, stored.DeploymentId, stored.GraphDigest, cancellationToken) is not { } program)
         {
             return false;
         }
 
-        var run = due.Run.PinnedAs(stored);
+        var run = parent.PinnedAs(stored);
         var identity = program.Run(run.Scope, run.Generation, run.WorkflowName, run.WorkflowVersion);
         string storedStateJson = stored.StateJson ?? throw new InvalidOperationException("Waiting parent snapshot requires StateJson.");
         var storedEnvelope = DeserializeStoredStateEnvelope(storedStateJson)
@@ -444,23 +467,23 @@ public sealed partial class ServerWorkflowRuntime
             if (transition is not null)
             {
                 var wakeInput = wake ?? throw new InvalidOperationException("Parent wake transition requires a WaitInput.");
-                (code, _, bool nextWaitsForSignal) = await this.ApplyDecidedInputAsync(due.Tenant, run, stored.Revision, wakeInput, transition, cancellationToken, maxAttempts: 1);
-                await OfferNextSignalsAsync(due, cancellationToken, run, nextWaitsForSignal);
+                (code, _, bool nextWaitsForSignal) = await this.ApplyDecidedInputAsync(tenant, run, stored.Revision, wakeInput, transition, cancellationToken, maxAttempts: 1);
+                await OfferNextSignalsAsync(tenant, cancellationToken, run, nextWaitsForSignal);
             }
             else if (refill is not null)
             {
                 code = await this.StartChildrenAsync(
-                    due.Tenant, run, stored.Revision, refill, pool: null, claim: null, transaction: null, cancellationToken, waitForLock: false);
+                    tenant, run, stored.Revision, refill, pool: null, claim: null, transaction: null, cancellationToken, waitForLock: false);
                 HintCommittedChildren(refill, code);
             }
             else if (rollback is var (step, close))
             {
-                code = await this.CommitRollbackStepAsync(this.kernel, due.Tenant, run, step, claim: null, carrier: null, close, cancellationToken);
+                code = await this.CommitRollbackStepAsync(this.kernel, tenant, run, step, claim: null, carrier: null, close, cancellationToken);
             }
             else if (wake is not null)
             {
                 code = (await this.kernel.ApplyWaitInputsAsync([wake], this.WaitInputOptions(), cancellationToken))[0].Code;
-                NotifyCommittedParent(due, run, code);
+                NotifyCommittedParent(tenant, run, code);
             }
             else
             {
@@ -491,23 +514,23 @@ public sealed partial class ServerWorkflowRuntime
             this.HintRunReadyRows();
         }
 
-        void NotifyCommittedParent(WorkflowKernel.DueSleepCursor due, WorkflowKernel.Run run, WorkflowKernel.WaitInputCode code)
+        void NotifyCommittedParent(string tenant, WorkflowKernel.Run run, WorkflowKernel.WaitInputCode code)
         {
             if (code == WorkflowKernel.WaitInputCode.Applied)
             {
-                this.PulseAttachWaiters(due.Tenant, run.WorkflowName, run.WorkflowVersion, run.Scope);
+                this.PulseAttachWaiters(tenant, run.WorkflowName, run.WorkflowVersion, run.Scope);
             }
         }
 
         async ValueTask OfferNextSignalsAsync(
-            WorkflowKernel.DueSleepCursor due,
+            string tenant,
             CancellationToken cancellationToken,
             WorkflowKernel.Run run,
             bool nextWaitsForSignal)
         {
             if (nextWaitsForSignal)
             {
-                await this.OfferStoredSignalsAsync(due.Tenant, run.WorkflowName, run.WorkflowVersion, run.Scope, cancellationToken);
+                await this.OfferStoredSignalsAsync(tenant, run.WorkflowName, run.WorkflowVersion, run.Scope, cancellationToken);
             }
         }
     }
@@ -572,7 +595,7 @@ public sealed partial class ServerWorkflowRuntime
             {
                 EmbeddedWorkflowKernelStore.KernelParentWake.Input input => (
                     input.Wake,
-                    this.ToServerTransition(program, run.DeploymentId, input.Transition, envelope, stored.Revision, composesFromRevision: stored.Revision + 1),
+                    this.ToServerTransition(program, run.DeploymentId, input.Transition, envelope, stored.Now, stored.Revision, composesFromRevision: stored.Revision + 1),
                     null,
                     null),
                 EmbeddedWorkflowKernelStore.KernelParentWake.Refill refill => (null, null, this.ToServerStart(program, run.DeploymentId, envelope, refill.Start), null),

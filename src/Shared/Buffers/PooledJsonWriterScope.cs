@@ -256,7 +256,7 @@ internal struct PooledJsonWriterScope : IDisposable
         return RentCore(options, slot);
     }
 
-    /// <summary>Buffers at most the requested number of committed bytes with relaxed UTF-8 JSON encoding.</summary>
+    /// <summary>Buffers at most the requested number of committed bytes with default JSON escaping.</summary>
     internal static PooledJsonWriterScope RentBounded(int maxBytes) =>
         new(maxBytes, measure: false);
 
@@ -289,7 +289,7 @@ internal struct PooledJsonWriterScope : IDisposable
         cachedSerializerWriter = null;
         if (active is null)
         {
-            return new Utf8JsonWriter(target, new JsonWriterOptions { MaxDepth = SerializerDepth, Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping });
+            return new Utf8JsonWriter(target, DefaultEscapingOptions with { MaxDepth = SerializerDepth });
         }
 
         active.Reset(target);

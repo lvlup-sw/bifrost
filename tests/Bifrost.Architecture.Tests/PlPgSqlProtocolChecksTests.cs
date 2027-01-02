@@ -935,7 +935,11 @@ public sealed partial class PlPgSqlProtocolChecksTests
         await Assert.That(bodies.TryGetValue("bifrost_server.enqueue_caller_tx_run_v1", out var enqueueBody)).IsTrue()
             .Because("PG010: migration #23 must define bifrost_server.enqueue_caller_tx_run_v1");
 
+        const string reserve = "bifrost_server.reserve_caller_ticket_v1";
+        await Assert.That(bodies.TryGetValue(reserve, out var reservation)).IsTrue();
+        await Assert.That(enqueueBody!).Contains(reserve);
         var violations = CheckCallerTxPoolLocks("bifrost_server.enqueue_caller_tx_run_v1", enqueueBody!);
+        violations.AddRange(CheckCallerTxPoolLocks(reserve, reservation!));
         await Assert.That(violations).IsEmpty()
             .Because("PG010: caller-tx admission must not lock shared pool or pending-count rows:\n" + string.Join("\n", violations));
 
@@ -965,12 +969,20 @@ public sealed partial class PlPgSqlProtocolChecksTests
         await Assert.That(CheckCallerTxPoolLocks("broken_for_update", brokenForUpdate)).IsNotEmpty();
         await Assert.That(CheckCallerTxPoolLocks("broken_counter_update", brokenCounterUpdate)).IsNotEmpty();
         await Assert.That(CheckCallerTxPoolLocks("broken_insert_do_nothing", brokenInsertDoNothing)).IsNotEmpty();
+
+        await Assert.That(CheckCallerTxPoolLocks("broken_share",
+            "SELECT * FROM bifrost_allocation.pool AS p FOR KEY SHARE OF p;")).IsNotEmpty();
+        await Assert.That(CheckCallerTxPoolLocks("broken_delete",
+            "DELETE FROM bifrost_server.workflow_pool_pending_count WHERE pool = p_pool;")).IsNotEmpty();
+        await Assert.That(CheckCallerTxPoolLocks("independent",
+            "SELECT 1 FROM bifrost_allocation.pool; SELECT 1 FROM bifrost_server.workflow_run FOR UPDATE;")).IsEmpty();
     }
 
     private static List<string> CheckCallerTxPoolLocks(string fnName, string body)
     {
         var problems = new List<string>();
-        if (CallerTxSharedPoolLockRegex().IsMatch(body))
+        if (body.Split(';').Any(static sql =>
+            CallerTxSharedPoolRegex().IsMatch(sql) && CallerTxWriteOrLockRegex().IsMatch(sql)))
         {
             problems.Add($"PG010: '{fnName}' locks or mutates a shared pool/counter row inside caller-tx admission.");
         }
@@ -1524,8 +1536,11 @@ public sealed partial class PlPgSqlProtocolChecksTests
     [GeneratedRegex(@"\bFOR\s+(?:NO\s+KEY\s+)?UPDATE\b", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
     private static partial Regex ForUpdateRegex();
 
-    [GeneratedRegex(@"(?:\bINSERT\s+INTO\s+(?:bifrost_allocation\.pool(?:_tenant_active)?|bifrost_server\.workflow_pool(?:_tenant)?_pending_count)\b|(?:FROM|UPDATE)\s+(?:bifrost_allocation\.pool(?:_tenant_active)?|bifrost_server\.workflow_pool(?:_tenant)?_pending_count)\b[\s\S]{0,240}?(?:FOR\s+(?:NO\s+KEY\s+)?UPDATE|SET\s+))", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
-    private static partial Regex CallerTxSharedPoolLockRegex();
+    [GeneratedRegex(@"\b(?:bifrost_allocation\.pool(?:_tenant_active)?|bifrost_server\.workflow_pool(?:_tenant)?_pending_count)\b", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
+    private static partial Regex CallerTxSharedPoolRegex();
+
+    [GeneratedRegex(@"\b(?:INSERT\s+INTO|UPDATE|DELETE\s+FROM|MERGE\s+INTO|LOCK\s+TABLE|TRUNCATE|FOR\s+(?:KEY\s+)?SHARE)\b", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
+    private static partial Regex CallerTxWriteOrLockRegex();
 
     [GeneratedRegex(@"\bSELECT\b(?:(?!\bFROM\s*\().){0,400}?\bclock_timestamp\s*\(\s*\)(?:(?!\bFROM\s*\().){0,200}?\bFROM\s+locked\b", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase | RegexOptions.Singleline)]
     private static partial Regex PerRowLockedClockRegex();

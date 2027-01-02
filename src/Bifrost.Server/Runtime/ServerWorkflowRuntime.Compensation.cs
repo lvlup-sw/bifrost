@@ -124,7 +124,7 @@ public sealed partial class ServerWorkflowRuntime
         var envelope = failed.Continuation.NextState;
         var state = UnwrapOrSerializeJsonElement(envelope.Payload);
         var loops = LoopsOf(failed.Continuation.LoopIterations);
-        var now = this.clock.GetUtcNow();
+        var now = await this.PortablePlanInstantAsync(program, cancellationToken);
         EmbeddedWorkflowKernelStore.KernelRollbackStep? stored;
         try
         {
@@ -215,7 +215,7 @@ public sealed partial class ServerWorkflowRuntime
             this.dataSource, grant.Tenant, run.WorkflowName, run.WorkflowVersion, run.Scope, cancellationToken);
         var state = UnwrapOrSerializeJsonElement(envelope.Payload);
         var loops = LoopsOf(context.LoopIterations);
-        var now = this.clock.GetUtcNow();
+        var now = await this.PortablePlanInstantAsync(program, cancellationToken);
         var effective = stepOutcome.Outcome;
         (JsonElement State, WorkflowKernel.KernelSideRecord Mark)? undo = null;
         EmbeddedWorkflowKernelStore.KernelRollbackStep? step;
@@ -450,6 +450,7 @@ public sealed partial class ServerWorkflowRuntime
             return;
         }
 
+        this.EvictObservedSnapshotDetached(tenant, run.WorkflowName, run.WorkflowVersion, run.Scope);
         var target = this.LaneOf(pool);
         if (wakeAt is not null)
         {

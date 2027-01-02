@@ -480,13 +480,13 @@ public sealed partial class WorkflowCoordinatorTests
         await WaitForKernelQuietAsync(bench);
         long permitsBefore = (await ReadKernelPermitsAsync(control, installation)).Count;
         long receiptsBefore = bench.Exchanges.Count(WorkloadReceiptInsert);
-        long lanesBefore = LaneFunctions.Sum(bench.Exchanges.Count);
+        long lanesBefore = bench.Exchanges.LaneCalls;
         long fencedLanesBefore = bench.Exchanges.CountMatching(FencedLaneBatch);
         await bench.RunToEndAsync("three");
         await WaitForKernelQuietAsync(bench);
         var permits = await ReadKernelPermitsAsync(control, installation);
         long receipts = bench.Exchanges.Count(WorkloadReceiptInsert) - receiptsBefore;
-        long lanes = LaneFunctions.Sum(bench.Exchanges.Count) - lanesBefore;
+        long lanes = bench.Exchanges.LaneCalls - lanesBefore;
         long fencedLanes = bench.Exchanges.CountMatching(FencedLaneBatch) - fencedLanesBefore;
 
         await Assert.That(lanes).IsGreaterThan(0L);
@@ -547,14 +547,14 @@ public sealed partial class WorkflowCoordinatorTests
         await WaitForKernelQuietAsync(bench);
         long calls = bench.KernelCalls;
         long separate = bench.Exchanges.Count("require_recovery_epoch_v1(");
-        long lanes = LaneFunctions.Sum(bench.Exchanges.Count);
+        long lanes = bench.Exchanges.LaneCalls;
         long carrying = bench.Exchanges.CountMatching(EpochCarryingLaneCall);
         await bench.RunToEndAsync("three");
         await WaitForKernelQuietAsync(bench);
         return new ManagedRunCounts(
             bench.KernelCalls - calls,
             bench.Exchanges.Count("require_recovery_epoch_v1(") - separate,
-            LaneFunctions.Sum(bench.Exchanges.Count) - lanes,
+            bench.Exchanges.LaneCalls - lanes,
             bench.Exchanges.CountMatching(EpochCarryingLaneCall) - carrying);
     }
 

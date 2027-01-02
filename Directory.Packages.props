@@ -1,8 +1,10 @@
 <Project>
   <PropertyGroup>
+    <BifrostProductContractsVersion>0.33.0</BifrostProductContractsVersion>
     <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
   </PropertyGroup>
   <ItemGroup>
+    <PackageVersion Include="LevelUp.Bifrost.Contracts" Version="[$(BifrostProductContractsVersion)]" Condition="'$(BifrostUsePublishedContracts)' == 'true'" />
     <PackageVersion Include="Aspire.Hosting" Version="17.0.1" />
     <PackageVersion Include="Aspire.Hosting.AppHost" Version="17.0.1" />
     <PackageVersion Include="Aspire.Hosting.Dotnet" Version="17.0.1" />
@@ -21,11 +23,12 @@
     <PackageVersion Include="Microsoft.Extensions.Caching.Hybrid" Version="11.1.0" />
     <PackageVersion Include="Microsoft.Extensions.Caching.Memory" Version="11.0.1" />
     <PackageVersion Include="Microsoft.Extensions.Caching.StackExchangeRedis" Version="11.0.1" />
-    <PackageVersion Include="StackExchange.Redis" Version="3.5.0" />
-    <PackageVersion Include="ZiggyCreatures.FusionCache" Version="2.10.0" />
-    <PackageVersion Include="ZiggyCreatures.FusionCache.Backplane.StackExchangeRedis" Version="2.10.0" />
-    <PackageVersion Include="ZiggyCreatures.FusionCache.Locking.Distributed.Redis" Version="2.10.0" />
-    <PackageVersion Include="ZiggyCreatures.FusionCache.Serialization.SystemTextJson" Version="2.10.0" />
+    <PackageVersion Include="StackExchange.Redis" Version="3.6.0" />
+    <PackageVersion Include="ZiggyCreatures.FusionCache" Version="2.11.0" />
+    <PackageVersion Include="ZiggyCreatures.FusionCache.Backplane.StackExchangeRedis" Version="2.11.0" />
+    <PackageVersion Include="ZiggyCreatures.FusionCache.Locking.Distributed.Redis" Version="2.11.0" />
+    <PackageVersion Include="ZiggyCreatures.FusionCache.Serialization.CysharpMemoryPack" Version="2.11.0" />
+    <PackageVersion Include="ZiggyCreatures.FusionCache.Serialization.SystemTextJson" Version="2.11.0" />
     <PackageVersion Include="Microsoft.Extensions.DependencyInjection.Abstractions" Version="11.0.1" />
     <PackageVersion Include="Microsoft.Extensions.DependencyInjection" Version="11.0.1" />
     <PackageVersion Include="Microsoft.Extensions.Diagnostics.HealthChecks" Version="11.0.1" />

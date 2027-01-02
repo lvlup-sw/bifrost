@@ -84,6 +84,17 @@ public sealed class WolverineDurableMessagingTests
     private const string TerminalEventSchema = "test.extracted-terminal.v1";
 
     [Test]
+    public async Task ScheduledAdmissionMaintenanceFollowsTheBoundedSupervisorInterval()
+    {
+        static TimeSpan Interval(int milliseconds) => TimeSpan.FromMilliseconds(milliseconds);
+        var standard = Interval(100);
+        await Assert.That(WolverineWorkflowRegistration.ScheduledAdmissionInterval(null)).IsEqualTo(standard);
+        await Assert.That(WolverineWorkflowRegistration.ScheduledAdmissionInterval(Interval(10))).IsEqualTo(standard);
+        await Assert.That(WolverineWorkflowRegistration.ScheduledAdmissionInterval(Interval(230))).IsEqualTo(Interval(230));
+        await Assert.That(WolverineWorkflowRegistration.ScheduledAdmissionInterval(Interval(1000))).IsEqualTo(Interval(500));
+    }
+
+    [Test]
     public async Task VisitAndResultStoreAndPostgresTransportPersistAndDeduplicateInSql()
     {
         if (Environment.GetEnvironmentVariable(ConnectionVariable) is not { Length: > 0 } connStr)

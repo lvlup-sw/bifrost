@@ -64,6 +64,10 @@ internal abstract partial class WorkflowKernel
 
     protected virtual int InProcessStartTargetWaitMicroseconds => 0;
 
+    protected virtual bool SignalLoadedStartBatches => false;
+
+    protected virtual int InProcessRoundCapMilliseconds => LaneRoundCapMilliseconds;
+
     protected virtual int EffectiveLowDepthBypassThreshold => LaneRoundMinimumStarts;
 
     protected virtual int EffectiveRoundCouplingMinimumStarts => LaneRoundMinimumStarts;
@@ -174,6 +178,6 @@ internal abstract partial class WorkflowKernel
     /// </remarks>
     internal static int LaneRoundMinimumStarts { get; set; } = 4;
 
-    /// <summary>Gets or sets the longest time the step lane waits for a slot-lane flush, in milliseconds.</summary>
+    /// <summary>Gets or sets the default round wait and the recovery cap in milliseconds. Zero disables coupling.</summary>
     internal static int LaneRoundCapMilliseconds { get; set; } = 2;
 }

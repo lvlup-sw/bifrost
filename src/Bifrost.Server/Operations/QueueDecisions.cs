@@ -36,6 +36,21 @@ public sealed partial class OperationsStore
         }
     }
 
+    /// <remarks>
+    /// The tenant and work ID identify one intent. Check the pool as a filter on that row.
+    /// With stale statistics, a bare pool equality can make PostgreSQL scan the entire pool
+    /// for every member of a bulk decision.
+    /// </remarks>
+    internal const string QueueIntentSql = """
+        SELECT i.scope,i.generation,i.invocation_id,i.revision,coalesce(i.outcome_kind,0),
+            i.ever_leased IS FALSE AND i.lease_id IS NULL AND i.external_recheck_at IS NULL,
+            i.deadline,i.payload,i.fairness_key,i.first_grant_after
+        FROM bifrost_allocation.intent i JOIN bifrost_allocation.generation g USING(tenant,scope,generation)
+        WHERE i.tenant=$1 AND i.work_id=$3 AND (i.pool=$2) IS TRUE AND i.pruned_at IS NULL
+        """;
+
+    internal const string LockedQueueIntentSql = QueueIntentSql + " FOR UPDATE OF g FOR NO KEY UPDATE OF i";
+
     // The coordinator owns its own atomic receipt. A lost page replays the same decision ID.
     // RecordIntent takes an exclusive generation lock. Two shared holders upgrading it would deadlock.
     private async Task<(string Result, Guid? Successor)> ApplyMemberAsync(NpgsqlTransaction tx, OperatorQueuePolicy queue, string actor,
@@ -43,14 +58,7 @@ public sealed partial class OperationsStore
     {
         if (queue.Allows?.Invoke(actor, member.Work) != true) return ("Denied", null);
         var reviewed = queue.Standalone is null && query.Action == "Retry";
-        const string CurrentIntent = """
-            SELECT i.scope,i.generation,i.invocation_id,i.revision,coalesce(i.outcome_kind,0),
-                i.ever_leased IS FALSE AND i.lease_id IS NULL AND i.external_recheck_at IS NULL,
-                i.deadline,i.payload,i.fairness_key,i.first_grant_after
-            FROM bifrost_allocation.intent i JOIN bifrost_allocation.generation g USING(tenant,scope,generation)
-            WHERE i.tenant=$1 AND i.pool=$2 AND i.work_id=$3 AND i.pruned_at IS NULL
-            """;
-        await using var lookup = QueueSql(tx, reviewed ? CurrentIntent : CurrentIntent + " FOR UPDATE OF g FOR NO KEY UPDATE OF i",
+        await using var lookup = QueueSql(tx, reviewed ? QueueIntentSql : LockedQueueIntentSql,
             queue.Tenant, queue.Pool, member.Work);
         AllocationRequest request;
         await using (var row = await lookup.ExecuteReaderAsync(token))

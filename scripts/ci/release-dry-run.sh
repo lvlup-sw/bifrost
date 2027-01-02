@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Release dry run (#434): runs eng/release/pack.sh for the product profile the way a
-# release does, against a throwaway local tag that is never pushed, from a checkout
+# release does, with a prerelease version and an explicit commit, from a checkout
 # whose path ends in /src as the release container mounts it. It catches a broken
 # release path (multi-targeting by absolute path, the license verifier, the roster
 # and the archive record) before a real tag spends a version.
@@ -29,7 +29,6 @@ work=$(mktemp -d)
 created=false
 cleanup() {
   git -C "$root" worktree remove --force "$work/src" >/dev/null 2>&1 || true
-  # Delete only the tag this run created; a tag that already existed is left alone.
   if [ "$created" = true ]; then
     git -C "$root" tag -d "$tag" >/dev/null 2>&1 || true
   fi
@@ -37,23 +36,26 @@ cleanup() {
 }
 trap cleanup EXIT
 
-[[ -x /opt/dotnet11/dotnet ]] || die "the CI image lacks the .NET 11 SDK at /opt/dotnet11"
+[[ $(dotnet --version) == 11.* || -x /opt/dotnet11/dotnet ]] || die "the CI image lacks the .NET 11 SDK"
 use_dual_target_sdk "$work"
 dotnet --list-sdks
 
 # A release tags the commit of its release PR, which rolls every PublicAPI baseline
-# (eng/release/release.sh). Build that commit on top of HEAD, as release.sh would, and tag it.
+# (eng/release/release.sh). Build that commit on top of HEAD, as release.sh would. Keep all refs untouched.
 git worktree add --detach "$work/src" HEAD
 if [[ "$profile" == product ]]; then
   (cd "$work/src" && python3 scripts/ship-public-api.py --all)
   git -C "$work/src" -c user.name='release dry run' -c user.email='release-dry-run@bifrost.invalid' \
     commit --quiet --no-verify --allow-empty -m "release: Roll PublicAPI baselines for $tag" -- src
+  commit=$(git -C "$work/src" rev-parse HEAD)
+  bash "$work/src/eng/release/pack.sh" product "$tag" "$work/archives" --rehearsal "$commit"
+else
+  if ! git rev-parse --verify --quiet "refs/tags/$tag^{commit}" >/dev/null; then
+    git tag "$tag" "$(git -C "$work/src" rev-parse HEAD)"
+    created=true
+  fi
+  bash "$work/src/eng/release/pack.sh" "$profile" "$tag" "$work/archives"
 fi
-if ! git rev-parse --verify --quiet "refs/tags/$tag^{commit}" >/dev/null; then
-  git tag "$tag" "$(git -C "$work/src" rev-parse HEAD)"
-  created=true
-fi
-bash "$work/src/eng/release/pack.sh" "$profile" "$tag" "$work/archives"
 echo "--- Release archives for $tag ($profile)"
 ls -1 "$work/archives"
 

@@ -29,6 +29,12 @@ namespace Bifrost.Server;
 /// </summary>
 public sealed partial class ServerWorkflowRuntime
 {
+    /// <summary>Only a target-instant program needs a clock sample before planning a fresh transition.</summary>
+    private ValueTask<DateTimeOffset> PortablePlanInstantAsync(ServerProgram program, CancellationToken cancellationToken) =>
+        program.UsesSleepTargets
+            ? ServerWorkflowStore.ReadPlanInstantAsync(this.dataSource, null, cancellationToken)
+            : ValueTask.FromResult(this.clock.GetUtcNow());
+
     /// <summary>The number of times that a refused commit of a step goes again while its claim is current.</summary>
     private const int StepCommitLimit = 4;
 
@@ -134,8 +140,9 @@ public sealed partial class ServerWorkflowRuntime
 
         var run = program.Run(request.Scope, 1, request.WorkflowName, request.WorkflowVersion);
         string deploymentId = ServerProgramPlanner.DeploymentOf(activationId);
+        var recordedAt = await this.PortablePlanInstantAsync(program, cancellationToken);
         var planned = this.ToServerTransition(
-            program, deploymentId, program.PlanStart(run, validatedInitial.Payload, this.clock.GetUtcNow()), request.InitialState, expectedRevision: 0, composesFromRevision: 1);
+            program, deploymentId, program.PlanStart(run, validatedInitial.Payload, recordedAt), request.InitialState, recordedAt, expectedRevision: 0, composesFromRevision: 1);
         var binding = new RegisteredWorkflowBinding(deploymentId, program.Digest, table);
         return await this.CommitNewWorkflowRunAsync(
             tenant,
@@ -192,6 +199,7 @@ public sealed partial class ServerWorkflowRuntime
         AllocatedWorkGrant grant,
         DispatchedGrantPayload payload,
         StepExecutionOutcome outcome,
+        DateTimeOffset recordedAt,
         out AllocationOutcome effectiveOutcome)
     {
         effectiveOutcome = outcome.Outcome;
@@ -212,7 +220,7 @@ public sealed partial class ServerWorkflowRuntime
             grant.WorkId,
             outcome.Outcome,
             outcome.Result,
-            this.clock.GetUtcNow(),
+            recordedAt,
             out effectiveOutcome);
         if (planned is null)
         {
@@ -224,7 +232,7 @@ public sealed partial class ServerWorkflowRuntime
             planned.Carry([entry]);
         }
 
-        return this.ToServerTransition(program, payload.DeploymentId!, planned, envelope, context.ExpectedRunRevision);
+        return this.ToServerTransition(program, payload.DeploymentId!, planned, envelope, recordedAt, context.ExpectedRunRevision);
     }
 
     /// <summary>
@@ -363,7 +371,8 @@ public sealed partial class ServerWorkflowRuntime
             await probe(cancellationToken);
         }
 
-        if (this.PlanPortableStep(program, currentGrant, currentPayload, stepOutcome, out var effectiveOutcome) is not { } planned)
+        var recordedAt = await this.PortablePlanInstantAsync(program, cancellationToken);
+        if (this.PlanPortableStep(program, currentGrant, currentPayload, stepOutcome, recordedAt, out var effectiveOutcome) is not { } planned)
         {
             return (new AllocationOutcome(AllocationOutcomeKind.None, Reason: "PortableStepUnplanned"), null);
         }
@@ -426,6 +435,7 @@ public sealed partial class ServerWorkflowRuntime
         var identity = program.Run(run.Scope, run.Generation, run.WorkflowName, run.WorkflowVersion);
         var waitState = UnwrapOrSerializeJsonElement(planned.Continuation.NextState.Payload);
         var waitLoops = LoopsOf(planned.Continuation.LoopIterations);
+        var recordedAt = await this.PortablePlanInstantAsync(program, cancellationToken);
         var folded = program.PlanSignal(
             identity,
             planned.ExpectedRunRevision,
@@ -434,7 +444,7 @@ public sealed partial class ServerWorkflowRuntime
             waitLoops,
             admitted,
             buffered.Delivery.Value,
-            this.clock.GetUtcNow());
+            recordedAt);
         if (folded is null
             || folded.Failure is not null
             || (!folded.HasDispatch && !folded.IsSettled)
@@ -463,8 +473,12 @@ public sealed partial class ServerWorkflowRuntime
             currentPayload.DeploymentId!,
             folded,
             planned.Continuation.NextState,
+            recordedAt,
             planned.ExpectedRunRevision);
     }
+
+    private ValueTask ResumeCommittedParentAsync(ServerPoolLane lane, ServerTransition planned) =>
+        planned.CommittedJoin is { } join ? this.ResumeInlineJoinAsync(lane, join) : ValueTask.CompletedTask;
 
     /// <summary>
     /// Commits a planned transition of a run of a published program under the lease that the run holds: the outcome of a
@@ -491,21 +505,10 @@ public sealed partial class ServerWorkflowRuntime
         planned.WaitPool = ReferenceEquals(lane, this.defaultLane) ? null : lane.Name;
         for (int round = 1; ; round++)
         {
-            if (planned.Continuation is { NextNode: { Length: > 0 }, NextDispatch: { } nextDispatch } &&
-                string.IsNullOrEmpty(nextDispatch.FairnessKey) &&
-                (planned.SideRecords is { Count: > 0 } || !IsStagedDeadlinePassed(nextDispatch, this.clock.GetUtcNow())))
+            if (await this.TryHandOffPortableStepAsync(lane, grant, currentGrant, currentLease, run, planned, fromDispatcherWorker, cancellationToken) is { HandedOff: true } handoff)
             {
-                var target = this.LaneOf(planned.Pool);
-                bool sameLane = ReferenceEquals(target, lane);
-                if (sameLane && await lane.Kernel.EnqueueFusedStepHandoffAsync(currentGrant, currentLease, run, planned, cancellationToken) is { } next)
-                {
-                    return (outcome, next);
-                }
-
-                if (!sameLane && await this.HandOffToPoolAsync(lane, target, grant, currentGrant, currentLease, run, planned, fromDispatcherWorker, cancellationToken))
-                {
-                    return (outcome, null);
-                }
+                await this.EvictObservedSnapshotAsync(currentGrant.Tenant, run.WorkflowName, run.WorkflowVersion, run.Scope);
+                return (outcome, handoff.Next);
             }
 
             if (planned.IsSettled &&
@@ -513,6 +516,8 @@ public sealed partial class ServerWorkflowRuntime
                 await lane.Kernel.EnqueueFusedTerminalStepAsync(grant, currentGrant, currentLease, run, outcome.ResultReference ?? string.Empty, planned, fromDispatcherWorker, cancellationToken))
             {
                 grant.CompletedInline = true;
+                await this.EvictObservedSnapshotAsync(currentGrant.Tenant, run.WorkflowName, run.WorkflowVersion, run.Scope);
+                await this.ResumeCommittedParentAsync(lane, planned);
                 return (outcome, null);
             }
 
@@ -547,6 +552,34 @@ public sealed partial class ServerWorkflowRuntime
             await this.LeaveSettledStepAsync(lane, grant, currentGrant, currentLease, settled, fromDispatcherWorker);
             return (settled, null);
         }
+    }
+
+    private async ValueTask<(bool HandedOff, ServerKernel.FusedNextStepGrant? Next)> TryHandOffPortableStepAsync(
+        ServerPoolLane lane,
+        AllocatedWorkGrant grant,
+        AllocatedWorkGrant currentGrant,
+        AllocationLease currentLease,
+        WorkflowKernel.Run run,
+        ServerTransition planned,
+        bool fromDispatcherWorker,
+        CancellationToken cancellationToken)
+    {
+        if (planned.Continuation is not { NextNode: { Length: > 0 }, NextDispatch: { } nextDispatch }
+            || !string.IsNullOrEmpty(nextDispatch.FairnessKey)
+            || (planned.SideRecords is not { Count: > 0 } && IsStagedDeadlinePassed(nextDispatch, this.clock.GetUtcNow())))
+        {
+            return (false, null);
+        }
+
+        var target = this.LaneOf(planned.Pool);
+        if (ReferenceEquals(target, lane))
+        {
+            var next = await lane.Kernel.EnqueueFusedStepHandoffAsync(currentGrant, currentLease, run, planned, cancellationToken);
+            return (next is not null, next);
+        }
+
+        bool handedOff = await this.HandOffToPoolAsync(lane, target, grant, currentGrant, currentLease, run, planned, fromDispatcherWorker, cancellationToken);
+        return (handedOff, null);
     }
 
     /// <summary>
@@ -634,7 +667,7 @@ public sealed partial class ServerWorkflowRuntime
         var loops = LoopsOf(string.IsNullOrEmpty(loopsJson) || loopsJson == "{}"
             ? null
             : JsonSerializer.Deserialize<Dictionary<string, int>>(loopsJson, WireOptions));
-        var now = this.clock.GetUtcNow();
+        var now = await this.PortablePlanInstantAsync(program, cancellationToken);
         Durable.Workflow.DurableCoordinator.EmbeddedKernelTransition? planned;
         switch (kind)
         {
@@ -690,7 +723,7 @@ public sealed partial class ServerWorkflowRuntime
             return (null, false);
         }
 
-        var transition = this.ToServerTransition(program, run.DeploymentId, planned, envelope, revision, composesFromRevision: revision + 1);
+        var transition = this.ToServerTransition(program, run.DeploymentId, planned, envelope, now, revision, composesFromRevision: revision + 1);
         await this.PlanRollbackAfterInputAsync(program, identity, transition, revision, nodeKey, inputIdentity, cancellationToken);
         return (transition, false);
     }
@@ -711,10 +744,11 @@ public sealed partial class ServerWorkflowRuntime
         string deploymentId,
         Durable.Workflow.DurableCoordinator.EmbeddedKernelTransition planned,
         StateEnvelopeV1 envelope,
+        DateTimeOffset recordedAt,
         int expectedRevision,
         int? composesFromRevision = null)
     {
-        (planned, var children) = this.PlanComposition(program, deploymentId, planned, envelope, expectedRevision, composesFromRevision);
+        (planned, var children) = this.PlanComposition(program, deploymentId, planned, envelope, recordedAt, expectedRevision, composesFromRevision);
         if (children is not null)
         {
             return this.ToWaitForChildren(children, expectedRevision);

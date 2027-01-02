@@ -66,19 +66,21 @@ test_durable_and_lock_wait_cases() {
   require_lock_wait_cases "$ledger" Bifrost.Server.Tests
 }
 
+# Use the EF version actually resolved for the schema build, including on an older worker image.
 dotnet_ef_tool() {
-  local tools_dir=$1
-  if [[ -x /tools/dotnet-ef ]]; then
-    echo /tools/dotnet-ef
-    return
-  fi
-  if command -v dotnet-ef >/dev/null 2>&1; then
-    command -v dotnet-ef
-    return
-  fi
-  if [[ ! -x "$tools_dir/dotnet-ef" ]]; then
-    dotnet tool install --tool-path "$tools_dir" dotnet-ef --version 10.0.4 >/dev/null
-  fi
+  local tools_dir=$1 version executable
+  version=$(jq -er '
+    [.libraries | keys[] | select(startswith("Microsoft.EntityFrameworkCore/")) | split("/")[1]]
+    | if length == 1 then .[0] else error("Expected one EF runtime version") end
+  ' src/Bifrost.Schema/obj/project.assets.json) || return 1
+  for executable in /tools/dotnet-ef "$(command -v dotnet-ef || true)" "$tools_dir/dotnet-ef"; do
+    if [[ -x "$executable" ]] && [[ $("$executable" --version | tail -1) == "$version" ]]; then
+      echo "$executable"
+      return
+    fi
+  done
+  dotnet tool install --tool-path "$tools_dir" dotnet-ef --version "$version" >&2 || return 1
+  [[ $("$tools_dir/dotnet-ef" --version | tail -1) == "$version" ]] || return 1
   echo "$tools_dir/dotnet-ef"
 }
 
@@ -86,6 +88,7 @@ verify_schema_fast_guards() {
   local tools="$work/schema-tools" ef model
   bash scripts/ci/schema-ownership.sh
   ef=$(dotnet_ef_tool "$tools")
+  "$ef" --version
   for model in Allocator Effects Scheduler Catalog Control Runner; do
     "$ef" migrations has-pending-model-changes --framework net10.0 --configuration Release --project src/Bifrost.Schema --context "${model}Context" --no-build
   done

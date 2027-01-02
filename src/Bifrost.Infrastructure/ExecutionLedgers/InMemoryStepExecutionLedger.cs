@@ -233,7 +233,7 @@ public sealed class InMemoryStepExecutionLedger : IStepExecutionLedger
     }
 
     private static bool TryUnpackHybridPayload(
-        byte[] payload,
+        ReadOnlySpan<byte> payload,
         out byte[] data,
         out DateTimeOffset? expiresAt)
     {
@@ -245,9 +245,9 @@ public sealed class InMemoryStepExecutionLedger : IStepExecutionLedger
         }
 
         expiresAt = payload[0] == 1
-            ? new DateTimeOffset(BinaryPrimitives.ReadInt64LittleEndian(payload.AsSpan(1, sizeof(long))), TimeSpan.Zero)
+            ? new DateTimeOffset(BinaryPrimitives.ReadInt64LittleEndian(payload.Slice(1, sizeof(long))), TimeSpan.Zero)
             : null;
-        data = payload[HybridExpiryHeaderSize..];
+        data = payload[HybridExpiryHeaderSize..].ToArray();
         return true;
     }
 
@@ -260,13 +260,13 @@ public sealed class InMemoryStepExecutionLedger : IStepExecutionLedger
     {
         var cache = _hybridCache ?? throw new InvalidOperationException("HybridCache is not configured.");
         var hybridKey = FormatHybridKey(stepName, inputHash);
-        var payload = await cache.GetOrCreateAsync<byte[]?>(
+        var payload = await cache.GetOrCreateAsync<ImmutableCacheBytes?>(
             hybridKey,
-            static _ => ValueTask.FromResult<byte[]?>(null),
+            static _ => ValueTask.FromResult<ImmutableCacheBytes?>(null),
             ReadOnlyProbeOptions,
             cancellationToken: cancellationToken);
 
-        if (payload is null || !TryUnpackHybridPayload(payload, out var data, out var expiresAt))
+        if (payload is null || !TryUnpackHybridPayload(payload.Span, out var data, out var expiresAt))
         {
             if (_logger.IsEnabled(LogLevel.Debug))
             {
@@ -311,7 +311,7 @@ public sealed class InMemoryStepExecutionLedger : IStepExecutionLedger
             ? new HybridCacheEntryOptions { Expiration = duration }
             : null;
 
-        var payload = PackHybridPayload(data, expiresAt);
+        var payload = ImmutableCacheBytes.FromDetached(PackHybridPayload(data, expiresAt));
         await cache.SetAsync(
             FormatHybridKey(stepName, inputHash),
             payload,

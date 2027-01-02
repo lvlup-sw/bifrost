@@ -1,10 +1,14 @@
 using System.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 
+using Bifrost.Contracts;
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Hosting;
 using Bifrost.Durable.Workflow;
 using Bifrost.Durable.Workflow.Supervisor;
+using Bifrost.Execution;
+using Bifrost.Services;
+using Bifrost.Services.Compilation;
 
 namespace Bifrost.Durable.Tests;
 
@@ -62,6 +66,7 @@ public sealed partial class WorkflowCoordinatorTests
         await AssertRetiredDirectAsync(true, ct);
     }
 
+    /// <summary>Stages a standalone document visit because a workflow-only host has no document pump.</summary>
     private static async Task AssertRetiredDirectAsync(bool shutdown, CancellationToken ct)
     {
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -69,17 +74,21 @@ public sealed partial class WorkflowCoordinatorTests
         var stopped = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         using var release = new ManualResetEventSlim();
         int calls = 0;
-        var budget = shutdown ? TimeSpan.FromSeconds(30) : TimeSpan.FromSeconds(2);
         var compiled = Compile();
+        var job = compiled.Worker.Jobs.Single();
+        var key = new JobKeyV1(compiled.Worker.Header.ServiceKey, job.Key.Name, job.Key.Version);
+        var budget = shutdown ? TimeSpan.FromSeconds(30) : TimeSpan.FromSeconds(2);
         await using var fixture = await Fixture.StartAsync(
-            service: compiled,
             supervisedLimits: NewSupervisorLimits() with { ExecutionTimeout = budget },
             polling: new SupervisorPollingPolicy { Interval = TimeSpan.FromMilliseconds(15), MaxOwned = 8, ScanBatch = 16 },
             effects: true, effectPlan: new FixtureRerunEffectPlan(),
+            service: compiled,
             configureProducer: services =>
             {
                 services.AddBifrostWorkerDrain(TimeSpan.FromMilliseconds(250));
-                services.AddSingleton(new DurableProducerCatalog(compiled.JobsFor(Bifrost.Services.ServiceRole.Worker)));
+                services.AddSingleton<IJobStartPolicy>(new ProducerPolicy());
+                services.AddSingleton(RemoteJobInput.Create(key, job.InputSchema, FixtureFairnessJson.Default.Int32));
+                services.AddDurableJobStarts(compiled.JobsFor(ServiceRole.Worker));
             },
             inProcessWorker: (input, _, token) =>
             {

@@ -219,10 +219,19 @@ internal sealed class CapacityEscrowCoordinator
         await using var connScope = await WorkflowConnectionScope.OpenAsync(sourceCellDb, ct);
         await using var tx = await connScope.Connection.BeginTransactionAsync(ct);
         await WorkflowKernel.LockEscrowTransferKeyAsync(tx, transferId, ct);
+        var reply = await this.DebitLockedAsync(tx, pool, transferId, sourceCell, targetCell, localReserveFloor, ct);
+        await FencedCommit.CommitOnceAsync(tx, ct);
+        return reply;
+    }
+
+    /// <summary>Plans and writes one debit after its owner has locked the transfer identity.</summary>
+    internal async Task<(EscrowDebitStatus Status, EscrowTransferCertificate? Certificate)> DebitLockedAsync(
+        NpgsqlTransaction tx, string pool, Guid transferId, string sourceCell, string targetCell,
+        int localReserveFloor, CancellationToken ct)
+    {
         EscrowTransferCertificate? existing = await WorkflowKernel.ReadEscrowOutboxByTransferIdAsync(tx, transferId, ct);
         if (existing is not null)
         {
-            await FencedCommit.CommitOnceAsync(tx, ct);
             return string.Equals(existing.Pool, pool, StringComparison.Ordinal) &&
                 string.Equals(existing.SourceCell, sourceCell, StringComparison.Ordinal) &&
                 string.Equals(existing.TargetCell, targetCell, StringComparison.Ordinal)
@@ -234,20 +243,17 @@ internal sealed class CapacityEscrowCoordinator
             await WorkflowKernel.ReadEscrowLendingCandidateAsync(tx, pool, ct);
         if (!found)
         {
-            await FencedCommit.CommitOnceAsync(tx, ct);
             return (EscrowDebitStatus.Unavailable, null);
         }
 
         if (frozen)
         {
-            await FencedCommit.CommitOnceAsync(tx, ct);
             return (EscrowDebitStatus.Frozen, null);
         }
 
         int remainingFree = freeUnits.Count - 1;
         if (remainingFree < Math.Max(0, localReserveFloor) || remainingFree + protGranted < protFloor)
         {
-            await FencedCommit.CommitOnceAsync(tx, ct);
             return (EscrowDebitStatus.Unavailable, null);
         }
 
@@ -266,8 +272,6 @@ internal sealed class CapacityEscrowCoordinator
         {
             throw new InvalidOperationException("Escrow policy revision changed while policy lock was held.");
         }
-
-        await FencedCommit.CommitOnceAsync(tx, ct);
 
         if (status is EscrowDebitStatus.Debited or EscrowDebitStatus.IdempotentReplay)
         {

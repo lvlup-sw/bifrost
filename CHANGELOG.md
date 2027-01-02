@@ -43,6 +43,26 @@ Each release candidate has its own section. `[Unreleased]` holds the changes on 
 - **Bifrost.Caching.Fusion** changes `BifrostFusionCacheOptions.MemoryCacheSizeLimit` from `long?` to `long`.
   Set a positive limit or omit it to use the default of 10,000 entries.
 
+### Upgrade and compatibility
+
+- Use the [RC.2 compatibility matrix](docs/handoffs/2026-12-30-v4-2-0-compatibility.md) for clean installs, worker versions, package moves and removed serializers. Validate the resolved .NET assemblies and npm files before starting a consumer.
+- The schema tool now builds a workflow target manifest from compiled discovery and registrations. Read-only preflight reports incompatible and unknown runs separately. Resolve both before using the [fenced upgrade procedure](docs/operations/service-release.md#cut-over-from-410-to-420). Plan every store with the installed candidate and retain verified backups.
+- The rebased candidate requires Contracts 0.33.0. Upgrade readers before producers emit absolute sleep targets. Rebuild both consumer locks before qualification.
+- Workflow migration 26 adds open-run keys, caller admission tickets and durable recovery of the final join.
+- Workflow migrations maintain queue counts and turn order for tenant claims. Server pool registrations accept per-tenant capacity limits. Compact dispatches can reuse the pinned checkpoint payload. Upgrade all hosts together.
+- Read existing embedded UUIDs and write compact private cursor IDs. Inspection includes open runs on their first slot and after its release. Recheck read privileges on migration.
+
+### Reliability
+
+- Separate Wolverine admission maintenance from idle receives. With a slow supervisor, allow up to 500 ms between checks for delayed retries.
+- Limit a lease rotation to its locked run and tenant. Keep a blocked signal cancellable while other signals progress. Respect a deferred parent wake before completing a parallel join.
+- Preserve existing delivery IDs, destination keys and activation digests when JSON contains escaped characters. Enforce the 1 MiB job limit against the complete serialized envelope.
+- Append independent caller starts and their initial checkpoints in the caller's transaction. On finite pools, each start reserves pending capacity until commit or rollback.
+- Hand a completed parallel group to its parent on the owning host. Another host can recover the same join if the handoff is lost. A missed wake leaves the recorded timer deadline intact.
+- Commit a portable workflow's terminal message with its final checkpoint. Retry peer capacity transfers with the same transfer ID and wake the relay after the debit commits.
+- Give each pool one execution owner and reject duplicate or late dispatch grants. Capture the wake epoch before sweeping so a final completion cannot disappear between counting and waiting.
+- Preserve the staged generation during reconstruction. Refuse dispatch if a referenced input cannot be recovered. Validate persisted wait deadlines, bindings and timer queue entries before adopting runs.
+
 ## [4.2.0-rc.1] - 2026-12-29
 
 ### Breaking changes

@@ -187,6 +187,46 @@ public sealed class Wave2RulesTests
     }
 
     [Test]
+    public async Task Bfi008RejectsDeadlinePaddingInsideTimerOwnersAndAcceptsRelativeDelay()
+    {
+        var scope = AnalyzerHarness.Scope(BfiCatalog.Bfi008, """
+            "owners": ["Fixture.WakeTimer"],
+            "lists": {
+              "wakePaddingOwners": ["Bifrost.Concurrency.WakeHorizonPolicy"]
+            }
+            """);
+        const string source = """
+            using System;
+            namespace Fixture
+            {
+                public sealed class WakeTimer
+                {
+                    public DateTimeOffset Padded(DateTimeOffset dueAt) => dueAt + TimeSpan.FromMilliseconds(15);
+                    public DateTimeOffset AlsoPadded(DateTimeOffset wakeUtc) => wakeUtc.Add(TimeSpan.FromTicks(1));
+                    public DateTime Shifted(DateTime deadline) => deadline.AddSeconds(1);
+                    public DateTimeOffset MicrosPadded(DateTimeOffset dueAt) => dueAt + TimeSpan.FromMilliseconds(0, 1000);
+                    public DateTimeOffset MicrosAdded(DateTimeOffset wakeUtc) => wakeUtc.Add(TimeSpan.FromMilliseconds(0, 1000));
+                    public DateTimeOffset ZeroNetPlus(DateTimeOffset dueAt) => dueAt + TimeSpan.FromMilliseconds(1, -1000);
+                    public DateTimeOffset ZeroNetAdd(DateTimeOffset wakeUtc) => wakeUtc.Add(TimeSpan.FromMilliseconds(1, -1000));
+                    public DateTimeOffset Relative(DateTimeOffset now) => now + TimeSpan.FromMinutes(1);
+                    public DateTimeOffset Earlier(DateTimeOffset dueAt) => dueAt + TimeSpan.FromSeconds(-1);
+                    public DateTimeOffset Zero(DateTimeOffset dueAt) => dueAt.AddMilliseconds(0);
+                }
+            }
+            namespace Bifrost.Concurrency
+            {
+                internal static class WakeHorizonPolicy
+                {
+                    public static DateTimeOffset Retry(DateTimeOffset wakeAt) => wakeAt.AddMilliseconds(5);
+                }
+            }
+            """;
+        var result = await AnalyzerHarness.RunAsync(source, scope, markers: true);
+        await Assert.That(result.CompilerErrors).IsEmpty();
+        await Assert.That(result.Ids).IsEquivalentTo([BfiCatalog.Bfi008, BfiCatalog.Bfi008, BfiCatalog.Bfi008, BfiCatalog.Bfi008, BfiCatalog.Bfi008]);
+    }
+
+    [Test]
     public async Task Bfi000RejectsVsthrd002AndVsthrd103SuppressionsWhenBfi008IsActive()
     {
         var scope = AnalyzerHarness.Scope(BfiCatalog.Bfi008, string.Empty);

@@ -75,9 +75,13 @@ public sealed class ShardedPumpStateTests
 
         var waitTask = PostgresWorkDispatcher.WaitWhileShardNotClaimingAsync(waitState, CancellationToken.None);
 
+        await Assert.That(state.RunApplied).IsEqualTo(8);
+        await Assert.That(state.TotalOutstandingLeases).IsEqualTo(0);
+        await Assert.That(state.ShardOutstanding[1]).IsEqualTo(0);
         await Assert.That(waitTask.IsCompleted).IsTrue();
         await Assert.That(await waitTask).IsFalse();
         await Assert.That(waitState.AcceptingNewWork).IsFalse();
+        Console.WriteLine($"applied={state.RunApplied} leases={state.TotalOutstandingLeases} completed={waitTask.IsCompleted} accepting={waitState.AcceptingNewWork}");
     }
 
     /// <summary>When the final completion arrives after the pump enters its wait, the peer pulse wakes it cleanly.</summary>

@@ -88,6 +88,41 @@ public sealed class UniversalLifecycleAndRetryCeremonyRuleTests
         await Assert.That(result.Diagnostics.Single().GetMessage()).Contains("using var");
     }
 
+    /// <summary>Even a nullable grant obtained by the owner must retire at the end of its dispatch scope.</summary>
+    [Test]
+    public async Task AStepDispatchTokenCannotEscapeItsAcquiringScope()
+    {
+        var result = await CheckAsync(BfiCatalog.Bfi011, """
+            [ResourcePrimitive]
+            [MustScopeResource]
+            public sealed class StepDispatchToken : IDisposable
+            {
+                public void Dispose() { }
+            }
+
+            public sealed class PoolGrantRegistry
+            {
+                public StepDispatchToken? TryActivate() => null;
+            }
+
+            public sealed class Consumer
+            {
+                public void Bad(PoolGrantRegistry registry)
+                {
+                    var token = registry.TryActivate();
+                }
+
+                public void Good(PoolGrantRegistry registry)
+                {
+                    using var token = registry.TryActivate();
+                }
+            }
+            """);
+
+        await Assert.That(result.Ids).IsEquivalentTo([BfiCatalog.Bfi011]);
+        await Assert.That(result.Diagnostics.Single().GetMessage()).Contains("using var");
+    }
+
     /// <summary>An HTTP client borrows its request, so the acquisition still needs an owner.</summary>
     [Test]
     [Arguments("using var response = await client.SendAsync(new HttpRequestMessage(HttpMethod.Get, \"/\"), token);")]

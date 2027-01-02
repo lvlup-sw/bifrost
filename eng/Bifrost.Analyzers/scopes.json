@@ -107,7 +107,8 @@
             "Bifrost.Schema.SchemaMigrator",
             "Bifrost.Schema.Tool.LegacyApprovalDrain",
             "Bifrost.Schema.Tool.LegacyDependencyDrain",
-            "Bifrost.Schema.Tool.Program"
+            "Bifrost.Schema.Tool.Program",
+            "Bifrost.Schema.Tool.WorkflowPreflight"
           ],
           "tables": {
             "Bifrost.Durable.Workflow.Kernel.WorkflowKernel": [
@@ -145,6 +146,7 @@
               "bifrost_server.domain_invocation_inbox",
               "bifrost_server.domain_invocation_outbox",
               "bifrost_server.enqueue_caller_tx_run_v1",
+              "bifrost_server.finish_parallel_arms_v1",
               "bifrost_server.finish_carriers_v2",
               "bifrost_server.hand_off_cross_pool_v1",
               "bifrost_server.hand_off_lease_compact_v1",
@@ -206,8 +208,8 @@
               "bifrost_server.workflow_emission_receipt",
               "bifrost_server.workflow_history",
               "bifrost_server.workflow_join_barrier",
+              "bifrost_server.workflow_open_run_keys",
               "bifrost_server.workflow_operator_event",
-              "bifrost_server.workflow_parked_run",
               "bifrost_server.workflow_queue",
               "bifrost_server.workflow_rollback",
               "bifrost_server.workflow_run",
@@ -305,8 +307,8 @@
               "bifrost_server.workflow_checkpoint",
               "bifrost_server.workflow_child_link",
               "bifrost_server.workflow_join_barrier",
+              "bifrost_server.workflow_open_run_keys",
               "bifrost_server.workflow_operator_event",
-              "bifrost_server.workflow_parked_run",
               "bifrost_server.workflow_queue",
               "bifrost_server.workflow_run",
               "bifrost_server.workflow_signal",
@@ -591,13 +593,27 @@
               "bifrost_server.workflow"
             ],
             "Bifrost.Schema.LegacyStoreData": [],
-            "Bifrost.Schema.SchemaMigrator": [],
+            "Bifrost.Schema.SchemaMigrator": [
+              "bifrost_allocation.generation",
+              "bifrost_server.workflow_approval",
+              "bifrost_server.workflow_checkpoint",
+              "bifrost_server.workflow_child_link",
+              "bifrost_server.workflow_join_barrier",
+              "bifrost_server.workflow_open_run_keys",
+              "bifrost_server.workflow_queue",
+              "bifrost_server.workflow_run",
+              "bifrost_server.workflow_signal",
+              "bifrost_server.workflow_signal_cursor",
+              "bifrost_server.workflow_slot",
+              "bifrost_server.workflow_timer"
+            ],
             "Bifrost.Schema.Tool.LegacyApprovalDrain": [
               "bifrost_durable.workflow_intent",
               "bifrost_durable.workflow_outcome"
             ],
             "Bifrost.Schema.Tool.LegacyDependencyDrain": [],
-            "Bifrost.Schema.Tool.Program": []
+            "Bifrost.Schema.Tool.Program": [],
+            "Bifrost.Schema.Tool.WorkflowPreflight": []
           },
           "entryPoint": "the typed conditional command of the store that owns the row"
         }
@@ -649,6 +665,7 @@
         "Bifrost.Server"
       ],
       "deterministic": [
+        "Bifrost.Concurrency.WakeHorizonPolicy",
         "Bifrost.Execution.Continuation.WorkflowPlanner",
         "Bifrost.Execution.Portable.PortableFunctions",
         "Bifrost.Execution.Portable.PortableWorkflowPlan",
@@ -835,6 +852,11 @@
         "Bifrost.Server.HttpStepExecutor+EndpointSessionPool",
         "Bifrost.Server.HttpStepExecutor+StepSession"
       ],
+      "lists": {
+        "wakePaddingOwners": [
+          "Bifrost.Concurrency.WakeHorizonPolicy"
+        ]
+      },
       "entryPoint": "TrackedLoopOwner.StartLoop / BatchDrainRunner.ForEachIsolatedAsync"
     },
     "BFI010": {
@@ -947,7 +969,8 @@
         "Bifrost.WorkerRunner.Testing.Tests"
       ],
       "owners": [
-        "Bifrost.Durable.Tests.WorkflowCoordinatorTests+HostedDrainBenchmarkCounters"
+        "Bifrost.Durable.Tests.WorkflowCoordinatorTests+HostedDrainBenchmarkCounters",
+        "Bifrost.Tests.Shared.PostgresCommitCounter"
       ],
       "entryPoint": "DeterministicLatch, async/await, StrictSequenceAssert, and AsyncResourceStack"
     },
@@ -1393,6 +1416,9 @@
         "cacheOwners": [
           "Bifrost.Caching.BoundedCache"
         ],
+        "fusionCacheOwners": [
+          "Bifrost.Caching.Fusion.FusionCacheServiceCollectionExtensions"
+        ],
         "httpBodyOwners": [
           "Bifrost.Buffers.BoundedStreamReader",
           "Bifrost.Server.BoundedIngress",
@@ -1448,7 +1474,7 @@
           "Bifrost.Schema.Buffers.PooledLeaseToken"
         ]
       },
-      "entryPoint": "PooledArrayLease<T>, ValueByteBuffer, PooledByteBufferWriter, BoundedStreamReader, NdjsonPipeReader, Utf8Sha256, VectorMath, or BoundedCache"
+      "entryPoint": "PooledArrayLease<T>, ValueByteBuffer, PooledByteBufferWriter, BoundedStreamReader, NdjsonPipeReader, Utf8Sha256, VectorMath, BoundedCache, or services.AddBifrostFusionCache()"
     },
 
     "BFI022": {

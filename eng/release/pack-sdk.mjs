@@ -24,7 +24,7 @@ export function publishableManifest(source, version, contractsVersion) {
   };
 }
 
-export function packSdk(root, version, destination) {
+export function packSdk(root, version, destination, contractsVersion) {
   const sdk = join(root, "contracts", "sdk");
   const source = JSON.parse(readFileSync(join(sdk, "package.json"), "utf8"));
   const contracts = JSON.parse(readFileSync(join(root, "contracts", "package.json"), "utf8"));
@@ -37,7 +37,7 @@ export function packSdk(root, version, destination) {
     copyFileSync(join(sdk, "README.md"), join(stage, "README.md"));
     copyFileSync(join(root, "LICENSE-APACHE"), join(stage, "LICENSE"));
     copyFileSync(join(root, "NOTICE"), join(stage, "NOTICE"));
-    writeFileSync(join(stage, "package.json"), JSON.stringify(publishableManifest(source, version, contracts.version), null, 2) + "\n");
+    writeFileSync(join(stage, "package.json"), JSON.stringify(publishableManifest(source, version, contractsVersion ?? contracts.version), null, 2) + "\n");
     mkdirSync(destination, { recursive: true });
     execFileSync("npm", ["pack", "--ignore-scripts", "--loglevel=error", "--pack-destination", resolve(destination)], { cwd: stage, stdio: ["ignore", "ignore", "inherit"] });
   } finally {
@@ -46,10 +46,10 @@ export function packSdk(root, version, destination) {
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {
-  const [version, destination] = process.argv.slice(2);
+  const [version, destination, contractsVersion] = process.argv.slice(2);
   if (!version || !destination) {
-    console.error("Usage: pack-sdk.mjs VERSION DESTINATION");
+    console.error("Usage: pack-sdk.mjs VERSION DESTINATION [CONTRACTS_VERSION]");
     process.exit(2);
   }
-  packSdk(resolve(dirname(fileURLToPath(import.meta.url)), "..", ".."), version, destination);
+  packSdk(resolve(dirname(fileURLToPath(import.meta.url)), "..", ".."), version, destination, contractsVersion);
 }

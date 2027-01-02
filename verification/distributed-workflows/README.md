@@ -78,7 +78,11 @@ python3 -B verify.py --suite runtime --logs /tmp/bifrost-runtime
 ```
 
 The runner selects the existing TUnit cases, runs them serially and reads only new observations from a temporary directory.
-Missing data or a failed test stops the run. The optional log directory retains `runtime.json` and TLC output.
+Missing methods, skipped tests, failures or missing data stop the run. Use a fresh `--logs` directory to retain
+both TRX reports, `runtime.json` and TLC output. Use `--no-build` after staging the Release test executables
+and candidate assemblies in the net10.0 output directories. This mode requires the current Git revision in
+the test and core runtime assemblies, records the Bifrost binary hashes and rejects changes during capture.
+Compare the hashes with the actual release archives when qualifying packaged bits.
 The ordinary test run keeps its concurrent arm release. Neither CI nor `--suite all` starts the local runtime suite.
 
 The 26 arrays in `runtime.json` are in this order.

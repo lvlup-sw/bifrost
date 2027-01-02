@@ -476,8 +476,7 @@ public sealed partial class WorkflowCoordinatorTests
     /// A caller transaction that stays open after its kernel call delays no start in the same pool.
     /// </summary>
     /// <remarks>
-    /// Broken control: a session that holds the pool row in an open transaction, as a caller-owned call with a reserved
-    /// slot would, blocks the next start of the pool on that lock.
+    /// The control holds the pool row in an open transaction. A start that reserves a slot must wait for this lock.
     /// </remarks>
     [Test]
     public async Task CallerOwnedSignalCoversSavepointRollbackDeadlockAndAnOpenTransaction()
@@ -623,30 +622,47 @@ public sealed partial class WorkflowCoordinatorTests
 
             await using (var poolTx = await caller.BeginTransactionAsync(IsolationLevel.ReadCommitted))
             {
-                await using (var holdPool = new NpgsqlCommand(
-                    "SELECT 1 FROM bifrost_allocation.pool WHERE pool = $1 FOR UPDATE", caller, poolTx))
-                {
-                    PgParamBuilder.For(holdPool.Parameters).Text(fixture.PhysicalPool);
-                    await Assert.That(await holdPool.ExecuteScalarAsync()).IsEqualTo(1);
-                }
-
-                Task<WorkflowStartResult> delayed = client.StartWorkflowAsync(working, 3, "delayed-start").AsTask();
-                await fixture.WaitForAsync("the start waits for the pool row that the open transaction holds", async () =>
-                    (bool)(await fixture.ExecuteEffectFixtureSqlAsync(
-                        """
-                        SELECT EXISTS (
-                            SELECT 1 FROM pg_stat_activity
-                            WHERE datname = current_database() AND application_name = $1
-                              AND wait_event_type = 'Lock' AND query LIKE '%advance_leases_v2%')
-                        """,
-                        application))!
-                        ? Guid.NewGuid()
-                        : null);
-                await Assert.That(delayed.IsCompleted).IsFalse();
+                await AssertReservedStartWaitsAsync(fixture, caller, poolTx, client, working, application);
                 await poolTx.RollbackAsync();
-                await Assert.That(await delayed is WorkflowStartResult.Accepted).IsTrue();
             }
         }
+    }
+
+    private static async Task LockAdmissionPoolAsync(Fixture fixture, NpgsqlConnection caller, NpgsqlTransaction transaction)
+    {
+        await using var holdPool = new NpgsqlCommand(
+            "SELECT 1 FROM bifrost_allocation.pool WHERE pool = $1 FOR UPDATE", caller, transaction);
+        PgParamBuilder.For(holdPool.Parameters).Text(fixture.PhysicalPool);
+        await Assert.That(await holdPool.ExecuteScalarAsync()).IsEqualTo(1);
+    }
+
+    /// <summary>Identify both ends of the wait so a background pool sweep cannot satisfy the negative control.</summary>
+    private static async Task AssertReservedStartWaitsAsync(
+        Fixture fixture,
+        NpgsqlConnection caller,
+        NpgsqlTransaction transaction,
+        DurableWorkflowClient reserving,
+        WorkflowHandle<int> working,
+        string application)
+    {
+        await transaction.SaveAsync("control");
+        await LockAdmissionPoolAsync(fixture, caller, transaction);
+        Task<WorkflowStartResult> delayed = reserving.StartWorkflowAsync(working, 3, "delayed-start").AsTask();
+        await fixture.WaitForAsync("the reserved start waits for the caller's pool row", async () =>
+            (bool)(await fixture.ExecuteEffectFixtureSqlAsync(
+                """
+                SELECT EXISTS (
+                    SELECT 1 FROM pg_stat_activity
+                    WHERE datname = current_database() AND application_name = $1
+                      AND wait_event_type = 'Lock' AND query LIKE '%advance_leases_v2%'
+                      AND $2 = ANY(pg_blocking_pids(pid)))
+                """,
+                application, caller.ProcessID))!
+                ? Guid.NewGuid()
+                : null);
+        await Assert.That(delayed.IsCompleted).IsFalse();
+        await transaction.RollbackAsync("control");
+        await Assert.That(await delayed is WorkflowStartResult.Accepted).IsTrue();
     }
 
     /// <summary>

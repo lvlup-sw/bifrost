@@ -6,6 +6,8 @@
 
 using System.Collections.Immutable;
 using System.Data;
+using System.Net;
+using System.Net.Sockets;
 using System.Text.Json;
 using Bifrost.Builders;
 using Bifrost.Contracts;
@@ -119,8 +121,8 @@ public sealed partial class WorkflowCoordinatorTests
     /// approval is decided and the run finishes.
     /// </summary>
     /// <remarks>
-    /// Broken control: the same open transaction also holds the pool row, as a caller-owned call with a reserved slot
-    /// would. The next start of the pool then waits for that lock until the caller rolls back to its savepoint.
+    /// The append-only path commits the first dispatch even while a caller holds the pool row. Only its claim waits.
+    /// The control instead reserves a slot during admission and must block on that caller until savepoint rollback.
     /// </remarks>
     [Test]
     public async Task ACallerTransactionThatStaysOpenAfterAnApprovalDelaysNoStartInTheSamePool()
@@ -175,28 +177,19 @@ public sealed partial class WorkflowCoordinatorTests
                     (await fixture.ReadRunOrKernelAsync(free))?.TerminalOutcome == EdgeKind.Success ? Guid.Empty : null);
                 await Assert.That(await fixture.ReadRunOrKernelAsync(run)).IsNull();
 
-                await openTx.SaveAsync("control");
-                await using (var holdPool = new NpgsqlCommand("SELECT 1 FROM bifrost_allocation.pool WHERE pool = $1 FOR UPDATE", caller, openTx))
-                {
-                    PgParamBuilder.For(holdPool.Parameters).Text(fixture.PhysicalPool);
-                    await Assert.That(await holdPool.ExecuteScalarAsync()).IsEqualTo(1);
-                }
+                await openTx.SaveAsync("queued");
+                await LockAdmissionPoolAsync(fixture, caller, openTx);
+                var queued = IdentityFromReceipt(AcceptedReceipt(await client.StartWorkflowAsync(working, 3, "queued")));
+                await Assert.That((long)(await fixture.ExecuteEffectFixtureSqlAsync(
+                    "SELECT count(*) FROM bifrost_server.workflow_queue WHERE pool = $1 AND tenant = $2 AND scope = $3 AND queue_kind = 0",
+                    fixture.PhysicalPool, tenant, queued.Scope))!).IsEqualTo(1L);
+                await openTx.RollbackAsync("queued");
+                await fixture.WaitForAsync("the queued start finishes after the pool lock is released", async () =>
+                    (await fixture.ReadRunOrKernelAsync(queued))?.TerminalOutcome == EdgeKind.Success ? Guid.Empty : null);
 
-                Task<WorkflowStartResult> delayed = client.StartWorkflowAsync(working, 3, "delayed").AsTask();
-                await fixture.WaitForAsync("the start waits for the pool row that the open transaction holds", async () =>
-                    (bool)(await fixture.ExecuteEffectFixtureSqlAsync(
-                        """
-                        SELECT EXISTS (
-                            SELECT 1 FROM pg_stat_activity
-                            WHERE datname = current_database() AND application_name = $1 AND wait_event_type = 'Lock')
-                        """,
-                        application))!
-                        ? Guid.NewGuid()
-                        : null);
-                await Assert.That(delayed.IsCompleted).IsFalse();
-                await openTx.RollbackAsync("control");
-                await Assert.That(await delayed is WorkflowStartResult.Accepted).IsTrue();
-
+                var reserving = new DurableWorkflowClient(fixture.Coordinator, new WaitProtocolStartPolicy(), principal, JsonSerializerOptions.Web);
+                await AssertReservedStartWaitsAsync(fixture, caller, openTx, reserving, working, application);
+                await Assert.That(await fixture.ReadRunOrKernelAsync(run)).IsNull();
                 await FencedCommit.CommitOnceAsync(openTx);
                 await staged.AfterCommitAsync();
             }
@@ -226,7 +219,81 @@ public sealed partial class WorkflowCoordinatorTests
     /// left out of the timed read, the live host never sweeps the pool again, and the wait for the first run times out.
     /// </remarks>
     [Test]
-    public async Task ALiveHostTakesBackALeaseThatAnotherHostLostWithNoRestart()
+    public async Task ALiveHostTakesBackALeaseThatAnotherHostLostWithNoRestart() =>
+        await RecoverLostClaimAsync(cutReply: false);
+
+    /// <summary>
+    /// The relay discards the PostgreSQL commit reply only after ReadyForQuery. A competing connection sees the
+    /// original claim, cannot grant it to anyone else, and the expired owner cannot commit a second result.
+    /// The same pool has a second, unexpired grant that no recovery attempt may take.
+    /// </summary>
+    [Test]
+    public async Task LostClaimReplyIsReconciled() =>
+        await RecoverLostClaimAsync(cutReply: true);
+
+    private static async Task<WorkflowKernel.RecoveredStep> CutClaimReplyAsync(
+        string connection, WaitProtocolKernel kernel, string pool, WorkflowPendingLimits pending, AllocationLimits allocation)
+    {
+        var database = new NpgsqlConnectionStringBuilder(connection) { Pooling = false, SslMode = SslMode.Disable };
+        using var timeout = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(30)));
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var cut = new DropCommitReply(Guid.NewGuid());
+        var relay = cut.RelayAsync(listener, database.Host!, database.Port, timeout.Token);
+        database.Host = IPAddress.Loopback.ToString();
+        database.Port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        await using var proxy = BifrostNpgsqlDataSourceDefaults.CreatePooled(database.ConnectionString);
+        await using var wire = await WorkflowConnectionScope.OpenAsync(proxy, timeout.Token);
+        await using var transaction = await wire.Connection.BeginTransactionAsync(timeout.Token);
+        var lost = (await kernel.ClaimQueuedLeasesOnConnectionAsync(
+            wire.Connection, pool, pending, allocation, 1, timeout.Token)).Single();
+        cut.Arm();
+        await Assert.ThrowsAsync<NpgsqlException>(() => FencedCommit.CommitOnceAsync(transaction, timeout.Token));
+        await relay;
+        return lost;
+    }
+
+    private static async Task RejectWrongOwnerAsync(
+        WaitProtocolKernel kernel, WorkflowKernel.RecoveredStep lost, Guid leaseId, WorkflowKernel.WaitInputCode refusal)
+    {
+        var run = lost.Run;
+        var stale = await kernel.CommitTransitionAsync(new WorkflowKernel.TransitionCommit
+        {
+            Run = WorkflowKernel.RunKey.From(lost.Grant.Tenant, run.WorkflowName, run.WorkflowVersion, run.Scope),
+            Generation = WorkflowKernel.RunGeneration.From(run.Generation),
+            Revision = WorkflowKernel.RunRevision.From(lost.Revision),
+            Claim = new(WorkflowKernel.WorkId.From(lost.Grant.WorkId), WorkflowKernel.LeaseId.From(leaseId)),
+            Status = "Succeeded",
+            StateJson = "-1",
+        }, CancellationToken.None);
+        await Assert.That(stale.Code).IsEqualTo(refusal);
+        await Assert.That(await kernel.ReleaseKernelSlotAsync(lost.Grant.Tenant, lost.Grant.WorkId, leaseId)).IsFalse();
+        Console.WriteLine($"scope={run.Scope} revision={lost.Revision} wrong_owner={stale.Code} released=false");
+    }
+
+    /// <summary>The rival lease fails as stale while the run is live. A terminal run rejects even the original owner.</summary>
+    private static async Task RejectLateClaimAsync(
+        NpgsqlDataSource source, WaitProtocolKernel kernel, WorkflowKernel.RecoveredStep lost)
+    {
+        await RejectWrongOwnerAsync(kernel, lost, lost.Grant.Lease!.LeaseId, WorkflowKernel.WaitInputCode.Terminal);
+        await using var count = source.CreateCommand("""
+            SELECT (SELECT count(*) FROM bifrost_server.workflow_slot WHERE tenant = $1 AND (work_id = $2 OR scope = $3)) = 0
+                AND (SELECT count(*) FROM bifrost_server.workflow_queue WHERE tenant = $1 AND scope = $3) = 0
+                AND (SELECT count(*) FROM bifrost_server.workflow_run WHERE tenant = $1 AND scope = $3 AND status = 'Succeeded'
+                     AND lease_id IS NULL AND lease_expires_at IS NULL) = 1
+                AND (SELECT count(*) FROM bifrost_allocation.intent WHERE tenant = $1 AND scope = $3 AND outcome_kind IS NULL) = 0
+                AND (SELECT count(*) FROM bifrost_server.workflow_run wr
+                     JOIN bifrost_server.workflow_checkpoint c ON c.run_id = wr.run_id
+                     WHERE wr.tenant = $1 AND wr.scope = $3 AND c.state_envelope::text = '6') = 1
+                AND NOT EXISTS (SELECT 1 FROM bifrost_server.workflow_run wr
+                    JOIN bifrost_server.workflow_checkpoint c ON c.run_id = wr.run_id
+                    WHERE wr.tenant = $1 AND wr.scope = $3 AND c.state_envelope::text = '-1')
+            """);
+        PgParamBuilder.For(count.Parameters).Text(lost.Grant.Tenant).Uuid(lost.Grant.WorkId).Text(lost.Run.Scope);
+        await Assert.That(await count.ExecuteScalarAsync() is true).IsTrue();
+    }
+
+    private static async Task RecoverLostClaimAsync(bool cutReply)
     {
         string schema = "krl" + Guid.NewGuid().ToString("N")[..16];
         string tenant = Guid.NewGuid().ToString("N");
@@ -261,11 +328,20 @@ public sealed partial class WorkflowCoordinatorTests
             await using var claimConnectionScope = await WorkflowConnectionScope.OpenAsync(source);
             var claimConnection = claimConnectionScope.Connection;
             double scale = TestTiming.Scale;
-            var lost = (await new WaitProtocolKernel(source, documentSchema, pool, TimeSpan.FromSeconds(4) * scale, ordering)
-                .ClaimQueuedLeasesOnConnectionAsync(claimConnection, pool, limits.Item1, limits.Item2, 1, CancellationToken.None)).Single();
+            var kernel = new WaitProtocolKernel(source, documentSchema, pool, TimeSpan.FromSeconds(4) * scale, ordering);
+            var lost = cutReply
+                ? await CutClaimReplyAsync(connection, kernel, pool, limits.Item1, limits.Item2)
+                : (await kernel.ClaimQueuedLeasesOnConnectionAsync(
+                    claimConnection, pool, limits.Item1, limits.Item2, 1, CancellationToken.None)).Single();
             var held = (await new WaitProtocolKernel(source, documentSchema, pool, TimeSpan.FromHours(1), ordering)
                 .ClaimQueuedLeasesOnConnectionAsync(claimConnection, pool, limits.Item1, limits.Item2, 1, CancellationToken.None)).Single();
 
+            var competitor = new WaitProtocolKernel(source, documentSchema, pool, TimeSpan.FromMinutes(1), ordering);
+            var collisions = await competitor.ClaimQueuedLeasesOnConnectionAsync(
+                claimConnection, pool, limits.Item1, limits.Item2, 2, CancellationToken.None);
+            await Assert.That(collisions.Count).IsEqualTo(0);
+            await Assert.That(lost.Grant.WorkId).IsNotEqualTo(held.Grant.WorkId);
+            await RejectWrongOwnerAsync(competitor, lost, held.Grant.Lease!.LeaseId, WorkflowKernel.WaitInputCode.Stale);
             await using var live = await RestingFixtureAsync(service, schema, policy, pumpScale: scale);
             await using (var still = source.CreateCommand(
                 "SELECT lease_id = $3 AND lease_expires_at > clock_timestamp() FROM bifrost_server.workflow_run WHERE tenant = $1 AND scope = $2"))
@@ -293,7 +369,10 @@ public sealed partial class WorkflowCoordinatorTests
                 await Assert.That(await attempts.ExecuteScalarAsync()).IsEqualTo("6");
             }
 
-            await Assert.That(await RunStatusAsync(source, tenant, held.Run.Scope)).IsEqualTo("Running");
+            await RejectLateClaimAsync(source, kernel, lost);
+            var rivalStatus = await RunStatusAsync(source, tenant, held.Run.Scope);
+            await Assert.That(rivalStatus).IsEqualTo("Running");
+            Console.WriteLine($"cut_reply={cutReply} scope={lost.Run.Scope} collisions={collisions.Count} rival={rivalStatus}");
         }
         finally
         {

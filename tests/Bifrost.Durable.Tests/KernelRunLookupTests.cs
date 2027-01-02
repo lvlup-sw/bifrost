@@ -126,6 +126,87 @@ public sealed class KernelRunLookupTests
                 db.Source, Service, Tenant, Workflow, 1, delivery, CancellationToken.None))?.Scope;
     }
 
+    /// <summary>The first slot, a later grant and a durable wait expose one run at its original start time.</summary>
+    /// <param name="truncate">Exercise both ways of releasing the first slot.</param>
+    /// <returns>A task that completes when the test ends.</returns>
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task OneOpenRunSurvivesReleaseWaitAndReacquisition(bool truncate)
+    {
+        var delivery = Guid.Parse("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa");
+        const string scope = "workflow-start-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        await using var db = await LookupDatabase.CreateAsync();
+        await using var sessionScope = await WorkflowConnectionScope.OpenAsync(db.Source);
+        var session = sessionScope.Connection;
+        await ExecuteAsync(session, """
+            WITH slot AS (
+                INSERT INTO bifrost_server.workflow_slot
+                    (tenant, work_id, invocation_id, pool, workflow_name, workflow_version, scope, taken_at)
+                VALUES ('t', gen_random_uuid(), gen_random_uuid(), 'pool', 'flow', 1,
+                        'workflow-start-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', now())
+                RETURNING *)
+            INSERT INTO bifrost_server.workflow_run
+                (tenant, workflow_name, workflow_version, scope, run_id, deployment_id, graph_digest,
+                 generation, revision, status, service_schema, run_origin, active_work_id, started_at)
+            SELECT tenant, workflow_name, workflow_version, scope, gen_random_uuid(), 'dep', 'digest',
+                   1, 1, 'Running', 'svc', '{"d":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"}'::jsonb, work_id, taken_at
+            FROM slot
+            """);
+        var delivered = await EmbeddedWorkflowKernelStore.TryReadKernelRunByDeliveryIdAsync(
+            db.Source, Service, Tenant, Workflow, 1, delivery, CancellationToken.None);
+        await Assert.That(delivered?.Scope).IsEqualTo(scope);
+        await CheckAsync(1, 0);
+        await ExecuteAsync(session, truncate ? "TRUNCATE bifrost_server.workflow_slot" : "DELETE FROM bifrost_server.workflow_slot");
+        await CheckAsync(1, 1);
+        await ExecuteAsync(session, "UPDATE bifrost_server.workflow_run SET status = 'Waiting', active_work_id = NULL");
+        await CheckAsync(1, 1);
+        await ExecuteAsync(session, """
+            WITH again AS (
+                INSERT INTO bifrost_server.workflow_slot
+                    (tenant, work_id, invocation_id, pool, workflow_name, workflow_version, scope, taken_at)
+                SELECT tenant, gen_random_uuid(), gen_random_uuid(), 'pool', workflow_name, workflow_version,
+                       scope, started_at + interval '10 seconds'
+                FROM bifrost_server.workflow_run RETURNING work_id)
+            UPDATE bifrost_server.workflow_run SET status = 'Running', active_work_id = again.work_id FROM again
+            """);
+        await CheckAsync(1, 1);
+        await ExecuteAsync(session, """
+            UPDATE bifrost_server.workflow_run SET status = 'Succeeded', active_work_id = NULL;
+            DELETE FROM bifrost_server.workflow_slot
+            """);
+        await CheckAsync(0, 0);
+
+        async Task CheckAsync(int visible, int stored)
+        {
+            await using var keys = new NpgsqlCommand("""
+                SELECT (SELECT count(*)::int FROM bifrost_server.workflow_open_run),
+                       (SELECT count(*)::int FROM bifrost_server.workflow_open_run_keys),
+                       (SELECT count(*)::int FROM bifrost_server.workflow_open_run_keys
+                        WHERE started_at = (SELECT started_at FROM bifrost_server.workflow_run))
+                """, session);
+            await using (var reader = await keys.ExecuteReaderAsync())
+            {
+                await reader.ReadAsync();
+                await Assert.That(reader.GetInt32(0)).IsEqualTo(stored);
+                await Assert.That(reader.GetInt32(1)).IsEqualTo(visible);
+                await Assert.That(reader.GetInt32(2)).IsEqualTo(visible);
+            }
+
+            await using var page = new NpgsqlCommand(EmbeddedWorkflowKernelStore.ReadOpenInspectedKernelRunsByTenantSql, session);
+            PgParamBuilder.For(page.Parameters).Text(Service).Text(Workflow).Int(1).Text(Tenant).Int(10);
+            await using var rows = await page.ExecuteReaderAsync();
+            await Assert.That(await rows.ReadAsync()).IsEqualTo(visible == 1);
+            if (visible == 0)
+            {
+                return;
+            }
+
+            await Assert.That(rows.GetString(4)).IsEqualTo(scope);
+            await Assert.That(await rows.ReadAsync()).IsFalse();
+        }
+    }
+
     private static NpgsqlCommand Command(NpgsqlConnection session, bool byDelivery)
     {
         var command = new NpgsqlCommand(

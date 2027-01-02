@@ -2,6 +2,14 @@ using Bifrost.Ontology.Builder;
 
 namespace Bifrost.Ontology.Tests.Builder;
 
+public interface ITestSearchable
+{
+    string Title { get; }
+    string Description { get; }
+}
+
+public record TestSearchableObject(string Symbol, string DisplayDescription);
+
 public class InterfaceBuilderTests
 {
     [Test]

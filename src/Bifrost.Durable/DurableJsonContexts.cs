@@ -95,8 +95,47 @@ internal sealed record ArtifactRegistrationIdentityPayload(
     string Location,
     string Version);
 
+/// <summary>
+/// The embedded cursor and original dispatch IDs are private to the embedded reader. Write
+/// 16 network-order bytes as base64 and keep accepting the canonical dashed UUID from 4.1.
+/// IDs compared by SQL, including the staged invocation and delivery ID, stay in their text form.
+/// Bound the input before decoding, allowing for a JSON Unicode escape for each of 36 characters.
+/// </summary>
+internal sealed class EmbeddedCursorIdConverter : JsonConverter<Guid>
+{
+    /// <inheritdoc/>
+    public override Guid Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+    {
+        if (reader.TokenType != JsonTokenType.String ||
+            (reader.HasValueSequence ? reader.ValueSequence.Length : reader.ValueSpan.Length) > 36 * 6)
+        {
+            throw new JsonException("A workflow cursor requires an identifier.");
+        }
+
+        if (reader.TryGetGuid(out var original))
+        {
+            return original;
+        }
+
+        if (reader.TryGetBytesFromBase64(out var bytes) && bytes.Length == 16)
+        {
+            return new Guid(bytes, bigEndian: true);
+        }
+
+        throw new JsonException("A workflow cursor requires a UUID or its 16 bytes.");
+    }
+
+    /// <inheritdoc/>
+    public override void Write(Utf8JsonWriter writer, Guid value, JsonSerializerOptions options)
+    {
+        Span<byte> bytes = stackalloc byte[16];
+        _ = value.TryWriteBytes(bytes, bigEndian: true, out _);
+        writer.WriteBase64StringValue(bytes);
+    }
+}
+
 internal sealed record EmbeddedKernelStagedDispatch(
-    [property: JsonPropertyName("c")] Guid CursorId,
+    [property: JsonPropertyName("c"), JsonConverter(typeof(EmbeddedCursorIdConverter)), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] Guid CursorId,
     [property: JsonPropertyName("i"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] Guid InvocationId = default,
     [property: JsonPropertyName("k"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? StoredKey = null,
     [property: JsonPropertyName("u"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? DeadlineUtc = null,
@@ -147,8 +186,8 @@ internal sealed record EmbeddedKernelRunOrigin(
     [property: JsonPropertyName("w"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? WorkClass = null,
     [property: JsonPropertyName("s"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? StateSchema = null,
     [property: JsonPropertyName("v"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Service = null,
-    [property: JsonPropertyName("i"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? FirstInvocationId = null,
-    [property: JsonPropertyName("u"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? FirstCursorId = null,
+    [property: JsonPropertyName("i"), JsonConverter(typeof(EmbeddedCursorIdConverter)), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? FirstInvocationId = null,
+    [property: JsonPropertyName("u"), JsonConverter(typeof(EmbeddedCursorIdConverter)), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? FirstCursorId = null,
     [property: JsonPropertyName("k"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? StoredFirstKey = null,
     [property: JsonPropertyName("d"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? DeliveryId = null,
     [property: JsonPropertyName("initial"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] JsonElement? SubmittedState = null,

@@ -76,7 +76,8 @@ public sealed partial class PostgresAllocatorTests
             }
 
             for (int i = 0; i < due.Length; ++i) ids.Add(Guid.NewGuid(), i);
-            var first = DateTimeOffset.UtcNow.AddMilliseconds(300);
+            const int leadMs = 300;
+            var first = DateTimeOffset.UtcNow.AddMilliseconds(leadMs);
             var start = Stopwatch.GetTimestamp() + (long)((first - DateTimeOffset.UtcNow).TotalSeconds * Stopwatch.Frequency);
             await using (var tx = await connection.BeginTransactionAsync(ct))
             {
@@ -89,18 +90,26 @@ public sealed partial class PostgresAllocatorTests
                 await FencedCommit.CommitOnceAsync(tx, ct);
             }
 
+            double committedMs = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
             var before = await PairedStudy.SnapshotAsync(source, ct);
+            double launchMs = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+            double readyMs = double.NaN;
             var clients = Enumerable.Range(0, load ? 4 : 1).Select(i => WorkerAsync(i == 0 ? "system" : "setup")).ToArray();
             await Task.WhenAll(clients);
             var cost = (await PairedStudy.SnapshotAsync(source, ct)).Since(before);
-            var samples = ids.Where(p => p.Value >= warm).Select(p => starts[p.Key]).ToArray();
+            var ordered = ids.OrderBy(static pair => pair.Value).Select(pair => starts[pair.Key]).ToArray();
+            var samples = ordered[warm..];
+            var dispatchOnly = samples.Select((elapsed, index) =>
+                elapsed - Math.Max(0, readyMs - ((index + warm) * interval))).ToArray();
+            await Assert.That(double.IsFinite(readyMs)).IsTrue();
             await Assert.That(samples.Min()).IsGreaterThanOrEqualTo(0);
             await Assert.That(completed.Count).IsEqualTo(flood + due.Length);
             await Assert.That(starts.Count).IsEqualTo(due.Length);
             if (load) await Assert.That(overlap).IsGreaterThan(ticks / 2);
             return new
             {
-                load, flood, interval, overlap, samples, cost, p50 = PairedStudy.Percentile(samples, .5),
+                load, flood, interval, overlap, samples, cost, leadMs, committedMs, launchMs, readyMs, warmup = ordered[..warm],
+                dispatchOnly, dispatchP95 = PairedStudy.Percentile(dispatchOnly, .95), p50 = PairedStudy.Percentile(samples, .5),
                 p95 = PairedStudy.Percentile(samples, .95), p99 = PairedStudy.Percentile(samples, .99),
             };
 
@@ -118,6 +127,7 @@ public sealed partial class PostgresAllocatorTests
             {
                 await using var clientScope = await WorkflowConnectionScope.OpenAsync(source, ct);
                 var client = clientScope.Connection;
+                if (lane == "system") readyMs = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
                 AllocatedWorkGrant? successor = null;
                 while (lane == "system" ? starts.Count < due.Length : completed.Count < flood + due.Length)
                 {

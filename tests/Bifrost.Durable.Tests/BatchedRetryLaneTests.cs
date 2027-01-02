@@ -8,7 +8,6 @@ using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow;
 using Bifrost.Durable.Workflow.Kernel;
 using Bifrost.Postgres;
-using Bifrost.Tests.Shared;
 using Npgsql;
 
 namespace Bifrost.Durable.Tests;
@@ -99,23 +98,24 @@ public sealed class BatchedRetryLaneTests
         string tenant = "t-walsync-" + Guid.NewGuid().ToString("N")[..10];
         string pool = "p-" + tenant;
 
-        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(baseConn);
-        await using var counted = ExchangeCounter.Open(baseConn);
-        await EnsureStoresAsync(source, ct);
+        await using var commits = await PostgresCommitCounter.CreateAsync(
+            baseConn, "coordinator-all-stores-v1", WorkflowTransactionTests.OwnedDatabase.InstallCoreStoresAsync, ct);
+        var source = commits.Source;
+        await DisableAutovacuumAsync(source, ct);
 
-        await using var kernel = new TestRetryKernel(counted.DataSource, pool);
+        await using var kernel = new TestRetryKernel(source, pool);
         try
         {
             const int runCount = 64;
-            const int retryRuns = 19;
+            const int retryRuns = 7;
             var seeded = await SeedRunningKernelRunsAsync(source, tenant, runCount, ct);
 
             await WarmUpRetryLaneAsync(kernel, seeded[0], ct);
             var seededMeasure = await SeedRunningKernelRunsAsync(source, tenant + "-m", runCount, ct);
 
-            long baselineExchanges = await MeasureBaselineStepCommitsAsync(counted, baselineBatches: 24, ct);
-            long beforeExchanges = counted.Exchanges;
-            long beforeBatches = kernel.RetryRotationBatchCount;
+            long baselineCommits = await MeasureBaselineStepCommitsAsync(commits, runCount, ct);
+            long batchesBefore = kernel.RetryRotationBatchCount;
+            long beforeWithRetry = await commits.ReadAsync(ct);
             var retryTasks = new Task<AllocationLease?>[retryRuns];
             for (int i = 0; i < retryRuns; i++)
             {
@@ -129,13 +129,13 @@ public sealed class BatchedRetryLaneTests
                 await Assert.That(rotated[i]).IsNotNull();
             }
 
-            long retryOnlyExchanges = counted.Exchanges - beforeExchanges;
-            long retryBatches = kernel.RetryRotationBatchCount - beforeBatches;
-            await Assert.That(retryBatches).IsGreaterThanOrEqualTo(1L);
-            await Assert.That(retryOnlyExchanges).IsGreaterThanOrEqualTo(1L);
-            double totalRatio = (double)(baselineExchanges + retryOnlyExchanges) / baselineExchanges;
+            long retryOnlyCommits = await commits.ReadAsync(ct) - beforeWithRetry;
+            long batches = kernel.RetryRotationBatchCount - batchesBefore;
+            await Assert.That(retryOnlyCommits).IsEqualTo(batches);
+            await Assert.That(retryOnlyCommits).IsGreaterThan(0L);
+            double totalRatio = (double)(baselineCommits + retryOnlyCommits) / baselineCommits;
             await Assert.That(totalRatio).IsLessThanOrEqualTo(1.25).Because(
-                $"Baseline exchanges={baselineExchanges}, 10% batched retry exchanges={retryOnlyExchanges}, batches={retryBatches}, ratio={totalRatio:F3}");
+                $"Baseline commits={baselineCommits}, 10% batched retry commits={retryOnlyCommits}, ratio={totalRatio:F3}");
         }
         finally
         {
@@ -150,19 +150,23 @@ public sealed class BatchedRetryLaneTests
         await Assert.That(rotated).IsNotNull();
     }
 
-    private static async Task<long> MeasureBaselineStepCommitsAsync(ExchangeCounter.CountedSource counted, int baselineBatches, CancellationToken ct)
+    private static async Task<long> MeasureBaselineStepCommitsAsync(PostgresCommitCounter commits, int runCount, CancellationToken ct)
     {
-        long before = counted.Exchanges;
-        for (int i = 0; i < baselineBatches; i++)
+        const int batchSize = 8;
+        var source = commits.Source;
+        long before = await commits.ReadAsync(ct);
+        for (int i = 0; i < runCount; i += batchSize)
         {
-            await using var scope = await WorkflowConnectionScope.OpenAsync(counted.DataSource, ct);
+            await using var scope = await WorkflowConnectionScope.OpenAsync(source, ct);
             await using var tx = await scope.BeginRepeatableAttemptAsync(cancellationToken: ct);
             await using var cmd = new NpgsqlCommand("SELECT pg_current_xact_id()", scope.Connection, tx.Transaction);
             _ = await cmd.ExecuteScalarAsync(ct);
             await FencedCommit.CommitAsync(tx, ct);
         }
 
-        return counted.Exchanges - before;
+        long delta = await commits.ReadAsync(ct) - before;
+        await Assert.That(delta).IsEqualTo((long)runCount / batchSize);
+        return delta;
     }
 
     private static async Task EnsureStoresAsync(NpgsqlDataSource source, CancellationToken ct)
@@ -286,6 +290,19 @@ public sealed class BatchedRetryLaneTests
     {
         await using var cmd = new NpgsqlCommand(sql, conn);
         PgParamBuilder.For(cmd.Parameters).Text(tenant);
+        await cmd.ExecuteNonQueryAsync(ct);
+    }
+
+    private static async Task DisableAutovacuumAsync(NpgsqlDataSource source, CancellationToken ct)
+    {
+        await using var scope = await WorkflowConnectionScope.OpenAsync(source, ct);
+        await using var cmd = new NpgsqlCommand(
+            """
+            ALTER TABLE bifrost_server.workflow_run SET (autovacuum_enabled = false);
+            ALTER TABLE bifrost_server.workflow_slot SET (autovacuum_enabled = false);
+            ALTER TABLE bifrost_server.workflow_attempt_event SET (autovacuum_enabled = false);
+            """,
+            scope.Connection);
         await cmd.ExecuteNonQueryAsync(ct);
     }
 

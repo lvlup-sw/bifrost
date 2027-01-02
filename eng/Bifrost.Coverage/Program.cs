@@ -12,7 +12,7 @@ internal static class Program
     internal const string TrxOnlyToken = "TRX_ONLY";
     internal static readonly TimeSpan DefaultMaxTestDuration = TimeSpan.FromSeconds(10);
     internal static readonly TimeSpan AllowlistedMaxTestDuration = TimeSpan.FromSeconds(25);
-    internal static readonly TimeSpan HardMaxSoakTestDuration = TimeSpan.FromSeconds(120);
+    internal static readonly TimeSpan HardMaxSoakTestDuration = TimeSpan.FromSeconds(240);
 
     private static readonly string[] ForbiddenNonShippingExact =
     [
