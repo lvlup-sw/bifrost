@@ -359,18 +359,7 @@ public sealed partial class ServerDeploymentRegistryTests
         return $$$$"""{"key":{"name":"{{{{name}}}}","version":1},"stateSchema":"{{{{PortableSchema}}}}","entry":"charge","steps":[{{{{Dispatch("charge", "finish", "finish", Result())}}}},{{{{end}}}}]}""";
     }
 
-    private static readonly string[] PortableLaneFunctions =
-    [
-        "advance_leases_v2(",
-        "hand_off_lease_compact_v1(",
-        "hand_off_lease_v2(",
-        "hand_off_v2(",
-        "finish_carriers_v2(",
-        "claim_queued_leases_v2(",
-        "hand_off_cross_pool_v1(",
-    ];
-
-    private static long PortableLaneCalls(ExchangeCounter counter) => PortableLaneFunctions.Sum(counter.Count);
+    private static long PortableLaneCalls(ExchangeCounter counter) => CountGates.LaneCalls(counter);
 
     /// <summary>
     /// Attach can see the terminal commit before Npgsql logs the final exchange. Wait for all three dispatches

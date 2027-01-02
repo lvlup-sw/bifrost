@@ -128,10 +128,13 @@ internal sealed class FencedAdmissionAndJoinRecovery : Microsoft.EntityFramework
                 (OLD.status = 'Running' AND (NEW.status <> 'Running' OR OLD.active_work_id IS DISTINCT FROM NEW.active_work_id))
                 OR (OLD.status IN ('Running', 'Waiting', 'Paused', 'ReviewRequired')) <>
                 (NEW.status IN ('Running', 'Waiting', 'Paused', 'ReviewRequired'))
-                OR (NEW.status IN ('Running', 'Waiting', 'Paused', 'ReviewRequired') AND
-                    (OLD.tenant, OLD.workflow_name, OLD.workflow_version, OLD.scope, OLD.service_schema, OLD.started_at)
-                    IS DISTINCT FROM
-                    (NEW.tenant, NEW.workflow_name, NEW.workflow_version, NEW.scope, NEW.service_schema, NEW.started_at))
+                OR (NEW.status IN ('Running', 'Waiting', 'Paused', 'ReviewRequired') AND (
+                    OLD.tenant IS DISTINCT FROM NEW.tenant
+                    OR OLD.workflow_name IS DISTINCT FROM NEW.workflow_name
+                    OR OLD.workflow_version IS DISTINCT FROM NEW.workflow_version
+                    OR OLD.scope IS DISTINCT FROM NEW.scope
+                    OR OLD.service_schema IS DISTINCT FROM NEW.service_schema
+                    OR OLD.started_at IS DISTINCT FROM NEW.started_at))
             )
             EXECUTE FUNCTION bifrost_server.sync_workflow_open_run_v1();
 
@@ -284,11 +287,13 @@ internal sealed class FencedAdmissionAndJoinRecovery : Microsoft.EntityFramework
 
         CREATE FUNCTION bifrost_server.release_expired_inline_joins_v1(p_barriers uuid[])
         RETURNS SETOF bifrost_server.workflow_join_barrier
-        LANGUAGE sql
+        LANGUAGE plpgsql
         SET enable_seqscan = off
         SET jit = off
         SET plan_cache_mode = force_generic_plan
         AS $kernel$
+        BEGIN
+            RETURN QUERY
             WITH expired AS (
                 SELECT id FROM unnest(p_barriers) AS x(id) GROUP BY id
             )
@@ -298,6 +303,7 @@ internal sealed class FencedAdmissionAndJoinRecovery : Microsoft.EntityFramework
             WHERE b.barrier_id = e.id AND NOT b.joined AND b.remaining_arms = 0
               AND b.inline_claim_until <= statement_timestamp()
             RETURNING b.*;
+        END;
         $kernel$;
         """;
 
@@ -1842,6 +1848,86 @@ internal sealed class FencedAdmissionAndJoinRecovery : Microsoft.EntityFramework
         $kernel$;
         """;
 
+    private const string RotateStepLeasesBatchV1 = """
+        CREATE OR REPLACE FUNCTION bifrost_server.rotate_step_leases_batch_v1(p_ord integer[], p_tenant text[], p_wf_name text[], p_wf_ver integer[], p_scope text[], p_work_id uuid[], p_cur_lease uuid[], p_next_lease uuid[], p_duration interval[], p_recovery_installation text DEFAULT NULL::text, p_recovery_epoch bigint DEFAULT NULL::bigint)
+         RETURNS TABLE(o_ord integer, o_rotated boolean, o_lease_expires_at timestamp with time zone)
+         LANGUAGE plpgsql
+         SET enable_seqscan TO 'off'
+         SET jit TO 'off'
+         SET plan_cache_mode TO 'force_generic_plan'
+        AS $function$
+        #variable_conflict use_column
+        BEGIN
+            IF p_recovery_installation IS NOT NULL THEN
+                PERFORM bifrost_server.require_recovery_epoch_v1(p_recovery_installation, p_recovery_epoch);
+            END IF;
+
+            RETURN QUERY
+            WITH req AS MATERIALIZED (
+                SELECT u.ord, u.tenant, u.wf_name, u.wf_ver, u.scope, u.work_id, u.cur_lease, u.next_lease, u.duration
+                FROM unnest(p_ord, p_tenant, p_wf_name, p_wf_ver, p_scope, p_work_id, p_cur_lease, p_next_lease, p_duration)
+                    AS u(ord, tenant, wf_name, wf_ver, scope, work_id, cur_lease, next_lease, duration)
+            ),
+            ordered_req AS MATERIALIZED (
+                SELECT r.ord, r.tenant COLLATE "C" AS tenant, r.wf_name COLLATE "C" AS wf_name,
+                       r.wf_ver, r.scope COLLATE "C" AS scope, r.work_id, r.cur_lease, r.next_lease, r.duration
+                FROM req AS r
+                ORDER BY r.tenant COLLATE "C", r.wf_name COLLATE "C", r.wf_ver, r.scope COLLATE "C", r.ord
+            ),
+            locked AS MATERIALIZED (
+                SELECT r.ord, wr.tid, wr.run_id, wr.lease_expires_at, r.tenant, r.work_id, r.next_lease, r.duration
+                FROM ordered_req AS r
+                CROSS JOIN LATERAL (
+                    SELECT wr0.ctid AS tid, wr0.run_id, wr0.lease_expires_at
+                    FROM bifrost_server.workflow_run AS wr0
+                    WHERE wr0.tenant = r.tenant
+                      AND wr0.workflow_name = r.wf_name
+                      AND wr0.workflow_version = r.wf_ver
+                      AND wr0.scope >= r.scope
+                      AND wr0.scope <= r.scope
+                      AND wr0.active_work_id = r.work_id
+                      AND wr0.lease_id = r.cur_lease
+                      AND wr0.status = 'Running'
+                    ORDER BY wr0.tenant COLLATE "C", wr0.workflow_name COLLATE "C", wr0.workflow_version, wr0.scope COLLATE "C"
+                    LIMIT 1
+                    FOR NO KEY UPDATE OF wr0
+                ) AS wr
+            ),
+            timing AS MATERIALIZED (
+                SELECT clock_timestamp() AS now
+                FROM (SELECT count(*) AS locked_rows FROM locked) AS lock_barrier
+            ),
+            rotated AS MATERIALIZED (
+                UPDATE bifrost_server.workflow_run AS wr
+                SET lease_id = l.next_lease,
+                    lease_expires_at = t.now + l.duration,
+                    attempt = wr.attempt + 1
+                FROM locked AS l
+                CROSS JOIN timing AS t
+                WHERE wr.ctid = l.tid
+                  AND l.lease_expires_at > t.now
+                RETURNING l.ord, l.tenant, l.work_id, wr.lease_expires_at, wr.attempt, t.now, wr.run_id, wr.revision
+            ),
+            journal AS (
+                INSERT INTO bifrost_server.workflow_attempt_event (tenant, work_id, attempt, recorded_at, run_id, revision)
+                SELECT r.tenant, r.work_id, 1,
+                       COALESCE((SELECT s.taken_at FROM bifrost_server.workflow_slot AS s WHERE s.tenant = r.tenant AND s.work_id = r.work_id LIMIT 1), r.now),
+                       r.run_id, r.revision
+                FROM rotated AS r
+                WHERE r.attempt = 1
+                UNION ALL
+                SELECT r.tenant, r.work_id, r.attempt + 1, r.now, r.run_id, r.revision
+                FROM rotated AS r
+                ON CONFLICT (tenant, work_id, attempt) DO NOTHING
+            )
+            SELECT req.ord, (rot.ord IS NOT NULL), rot.lease_expires_at
+            FROM req
+            LEFT JOIN rotated AS rot ON rot.ord = req.ord
+            ORDER BY req.ord;
+        END;
+        $function$;
+        """;
+
     /// <inheritdoc/>
     protected override void Up(MigrationBuilder migrationBuilder)
     {
@@ -1853,6 +1939,7 @@ internal sealed class FencedAdmissionAndJoinRecovery : Microsoft.EntityFramework
         migrationBuilder.Sql(EnqueueCallerTxRunV1);
         migrationBuilder.Sql(MemoWinners);
         migrationBuilder.Sql(FinishParallelArmsV1);
+        migrationBuilder.Sql(RotateStepLeasesBatchV1);
     }
 
     /// <inheritdoc/>
