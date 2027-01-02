@@ -1,6 +1,7 @@
 using Bifrost.Concurrency;
 using Bifrost.Conventions;
 using Bifrost.Postgres;
+using Bifrost.Transport;
 using Microsoft.Extensions.Logging;
 using Npgsql;
 
@@ -27,6 +28,10 @@ public sealed partial class ManagedRecoveryRuntimeGate
         SELECT pg_catalog.host(pg_catalog.inet_server_addr()), pg_catalog.inet_server_port(),
                '/' || {Timeline}, pg_catalog.pg_is_in_recovery()
         """;
+
+    private const int FloorReads = 6;
+    private static readonly TimeSpan FloorRecheckDelay = TimeSpan.FromMilliseconds(25);
+    private static readonly TimeSpan FloorRecheckLimit = TimeSpan.FromMilliseconds(400);
 
     private volatile bool systemReadable;
     private TaskCompletionSource<bool>? lastMove;
@@ -259,6 +264,7 @@ public sealed partial class ManagedRecoveryRuntimeGate
             }
         }
 
+        mark = await this.ReadCaughtUpFloorAsync(mark, prior, cancellationToken);
         this.RequireRecordedFloor(mark, prior);
         long floor = Math.Max(mark ?? 0, this.CurrentEpoch?.Value ?? 0);
         bool restored = prior is null ? floor > 0 : prior < floor;
@@ -365,6 +371,7 @@ public sealed partial class ManagedRecoveryRuntimeGate
             recorded = ReadIdentity(pg, 1, pg.StringOrNull(4), inRecovery: false);
         }
 
+        mark = await this.ReadCaughtUpFloorAsync(mark, row, cancellationToken);
         this.RequireRecordedFloor(mark, row);
         if (row < Math.Max(mark ?? 0, this.CurrentEpoch?.Value ?? 0) || !recorded.SameServer(server))
         {
@@ -388,10 +395,34 @@ public sealed partial class ManagedRecoveryRuntimeGate
 
     private void RequireRecordedFloor(long? mark, long? known)
     {
-        if (this.options.RequireSharedHighWater && (mark is < 1 || (known is { } minimum && (mark is null || mark < minimum))))
+        if (this.options.RequireSharedHighWater && (mark is < 1 || IsBehind(mark, known)))
         {
             throw new RecoveryGateException("The shared high-water mark is missing or behind the known epoch. Reconcile the independent store.");
         }
+    }
+
+    private static bool IsBehind(long? mark, long? known) => known is { } minimum && (mark is null || mark < minimum);
+
+    /// <summary>Reads the shared mark again while it is behind the epoch row, for a bounded time.</summary>
+    /// <remarks>
+    /// A host writes the mark after it commits the row. A mark that this host read before that write is behind a healthy store.
+    /// A lost or regressed mark stays behind, and the caller then refuses it.
+    /// </remarks>
+    private async ValueTask<long?> ReadCaughtUpFloorAsync(long? mark, long? known, CancellationToken cancellationToken)
+    {
+        if (!this.options.RequireSharedHighWater)
+        {
+            return mark;
+        }
+
+        var retry = BackoffRetry.Start(this.RetryClock, FloorRecheckDelay, FloorRecheckLimit, FloorReads);
+        while (IsBehind(mark, known) && retry.CanRetry)
+        {
+            await retry.DelayNextAsync(cancellationToken);
+            mark = await this.highWater.ReadAsync(this.options.Installation, cancellationToken);
+        }
+
+        return mark;
     }
 
     private async ValueTask ConfirmFloorAsync(RecoveryEpoch epoch, long? mark, CancellationToken cancellationToken)

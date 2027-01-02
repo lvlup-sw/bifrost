@@ -103,7 +103,9 @@ public sealed partial class WorkflowCoordinatorTests
         floor.Expect(moved.Value);
         release.TrySetResult();
         await floor.ReadAfterTakeover.WaitAsync(ct);
-        await Assert.ThrowsAsync<RecoveryGateException>(() => worker.LookupAsync(launch, ct).AsTask());
+        var gate = fixture.Services.GetRequiredService<ManagedRecoveryRuntimeGate>();
+        await DeterministicLatch.PollUntilAsync(_ => Task.FromResult(gate.CurrentEpoch == moved), TimeSpan.FromSeconds(30), ct);
+        await Assert.That((await worker.LookupAsync(launch, ct)).State).IsEqualTo(IsolatedWorkerState.Unknown);
         await Assert.ThrowsAsync<RecoveryGateException>(() => other.EnterWorkerAsync(moved, ct).AsTask());
         var mark = await other.ReadRestoreMarkAsync(ct) ?? throw new InvalidOperationException("Missing restore mark.");
         await Assert.That(await other.ClearRestoreAsync(mark, ct)).IsTrue();

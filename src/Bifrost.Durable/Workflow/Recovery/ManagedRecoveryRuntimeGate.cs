@@ -68,6 +68,9 @@ public sealed partial class ManagedRecoveryRuntimeGate : IRecoveryRuntimeGate
 
     private long renewalCount;
 
+    /// <summary>Gets the clock that drives the wait before the shared high-water mark is read again.</summary>
+    internal TimeProvider RetryClock { get; init; } = TimeProvider.System;
+
     /// <summary>Checks the stated guarantees, records them with the server identity, and joins or moves the installation epoch.</summary>
     public async Task<RecoveryEpoch> StartAsync(CancellationToken cancellationToken = default)
     {

@@ -158,6 +158,30 @@ public sealed class ManagedRecoveryEpochTests
 
     [Test]
     [PostgresAllocatorTests.SkipIfNoAllocationDatabase]
+    public async Task SharedHighWaterReadsAgainWhenTheMarkLagsACommittedEpoch()
+    {
+        var connection = await CreateDatabaseAsync(Primary);
+        try
+        {
+            await using var workload = BifrostNpgsqlDataSourceDefaults.CreatePooled(connection);
+            var store = new SharedFloor();
+            var epoch = await new ManagedRecoveryRuntimeGate(workload, SharedOptions(store)).StartAsync();
+            var writes = store.Writes;
+            store.StaleReads = 2;
+            var joining = new ManagedRecoveryRuntimeGate(workload, SharedOptions(store));
+            await Assert.That(await joining.StartAsync()).IsEqualTo(epoch);
+            await Assert.That(await joining.ReadRestoreMarkAsync()).IsNull();
+            await Assert.That(store.StaleReads).IsEqualTo(0);
+            await Assert.That(store.Writes).IsEqualTo(writes);
+        }
+        finally
+        {
+            await DropDatabaseAsync(connection);
+        }
+    }
+
+    [Test]
+    [PostgresAllocatorTests.SkipIfNoAllocationDatabase]
     public async Task SharedHighWaterPreservesRestoreDetectionWhenAHostReplacesTheDatabase()
     {
         var connection = await CreateDatabaseAsync(Primary);
@@ -259,8 +283,18 @@ public sealed class ManagedRecoveryEpochTests
         internal int Writes { get; private set; }
         internal bool? AdvanceInsteadOfConfirming { get; init; }
 
-        public ValueTask<long?> ReadAsync(string installation, CancellationToken cancellationToken = default) =>
-            ValueTask.FromResult(this.Value);
+        internal int StaleReads { get; set; }
+
+        public ValueTask<long?> ReadAsync(string installation, CancellationToken cancellationToken = default)
+        {
+            if (this.StaleReads == 0)
+            {
+                return ValueTask.FromResult(this.Value);
+            }
+
+            this.StaleReads--;
+            return ValueTask.FromResult<long?>(null);
+        }
 
         public ValueTask WriteAsync(RecoveryEpoch epoch, CancellationToken cancellationToken = default)
         {

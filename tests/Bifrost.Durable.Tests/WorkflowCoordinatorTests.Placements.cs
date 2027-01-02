@@ -89,6 +89,7 @@ public sealed partial class WorkflowCoordinatorTests
     }
 
     [Test]
+    [ManagedRecoveryFixture.TwoClustersRequired]
     public async Task PlacementsKeepThePinnedRunnerAcrossReplacementAndRejectStaleStarts()
     {
         var service = CompilePlacedJobs();
@@ -193,6 +194,7 @@ public sealed partial class WorkflowCoordinatorTests
     [Arguments(false, true)]
     [Arguments(true, false)]
     [Arguments(true, true)]
+    [ManagedRecoveryFixture.TwoClustersRequired]
     public async Task PlacementsFenceATakeoverDuringRemoteAcceptance(bool stopping, bool after)
     {
         var installation = $"acceptance-{Guid.NewGuid():N}";
