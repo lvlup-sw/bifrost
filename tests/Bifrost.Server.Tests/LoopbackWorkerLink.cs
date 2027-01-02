@@ -114,6 +114,11 @@ internal sealed class LoopbackWorkerLink : IAsyncDisposable
             var input = downstream.GetStream();
             var output = upstream.GetStream();
             this.active.TryAdd(id, (downstream, upstream));
+            if (Volatile.Read(ref this.paused) is not null)
+            {
+                return;
+            }
+
             await Task.WhenAll(this.ForwardAsync(input, output, lifetime, id * 2),
                 this.ForwardAsync(output, input, lifetime, (id * 2) + 1));
         }

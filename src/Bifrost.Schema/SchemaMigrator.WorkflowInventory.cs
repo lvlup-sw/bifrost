@@ -171,11 +171,17 @@ public static partial class SchemaMigrator
         string repeatTimer = installed < 8 ? "false" : "t.visits > 1";
         string skew = installed < 8 ? "false" : """
             (t.timer_id IS NOT NULL AND (t.pool <> '' OR q.invocation_id IS NOT NULL) AND
-             (q.invocation_id, q.queue_kind, q.not_before, q.pool) IS DISTINCT FROM (t.timer_id, 2, t.due_at, t.pool))
+             ((q.invocation_id, q.queue_kind, q.pool) IS DISTINCT FROM (t.timer_id, 2, t.pool)
+              OR q.not_before IS NULL OR q.not_before < t.due_at
+              OR (t.due_at > now() AND q.not_before <> t.due_at)))
             OR (s.timeout_at IS NOT NULL AND s.pool <> '' AND q.queue_kind IS DISTINCT FROM 6 AND
-                (q.invocation_id, q.queue_kind, q.not_before, q.pool) IS DISTINCT FROM (s.cursor_id, 4, s.timeout_at, s.pool))
+                ((q.invocation_id, q.queue_kind, q.pool) IS DISTINCT FROM (s.cursor_id, 4, s.pool)
+                 OR q.not_before IS NULL OR q.not_before < s.timeout_at
+                 OR (s.timeout_at > now() AND q.not_before <> s.timeout_at)))
             OR (a.timeout_at IS NOT NULL AND a.pool <> '' AND q.queue_kind IS DISTINCT FROM 6 AND
-                (q.invocation_id, q.queue_kind, q.not_before, q.pool) IS DISTINCT FROM (a.approval_id, 5, a.timeout_at, a.pool))
+                ((q.invocation_id, q.queue_kind, q.pool) IS DISTINCT FROM (a.approval_id, 5, a.pool)
+                 OR q.not_before IS NULL OR q.not_before < a.timeout_at
+                 OR (a.timeout_at > now() AND q.not_before <> a.timeout_at)))
             """;
         return $$"""
             s.payload_schema, s.signal_name, a.required_grant, coalesce(s.node_key, a.node_key, {{timer}}),

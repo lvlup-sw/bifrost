@@ -356,12 +356,14 @@ reason 3 missing-metadata
 sql -c "UPDATE bifrost_server.workflow_checkpoint SET staged_dispatch=(staged_dispatch::jsonb||'{\"r\":\"s\",\"q\":{}}')::text WHERE staged_dispatch IS NOT NULL"
 reason 3 missing-metadata
 sql -c "DELETE FROM bifrost_server.workflow_slot; UPDATE bifrost_server.workflow_checkpoint SET staged_dispatch=NULL;
-        UPDATE bifrost_server.workflow_run SET lease_id=NULL,active_work_id=NULL,lease_expires_at=NULL WHERE tenant='alpha'"
+        UPDATE bifrost_server.workflow_run SET lease_id=NULL,active_work_id=NULL,lease_expires_at=NULL,status='Waiting' WHERE tenant='alpha'"
+reason 3 missing-metadata
+sql -c "UPDATE bifrost_server.workflow_run SET status='Running' WHERE tenant='alpha'"
 wait_target sleep-duration nap
 reason 3 missing-metadata
 sql <<'SQL'
 INSERT INTO bifrost_server.workflow_timer(timer_id,tenant,workflow_name,workflow_version,scope,generation,revision,node_key,due_at,opened_at,pool)
-SELECT gen_random_uuid(),tenant,workflow_name,workflow_version,scope,generation,revision,current_node,'2030-05-03T11:00:00Z',now(),'main'
+SELECT gen_random_uuid(),tenant,workflow_name,workflow_version,scope,generation,revision,current_node,'2030-05-03T11:00:00Z',now(),'default'
 FROM bifrost_server.workflow_run WHERE tenant='alpha';
 SQL
 reason 3 missing-metadata
@@ -374,6 +376,9 @@ reason 3 missing-metadata
 sql -c "UPDATE bifrost_server.workflow_queue SET not_before=not_before-interval '1 hour'"
 BIFROST_SCHEMA_SAMPLE_IDS=1 expect_exit 0 scan
 jq -e 'any(.Samples[]; .State=="Sleeping" and .Deadline=="2030-05-03T11:00:00.000000Z")' "$work/result" >/dev/null
+sql -c "UPDATE bifrost_server.workflow_timer SET due_at=now()-interval '1 minute';
+        UPDATE bifrost_server.workflow_queue SET not_before=now()+interval '30 seconds'"
+expect_exit 0 scan
 sql -c "UPDATE bifrost_server.workflow_timer SET node_key='stale'"
 reason 2 incompatible-revision
 sql -c "DELETE FROM bifrost_server.workflow_queue; DELETE FROM bifrost_server.workflow_timer"

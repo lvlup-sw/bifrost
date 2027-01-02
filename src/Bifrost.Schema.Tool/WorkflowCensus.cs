@@ -160,13 +160,14 @@ internal sealed class WorkflowCensus
         }
 
         target.Dispatches.TryGetValue(row.Step, out var dispatch);
-        if (row.Pool is not null && (!target.Pools.Contains(row.Pool, StringComparer.Ordinal) ||
-            (dispatch is not null && row.Pool != dispatch.Pool)))
+        target.Waits.TryGetValue(row.Step, out var wait);
+        if (row.Pool is not null && wait is null &&
+            (!target.Pools.Contains(row.Pool, StringComparer.Ordinal) || (dispatch is not null && row.Pool != dispatch.Pool)))
         {
             return "incompatible-binding";
         }
 
-        if (dispatch is not null && !row.Staged && row.State is "Queued" or "Retrying" or "InFlight")
+        if (dispatch is not null && !row.Staged && row.State is "Queued" or "Retrying" or "InFlight" or "Waiting")
         {
             return "missing-metadata";
         }
@@ -181,7 +182,6 @@ internal sealed class WorkflowCensus
             return "incompatible-payload";
         }
 
-        target.Waits.TryGetValue(row.Step, out var wait);
         return WaitProblem(row, wait) ?? target.Problem ?? "compatible";
     }
 
