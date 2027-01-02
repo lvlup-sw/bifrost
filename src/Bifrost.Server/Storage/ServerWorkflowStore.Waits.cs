@@ -16,6 +16,21 @@ namespace Bifrost.Server;
 /// </summary>
 internal sealed partial class ServerWorkflowStore
 {
+    /// <summary>Sample the workload database once for a transition with a portable absolute deadline.</summary>
+    internal static async ValueTask<DateTimeOffset> ReadPlanInstantAsync(
+        NpgsqlDataSource dataSource,
+        NpgsqlTransaction? transaction,
+        CancellationToken cancellationToken)
+    {
+        const string sql = "SELECT clock_timestamp()";
+        await using var command = transaction is null
+            ? dataSource.CreateCommand(sql)
+            : new NpgsqlCommand(sql, transaction.Connection, transaction);
+        return await command.ExecuteScalarAsync(cancellationToken) is DateTime { Kind: DateTimeKind.Utc } sample
+            ? new DateTimeOffset(sample)
+            : throw new InvalidOperationException("The workload database returned no UTC plan instant.");
+    }
+
     /// <summary>
     /// Calls <c>register_waits_batch_v1</c> inside the transaction of a start or operator verb for a run holding no lease.
     /// </summary>

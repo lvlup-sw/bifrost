@@ -190,7 +190,7 @@ public sealed class LocalPoolHealthTests
         finally
         {
             release.TrySetResult();
-            await app.StopAsync();
+            await Bifrost.Tests.Shared.AsyncResourceStack.StopWebApplicationAsync(app);
         }
 
         LocalDispatchTicket<string> Submit(string value)

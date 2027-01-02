@@ -24,3 +24,7 @@ builder.UseWolverine(options =>
 ```
 
 When `options.AddBifrostWolverineMessaging()` is registered, `WolverineTransactionOutbox`, `WolverineDurableInboxTransaction`, and `WolverineTerminalOutboxEmitter` replace the built-in internal SQL transport, keeping `PostgresDurableMessageTransport`'s background drain loop dormant.
+
+### Admission polling
+
+The Wolverine adapter checks for new admissions every 100 ms while idle. With a supervisor configured through the PostgreSQL builder, it moves due scheduled admissions and deletes expired messages on the supervisor interval, bounded to 100–500 ms. Allow for this polling delay when setting a capacity retry deadline. Registration without a polling policy retains the 100 ms maintenance interval.

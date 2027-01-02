@@ -381,6 +381,60 @@ public sealed partial class WorkflowCoordinatorTests
             cancellationToken);
     }
 
+    /// <summary>A busy sweep cannot delay another pool or discard flags merged during its own pass.</summary>
+    /// <returns>A task that completes when both pools have swept.</returns>
+    [Test]
+    public async Task IndependentPoolSweepsDoNotDropTimedOrReclaimRequestsWhileBusy(CancellationToken ct)
+    {
+        await using var page = await TimedPage.StartAsync();
+        var service = page.KernelService;
+        await service.WaitForIdleAsync(ct);
+        string slow = page.Host.PhysicalPool;
+        string fast = page.Kernel("-late").PoolName;
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var released = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var otherPool = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var followUp = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var bound = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        bound.CancelAfter(TestTiming.Deadline(TimeSpan.FromSeconds(20)));
+        service.BeforePoolSweepProbe = ObserveAsync;
+        var first = service.SweepPoolAsync(slow, reclaimExpired: false, bound.Token);
+        try
+        {
+            await entered.Task.WaitAsync(bound.Token);
+            await service.SweepPoolAsync(slow, reclaimExpired: true, bound.Token);
+            await service.SweepPoolAsync(slow, reclaimExpired: false, bound.Token, checkTimedHorizon: true);
+            await service.SweepPoolAsync(fast, reclaimExpired: false, bound.Token, checkTimedHorizon: true);
+            await otherPool.Task.WaitAsync(bound.Token);
+            await Assert.That(followUp.Task.IsCompleted).IsFalse();
+            released.TrySetResult();
+            await followUp.Task.WaitAsync(bound.Token);
+        }
+        finally
+        {
+            released.TrySetResult();
+            await first;
+            service.BeforePoolSweepProbe = null;
+        }
+
+        async ValueTask ObserveAsync(string pool, bool reclaim, bool timed, CancellationToken token)
+        {
+            if (pool == fast && timed && entered.Task.IsCompleted && !released.Task.IsCompleted)
+            {
+                otherPool.TrySetResult();
+            }
+
+            if (pool == slow && entered.TrySetResult())
+            {
+                await released.Task.WaitAsync(token);
+            }
+            else if (pool == slow && timed && reclaim)
+            {
+                followUp.TrySetResult();
+            }
+        }
+    }
+
     [Test]
     public async Task KernelCancellationWhileSleepingOrBackingOffClearsQueueAndPreventsFurtherExecution()
     {

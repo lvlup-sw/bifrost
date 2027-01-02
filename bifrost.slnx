@@ -76,6 +76,7 @@
     <Project Path="tests/Bifrost.Concurrency.Tests/Bifrost.Concurrency.Tests.csproj" />
     <Project Path="tests/Bifrost.Contracts.Tests/Bifrost.Contracts.Tests.csproj" />
     <Project Path="tests/Bifrost.DispatchBenchmarks.Tests/Bifrost.DispatchBenchmarks.Tests.csproj" />
+    <Project Path="tests/Bifrost.Durable.Net11.Tests/Bifrost.Durable.Net11.Tests.csproj" />
     <Project Path="tests/Bifrost.Durable.Redis.Tests/Bifrost.Durable.Redis.Tests.csproj" />
     <Project Path="tests/Bifrost.Durable.Tests/Bifrost.Durable.Tests.csproj" />
     <Project Path="tests/Bifrost.Durable.Wolverine.Tests/Bifrost.Durable.Wolverine.Tests.csproj" />

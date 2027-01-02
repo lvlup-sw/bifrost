@@ -28,8 +28,11 @@ cp "$root/tests/Bifrost.Durable.Tests/Fixtures/ArchivedPortableJournal.sql" "$qu
 export BIFROST_ARCHIVE_FEED="$feed"
 export BIFROST_ARCHIVE_DEPENDENCIES="${BIFROST_ROLE_DEPENDENCY_SOURCE:-https://api.nuget.org/v3/index.json}"
 cp "$root/tests/installed-schema/NuGet.Config.in" "$scratch/NuGet.Config"
+probe_packages="${BIFROST_PROBE_PACKAGES_DIR:+$BIFROST_PROBE_PACKAGES_DIR/installed-schema-archives}"
+probe_packages="${probe_packages:-$scratch/packages}"
+mkdir -p "$probe_packages"
 for project in "$quartz"/*.csproj "$durable"/*.csproj; do
-    dotnet restore "$project" --configfile "$scratch/NuGet.Config" --packages "$scratch/packages" -p:CandidateVersion="$version"
+    dotnet restore "$project" --configfile "$scratch/NuGet.Config" --packages "$probe_packages" -p:CandidateVersion="$version"
     dotnet build "$project" -c Release --no-restore -p:CandidateVersion="$version"
 done
 for test in 'PortableSnapshot*' 'PortableTransfer*' 'PortableScheduleDeliveryPages*' 'PortableHandover*'; do

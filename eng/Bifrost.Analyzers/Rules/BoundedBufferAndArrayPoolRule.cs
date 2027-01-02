@@ -70,6 +70,11 @@ namespace Bifrost.Analyzers.Rules;
 /// free to use.
 /// </description></item>
 /// <item><description>
+/// Managed or distributed cache (<c>fusionCacheOwners</c>). A <c>new</c> of <c>MemoryCache</c> or <c>FusionCache</c>
+/// (or a derived type), or a direct call or method group of <c>AddMemoryCache</c>, <c>AddFusionCache</c>, or
+/// <c>WithSystemTextJsonSerializer</c> outside <c>Bifrost.Caching.Fusion.FusionCacheServiceCollectionExtensions</c>.
+/// </description></item>
+/// <item><description>
 /// HTTP body (<c>httpBodyOwners</c>, reported as BFI012). In a project that <c>httpBodyProjects</c> lists, a read of
 /// <c>HttpRequest.BodyReader</c> and a call or a method group of <c>HttpContent.ReadAsStream</c>,
 /// <c>ReadAsStreamAsync</c>, <c>ReadAsByteArrayAsync</c>, <c>ReadAsStringAsync</c>,
@@ -112,6 +117,9 @@ internal static class BoundedBufferAndArrayPoolRule
     /// <summary>The list of the types that may construct a cache of the <c>BitFaster.Caching</c> package.</summary>
     internal const string CacheOwners = "cacheOwners";
 
+    /// <summary>The list of the types that may construct or wire <c>MemoryCache</c> or <c>FusionCache</c>.</summary>
+    internal const string FusionCacheOwners = "fusionCacheOwners";
+
     /// <summary>The list of the types that may read an HTTP body directly (the wider BFI012 ban).</summary>
     internal const string HttpBodyOwners = "httpBodyOwners";
 
@@ -133,6 +141,7 @@ internal static class BoundedBufferAndArrayPoolRule
         Utf8HashOwners,
         CosineOwners,
         CacheOwners,
+        FusionCacheOwners,
         HttpBodyOwners,
         HttpBodyProjects,
         ThreadScratchOwners);

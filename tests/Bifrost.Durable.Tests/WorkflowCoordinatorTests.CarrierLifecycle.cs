@@ -967,10 +967,10 @@ public sealed partial class WorkflowCoordinatorTests
         return await cmd.ExecuteNonQueryAsync();
     }
 
-    private static async Task DropCarrierSchemasAsync(string schema)
+    private static async Task DropCarrierSchemasAsync(string schema, string? connection = null)
     {
         await ExecuteAsync(
-            Environment.GetEnvironmentVariable(ConnectionVariable)!,
+            connection ?? Environment.GetEnvironmentVariable(ConnectionVariable) ?? throw new InvalidOperationException("Missing test database."),
             $"DROP SCHEMA IF EXISTS \"{schema}doc\", \"{schema}msg\", \"{schema}queue\" CASCADE");
     }
 }

@@ -1180,6 +1180,10 @@ public sealed partial class WorkflowCoordinatorTests
             token => services.MigrateBifrostWorkflowEffectsAsync(token),
             cancellationToken);
 
+    /// <summary>
+    /// An LSN measures the whole instance. Finish catalog maintenance on the private template
+    /// before cloning it so its migrations cannot trigger autovacuum during the measured batch.
+    /// </summary>
     private static async Task InstallWorkflowStoresTemplateAsync(string templateConnection, CancellationToken cancellationToken)
     {
         await using var connScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(templateConnection, cancellationToken);
@@ -1196,5 +1200,8 @@ public sealed partial class WorkflowCoordinatorTests
             await Bifrost.Schema.SchemaMigrator.ApplyAsync(store, Bifrost.Schema.SchemaMigrator.CurrentTarget(store), storeTx, cancellationToken);
             await FencedCommit.CommitOnceAsync(storeTx, cancellationToken);
         }
+
+        await using var maintain = new NpgsqlCommand("VACUUM ANALYZE", connection);
+        await maintain.ExecuteNonQueryAsync(cancellationToken);
     }
 }

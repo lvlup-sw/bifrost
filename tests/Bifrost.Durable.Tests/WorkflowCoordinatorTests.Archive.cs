@@ -57,7 +57,7 @@ public sealed partial class WorkflowCoordinatorTests
             await Assert.That(page.Items.Single().WorkId).IsEqualTo(work.WorkId.ToString("D"));
             await Assert.That(page.Cursor).IsNotNull();
             var nextQuery = query with { Cursor = page.Cursor };
-            await app.StopAsync();
+            await Bifrost.Tests.Shared.AsyncResourceStack.StopWebApplicationAsync(app);
             await using var restart = CreateArchiveHost(readOnly, schema, keys, access);
             await Bifrost.Tests.Shared.AsyncResourceStack.StartWebApplicationAsync(restart);
             using var http = new HttpClient { BaseAddress = new Uri(restart.Urls.Single()) };

@@ -714,3 +714,43 @@ Expected: exit 0 with zero unwired Ring 1 methods, zero unreachable SQL function
 `BfiCatalog.cs` registers `BFI034` bound to `U-23`, `eng/Bifrost.Analyzers/scopes.json` activates `BFI034` across every Ring 1 product assembly, and `DefaultConfigurationParityTests` verifies bounded caches, batched durable dispatcher/route defaults, HNSW + `StrictOrder` iterative pgvector defaults, Kestrel HTTP/2 stream limits (`>= 1024`), `BifrostClient.CreateHttp2Client`, and zero opt-out toggle assignments or sub-1024 HTTP/2 caps in `benchmarks/`.
 
 Expected: exit 0 from `Bifrost.Analyzers.Tests` and `Bifrost.Architecture.Tests`.
+
+## U-24: Bounded verification cost and amortized CI
+
+The build, pipeline, coverage, and test-substrate invariants of U-24 are enforced by Roslyn rule `BFI035`, tightened `BFI013`, `VerificationCostArchitectureTests`, `CoverageGateTests`, and `PipelineCostGuardTests`.
+
+### Check 24.1: Analyzer and MSBuild target roster
+
+MSBuild evaluates the product `Bifrost.Durable`, the test project `Bifrost.Server.Tests` and the tool `Bifrost.Coverage`. The effective compiler inputs must suppress `VSTHRD010`, `VSTHRD108`, `VSTHRD109` and `VSTHRD012` globally. The current owner is `eng/analyzers/vs-ide-threading.globalconfig`. The product retains ConfigureAwait rewriting. The other two projects skip rewriting and MinVer. The root `.editorconfig` has no file-level `dotnet_diagnostic.*.severity = none` entries.
+
+Expected: exit 0 from `VerificationCostArchitectureTests`.
+
+### Check 24.2: `AnalyzerTelemetryInfo` and initialization
+
+Load the restored `VSTHRD010MainThreadUsageAnalyzer` from the test project's compiler inputs. With the rule enabled, the real analyzer must register actions and report VSTHRD010 on a known violation. Under the effective global policy, every registered action count must be zero and the diagnostic must be absent. A separate forwarding probe observes descriptor reads in both runs and requires one call to `Initialize` in the enabled control and zero calls under suppression. Record raw execution ticks for profiling. Roslyn includes descriptor discovery in the timer even when the analyzer never initializes.
+
+Expected: exit 0 from `VerificationCostArchitectureTests`.
+
+### Check 24.3: `pack.slnf` closed-world equality
+
+`eng/release/pack.slnf` equals the exact set of `.csproj` files in `bifrost.slnx` with `IsPackable != false`, covers every package in `eng/release/roster.json`, contains zero `tests/`, `samples/`, or `benchmarks/` projects, and zero scripts in `scripts/` or `eng/` contain `dotnet pack bifrost.slnx`.
+
+Expected: exit 0 from `VerificationCostArchitectureTests`.
+
+### Check 24.4: Test-suite sharding and LOC ceiling
+
+No single Ring 2 test project exceeds the pinned source-line ratchet ceiling in `VerificationCostArchitectureTests`.
+
+Expected: exit 0 from `VerificationCostArchitectureTests`.
+
+### Check 24.5: Canary PR vCPU-budget matrix and script invariants
+
+`PipelineCostGuardTests` in `scripts/ci/test_local_pipeline.py` (run with stdlib-only YAML parsing even when `PyYAML` is absent) verifies: `docs/operations/local-ci.md` triggers 0 `pr-large` jobs and at most 4 vCPUs; `eng/release/candidate.json` and `CHANGELOG.md` trigger 0 `coverage`, `package-consumers`, or `samples` jobs; `src/Bifrost.Ontology/OntologyGraph.cs` triggers 0 `schema-migrations`, `dispatch-benchmarks`, `queue-mutations`, or `release-dry-run` jobs; no `queue: pr-large` step contains bare `"eng/**"`, `"docs/**"`, or `"scripts/**"` without an `exclude` list; zero `UseSharedCompilation=false` occurrences exist in `scripts/` or `.buildkite/`; and Buildkite step timeouts match their ratcheted ceilings.
+
+Expected: exit 0 from `python3 -m unittest scripts/ci/test_local_pipeline.py`.
+
+### Check 24.6: Cobertura module boundary and per-test duration ceiling
+
+`eng/Bifrost.Coverage` rejects any Cobertura `<package name="...">` outside shipping `src/` assemblies, supports `TRX_ONLY` meta-suites without `--allow-empty`, prints the top 5 slowest tests per project, and fails closed if any test exceeds 10.0s (or 25.0s for exact allowlisted entries in `scripts/ci/slow-test-cases.tsv`, failing on stale allowlist entries). `CoverageGateTests` exercises both gates and broken controls.
+
+Expected: exit 0 from `CoverageGateTests` and `scripts/ci/coverage.sh`.

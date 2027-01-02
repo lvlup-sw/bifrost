@@ -216,7 +216,9 @@ internal abstract partial class WorkflowKernel
         FinishCarriersCallHead + CheckedLeasesHead + "$14" + CheckedLeasesTail + FinishCarriersCallTail + SideFrom15 + ")";
 
     private const string AdvanceLeasesCallHead =
-        "SELECT o_kind, o_ord, o_started_at, o_admitted_at FROM bifrost_server.advance_leases_v2(" +
+        "SELECT o_kind, o_ord, o_started_at, o_admitted_at FROM bifrost_server.advance_leases_v2(" + AdvanceLeasesArguments;
+
+    private const string AdvanceLeasesArguments =
         "$1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, " +
         "$13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, " +
         "$32, $33, $34, $35, $36, $37, $38, $39, $40, $41, $42, $43, false";
@@ -235,8 +237,13 @@ internal abstract partial class WorkflowKernel
     internal const string AdvanceLeasesWithSideRecordsCallSql = AdvanceLeasesCallHead + ", NULL" + SideFrom44 + ")";
 
     /// <summary>Builds the <c>advance_leases_v2</c> call with optional side records and explicit initial sleep wake times (<c>p_wake_at</c>).</summary>
-    internal static string AdvanceLeasesCallSqlFor(bool sideRecords, bool hasWakeAt)
+    internal static string AdvanceLeasesCallSqlFor(bool sideRecords, bool hasWakeAt, bool foldJoin = false)
     {
+        if (foldJoin)
+        {
+            return hasWakeAt ? FinishParallelArmsCallHead + ", p_wake_at => $56)" : FinishParallelArmsCallHead + ")";
+        }
+
         if (!hasWakeAt)
         {
             return sideRecords ? AdvanceLeasesWithSideRecordsCallSql : AdvanceLeasesCallSql;
@@ -248,6 +255,12 @@ internal abstract partial class WorkflowKernel
             ? AdvanceLeasesCallHead + ", NULL" + SideFrom44 + suffix
             : AdvanceLeasesCallHead + suffix;
     }
+
+    /// <summary>For a batch with fork arms, return the final parent's claim with the ordinary settlement result.</summary>
+    private const string FinishParallelArmsCallHead =
+        "SELECT o_kind, o_ord, o_started_at, o_admitted_at, o_barrier, o_tenant, o_wf_name, o_wf_ver, o_scope, " +
+        "o_deployment, o_digest, o_generation, o_revision, o_until FROM bifrost_server.finish_parallel_arms_v1(" +
+        AdvanceLeasesArguments + ", NULL" + SideFrom44;
 
     private const string HandOffCrossPoolCallHead =
         "SELECT o_ord, o_code, o_admitted, o_committed_at, o_lease_expires_at, o_carried FROM bifrost_server.hand_off_cross_pool_v1(" +
@@ -313,10 +326,10 @@ internal abstract partial class WorkflowKernel
 
     /// <summary>Lock-free append-only caller-transaction run admission taking zero shared pool-row locks (PG010).</summary>
     internal const string EnqueueCallerTxRunCallSql =
-        "SELECT o_admitted, o_run_id, o_started_at " +
+        "SELECT o_admitted, o_run_id, o_started_at, o_full " +
         "FROM bifrost_server.enqueue_caller_tx_run_v1(" +
         "$1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, " +
-        "$21, $22, $23, $24, $25, $26, $27, $28)";
+        "$21, $22, $23, $24, $25, $26, $27, $28, $29, $30)";
 
     /// <summary>
     /// Reads the snapshots of up to 128 runs, the programs the host does not hold, and the settled children, arms and

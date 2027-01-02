@@ -164,6 +164,12 @@ public sealed class PostgresAllocatorOptimizationTests
             await Assert.That(WireJson.Serialize(oneOverStart).Length).IsEqualTo(1_048_577);
             bool oneOverOk = DurableStandaloneJobStore.TrySerializeValidatedJobStartInput(oneOverStart, out _, out _);
             await Assert.That(oneOverOk).IsFalse();
+
+            using var escapedDoc = JsonDocument.Parse("\"" + new string('<', (exactChars / 6) + 1) + "\"");
+            var escapedStart = new JobStartV1(1, boundaryKey, "dk", "sc", escapedDoc.RootElement);
+            await Assert.That(WireJson.Serialize(escapedStart).Length).IsGreaterThan(1_048_576);
+            bool escapedOk = DurableStandaloneJobStore.TrySerializeValidatedJobStartInput(escapedStart, out _, out _);
+            await Assert.That(escapedOk).IsFalse();
         }
 
         await Assert.That(DurableStandaloneJobStore.TrySerializeValidatedJobStartInput(null, out _, out _)).IsFalse();

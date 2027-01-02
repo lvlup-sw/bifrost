@@ -12,6 +12,7 @@ using Bifrost.Contracts;
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow;
 using Bifrost.Durable.Workflow.Effects;
+using Bifrost.Durable.Workflow.Recovery;
 using Bifrost.Durable.Workflow.Supervisor;
 using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
@@ -399,9 +400,27 @@ public sealed partial class WorkflowCoordinatorTests
     }
 
     [Test]
-    public async Task KernelWorkRerunEffectFreeReviewReplacesVisitWithInheritedEffectIdAsync()
+    public async Task KernelWorkRerunEffectFreeReviewReplacesVisitWithInheritedEffectIdAsync() =>
+        await RunReviewedReplacementAsync(receiverProof: false, evict: false);
+
+    /// <summary>Only the reviewed middle step is replaced. An independent HTTP receiver records every attempted key.</summary>
+    [Test]
+    [Property("Consumer", "277")]
+    public async Task ReviewedResetReusesOriginalKey() =>
+        await RunReviewedReplacementAsync(receiverProof: true, evict: false);
+
+    /// <summary>Two lost child processes exhaust the persisted budget for this visit. The next host cannot start a third.</summary>
+    [Test]
+    [Property("Consumer", "111")]
+    public async Task EvictionLoopStops() =>
+        await RunReviewedReplacementAsync(receiverProof: true, evict: true);
+
+    private static int CountSiblingCalls(ConcurrentQueue<int> executions) =>
+        executions.Count(static value => value == 29);
+
+    private static async Task RunReviewedReplacementAsync(bool receiverProof, bool evict)
     {
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(45));
+        using var timeout = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(90)));
         var ct = timeout.Token;
         string baseConn = Environment.GetEnvironmentVariable(ConnectionVariable) ?? throw new InvalidOperationException("Expected non-null value.");
         string prefix = "krr" + Guid.NewGuid().ToString("N")[..12];
@@ -412,6 +431,17 @@ public sealed partial class WorkflowCoordinatorTests
         var seenEffects = new ConcurrentQueue<Guid>();
         var seenWork = new ConcurrentQueue<Guid>();
         int step2Calls = 0;
+        var executions = new ConcurrentQueue<int>();
+        await using var receiver = receiverProof ? await EffectReceiver.StartAsync(ct) : null;
+        await using var children = evict ? await WorkflowTransactionTests.OwnedDatabase.CreateAsync(ct) : null;
+        await using var journal = children is null ? null : BifrostNpgsqlDataSourceDefaults.CreatePooled(children.ConnectionString);
+        var partition = journal is null ? null : new RecoveryPartition(journal, "tenant", "visit");
+        RecoveryLease? first = null;
+        RecoveryLease? last = null;
+        if (partition is not null)
+        {
+            await partition.InstallAsync(ct);
+        }
 
         await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(baseConn);
         using var host = BuildKernelCompositionHost(
@@ -423,20 +453,42 @@ public sealed partial class WorkflowCoordinatorTests
             useWorkflowKernel: true,
             InvokeStandardBindings,
             [
-                ("execute", (_, input, attemptCtx, _) =>
+                ("execute", async (_, input, attemptCtx, token) =>
                 {
+                    executions.Enqueue(input);
                     if (input == 15)
                     {
                         int n = Interlocked.Increment(ref step2Calls);
                         seenEffects.Enqueue(attemptCtx.EffectId);
                         seenWork.Enqueue(attemptCtx.WorkId);
+                        if (n == 1 && children is not null)
+                        {
+                            string visit = attemptCtx.WorkId.ToString("N");
+                            first = await RecoveryPartitionTests.LoseOwnerAsync(children.ConnectionString, "visit", visit, ct);
+                            last = await RecoveryPartitionTests.LoseOwnerAsync(children.ConnectionString, "visit", visit, ct);
+                            await using var reopened = BifrostNpgsqlDataSourceDefaults.CreatePooled(children.ConnectionString);
+                            var replacement = new RecoveryPartition(reopened, "tenant", "visit");
+                            var third = await replacement.WaitForLeaseAsync(visit, TimeSpan.FromSeconds(1), 2, ct);
+                            if (third is not null || !await replacement.IsQuarantinedAsync(visit, ct))
+                            {
+                                return -1;
+                            }
+
+                            throw new InvalidOperationException("Deadlocked visit exhausted two attempts");
+                        }
+
+                        if (receiver is not null)
+                        {
+                            await receiver.SendAsync(attemptCtx.EffectId, token, n == 1 ? "reject" : "keyed");
+                        }
+
                         if (n == 1)
                         {
                             throw new InvalidOperationException("transient-unproven-failure");
                         }
                     }
 
-                    return ValueTask.FromResult(input + 10);
+                    return input + 10;
                 }),
             ],
             effectPlan: effectPlan,
@@ -463,7 +515,35 @@ public sealed partial class WorkflowCoordinatorTests
             var whileBlocked = await reruns.IssueAsync(principal, rerunReq, ct);
             await Assert.That(whileBlocked.Status).IsEqualTo(WorkflowWorkRerunStatus.Ineligible);
 
+            var before = await ReadCheckpointEvidenceAsync(source, tenant, started.Receipt.Scope, int.MaxValue, ct);
+            await Assert.That(before.Count).IsGreaterThan(0);
+            if (partition is not null)
+            {
+                var staleOwner = first ?? throw new InvalidOperationException("The first child was not observed.");
+                var reviewed = last ?? throw new InvalidOperationException("The replacement did not stop.");
+                await Assert.That(reviewed.Generation).IsGreaterThan(staleOwner.Generation);
+                await Assert.That(await partition.IsQuarantinedAsync(failedWorkId.ToString("N"), ct)).IsTrue();
+                await Assert.That(await partition.AcquireAsync(reviewed.Revision, TimeSpan.FromMinutes(1), 20, ct)).IsNull();
+                var sibling = (WorkflowStartResult<int>.Accepted)await runs.StartAsync(handle, 9, "other", ct);
+                await Assert.That(await sibling.Run.WaitForCompletionAsync(ct)).IsEqualTo(new WorkflowCompletion<int>.Succeeded(39));
+                await Assert.That(CountSiblingCalls(executions)).IsEqualTo(1);
+                await Assert.That(await partition.ReleaseQuarantineAsync(staleOwner, "operator", "stale", ct)).IsFalse();
+                await Assert.That(await partition.ReleaseQuarantineAsync(reviewed, "operator", "verified", ct)).IsTrue();
+                await Assert.That(await partition.ReleaseQuarantineAsync(reviewed, "operator", "duplicate", ct)).IsFalse();
+                Console.WriteLine($"first_generation={staleOwner.Generation} reviewed_generation={reviewed.Generation} sibling_calls={CountSiblingCalls(executions)}");
+            }
+
             effectPlan.AllowEffectFree = true;
+            var unauthorized = await reruns.IssueAsync(new RemoteJobPrincipal { TenantId = tenant, ActorId = "reader" }, rerunReq, ct);
+            await Assert.That(unauthorized.Status).IsEqualTo(WorkflowWorkRerunStatus.NotFound);
+            var stale = await reruns.IssueAsync(principal, rerunReq with { ExpectedWorkRevision = 2 }, ct);
+            await Assert.That(stale.Status).IsEqualTo(WorkflowWorkRerunStatus.Conflict);
+            await Assert.That(Volatile.Read(ref step2Calls)).IsEqualTo(1);
+            if (receiver is not null)
+            {
+                await Assert.That(await receiver.CountAsync(ct)).IsEqualTo(0L);
+            }
+
             var issued = await reruns.IssueAsync(principal, rerunReq, ct);
             await Assert.That(issued.Status).IsEqualTo(WorkflowWorkRerunStatus.Issued);
             await Assert.That(issued.Receipt).IsNotNull();
@@ -484,6 +564,21 @@ public sealed partial class WorkflowCoordinatorTests
             await Assert.That(seenWork.Last()).IsEqualTo(issued.Receipt.Allocation.WorkId);
             await Assert.That(effectsArray[1]).IsEqualTo(effectsArray[0]);
 
+            await Assert.That(seenWork.First()).IsEqualTo(failedWorkId);
+            await Assert.That(seenWork.Last()).IsNotEqualTo(failedWorkId);
+            await Assert.That(executions.Count(static value => value == 5)).IsEqualTo(1);
+            await Assert.That(executions.Count(static value => value == 25)).IsEqualTo(1);
+            var after = await ReadCheckpointEvidenceAsync(source, tenant, started.Receipt.Scope, before.Revision, ct);
+            await Assert.That(after).IsEqualTo(before);
+            if (receiver is not null)
+            {
+                var writes = await receiver.CountAsync(ct);
+                await Assert.That(writes).IsEqualTo(1L);
+                await Assert.That(receiver.Requests.Length).IsEqualTo(evict ? 1 : 2);
+                await Assert.That(receiver.Requests.Distinct().Single()).IsEqualTo(effectsArray[0]);
+                Console.WriteLine($"evicted={evict} original={effectsArray[0]} replay={effectsArray[1]} requests={receiver.Requests.Length} writes={writes} unauthorized={unauthorized.Status} stale={stale.Status} revision={before.Revision} history_before={before.Digest} history_after={after.Digest}");
+            }
+
             int martenDocs = await CountAllMartenDocsInSchemaAsync(source, prefix + "doc", ct);
             long intentRows = await CountTenantAllocatorIntentsAsync(source, tenant, ct);
             await Assert.That(martenDocs).IsEqualTo(0);
@@ -495,6 +590,20 @@ public sealed partial class WorkflowCoordinatorTests
         {
             await DropMultiPoolRowsAndSchemasAsync(baseConn, prefix, [poolName]);
         }
+    }
+
+    private static async Task<(int Revision, long Count, string Digest)> ReadCheckpointEvidenceAsync(
+        NpgsqlDataSource source, string tenant, string scope, int revision, CancellationToken ct)
+    {
+        await using var command = source.CreateCommand("""
+            SELECT max(c.revision), count(*), md5(string_agg(c::text, ',' ORDER BY c.revision))
+            FROM bifrost_server.workflow_run r JOIN bifrost_server.workflow_checkpoint c USING (run_id)
+            WHERE r.tenant = $1 AND r.scope = $2 AND c.revision <= $3
+            """);
+        PgParamBuilder.For(command.Parameters).Text(tenant).Text(scope).Int(revision);
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        await reader.ReadAsync(ct);
+        return (reader.GetInt32(0), reader.GetInt64(1), reader.GetString(2));
     }
 
     private static async Task<SubworkflowParityObservation> ExecuteSubworkflowParityArmAsync(
@@ -1207,7 +1316,7 @@ public sealed partial class WorkflowCoordinatorTests
 
                 if (enableEffectFreeReruns)
                 {
-                    options.Services.AddBifrostEffectFreeWorkReruns<AllowAllWorkRerunAccess>();
+                    options.Services.AddBifrostEffectFreeWorkReruns<AuthorWorkRerunAccess>();
                 }
 
                 var supLimits = kernelLeaseDuration is { } leaseDur
@@ -1996,14 +2105,14 @@ public sealed partial class WorkflowCoordinatorTests
             ValueTask.FromResult<string?>($"applied-{proof.Address.InvocationId:N}");
     }
 
-    private sealed class AllowAllWorkRerunAccess : IWorkflowWorkRerunAccess
+    private sealed class AuthorWorkRerunAccess : IWorkflowWorkRerunAccess
     {
         public ValueTask<bool> AllowsAsync(
             RemoteJobPrincipal principal,
             DispatchIntent original,
             WorkflowWorkRerun rerun,
             CancellationToken cancellationToken) =>
-            ValueTask.FromResult(true);
+            ValueTask.FromResult(principal.ActorId == "author" && principal.TenantId == rerun.Parent.Tenant);
     }
 
     private sealed record SubworkflowParityObservation(

@@ -37,7 +37,8 @@ public sealed partial class WorkflowKernelProtocolSqlTests
         """;
 
     private const string RunReads = """
-        SELECT COALESCE(sum(pg_stat_get_xact_numscans(c.oid)) FILTER (WHERE c.relname = 'workflow_run_by_workflow_idx'), 0)::bigint,
+        SELECT COALESCE(sum(pg_stat_get_xact_numscans(c.oid)) FILTER (WHERE c.relname IN
+                   ('workflow_run_by_workflow_idx', 'workflow_run_tenant_search_idx')), 0)::bigint,
                COALESCE(sum(pg_stat_get_xact_numscans(c.oid)) FILTER (WHERE c.relkind = 'r'), 0)::bigint,
                COALESCE(sum(pg_stat_get_xact_numscans(c.oid)) FILTER (WHERE c.relname = 'workflow_run_pkey'), 0)::bigint,
                COALESCE(sum(pg_stat_get_xact_blocks_fetched(c.oid)), 0)::bigint
@@ -69,6 +70,30 @@ public sealed partial class WorkflowKernelProtocolSqlTests
             StartRunForAnHour + "; UPDATE bifrost_server.workflow_run SET lease_id = kt.u(999) WHERE ctid = (SELECT ctid FROM bifrost_server.workflow_run WHERE run_id = kt.u(100))",
             "SELECT kt.finish('x', 100, 1, false)",
             string.Empty),
+        new(
+            "claim_due_waits_v2",
+            StartRunForAnHour,
+            "SELECT count(*)::text FROM bifrost_server.claim_due_waits_v2('p1', interval '1 minute', 8) WHERE o_is_horizon",
+            "1"),
+        new(
+            "deliver_signals_batch_v1",
+            StartRunForAnHour,
+            """
+            SELECT o_code::text FROM bifrost_server.deliver_signals_batch_v1(
+                '', ARRAY[0], ARRAY['t'], ARRAY['flow'], ARRAY[1], ARRAY['x'], ARRAY[1]::bigint[],
+                ARRAY['delivery'], ARRAY['go'], ARRAY['schema'], ARRAY['hash'], ARRAY['{}'], ARRAY['actor'], ARRAY[''], ARRAY[false])
+            """,
+            "4"),
+        new("rotate_step_leases_batch_v1", StartRunForAnHour, RotateFirstLease, "true"),
+        new(
+            "write_attempt_step_memos_batch_v1",
+            StartRunForAnHour,
+            """
+            SELECT o_applied::text FROM bifrost_server.write_attempt_step_memos_batch_v1(
+                ARRAY[0], ARRAY['t'], ARRAY[kt.u(101)], ARRAY[1]::bigint[], ARRAY[kt.u(102)], ARRAY[kt.u(103)],
+                ARRAY['effect'], ARRAY['test'], ARRAY['schema'], ARRAY['{}'])
+            """,
+            "true"),
         new("apply_wait_inputs_v1", StartRunForAnHour + "; SELECT kt.approval('x', 100, 1)", "SELECT kt.decide('x', 100, 2, 500, 'Approved')", "0:1"),
         new(
             "claim_expired_leases_v2",
@@ -201,6 +226,12 @@ public sealed partial class WorkflowKernelProtocolSqlTests
             "1"),
     ];
 
+    private const string RotateFirstLease = """
+        SELECT o_rotated::text FROM bifrost_server.rotate_step_leases_batch_v1(
+            ARRAY[0], ARRAY['t'], ARRAY['flow'], ARRAY[1], ARRAY['x'], ARRAY[kt.u(102)],
+            ARRAY[kt.u(103)], ARRAY[kt.u(104)], ARRAY[interval '1 hour'])
+        """;
+
     private const string StartRunForAnHour = "SELECT kt.start('x', 100, interval '1 hour')";
 
     private const string StartCarrierForAnHour = """
@@ -246,6 +277,28 @@ public sealed partial class WorkflowKernelProtocolSqlTests
         await Assert.That(await db.TextAsync("SELECT reltuples::text FROM pg_class WHERE oid = 'bifrost_server.workflow_run'::regclass"))
             .IsEqualTo("-1").Because("the store has no statistics");
         await Assert.That(string.Join(Environment.NewLine, wrong)).IsEqualTo(string.Empty);
+    }
+
+    /// <summary>A retry can rotate only the exact locked visit. A run ID alone need not identify a tenant or scope.</summary>
+    [Test]
+    public async Task ALeaseRotationCannotTouchAnUnrelatedRunWithTheSameId()
+    {
+        await using var db = await KernelDatabase.CreateAsync();
+        await db.ExecuteAsync(StartRunForAnHour);
+        await db.ExecuteAsync("""
+            INSERT INTO bifrost_server.workflow_run
+                (tenant, workflow_name, workflow_version, scope, run_id, deployment_id, graph_digest, generation, revision, status, service_schema)
+            VALUES ('other', 'flow', 1, 'x', kt.u(100), 'dep', 'digest', 1, 1, 'Completed', '')
+            """);
+        await Assert.That(await db.TextAsync(RotateFirstLease)).IsEqualTo("true");
+        await Assert.That(await db.TextAsync(RotateFirstLease)).IsEqualTo("false");
+        await Assert.That(await db.TextAsync("""
+            SELECT string_agg(tenant || ':' || attempt || ':' || (lease_id IS NULL), ',' ORDER BY tenant)
+            FROM bifrost_server.workflow_run WHERE run_id = kt.u(100)
+            """)).IsEqualTo("other:0:true,t:1:false");
+        await Assert.That(await db.TextAsync("""
+            SELECT (lease_id = kt.u(104))::text FROM bifrost_server.workflow_run WHERE tenant = 't' AND scope = 'x'
+            """)).IsEqualTo("true");
     }
 
     /// <summary>

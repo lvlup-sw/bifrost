@@ -41,6 +41,7 @@ public sealed partial class ServerWorkflowRuntime
     internal bool HasActiveRecovery => !this.activeRecoveredTasks.IsEmpty;
     internal TimeSpan CheckpointGrace => TimeSpan.FromMilliseconds(Math.Clamp(this.options.StepLeaseDuration.TotalMilliseconds, 250.0, 2000.0));
     internal TimeSpan PlaceRecheckTimeout { get; set; } = PlaceRecheckInterval;
+    internal Func<bool>? DropPeerWakeProbe { get; set; }
     internal long PeerPlaceWakeCount => Volatile.Read(ref this.peerPlaceWakeCount);
 
     private long peerPlaceWakeCount;
@@ -171,7 +172,7 @@ public sealed partial class ServerWorkflowRuntime
 
         foreach (var candidate in candidates)
         {
-            await ProcessCandidateAsync(cancellationToken, candidate);
+            await this.ProcessRecoveryCandidateAsync(candidate, cancellationToken);
         }
 
         if (shouldScanUnadmitted)
@@ -187,33 +188,66 @@ public sealed partial class ServerWorkflowRuntime
         {
             ExceptionDispatchInfo.Throw(unserved);
         }
+    }
 
-        async ValueTask ProcessCandidateAsync(CancellationToken cancellationToken, RecoverableWorkflowCandidate candidate)
+    private async ValueTask ProcessRecoveryCandidateAsync(
+        RecoverableWorkflowCandidate candidate,
+        CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (candidate.LeaseRecoverable &&
+            candidate.InvocationId is { } invocationId &&
+            candidate.WorkId is { } workId)
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            if (candidate.LeaseRecoverable &&
-                candidate.InvocationId is { } invocationId &&
-                candidate.WorkId is { } workId)
-            {
-                if (this.activeRecoveredTasks.TryGetValue(workId, out var active))
-                {
-                    if (!active.Completion.Task.IsCompleted)
-                    {
-                        return;
-                    }
+            await this.ProcessLeaseRecoverableCandidateAsync(candidate, invocationId, workId, cancellationToken);
+            return;
+        }
 
-                    this.activeRecoveredTasks.TryRemove(KeyValuePair.Create(workId, active));
-                }
+        if (!string.IsNullOrWhiteSpace(candidate.CheckpointStagedJson) &&
+            !string.IsNullOrWhiteSpace(candidate.CheckpointNodeKey) &&
+            !string.IsNullOrWhiteSpace(candidate.CheckpointEffectScope) &&
+            !string.IsNullOrWhiteSpace(candidate.CheckpointStateJson))
+        {
+            await this.RecoverUnadmittedCheckpointIsolatedAsync(candidate, cancellationToken);
+        }
+    }
 
-                await this.RecoverExpiredOrYieldedIntentAsync(candidate, invocationId, workId, cancellationToken);
-            }
-            else if (!string.IsNullOrWhiteSpace(candidate.CheckpointStagedJson) &&
-                     !string.IsNullOrWhiteSpace(candidate.CheckpointNodeKey) &&
-                     !string.IsNullOrWhiteSpace(candidate.CheckpointEffectScope) &&
-                     !string.IsNullOrWhiteSpace(candidate.CheckpointStateJson))
+    private ValueTask ProcessLeaseRecoverableCandidateAsync(
+        RecoverableWorkflowCandidate candidate,
+        Guid invocationId,
+        Guid workId,
+        CancellationToken cancellationToken)
+    {
+        if (this.activeRecoveredTasks.TryGetValue(workId, out var active))
+        {
+            if (!active.Completion.Task.IsCompleted)
             {
-                await this.RecoverUnadmittedCheckpointAsync(candidate, cancellationToken);
+                return ValueTask.CompletedTask;
             }
+
+            this.activeRecoveredTasks.TryRemove(KeyValuePair.Create(workId, active));
+        }
+
+        return new ValueTask(this.RecoverExpiredOrYieldedIntentAsync(candidate, invocationId, workId, cancellationToken));
+    }
+
+    private async ValueTask RecoverUnadmittedCheckpointIsolatedAsync(
+        RecoverableWorkflowCandidate candidate,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            await this.RecoverUnadmittedCheckpointAsync(candidate, cancellationToken);
+        }
+        catch (Exception error) when (error is InvalidOperationException or JsonException)
+        {
+            CheckpointReconstructionDeferred(
+                this.Logger,
+                candidate.Tenant,
+                candidate.WorkflowName,
+                candidate.WorkflowVersion,
+                candidate.Scope,
+                error);
         }
     }
 
@@ -458,11 +492,14 @@ public sealed partial class ServerWorkflowRuntime
 
         if (waitForPeerWake && lane.Dispatcher.AvailableDirectSlots != 0)
         {
-            return await PostgresWakeNotifier.Shared(this.dataSource).Notifier.WaitForWakeAsync(
-                lane.PlaceWakeKey,
-                observedPlaceEpoch,
-                this.PlaceRecheckTimeout,
-                stopToken);
+            var notifier = PostgresWakeNotifier.Shared(this.dataSource).Notifier;
+            bool notified = await notifier.WaitForWakeAsync(lane.PlaceWakeKey, observedPlaceEpoch, this.PlaceRecheckTimeout, stopToken);
+            if (notified && this.DropPeerWakeProbe?.Invoke() == true)
+            {
+                return await notifier.WaitForWakeAsync(lane.PlaceWakeKey, notifier.ReadEpoch(lane.PlaceWakeKey), this.PlaceRecheckTimeout, stopToken);
+            }
+
+            return notified;
         }
 
         while (!stopToken.IsCancellationRequested &&
@@ -706,9 +743,7 @@ public sealed partial class ServerWorkflowRuntime
             return;
         }
 
-        DateTimeOffset target = dueAt <= now && retryWaits
-            ? WakeHorizonPolicy.RetryBackoffTarget(now, TimeSpan.FromMilliseconds(50))
-            : WakeHorizonPolicy.ExactTarget(dueAt, now);
+        DateTimeOffset target = WakeHorizonPolicy.AfterSweep(dueAt, now, retryWaits);
         this.ArmLocalWakeTimer(target, notifyPeers: false);
     }
 
@@ -778,7 +813,7 @@ public sealed partial class ServerWorkflowRuntime
             ?? new Dictionary<string, int>(StringComparer.Ordinal);
         bool needsProgramInput = false;
         var staged = step.StagedJson is { } json
-            ? DeserializeStoredStagedDispatch(json, state?.Payload, out needsProgramInput)
+            ? DeserializeStoredStagedDispatch(json, state?.Payload, out needsProgramInput, hasState: state is not null)
             : null;
         if (currentNode is null || state is null || staged is null)
         {
@@ -984,7 +1019,7 @@ public sealed partial class ServerWorkflowRuntime
             }
 
             var state = DeserializeStoredStateEnvelope(candidate.CheckpointStateJson);
-            var staged = DeserializeStoredStagedDispatch(candidate.CheckpointStagedJson, state?.Payload, out bool needsProgramInput);
+            var staged = DeserializeStoredStagedDispatch(candidate.CheckpointStagedJson, state?.Payload, out bool needsProgramInput, hasState: state is not null);
             var loops = !string.IsNullOrWhiteSpace(candidate.CheckpointLoopsJson)
                 ? JsonSerializer.Deserialize<Dictionary<string, int>>(candidate.CheckpointLoopsJson, WireOptions) ?? new Dictionary<string, int>(StringComparer.Ordinal)
                 : new Dictionary<string, int>(StringComparer.Ordinal);
@@ -1084,13 +1119,13 @@ public sealed partial class ServerWorkflowRuntime
         CancellationToken cancellationToken)
     {
         var stateEnvelope = DeserializeStoredStateEnvelope(candidate.CheckpointStateJson!);
-        var staged = DeserializeStoredStagedDispatch(candidate.CheckpointStagedJson!, stateEnvelope?.Payload, out bool needsProgramInput);
+        var staged = DeserializeStoredStagedDispatch(candidate.CheckpointStagedJson!, stateEnvelope?.Payload, out bool needsProgramInput, hasState: stateEnvelope is not null);
         if (staged is null || stateEnvelope is null)
         {
             return;
         }
 
-        if (needsProgramInput && candidate.CheckpointNodeKey is { } nodeKey)
+        if (needsProgramInput)
         {
             staged = await this.ReconstructProgramStagedDispatchAsync(
                 candidate.Tenant,
@@ -1099,7 +1134,8 @@ public sealed partial class ServerWorkflowRuntime
                 candidate.WorkflowName,
                 candidate.WorkflowVersion,
                 candidate.Scope,
-                nodeKey,
+                candidate.Generation,
+                candidate.CheckpointNodeKey,
                 stateEnvelope.Payload,
                 staged,
                 cancellationToken);

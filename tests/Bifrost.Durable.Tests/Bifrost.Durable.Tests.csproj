@@ -6,6 +6,7 @@
     <None Include="../../scripts/ci/postgres-image.txt" Link="postgres-image.txt" CopyToOutputDirectory="PreserveNewest" />
     <Compile Include="../Shared/AsyncResourceStack.Postgres.cs" Link="AsyncResourceStack.Postgres.cs" />
     <Compile Include="../Shared/PostgresTestTemplateDatabase.cs" Link="PostgresTestTemplateDatabase.cs" />
+    <Compile Include="../Shared/PostgresCommitCounter.cs" Link="PostgresCommitCounter.cs" />
     <!-- GetBifrostAnalyzerFiles also hands the compiler the generator's Cronos dependency, which schedule catalogs need. -->
     <ProjectReference Include="../../src/Bifrost.Generators/Bifrost.Generators.csproj" Targets="GetBifrostAnalyzerFiles" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
     <Compile Include="../../benchmarks/engines/postgres-grant-next/HostedGrantExperiment.cs" Link="HostedGrantExperiment.cs" />
@@ -27,8 +28,6 @@
     <EmbeddedResource Include="../Bifrost.Quartz.Tests/Fixtures/BifrostInboxRetention.sql" LogicalName="Archive.Legacy.sql" />
     <EmbeddedResource Include="../../docs/architecture/examples/pr-assurance-terminal-v2.json" LogicalName="Terminal.Wire.json" />
     <EmbeddedResource Include="Fixtures/ArchivedPortableJournal.sql" LogicalName="Archive.Portable.sql" />
-    <None Include="../../contracts/tests/payment-union.json" Link="payment-union.json" CopyToOutputDirectory="PreserveNewest" />
-    <None Include="../../eng/api/workflow-vocabulary.yml" Link="workflow-vocabulary.yml" CopyToOutputDirectory="PreserveNewest" />
     <PackageReference Include="TUnit" />
     <PackageReference Include="OpenTelemetry.Exporter.InMemory" />
     <ProjectReference Include="../../src/Bifrost.Durable.EntityFrameworkCore/Bifrost.Durable.EntityFrameworkCore.csproj" />

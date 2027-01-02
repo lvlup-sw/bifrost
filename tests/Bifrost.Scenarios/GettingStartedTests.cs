@@ -91,7 +91,7 @@ public sealed class GettingStartedTests
         var concealed = await new BifrostClient(other).Jobs(AppJson.Default)
             .StartJobAsync(Documents.Jobs.RenderV1, new RenderRequest("invoice-42"), "invoice-42", timeout.Token);
 
-        await app.StopAsync(timeout.Token);
+        await Bifrost.Tests.Shared.AsyncResourceStack.StopWebApplicationAsync(app);
         await Assert.That(result?.Value).IsEqualTo(new Pdf("invoice-42", 3));
         await Assert.That(concealed).IsEqualTo<JobStartResult<Pdf>>(new JobStartResult<Pdf>.Rejected(JobStartFailure.NotFound));
     }
@@ -145,7 +145,7 @@ public sealed class GettingStartedTests
 
         using var response = await http.GetAsync("/bifrost/");
 
-        await app.StopAsync();
+        await Bifrost.Tests.Shared.AsyncResourceStack.StopWebApplicationAsync(app);
         await Assert.That(response.StatusCode).IsNotEqualTo(HttpStatusCode.NotFound);
     }
 

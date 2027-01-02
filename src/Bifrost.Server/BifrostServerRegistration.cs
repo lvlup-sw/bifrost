@@ -254,7 +254,7 @@ public static partial class BifrostServerRegistration
                 return Results.BadRequest(new { error = "Query parameter 'scope' is required." });
             }
 
-            var snapshot = await runtime.QueryWorkflowStateAsync(tenant, workflowName, version, scope, cancellationToken);
+            var snapshot = await runtime.ObserveWorkflowStateAsync(tenant, workflowName, version, scope, cancellationToken);
             return snapshot is null
                 ? Results.NotFound()
                 : Results.Json(snapshot, WireOptions);

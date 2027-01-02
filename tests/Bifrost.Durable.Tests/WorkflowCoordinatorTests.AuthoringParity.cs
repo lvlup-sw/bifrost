@@ -32,11 +32,7 @@ public sealed record ParityDecline(string Reason);
 public sealed record ParityReview(string ReviewId);
 
 [JsonConverter(typeof(ParityPaymentConverter))]
-#if NET11_0_OR_GREATER
-public union ParityPayment(ParityAuthorization, ParityDecline, ParityReview);
-#else
 public readonly record struct ParityPayment(object Value);
-#endif
 
 public sealed class ParityPaymentConverter() : WorkflowUnionConverter<ParityPayment>(
     static payment => payment.Value,
@@ -102,11 +98,7 @@ public sealed class ParityPay : Workflow<ParityOrder>
     ];
 
     private static Destination Choose(ParityOrder order) =>
-#if NET11_0_OR_GREATER
-        order.Decision switch
-#else
         order.Decision.Value switch
-#endif
     {
         ParityAuthorization => Destination.Accept,
         ParityDecline => Destination.Decline,

@@ -45,7 +45,7 @@ internal static partial class EmbeddedWorkflowKernelStore
             : null;
 
     /// <summary>Describes how a kernel run reached its end node, for the projection of its terminal message.</summary>
-    private static WorkflowTerminalArrival BuildKernelTerminalArrival(
+    internal static WorkflowTerminalArrival BuildKernelTerminalArrival(
         DurableCoordinator.CoordinatorExecution execution,
         WorkflowRunIdentity runIdentity,
         int committedRevision,

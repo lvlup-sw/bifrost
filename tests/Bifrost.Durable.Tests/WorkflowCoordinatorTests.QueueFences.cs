@@ -42,7 +42,7 @@ public sealed partial class WorkflowCoordinatorTests
         var query = CommandFor(dev, "Remove") with { Scope = "import" };
         var result = await ConfirmAsync(new BifrostClient(http), query);
         await Assert.That(result.Items.Single().WorkId).IsEqualTo(inactive.ToString());
-        await host.StopAsync();
+        await Bifrost.Tests.Shared.AsyncResourceStack.StopWebApplicationAsync(host);
         await using var restarted = await QueueHostAsync(fixture, dev);
         using var again = QueueHttp(restarted);
         await Assert.That((await ConfirmAsync(new BifrostClient(again), query)).Succeeded).IsEqualTo(1);
@@ -71,7 +71,7 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.ThrowsAsync<HttpRequestException>(() => client.ManageQueueAsync(CommandFor(queue, "Remove")));
         var query = CommandFor(queue, "Purge");
         var preview = await client.ManageQueueAsync(query);
-        await host.StopAsync();
+        await Bifrost.Tests.Shared.AsyncResourceStack.StopWebApplicationAsync(host);
         var late = await EnqueueAsync(fixture, queue);
         await using var restarted = await QueueHostAsync(fixture, queue);
         using var again = QueueHttp(restarted);
@@ -110,6 +110,11 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(await fixture.ClaimAsync(queue.Tenant, await EnqueueAsync(fixture, queue))).IsNotNull();
     }
 
+    /// <remarks>
+    /// Race admission against both pause requests. Join the admission before taking the
+    /// first claim's shared generation lock. Even a rejected claim holds that lock until
+    /// commit, and the concurrent admission must update the same generation.
+    /// </remarks>
     [Test]
     [Property("Consumer", "320")]
     public async Task QueuePauseFencesAllClaims()
@@ -138,15 +143,16 @@ public sealed partial class WorkflowCoordinatorTests
         var pause = CommandFor(queue, "Pause");
         var enqueue = EnqueueAsync(fixture, queue);
         await Task.WhenAll(ConfirmAsync(client, pause), ConfirmAsync(peer, pause));
+        var admittedDuringPause = await enqueue;
         await Assert.That((await peer.ManageQueueAsync(CommandFor(queue))).Revision).IsEqualTo(2);
-        await host.StopAsync();
+        await Bifrost.Tests.Shared.AsyncResourceStack.StopWebApplicationAsync(host);
         await using var dbScope = await WorkflowConnectionScope.OpenAsync(fixture.Database);
         var db = dbScope.Connection;
         var allocator = new PostgresAllocator();
         await using (var tx = await db.BeginTransactionAsync())
         {
             await Assert.That(await allocator.ClaimAsync(tx, queue.Tenant, pending, TimeSpan.FromMinutes(1))).IsNull();
-            await Assert.That(await allocator.ClaimAsync(tx, queue.Tenant, await enqueue, TimeSpan.FromMinutes(1))).IsNull();
+            await Assert.That(await allocator.ClaimAsync(tx, queue.Tenant, admittedDuringPause, TimeSpan.FromMinutes(1))).IsNull();
             var done = await allocator.CompleteAsync(tx, queue.Tenant, active, first.LeaseId, new(AllocationOutcomeKind.Succeeded, "stored"));
             await Assert.That(done.Status).IsEqualTo(OutcomeStatus.Applied);
             await FencedCommit.CommitOnceAsync(tx);

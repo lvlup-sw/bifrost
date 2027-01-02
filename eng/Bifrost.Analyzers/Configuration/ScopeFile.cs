@@ -42,7 +42,7 @@ internal sealed class ScopeFile
             [BfiCatalog.Bfi005] = ImmutableArray.Create("projects", "deterministic", "symbols", "entryPoint"),
             [BfiCatalog.Bfi006] = ImmutableArray.Create("projects", "owners", "receipts", "symbols", "restrictions", "entryPoint"),
             [BfiCatalog.Bfi007] = ImmutableArray.Create("projects", "catalogs"),
-            [BfiCatalog.Bfi008] = ImmutableArray.Create("projects", "owners", "entryPoint"),
+            [BfiCatalog.Bfi008] = ImmutableArray.Create("projects", "owners", "lists", "entryPoint"),
             [BfiCatalog.Bfi009] = ImmutableArray.Create("projects", "closedOutcomes", "entryPoint"),
             [BfiCatalog.Bfi010] = ImmutableArray.Create("projects", "entryPoint"),
             [BfiCatalog.Bfi011] = ImmutableArray.Create("projects", "scopedResources", "entryPoint"),
@@ -69,16 +69,18 @@ internal sealed class ScopeFile
             [BfiCatalog.Bfi032] = SubstrateKeys,
             [BfiCatalog.Bfi033] = SubstrateKeys,
             [BfiCatalog.Bfi034] = SubstrateKeys,
+            [BfiCatalog.Bfi035] = SubstrateKeys,
         }.ToImmutableDictionary(StringComparer.Ordinal);
 
     /// <summary>
-    /// The names that <c>lists</c> and <c>settings</c> may carry for each rule of BFI019 to BFI034. Each rule declares
+    /// The names that <c>lists</c> and <c>settings</c> may carry for each rule that declares them. Each rule declares
     /// its names beside its code, in <c>ListNames</c> and <c>SettingNames</c>, and the parser rejects every other name.
     /// So a misspelled name fails the file; it cannot leave a list silently empty.
     /// </summary>
     private static readonly ImmutableDictionary<string, DeclaredNames> Declared =
         new Dictionary<string, DeclaredNames>(StringComparer.Ordinal)
         {
+            [BfiCatalog.Bfi008] = new DeclaredNames(DetachedLaunchAndDrainRule.ListNames, ImmutableArray<string>.Empty),
             [BfiCatalog.Bfi019] = new DeclaredNames(ZeroArrowControlFlowRule.ListNames, ZeroArrowControlFlowRule.SettingNames),
             [BfiCatalog.Bfi020] = new DeclaredNames(CanonicalPostgresPlumbingRule.ListNames, CanonicalPostgresPlumbingRule.SettingNames),
             [BfiCatalog.Bfi021] = new DeclaredNames(BoundedBufferAndArrayPoolRule.ListNames, BoundedBufferAndArrayPoolRule.SettingNames),
@@ -94,6 +96,7 @@ internal sealed class ScopeFile
             [BfiCatalog.Bfi032] = new DeclaredNames(CleanBreakRule.ListNames, CleanBreakRule.SettingNames),
             [BfiCatalog.Bfi033] = new DeclaredNames(LiveProductionWiringRule.ListNames, LiveProductionWiringRule.SettingNames),
             [BfiCatalog.Bfi034] = new DeclaredNames(OptimalDefaultsRule.ListNames, OptimalDefaultsRule.SettingNames),
+            [BfiCatalog.Bfi035] = new DeclaredNames(VerificationCostRule.ListNames, VerificationCostRule.SettingNames),
         }.ToImmutableDictionary(StringComparer.Ordinal);
 
     private static readonly ImmutableArray<string> RestrictionKeys = ImmutableArray.Create("symbols", "owners", "receipts", "tables", "entryPoint");

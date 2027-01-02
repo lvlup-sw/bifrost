@@ -7,7 +7,7 @@ export BifrostAllowNet10OnlyPack=false
 if (( $# == 0 )); then
   packages=$(mktemp -d)
   # One shared version: the template package does not inherit MinVer, and its check needs the product version.
-  dotnet pack bifrost.slnx -c Release -p:MinVerVersionOverride="3.0.0-r3.g$(git rev-parse --short=12 HEAD)" -o "$packages"
+  dotnet pack eng/release/pack.slnf -c Release -p:MinVerVersionOverride="3.0.0-r3.g$(git rev-parse --short=12 HEAD)" -o "$packages"
 else
   packages=$1
 fi

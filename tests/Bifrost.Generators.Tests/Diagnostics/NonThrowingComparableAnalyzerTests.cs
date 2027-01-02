@@ -187,20 +187,10 @@ public sealed class NonThrowingComparableAnalyzerTests
     private static async Task<ImmutableArray<Diagnostic>> RunAnalyzerAsync(string source)
     {
         var syntaxTree = CSharpSyntaxTree.ParseText(source);
-        string assemblies = AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES") as string
-            ?? throw new InvalidOperationException("The analyzer test host requires trusted platform assemblies.");
-        var references = assemblies
-            .Split(Path.PathSeparator)
-            .Select(path => MetadataReference.CreateFromFile(path))
-            .Cast<MetadataReference>()
-            .Append(MetadataReference.CreateFromFile(typeof(NonThrowingComparableAttribute).Assembly.Location))
-            .ToArray();
-
-        var compilation = CSharpCompilation.Create(
+        var compilation = Bifrost.Tests.Shared.InMemoryCompilationHost.CreateFromHost(
             "NonThrowingAnalyzerProbe",
             [syntaxTree],
-            references,
-            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+            options: new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
 
         var errors = compilation.GetDiagnostics().Where(d => d.Severity == DiagnosticSeverity.Error);
         await Assert.That(string.Join(Environment.NewLine, errors)).IsEmpty();

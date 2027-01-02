@@ -690,7 +690,8 @@ public sealed partial class DurableCoordinator
                 return null;
             }
 
-            if (start.Intent is not null && !await EmbeddedWorkflowKernelStore.TryReserveKernelPoolCapacityAsync(
+            bool append = start.Intent is not null && run.Generation == 1 && !poolKernel.NeedsCarrier;
+            if (!append && start.Intent is not null && !await EmbeddedWorkflowKernelStore.TryReserveKernelPoolCapacityAsync(
                 conn, transaction, start.Pool, principal.TenantId,
                 poolKernel.ConfiguredPendingLimits.Pool, poolKernel.ConfiguredPendingLimits.PerTenant, cancellationToken))
             {
@@ -740,7 +741,8 @@ public sealed partial class DurableCoordinator
                 state.GetRawText(),
                 deliveryId,
                 now,
-                cancellationToken);
+                cancellationToken,
+                append ? poolKernel : null);
             if (!applied.Applied)
             {
                 await transaction.RollbackAsync(callerKernelSavepoint, CancellationToken.None);

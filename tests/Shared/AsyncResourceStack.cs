@@ -15,31 +15,126 @@ using System.Threading.Tasks;
 namespace Bifrost.Tests.Shared;
 
 /// <summary>
-/// LIFO asynchronous teardown stack for test fixtures (DR-31, BFI013).
+/// LIFO asynchronous teardown stack for test fixtures (DR-31, BFI013, U-24).
 /// Registers cleanup callbacks before running migrations, role grants, or process/app startup
 /// so partial fixture initialization never leaks databases, roles, processes, or hosts.
+/// Strips coverage profiler and startup-hook environment variables from all child processes
+/// by construction so subprocesses never inherit parent CLR profiler overhead.
 /// </summary>
 internal sealed partial class AsyncResourceStack : IAsyncDisposable
 {
+    private static readonly string[] ProfilerEnvironmentKeys =
+    [
+        "CORECLR_ENABLE_PROFILING",
+        "CORECLR_PROFILER",
+        "CORECLR_PROFILER_PATH",
+        "CORECLR_PROFILER_PATH_32",
+        "CORECLR_PROFILER_PATH_64",
+        "DOTNET_STARTUP_HOOKS",
+    ];
+
     private readonly Stack<Func<ValueTask>> teardowns = new();
     private int disposed;
 
-    /// <summary>Starts a tracked child process through <see cref="AsyncResourceStack"/>.</summary>
+    /// <summary>
+    /// Removes CLR profiler, startup-hook, and code-coverage environment variables from
+    /// <paramref name="startInfo"/> so child processes do not inherit parent coverage instrumentation.
+    /// </summary>
+    /// <param name="startInfo">The process start info to sanitize.</param>
+    public static void StripProfilerEnvironment(ProcessStartInfo startInfo)
+    {
+        ArgumentNullException.ThrowIfNull(startInfo);
+        foreach (var key in ProfilerEnvironmentKeys)
+        {
+            startInfo.Environment.Remove(key);
+        }
+
+        List<string>? coverageKeys = null;
+        foreach (var key in startInfo.Environment.Keys)
+        {
+            if (!key.StartsWith("Microsoft_CodeCoverage_", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            coverageKeys ??= new List<string>();
+            coverageKeys.Add(key);
+        }
+
+        if (coverageKeys is null)
+        {
+            return;
+        }
+
+        foreach (var key in coverageKeys)
+        {
+            startInfo.Environment.Remove(key);
+        }
+    }
+
+    /// <summary>Starts a tracked child process through <see cref="AsyncResourceStack"/> with profiler variables stripped.</summary>
     /// <param name="startInfo">The process start info.</param>
     /// <returns>The started process, or <see langword="null"/> if the OS did not create a new process.</returns>
     public static Process? StartTrackedProcess(ProcessStartInfo startInfo)
     {
         ArgumentNullException.ThrowIfNull(startInfo);
+        StripProfilerEnvironment(startInfo);
         return Process.Start(startInfo);
     }
 
-    /// <summary>Starts an already-configured child <see cref="Process"/> instance through <see cref="AsyncResourceStack"/>.</summary>
+    /// <summary>Starts an already-configured child <see cref="Process"/> instance through <see cref="AsyncResourceStack"/> with profiler variables stripped.</summary>
     /// <param name="process">The configured process instance.</param>
     /// <returns><see langword="true"/> if a process resource was started.</returns>
     public static bool StartTrackedProcess(Process process)
     {
         ArgumentNullException.ThrowIfNull(process);
+        StripProfilerEnvironment(process.StartInfo);
         return process.Start();
+    }
+
+    /// <summary>
+    /// Runs a child process to completion with profiler variables stripped, stdout/stderr captured,
+    /// and a mandatory bounded timeout. Kills the entire process tree on timeout or cancellation.
+    /// </summary>
+    /// <param name="startInfo">The process start info.</param>
+    /// <param name="timeout">Mandatory positive wall-clock timeout.</param>
+    /// <param name="cancellationToken">Optional caller cancellation token.</param>
+    /// <returns>The process exit code and captured stdout/stderr streams.</returns>
+    public static async Task<(int ExitCode, string StandardOutput, string StandardError)> RunProcessAsync(
+        ProcessStartInfo startInfo,
+        TimeSpan timeout,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(startInfo);
+        if (timeout <= TimeSpan.Zero)
+        {
+            throw new ArgumentOutOfRangeException(nameof(timeout), "Process timeout must be positive.");
+        }
+
+        startInfo.UseShellExecute = false;
+        startInfo.RedirectStandardOutput = true;
+        startInfo.RedirectStandardError = true;
+        StripProfilerEnvironment(startInfo);
+
+        await using var stack = new AsyncResourceStack();
+        var process = stack.StartProcess(startInfo);
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        deadline.CancelAfter(timeout);
+
+        try
+        {
+            var stdoutTask = process.StandardOutput.ReadToEndAsync(deadline.Token);
+            var stderrTask = process.StandardError.ReadToEndAsync(deadline.Token);
+            await process.WaitForExitAsync(deadline.Token);
+            var stdout = await stdoutTask;
+            var stderr = await stderrTask;
+            return (process.ExitCode, stdout, stderr);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            throw new TimeoutException(
+                $"Process '{startInfo.FileName} {startInfo.Arguments}' exceeded its {timeout.TotalSeconds:F1}s timeout.");
+        }
     }
 
     /// <summary>Registers an asynchronous cleanup callback to run on disposal in LIFO order.</summary>
@@ -87,14 +182,15 @@ internal sealed partial class AsyncResourceStack : IAsyncDisposable
     }
 
     /// <summary>
-    /// Starts a child process and immediately registers kill + disposal cleanup on the stack before
-    /// any readiness checks run.
+    /// Starts a child process with profiler variables stripped and immediately registers kill + disposal
+    /// cleanup on the stack before any readiness checks run.
     /// </summary>
     /// <param name="startInfo">The process start info.</param>
     /// <returns>The started process.</returns>
     public Process StartProcess(ProcessStartInfo startInfo)
     {
         ArgumentNullException.ThrowIfNull(startInfo);
+        StripProfilerEnvironment(startInfo);
         var process = Process.Start(startInfo)
             ?? throw new InvalidOperationException($"Failed to start process '{startInfo.FileName}'.");
         this.Push(async () =>

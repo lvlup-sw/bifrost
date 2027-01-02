@@ -246,6 +246,40 @@ public sealed partial class ServerDeploymentRegistryTests
         await Assert.That(accepted.DeploymentId).IsEqualTo("dep-plain-graph");
     }
 
+    /// <summary>An absolute timer keeps its exact instant across a restart.</summary>
+    [Test]
+    public async Task AbsoluteSleepIsFencedByContractAndSurvivesOperatorRestart()
+    {
+        string workflow = $$$$"""
+            {"key":{"name":"absolute-nap","version":1},"stateSchema":"{{{{PortableSchema}}}}","entry":"hibernate","steps":[
+             {"kind":"Sleep","key":"hibernate","routes":[{"kind":"Next","label":"next","target":"finish"}],"duration":{"kind":"literal","value":{"type":"duration","value":"PT10S"}},"until":{"kind":"literal","value":{"type":"instant","value":"2050-04-04T00:00:00.123Z"}}},
+             {"kind":"End","key":"finish"}]}
+            """;
+        await using var db = await PrivateDatabase.CreateAsync(RequireDatabase());
+        await using var worker = await StartSdkWorkerAsync("absolute-worker", builder => builder
+            .AddJobContract(PortableContract())
+            .AddRawJobHandler("add", 1, (_, input, _) => ValueTask.FromResult(input), PortableSchema, PortableSchema));
+        await using var server = await StartClientHostAsync(db.ConnectionString);
+        var runtime = server.App.Services.GetRequiredService<ServerWorkflowRuntime>();
+        var registry = server.App.Services.GetRequiredService<ServerDeploymentRegistry>();
+        await registry.RegisterDeploymentAsync(PortableTenant, new ServerRegisterDeploymentRequest { DeploymentId = "dep-absolute", BaseUri = worker.BaseUri });
+        await PublishAndActivateAsync(server.BaseUri, PortableProgram(workflow));
+        await runtime.StartWorkflowAsync(PortableTenant, PortableStart("absolute-nap", "exact", count: 1));
+        await WaitForRunAsync(runtime, "absolute-nap", "exact", static run => run.CurrentNode == "hibernate" && run.Status == ServerWorkflowRunStatus.Waiting);
+        const string exact = """
+            SELECT count(*) FROM bifrost_server.workflow_timer
+            WHERE tenant = $1 AND scope = 'exact' AND status = 'Pending'
+              AND due_at = timestamptz '2050-04-04 00:00:00.123+00'
+            """;
+        await Assert.That(await CountAsync(db.ConnectionString, exact + " AND generation = 1", PortableTenant)).IsEqualTo(1L);
+        _ = await runtime.RestartWorkflowAsync(PortableTenant, "absolute-nap", 1, "exact",
+            new ServerWorkflowRestartRequest { FromNode = "hibernate", Reason = "keep the recorded absolute deadline" });
+        await Assert.That(await CountAsync(db.ConnectionString, exact + " AND generation = 2", PortableTenant)).IsEqualTo(1L);
+        await Assert.That(await CountAsync(db.ConnectionString,
+            "SELECT count(*) FROM bifrost_server.workflow_timer WHERE tenant = $1 AND scope = 'exact' AND status = 'Pending'",
+            PortableTenant)).IsEqualTo(1L);
+    }
+
     /// <summary>
     /// A format 4 program with <c>End.Emit</c> is accepted at publish and activation now that the server
     /// co-commits terminal emission receipts through <c>ServerProgramPlanner</c> (#770 PR 4.3).
@@ -254,11 +288,60 @@ public sealed partial class ServerDeploymentRegistryTests
     public async Task AFormat4ProgramWithTerminalEmissionIsPublishedAndActivated()
     {
         await using var db = await PrivateDatabase.CreateAsync(RequireDatabase());
+        int executions = 0;
+        await using var worker = await StartSdkWorkerAsync("portable-emission-worker", builder => builder
+            .AddJobContract(PortableContract())
+            .AddRawJobHandler("add", 1, (_, input, _) =>
+            {
+                Interlocked.Increment(ref executions);
+                return ValueTask.FromResult(JsonSerializer.SerializeToElement(
+                    new { count = input.GetProperty("count").GetInt32() + 1, tags = Array.Empty<int>() }));
+            }, PortableSchema, PortableSchema));
         await using var server = await StartClientHostAsync(db.ConnectionString);
-        var program = PortableProgram(UnservedFlow("emission"));
+        var runtime = server.App.Services.GetRequiredService<ServerWorkflowRuntime>();
+        var registry = server.App.Services.GetRequiredService<ServerDeploymentRegistry>();
+        await registry.RegisterDeploymentAsync(PortableTenant, new ServerRegisterDeploymentRequest { DeploymentId = "dep-portable-emission", BaseUri = worker.BaseUri });
+        var program = PortableProgram(string.Join(',',
+            EmittingFlow("emitting-flow", Field()),
+            EmittingFlow("failed-emission", SetCount(Add(Field("count"), Integer(9007199254740991))))));
         await PublishAndActivateAsync(server.BaseUri, program);
         await Assert.That(await CountAsync(db.ConnectionString, "SELECT count(*) FROM bifrost_server.portable_program WHERE tenant = $1", PortableTenant)).IsEqualTo(1L);
         await Assert.That(await CountAsync(db.ConnectionString, "SELECT count(*) FROM bifrost_server.portable_program_pointer WHERE tenant = $1", PortableTenant)).IsEqualTo(1L);
+        var request = PortableStart("emitting-flow", "emit-once", count: 41);
+        await runtime.StartWorkflowAsync(PortableTenant, request);
+        var finished = await WaitForRunAsync(runtime, request.WorkflowName, request.Scope, static run => run.Status == ServerWorkflowRunStatus.Succeeded);
+        await Assert.That(StateCount(finished)).IsEqualTo(42);
+        await Assert.That(Volatile.Read(ref executions)).IsEqualTo(1);
+        const string coCommitted = """
+            SELECT count(*)
+            FROM bifrost_server.workflow_emission_receipt AS e
+            JOIN bifrost_server.workflow_run AS r ON r.tenant = e.tenant AND r.scope = e.scope
+                AND r.generation = e.generation AND r.revision = e.revision
+            JOIN bifrost_server.workflow_checkpoint AS c ON c.run_id = r.run_id AND c.revision = e.revision
+            WHERE e.tenant = $1 AND e.scope = 'emit-once' AND e.end_node = 'finish'
+              AND e.xmin = c.xmin AND c.xmin = r.xmin AND r.lease_id IS NULL
+              AND e.emission_id = (e.payload->>'id')::uuid
+              AND e.emission_id = (e.payload->'completion'->>'emissionId')::uuid
+              AND e.revision = (e.payload->'completion'->>'revision')::integer
+              AND e.scope = e.payload->'completion'->>'scope'
+              AND (e.payload->'completion'->>'invocationId')::uuid IS NOT NULL
+              AND (e.payload->'completion'->>'workId')::uuid IS NOT NULL
+              AND (e.payload->'completion'->>'outcomeRevision')::bigint IS NOT NULL
+              AND (e.payload->>'payload')::jsonb->>'count' = '42'
+              AND e.payload_digest = e.payload->>'payloadDigest'
+            """;
+        await Assert.That(await CountAsync(db.ConnectionString, coCommitted, PortableTenant)).IsEqualTo(1L);
+
+        await runtime.StartWorkflowAsync(PortableTenant, PortableStart("failed-emission", "emit-review", count: 41));
+        await WaitForRunAsync(runtime, "failed-emission", "emit-review", static run => run.Status == ServerWorkflowRunStatus.ReviewRequired);
+        await runtime.RecoverInFlightWorkflowsAsync(CancellationToken.None);
+        await runtime.WaitForRecoveredTasksAsync(CancellationToken.None);
+        await Assert.That(Volatile.Read(ref executions)).IsEqualTo(2);
+        await Assert.That(await CountAsync(db.ConnectionString,
+            "SELECT count(*) FROM bifrost_server.workflow_decision_failure WHERE tenant = $1 AND scope = 'emit-review' AND node_key = 'finish'",
+            PortableTenant)).IsEqualTo(1L);
+        await Assert.That(await CountAsync(db.ConnectionString,
+            "SELECT count(*) FROM bifrost_server.workflow_emission_receipt WHERE tenant = $1", PortableTenant)).IsEqualTo(1L);
     }
 
     private static StringContent JsonBody<T>(T body) => new(JsonSerializer.Serialize(body), Encoding.UTF8, "application/json");
@@ -269,29 +352,14 @@ public sealed partial class ServerDeploymentRegistryTests
         return document.RootElement.GetProperty("error").GetString()!;
     }
 
-    /// <summary>A workflow with one feature that the server does not run. The first such node of the text is the one that the feature names.</summary>
-    private static string UnservedFlow(string feature)
+    /// <summary>A terminal message carries the state of the last successful step.</summary>
+    private static string EmittingFlow(string name, string projection)
     {
-        string end = feature switch
-        {
-            "emission" => $$$$"""{"kind":"End","key":"finish","emit":{"messageSchema":"{{{{PortableSchema}}}}","messageVersion":1,"projection":{{{{Field()}}}}}}""",
-            _ => throw new ArgumentOutOfRangeException(nameof(feature), feature, "The feature has no workflow."),
-        };
-        return $$$$"""{"key":{"name":"unserved-flow","version":1},"stateSchema":"{{{{PortableSchema}}}}","entry":"charge","steps":[{{{{Dispatch("charge", "finish", "finish", Result())}}}},{{{{end}}}}]}""";
+        string end = $$$$"""{"kind":"End","key":"finish","emit":{"messageSchema":"{{{{PortableSchema}}}}","messageVersion":1,"projection":{{{{projection}}}}}}""";
+        return $$$$"""{"key":{"name":"{{{{name}}}}","version":1},"stateSchema":"{{{{PortableSchema}}}}","entry":"charge","steps":[{{{{Dispatch("charge", "finish", "finish", Result())}}}},{{{{end}}}}]}""";
     }
 
-    private static readonly string[] PortableLaneFunctions =
-    [
-        "advance_leases_v2(",
-        "hand_off_lease_compact_v1(",
-        "hand_off_lease_v2(",
-        "hand_off_v2(",
-        "finish_carriers_v2(",
-        "claim_queued_leases_v2(",
-        "hand_off_cross_pool_v1(",
-    ];
-
-    private static long PortableLaneCalls(ExchangeCounter counter) => PortableLaneFunctions.Sum(counter.Count);
+    private static long PortableLaneCalls(ExchangeCounter counter) => CountGates.LaneCalls(counter);
 
     /// <summary>
     /// Attach can see the terminal commit before Npgsql logs the final exchange. Wait for all three dispatches
@@ -320,6 +388,7 @@ public sealed partial class ServerDeploymentRegistryTests
         string connectionString, ExchangeCounter? counter, TimeProvider? clock = null, Action<BifrostServerOptions>? configure = null)
     {
         var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions { EnvironmentName = "Development" });
+        Bifrost.Tests.Shared.AsyncResourceStack.ConfigureBoundedShutdown(builder);
         builder.Logging.ClearProviders();
         builder.WebHost.ConfigureKestrel(static kestrel => kestrel.Listen(IPAddress.Loopback, 0, static listen => listen.Protocols = HttpProtocols.Http2));
         builder.Services

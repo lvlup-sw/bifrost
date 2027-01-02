@@ -49,12 +49,24 @@ scripts/ci/test-services.sh down        # remove the services of this checkout
 Remit runs the same script as `verification.setup` and passes the variables to every test leg.
 A RESP image that cannot be pulled is left out with a warning, and its tests skip.
 
+Use a quiet, dedicated PostgreSQL instance for `BIFROST_DURABLE_WAL_TEST_CONN`.
+The embedded three-step test warms up 64 runs, then measures 2,048 runs after a checkpoint.
+The 4,750-byte limit counts the full change in the instance's WAL position per measured run.
+On its private database only, the test takes `SHARE UPDATE EXCLUSIVE` on the six tables
+that the batch writes. Readers and writers continue. This keeps an automatic vacuum or
+analyze on these tables from landing partway through a short sample.
+
+The test releases the locks, runs `VACUUM ANALYZE` on the same tables and prints both
+`workload_wal` and `including_maintenance_wal` in bytes for the whole batch. The second
+total includes the first. Use both when investigating a budget change. Production
+capacity planning also needs sustained measurements with concurrent maintenance.
+
 ## What it reproduces
 
 | PR build | Local run |
 | --- | --- |
 | Runs on `refs/pull/N/merge`, the PR merged onto `main` | Merges `HEAD` onto `origin/main` with `--no-ff` in a scratch worktree, so `HEAD^1` is the base as `scripts/ci/lib.sh` expects |
-| Admission parses the pipeline with `buildkite-agent pipeline upload --dry-run --changed-files-path` | The same call when `buildkite-agent` 3.115 or later is installed; otherwise `scripts/ci/local_pipeline.py`, which follows the [glob rules](https://buildkite.com/docs/pipelines/configure/glob-pattern-syntax) and needs PyYAML |
+| Admission parses the pipeline with `buildkite-agent pipeline upload --dry-run --changed-files-path` | With `buildkite-agent` 3.115 or later, the local parser uses an isolated environment, an inert token value and a loopback endpoint. It needs no agent account. Otherwise, `scripts/ci/local_pipeline.py`, which follows the [glob rules](https://buildkite.com/docs/pipelines/configure/glob-pattern-syntax) and needs PyYAML |
 | Admission checks the pipeline against `ci/policy.json` in `lvlup-sw/.github` | The same check when the image carries the policy module at `/opt/pilot/ci`, or when `BIFROST_CONTROL_CHECKOUT` names a `.github` checkout. Otherwise it says the check was skipped |
 | The mandatory secret scan runs first | The same `trufflehog` command in `ci-worker-validation:stable`. Skip it with `--no-secret-scan` |
 | Each step runs in its `image`, with no secrets, on `pr-small` (2 vCPU, 4 GB) or `pr-large` (4 vCPU, 16 GB) | Each step runs in its own `image`, digest kept, as root, with `CI=true`, `BUILDKITE=true` and the step's `env` only, capped to its queue's CPU and memory |

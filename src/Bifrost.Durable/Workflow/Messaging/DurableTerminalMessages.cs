@@ -1,5 +1,6 @@
 using System.Collections.Frozen;
 using System.Text;
+using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
 using Bifrost.Buffers;
@@ -17,7 +18,24 @@ namespace Bifrost.Durable.Workflow;
 
 internal sealed record WorkflowTerminalArrival(
     WorkflowRunDocument Run, string End, WorkflowApprovalDocument? Approval, string? Grant,
-    OutcomeNotification? Dispatch, Guid? ChildCall, string? Arm = null);
+    OutcomeNotification? Dispatch, Guid? ChildCall, string? Arm = null)
+{
+    /// <summary>Resolves the same receipt identity, provenance and clock precision on both hosts.</summary>
+    internal CompletionReceipt ToCompletion(WorkflowActivation activation, bool portable)
+    {
+        var run = this.Run;
+        var id = WorkflowEmissionReceipt.Key(run.Run, run.Revision, this.End, this.Arm);
+        var ticket = this.Approval;
+        var decidedAt = ticket?.DecidedAt is { } rawDecidedAt && portable
+            ? new DateTimeOffset(rawDecidedAt.UtcTicks - (rawDecidedAt.UtcTicks % TimeSpan.TicksPerMillisecond), TimeSpan.Zero)
+            : ticket?.DecidedAt;
+        var approval = ticket is null ? null : new TerminalApproval(ticket.Id, ticket.Node, this.Grant!, ticket.DecisionId!.Value,
+            ticket.Outcome!.Value.ToString(), ticket.Actor, decidedAt!.Value);
+        return new CompletionReceipt(id, run.Id, run.Run.Tenant, run.Run.Scope, run.Run.Generation, run.Run.Workflow,
+            run.Run.GraphDigest, activation.Manifest.Identity, this.End, run.Revision, approval, this.Dispatch?.Address.InvocationId,
+            this.Dispatch?.WorkId, this.Dispatch?.Revision, this.ChildCall);
+    }
+}
 
 /// <summary>Committed JSON and provenance for one named End occurrence.</summary>
 public sealed record WorkflowEmissionReceipt(Guid Id, CompletionReceipt Completion, string Schema, int MessageVersion,
@@ -210,16 +228,8 @@ internal sealed class DurableTerminalMessages : IAsyncDisposable
     {
         var (codec, _) = this.Resolve(activation, emission);
         var run = arrival.Run;
-        var id = WorkflowEmissionReceipt.Key(run.Run, run.Revision, arrival.End, arrival.Arm);
-        var ticket = arrival.Approval;
-        var decidedAt = ticket?.DecidedAt is { } rawDecidedAt && bindings is Execution.Portable.PortableFunctions
-            ? new DateTimeOffset(rawDecidedAt.UtcTicks - (rawDecidedAt.UtcTicks % TimeSpan.TicksPerMillisecond), TimeSpan.Zero)
-            : ticket?.DecidedAt;
-        var approval = ticket is null ? null : new TerminalApproval(ticket.Id, ticket.Node, arrival.Grant!, ticket.DecisionId!.Value,
-            ticket.Outcome!.Value.ToString(), ticket.Actor, decidedAt!.Value);
-        var completion = new CompletionReceipt(id, run.Id, run.Run.Tenant, run.Run.Scope, run.Run.Generation, run.Run.Workflow,
-            run.Run.GraphDigest, activation.Manifest.Identity, arrival.End, run.Revision, approval, arrival.Dispatch?.Address.InvocationId,
-            arrival.Dispatch?.WorkId, arrival.Dispatch?.Revision, arrival.ChildCall);
+        var completion = arrival.ToCompletion(activation, bindings is Execution.Portable.PortableFunctions);
+        var id = completion.EmissionId;
         var receiptArgument = bindings is Execution.Portable.PortableFunctions
             ? Execution.Portable.PortableInputs.Receipt(completion)
             : JsonSerializer.SerializeToElement(completion, DurableWebJsonContext.Default.CompletionReceipt);
@@ -238,7 +248,7 @@ internal sealed class DurableTerminalMessages : IAsyncDisposable
         var serializerOptions = codec.Json.Options;
         using var json = PooledJsonWriterScope.Rent(new JsonWriterOptions
         {
-            Encoder = serializerOptions.Encoder,
+            Encoder = serializerOptions.Encoder ?? JavaScriptEncoder.Default,
             Indented = serializerOptions.WriteIndented,
             IndentCharacter = serializerOptions.IndentCharacter,
             IndentSize = serializerOptions.IndentSize,

@@ -848,14 +848,48 @@ public sealed partial class WorkflowCoordinatorTests
         return (long)(await cmd.ExecuteScalarAsync(ct))!;
     }
 
+    [Test]
+    public async Task ColdPoolCleanupSkipsAnUncreatedStoreButExposesAnIncompleteOne()
+    {
+        string database = await ManagedRecoveryFixture.CreateDatabaseAsync(ManagedRecoveryFixture.Primary);
+        string prefix = "cold" + Guid.NewGuid().ToString("N");
+        var document = PgIdentifier.Quote(prefix + "doc");
+        try
+        {
+            await ExecuteAsync(database, $"CREATE SCHEMA {document}");
+            await DropMultiPoolRowsAndSchemasAsync(database, prefix, [prefix]);
+            await ExecuteAsync(database, $"CREATE SCHEMA {document}");
+            await ExecuteAsync(database, "CREATE SCHEMA bifrost_server");
+            var damaged = await Assert.ThrowsAsync<PostgresException>(() => DropMultiPoolRowsAndSchemasAsync(database, prefix, [prefix]));
+            await Assert.That(damaged?.SqlState).IsEqualTo(PostgresErrorCodes.UndefinedTable);
+        }
+        finally
+        {
+            await ManagedRecoveryFixture.DropDatabaseAsync(database);
+        }
+    }
+
+    /// <summary>
+    /// Startup may roll back before creating the workflow store. Remove the fixture's own schemas
+    /// on its database, then leave the original startup error visible. If either store schema
+    /// exists, missing workflow tables are a cleanup failure and must still surface.
+    /// </summary>
     private static async Task DropMultiPoolRowsAndSchemasAsync(
         string sourceConnectionString,
         string prefix,
         string[] extraPools)
     {
-        await DropCarrierSchemasAsync(prefix);
+        await DropCarrierSchemasAsync(prefix, sourceConnectionString);
         await using var connScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(sourceConnectionString);
         var conn = connScope.Connection;
+        await using var absent = new NpgsqlCommand(
+            "SELECT to_regnamespace('bifrost_server') IS NULL AND to_regnamespace('bifrost_workflow_history') IS NULL",
+            conn);
+        if (await absent.ExecuteScalarAsync() is true)
+        {
+            return;
+        }
+
         await using var cmd = new NpgsqlCommand(
             """
             WITH q AS (

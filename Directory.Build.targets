@@ -1,4 +1,5 @@
 <Project>
+  <Import Project="eng/packaging/ProductContracts.targets" Condition="'$(BifrostUsePublishedContracts)' == 'true'" />
   <!-- DR-18 / DR-20: every Ring 1 (src/), Ring 2 (tests/, samples/*.Tests) and Ring 3 (eng/, samples/,
        scripts/, verification/, benchmarks/) project loads the internal BFI analyzer (eng/Bifrost.Analyzers). Only exact-pinned
        Ring 4 structural exclusions are omitted (verified by RepositoryEnrollmentInventoryTests). -->
@@ -13,6 +14,13 @@
     <!-- Evaluate after the project declares IsTestProject. TUnit assertions expose a custom awaiter. -->
     <LvlupStrictAsync Condition="'$(IsTestProject)' != 'true'">true</LvlupStrictAsync>
     <LvlupPublicApiConventions Condition="'$(BifrostConventionRing)' == 'Product'">true</LvlupPublicApiConventions>
+    <!-- U-24: skip out-of-process Mono.Cecil ConfigureAwait rewriting outside Ring 1 product libraries and skip MinVer on non-packable projects. -->
+    <LvlupConfigureAwait Condition="'$(BifrostConventionRing)' != 'Product'">false</LvlupConfigureAwait>
+    <NoWarn Condition="'$(LvlupConfigureAwait)' == 'false'">$(NoWarn);VSTHRD111</NoWarn>
+    <MinVerSkip Condition="'$(IsPackable)' == 'false'">true</MinVerSkip>
+    <!-- Sync-over-async is enforced by un-suppressible BFI008 (exact 12 src/ projects) and BFI013 (all Ring 2 tests/) with AST-dominance proof; BFI000 bans VSTHRD002/103 source suppressions. -->
+    <_BifrostBfi008Projects>;Bifrost;Bifrost.Durable;Bifrost.Server;Bifrost.Quartz;Bifrost.Durable.Redis;Bifrost.WorkerRunner.Hosting;Bifrost.WorkerRunner.Docker;Bifrost.Caching.Fusion;Bifrost.Agents.AgentFramework.Npgsql;Bifrost.Ontology.Npgsql;Bifrost.Schema;Bifrost.Schema.Tool;</_BifrostBfi008Projects>
+    <NoWarn Condition="'$(BifrostConventionRing)' == 'Test' Or $(_BifrostBfi008Projects.Contains(';$(MSBuildProjectName);'))">$(NoWarn);VSTHRD002;VSTHRD103</NoWarn>
   </PropertyGroup>
   <Import Project="$(MSBuildThisFileDirectory)eng/Bifrost.Analyzers/Bifrost.Analyzers.targets"
           Condition="'$(_BifrostIsRing4Exclusion)' != 'true'" />

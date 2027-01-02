@@ -374,7 +374,7 @@ namespace Bifrost.Server.Tests
                 frontDoor.Route(standby.BaseUri);
                 await frontDoor.CutAsync(replacement.BaseUri);
                 await crashLink.CutAsync(null);
-                await replacement.App.StopAsync(new CancellationToken(canceled: true));
+                await Bifrost.Tests.Shared.AsyncResourceStack.StopWebApplicationAsync(replacement.App, ShutdownMode.SimulatedCrash);
                 await replacement.App.DisposeAsync();
                 servers.Remove(replacement);
 

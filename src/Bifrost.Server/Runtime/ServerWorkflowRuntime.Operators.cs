@@ -109,6 +109,7 @@ public sealed partial class ServerWorkflowRuntime
         }
 
         _ = this.stepExecutor.CancelActiveStreams(tenant, allocatorScope, priorGeneration);
+        await this.EvictObservedSnapshotAsync(tenant, workflowName, workflowVersion, scope);
         return (await this.QueryWorkflowStateAsync(tenant, workflowName, workflowVersion, scope, cancellationToken))!;
     }
 
@@ -161,6 +162,7 @@ public sealed partial class ServerWorkflowRuntime
             workflowName,
             workflowVersion,
             scope,
+            current.Generation,
             current.CurrentNode,
             current.DeploymentId,
             current.GraphDigest,
@@ -297,8 +299,7 @@ public sealed partial class ServerWorkflowRuntime
                     : await this.ReadWorkflowBindingAsync(tenant, workflowName, workflowVersion, targetDeploymentId, cancellationToken);
                 TimeSpan? fallbackSleep = resumedSleep
                     ?? latestCheckpoint?.SleepDuration
-                    ?? TryParseStoredSleepDuration(latestCheckpoint?.RawStagedJson)
-                    ?? this.TryEvaluatePublishedSleepDuration(targetProgram, workflowName, workflowVersion, scope, newGeneration, nextNode, nextState);
+                    ?? TryParseStoredSleepDuration(latestCheckpoint?.RawStagedJson);
                 resumedWaitTimeoutAt = await this.RebindOrRegisterWaitInTransactionAsync(
                     tx,
                     tenant,
@@ -311,7 +312,8 @@ public sealed partial class ServerWorkflowRuntime
                     newRevision,
                     nextNode,
                     resumedSleep is null,
-                    DescribeWait(targetBinding, nextNode, fallbackSleep),
+                    await this.DescribeOperatorWaitAsync(
+                        tx, targetBinding, targetProgram, workflowName, workflowVersion, scope, newGeneration, nextNode, nextState, fallbackSleep, cancellationToken),
                     stateJson,
                     loopsJson,
                     cancellationToken);
@@ -336,6 +338,7 @@ public sealed partial class ServerWorkflowRuntime
             await FencedCommit.CommitOnceAsync(tx, cancellationToken);
         }
 
+        await this.EvictObservedSnapshotAsync(tenant, workflowName, workflowVersion, scope);
         if (nextDispatch is not null && !string.IsNullOrWhiteSpace(nextNode))
         {
             await this.EnqueueWorkflowDispatchAsync(
@@ -417,6 +420,7 @@ public sealed partial class ServerWorkflowRuntime
             workflowName,
             workflowVersion,
             scope,
+            current.Generation,
             request.FromNode,
             current.DeploymentId,
             current.GraphDigest,
@@ -583,8 +587,6 @@ public sealed partial class ServerWorkflowRuntime
                 var targetBinding = targetProgram is not null
                     ? new RegisteredWorkflowBinding(targetDeploymentId, targetGraphDigest, targetProgram.Table(workflowName, workflowVersion))
                     : await this.ReadWorkflowBindingAsync(tenant, workflowName, workflowVersion, targetDeploymentId, cancellationToken);
-                TimeSpan? effectiveRestoredSleep = restoredSleep
-                    ?? this.TryEvaluatePublishedSleepDuration(targetProgram, workflowName, workflowVersion, scope, newGeneration, restoredNode, restoredState);
                 restartedWaitDue = await this.RebindOrRegisterWaitInTransactionAsync(
                     tx,
                     tenant,
@@ -597,7 +599,8 @@ public sealed partial class ServerWorkflowRuntime
                     newRevision,
                     restoredNode,
                     keepOpenVisit: false,
-                    DescribeWait(targetBinding, restoredNode, effectiveRestoredSleep),
+                    await this.DescribeOperatorWaitAsync(
+                        tx, targetBinding, targetProgram, workflowName, workflowVersion, scope, newGeneration, restoredNode, restoredState, restoredSleep, cancellationToken),
                     stateJson,
                     loopsJson,
                     cancellationToken);
@@ -623,6 +626,7 @@ public sealed partial class ServerWorkflowRuntime
         }
 
         _ = this.stepExecutor.CancelActiveStreams(tenant, allocatorScope, priorGeneration);
+        await this.EvictObservedSnapshotAsync(tenant, workflowName, workflowVersion, scope);
 
         if (restoredDispatch is not null)
         {
@@ -813,14 +817,15 @@ public sealed partial class ServerWorkflowRuntime
         var payload = envelope.Payload is JsonElement element ? element : JsonSerializer.SerializeToElement(envelope.Payload, WireOptions);
         var loops = JsonSerializer.Deserialize<Dictionary<string, int>>(row.LoopsJson, WireOptions);
         var targetRun = target.Run(key.Scope, checked(row.Generation + 1), key.WorkflowName, key.WorkflowVersion);
+        var recordedAt = await this.PortablePlanInstantAsync(target, cancellationToken);
         var plan = ReviewResolution.PlanMigration(
-            target.Catalog, target.Activation, targetRun, routes: null, row.GraphDigest, new VersionedKey(key.WorkflowName, key.WorkflowVersion), payload, LoopsOf(loops), this.clock.GetUtcNow());
+            target.Catalog, target.Activation, targetRun, routes: null, row.GraphDigest, new VersionedKey(key.WorkflowName, key.WorkflowVersion), payload, LoopsOf(loops), recordedAt);
         if (plan.Refusal is { } refusal)
         {
             return new DurableReviewResolution.Refused(refusal);
         }
 
-        var transition = this.ToServerTransition(target, ServerProgramPlanner.DeploymentOf(target.Digest), plan.Transition!, envelope with { SchemaId = table.StateSchema }, row.Revision);
+        var transition = this.ToServerTransition(target, ServerProgramPlanner.DeploymentOf(target.Digest), plan.Transition!, envelope with { SchemaId = table.StateSchema }, recordedAt, row.Revision);
         var lane = transition.Pool is { } pool && this.lanesByPool.TryGetValue(pool, out var served) ? served : this.defaultLane;
         var result = await lane.Kernel.MigrateRunAsync(
             new WorkflowKernel.RunMigration
@@ -850,9 +855,10 @@ public sealed partial class ServerWorkflowRuntime
             actor,
             target.Digest,
             result,
-            (owner: this, lane, row.RunId, target.Digest, plan.Node),
+            (owner: this, lane, key, row.RunId, target.Digest, plan.Node),
             static (state, resolved) =>
             {
+                state.owner.EvictObservedSnapshotDetached(state.key.Tenant, state.key.WorkflowName, state.key.WorkflowVersion, state.key.Scope);
                 state.lane.Kernel.RecordQueuedWaiterAdded();
                 state.owner.ArmLocalWakeTimer(state.owner.clock.GetUtcNow(), notifyPeers: true, state.lane.Name);
                 return new DurableReviewResolved(state.RunId, resolved.Generation.Value, state.Digest, state.Node, false, false);
@@ -979,6 +985,7 @@ public sealed partial class ServerWorkflowRuntime
         string workflowName,
         int workflowVersion,
         string scope,
+        long generation,
         string? nodeKey,
         string deploymentId,
         string graphDigest,
@@ -1002,7 +1009,7 @@ public sealed partial class ServerWorkflowRuntime
         var staged = checkpoint.StagedJson is { } json
             ? DeserializeStoredStagedDispatch(json, state.Payload, out needsProgramInput)
             : null;
-        if (needsProgramInput && staged is not null && nodeKey is not null)
+        if (needsProgramInput && staged is not null)
         {
             staged = await this.ReconstructProgramStagedDispatchAsync(
                 tenant,
@@ -1011,6 +1018,7 @@ public sealed partial class ServerWorkflowRuntime
                 workflowName,
                 workflowVersion,
                 scope,
+                generation,
                 nodeKey,
                 state.Payload,
                 staged,
@@ -1047,26 +1055,37 @@ public sealed partial class ServerWorkflowRuntime
         return duration < TimeSpan.Zero ? TimeSpan.Zero : duration;
     }
 
-    private TimeSpan? TryEvaluatePublishedSleepDuration(
+    /// <summary>A retained visit keeps its deadline. Only a fresh target evaluates against the transaction clock.</summary>
+    private async ValueTask<WorkflowKernel.WaitTarget> DescribeOperatorWaitAsync(
+        NpgsqlTransaction transaction,
+        RegisteredWorkflowBinding? binding,
         ServerProgram? program,
         string workflowName,
         int workflowVersion,
         string scope,
         long generation,
         string nodeKey,
-        StateEnvelopeV1 state)
+        StateEnvelopeV1 state,
+        TimeSpan? priorDuration,
+        CancellationToken cancellationToken)
     {
-        if (program is null)
+        bool absolute = binding?.Table is { } table && table.Nodes.TryGetValue(nodeKey, out var node) && node is { Kind: NodeKind.Sleep, Function.OutputSchema: PlatformSchemas.Instant };
+        if (program is null || (!absolute && priorDuration is not null))
         {
-            return null;
+            return DescribeWait(binding, nodeKey, priorDuration);
         }
 
+        var recordedAt = absolute
+            ? await ServerWorkflowStore.ReadPlanInstantAsync(this.dataSource, transaction, cancellationToken)
+            : this.clock.GetUtcNow();
         var run = program.Run(scope, generation, workflowName, workflowVersion);
-        return program.TryEvaluateSleepDuration(
-            run,
-            nodeKey,
-            UnwrapOrSerializeJsonElement(state.Payload),
-            this.clock.GetUtcNow());
+        var delay = program.TryEvaluateSleepDuration(run, nodeKey, UnwrapOrSerializeJsonElement(state.Payload), recordedAt);
+        if (absolute && delay is null)
+        {
+            throw new InvalidOperationException("The pinned program could not resolve its absolute sleep target.");
+        }
+
+        return DescribeWait(binding, nodeKey, delay, absolute ? recordedAt + delay : null);
     }
 
     private async ValueTask<(LeaseFenceStatus Status, ServerWorkflowSnapshot? Snapshot)> CompleteAwakeableCoreAsync(

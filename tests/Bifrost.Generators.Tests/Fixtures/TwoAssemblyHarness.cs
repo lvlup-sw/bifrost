@@ -240,10 +240,9 @@ public static class TwoAssemblyHarness
     {
         ArgumentNullException.ThrowIfNull(producer);
 
-        var probe = CSharpCompilation.Create(
+        var probe = Bifrost.Tests.Shared.InMemoryCompilationHost.CreateFromHost(
             assemblyName: "MetadataProbe",
-            syntaxTrees: [],
-            references: [.. GeneratorTestHelper.GetCompileGraphReferences(), producer.Reference],
+            extraReferences: [producer.Reference],
             options: new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
 
         return probe.GetAssemblyOrModuleSymbol(producer.Reference) as IAssemblySymbol
@@ -255,7 +254,7 @@ public static class TwoAssemblyHarness
         string assemblyName,
         string source,
         IEnumerable<MetadataReference> references) =>
-        CSharpCompilation.Create(
+        Bifrost.Tests.Shared.InMemoryCompilationHost.CreateWithReferences(
             assemblyName: assemblyName,
             syntaxTrees:
             [

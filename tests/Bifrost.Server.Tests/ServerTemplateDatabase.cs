@@ -34,6 +34,22 @@ internal static class ServerTemplateDatabase
             InstallCoreStoresAsync,
             cancellationToken);
 
+    /// <summary>Leases a pre-migrated server stores database from the process pool, resetting it via <c>TRUNCATE</c> on disposal.</summary>
+    /// <param name="baseConnectionString">Base PostgreSQL connection string for the target server.</param>
+    /// <param name="databasePrefix">Short lowercase prefix for the database identifier on pool miss.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>An exclusively leased database handle.</returns>
+    internal static Task<PostgresTestTemplateDatabase.LeasedTestDatabase> LeaseMigratedAsync(
+        string baseConnectionString,
+        string databasePrefix,
+        CancellationToken cancellationToken = default) =>
+        PostgresTestTemplateDatabase.LeaseFromTemplateAsync(
+            baseConnectionString,
+            CoreStoresTemplateKey,
+            databasePrefix,
+            InstallCoreStoresAsync,
+            cancellationToken);
+
     /// <summary>Installs all core Bifrost server stores into a fresh template database.</summary>
     /// <param name="templateConnectionString">Connection string targeting the template database.</param>
     /// <param name="cancellationToken">Cancellation token.</param>

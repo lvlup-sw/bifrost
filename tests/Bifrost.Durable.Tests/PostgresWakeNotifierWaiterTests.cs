@@ -8,6 +8,7 @@ using System.Collections.Concurrent;
 using System.Diagnostics;
 
 using Bifrost.Durable.Allocation;
+using Bifrost.Durable.Workflow;
 
 using Bifrost.Postgres;
 using Npgsql;
@@ -28,6 +29,30 @@ public sealed class PostgresWakeNotifierWaiterTests
     private static readonly TimeSpan RaceTime = TimeSpan.FromSeconds(3);
     private static readonly TimeSpan LongDelay = TimeSpan.FromMinutes(5);
     private static readonly TimeSpan QuietDelay = TimeSpan.FromMilliseconds(40);
+
+    /// <summary>The next wait must observe a peer release that arrives inside a recovery sweep.</summary>
+    [Test]
+    public async Task APulseDuringTheSweepBelongsToTheNextWait()
+    {
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled("Host=127.0.0.1;Port=1;Username=unused;Maximum Pool Size=2");
+        await using var notifier = new PostgresWakeNotifier(source);
+        long observed = notifier.ReadEpoch(BusyPool);
+        notifier.PulseLocal(BusyPool);
+        long first = notifier.ReadEpoch(BusyPool);
+        var result = await EmbeddedWorkflowKernelService.WaitAndSweepAsync(
+            notifier, BusyPool, observed, LongDelay, notifier, static (source, _, _) =>
+            {
+                source.PulseLocal(BusyPool);
+                return Task.CompletedTask;
+            }, CancellationToken.None);
+        await Assert.That(result.Woken).IsTrue();
+        await Assert.That(result.Epoch).IsEqualTo(first);
+        var next = notifier.WaitForWakeAsync(BusyPool, result.Epoch, LongDelay);
+        await Assert.That(next.IsCompletedSuccessfully).IsTrue();
+        await Assert.That(await next).IsTrue();
+        var tooLate = notifier.ReadEpoch(BusyPool);
+        await Assert.That(await notifier.WaitForWakeAsync(BusyPool, tooLate, QuietDelay)).IsFalse();
+    }
 
     /// <summary>
     /// Each round links many waits on one pool and ends them two ways at once. The pulse completes the newest wait first and

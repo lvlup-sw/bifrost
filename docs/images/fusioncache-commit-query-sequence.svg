@@ -1,0 +1,206 @@
+<svg viewBox="0 0 1280 680" width="1280" height="680" role="img" aria-labelledby="fc3-title fc3-desc" xmlns="http://www.w3.org/2000/svg">
+  <title id="fc3-title">Fenced Commit, Post-Commit Invalidation &amp; BoundedCache Ownership Rules</title>
+  <desc id="fc3-desc">Left panel shows the five-step sequence for a fenced PostgreSQL step transition, post-commit FusionCache backplane invalidation, and lock-free external :query read on a peer replica. Right panel shows the decision tree keeping BoundedCache (U-21) and HybridCache cleanly separated.</desc>
+  <style>
+    .paper { fill: #FCF9F4; }
+    .mask { fill: #FCF9F4; }
+    .panel { fill: none; stroke: #C9CDE0; stroke-width: 1.15; }
+    .n { fill: #FFFFFF; stroke: #212E5E; stroke-width: 1.2; }
+    .n-focal { fill: #FBE7D6; stroke: #DF752C; stroke-width: 1.55; }
+    .n-store { fill: #F2ECE2; stroke: #212E5E; stroke-width: 1.25; }
+    .n-q { fill: #F7F2EA; stroke: #4A5478; stroke-width: 1.2; }
+    .tt { font: 600 20px Georgia, serif; fill: #212E5E; letter-spacing: -0.015em; }
+    .kicker { font: 700 11px "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace; fill: #B85A1C; letter-spacing: 0.12em; }
+    .sec-h { font: 700 12px "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace; fill: #212E5E; letter-spacing: 0.09em; }
+    .pill-bg { fill: #F2ECE2; }
+    .pill-num { font: 700 10.5px "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace; fill: #B85A1C; text-anchor: middle; }
+    .eb { font: 700 10px "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace; fill: #B85A1C; text-anchor: middle; letter-spacing: 0.05em; }
+    .eb-navy { font: 700 10px "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace; fill: #212E5E; text-anchor: middle; letter-spacing: 0.05em; }
+    .nm { font: 700 13.5px "Figtree", ui-sans-serif, system-ui, -apple-system, sans-serif; fill: #212E5E; text-anchor: middle; }
+    .sb { font: 10.5px "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace; fill: #4A5478; text-anchor: middle; }
+    .seq-lbl { font: 600 10.5px "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace; fill: #212E5E; }
+    .seq-sub { font: 10px "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace; fill: #4A5478; }
+    .seq-acc { font: 700 10.5px "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace; fill: #B85A1C; }
+    .lg { font: 11.5px "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace; fill: #4A5478; }
+    .lifeline { stroke: #A9AFCB; stroke-width: 1.1; stroke-dasharray: 4 4; }
+    .ar-main { fill: none; stroke: #DF752C; stroke-width: 1.8; }
+    .ar-navy { fill: none; stroke: #212E5E; stroke-width: 1.7; }
+    .ar-sec { fill: none; stroke: #7A82A3; stroke-width: 1.3; stroke-dasharray: 5 3; }
+    .ah-main { fill: #DF752C; }
+    .ah-navy { fill: #212E5E; }
+    .ah-sec { fill: #7A82A3; }
+    .hair { stroke: #C9CDE0; stroke-width: 1; }
+    .lvlup-body { fill: #2E2438; }
+    .lvlup-shade { fill: #1A1023; }
+    .lvlup-wing { fill: #E45A22; }
+    .lvlup-wing-shade { fill: #C0450C; }
+  </style>
+
+  <defs>
+    <marker id="fc3-arrow-main" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon class="ah-main" points="0 0, 8 3, 0 6"/></marker>
+    <marker id="fc3-arrow-navy" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon class="ah-navy" points="0 0, 8 3, 0 6"/></marker>
+    <marker id="fc3-arrow-sec" markerWidth="7" markerHeight="5" refX="6" refY="2.5" orient="auto"><polygon class="ah-sec" points="0 0, 7 2.5, 0 5"/></marker>
+    <clipPath id="fc3-lvlup-body-clip"><path d="M14.23 40.23L7.77 33.77Q6 32 7.77 30.23L15.73 22.27Q17.5 20.5 19.27 22.27L38.23 41.23Q40 43 40 45.5L40 55.5Q40 58 37.5 58L26.5 58Q24 58 24 55.5L24 36.5Q24 34 22.23 35.77L17.77 40.23Q16 42 14.23 40.23Z"/></clipPath>
+    <clipPath id="fc3-lvlup-underside-zone"><path d="M-8 -8L72 -8L72 72L-8 72ZM-8 72L-8 55L19 28L24 33L24 72Z" clip-rule="evenodd"/></clipPath>
+    <clipPath id="fc3-lvlup-wing-clip"><path d="M23.77 14.23L30.23 7.77Q32 6 33.77 7.77L56.23 30.23Q58 32 56.23 33.77L49.77 40.23Q48 42 46.23 40.23L23.77 17.77Q22 16 23.77 14.23Z"/></clipPath>
+  </defs>
+
+  <rect class="paper" width="1280" height="680"/>
+
+  <!-- Masthead -->
+  <g transform="translate(16, 12) scale(0.25)">
+    <rect width="128" height="128" rx="28" fill="#212E5E"/>
+    <path fill="#ED8236" d="M 16.2 47.2 Q 64 31.2 111.8 47.2 Q 114.5 48.1 113.5 50.8 L 111.8 56.6 Q 111.0 59.2 108.3 58.3 Q 64 43.6 19.7 58.3 Q 17.0 59.2 16.2 56.6 L 14.5 50.8 Q 13.5 48.1 16.2 47.2 Z"/>
+    <path fill="#FCF9F4" fill-rule="evenodd" d="M 15 66.5 Q 15 64.2 17.2 63.5 Q 64 48.5 110.8 63.5 Q 113 64.2 113 66.5 L 113 97.5 Q 113 101 109.5 101 L 97.5 101 Q 94.2 101 93.7 97.8 C 89 72, 39 72, 34.3 97.8 Q 33.8 101 30.5 101 L 18.5 101 Q 15 101 15 97.5 Z M 24.5 70.2 Q 34 66.8 44 64.8 L 44 75.5 C 36.2 78.5, 29.5 83.8, 24.5 90.5 Z M 103.5 70.2 Q 94 66.8 84 64.8 L 84 75.5 C 91.8 78.5, 98.5 83.8, 103.5 90.5 Z"/>
+  </g>
+  <text class="tt" x="60" y="35">Fenced Commit &amp; Backplane Lifecycle + BoundedCache Invariant Decision Tree</text>
+  <text class="kicker" x="1232" y="32" text-anchor="end">BIFROST BY LVLUP</text>
+  <g transform="translate(1242, 16) scale(0.34375)">
+    <path class="lvlup-body" d="M14.23 40.23L7.77 33.77Q6 32 7.77 30.23L15.73 22.27Q17.5 20.5 19.27 22.27L38.23 41.23Q40 43 40 45.5L40 55.5Q40 58 37.5 58L26.5 58Q24 58 24 55.5L24 36.5Q24 34 22.23 35.77L17.77 40.23Q16 42 14.23 40.23Z"/>
+    <path class="lvlup-wing" d="M23.77 14.23L30.23 7.77Q32 6 33.77 7.77L56.23 30.23Q58 32 56.23 33.77L49.77 40.23Q48 42 46.23 40.23L23.77 17.77Q22 16 23.77 14.23Z"/>
+    <g clip-path="url(#fc3-lvlup-body-clip)" class="lvlup-shade">
+      <path d="M-8 -8L72 -8L72 72L-8 72ZM3.77 30.77L10.23 37.23Q12 39 13.77 37.23L18.23 32.77Q20 31 20 33.5L20 52.5Q20 55 22.5 55L33.5 55Q36 55 36 52.5L36 42.5Q36 40 34.23 38.23L15.27 19.27Q13.5 17.5 11.73 19.27L3.77 27.23Q2 29 3.77 30.77Z" fill-rule="evenodd" clip-path="url(#fc3-lvlup-underside-zone)"/>
+      <path d="M12.5 38.5L18.73 32.27Q20.5 30.5 22.27 32.27L22.94 32.94Q24 34 24 35.5L24 46L4 46Z"/>
+    </g>
+    <path class="lvlup-wing-shade" d="M-8 -8L72 -8L72 72L-8 72ZM26.23 4.77L19.77 11.23Q18 13 19.77 14.77L42.23 37.23Q44 39 45.77 37.23L52.23 30.77Q54 29 52.23 27.23L29.77 4.77Q28 3 26.23 4.77Z" fill-rule="evenodd" clip-path="url(#fc3-lvlup-wing-clip)"/>
+  </g>
+  <line class="hair" x1="16" y1="54" x2="1264" y2="54"/>
+
+  <!-- LEFT PANEL: Commit & Query Sequence -->
+  <rect class="panel" x="16" y="70" width="712" height="534" rx="10"/>
+  <text class="sec-h" x="32" y="96">A · LINEARIZABLE WRITE &amp; LOCK-FREE :QUERY PROTOCOL</text>
+
+  <!-- Sequence Actor Headers -->
+  <rect class="n" x="34" y="114" width="136" height="46" rx="6"/>
+  <text class="nm" x="102" y="135">Server Pod 1</text>
+  <text class="sb" x="102" y="150">commit owner</text>
+
+  <rect class="n-store" x="206" y="114" width="144" height="46" rx="6"/>
+  <text class="nm" x="278" y="135">PostgreSQL</text>
+  <text class="sb" x="278" y="150">CAS + receipt</text>
+
+  <rect class="n-focal" x="386" y="114" width="146" height="46" rx="6"/>
+  <text class="nm" x="459" y="135">RESP Backplane</text>
+  <text class="sb" x="459" y="150">Fusion pub/sub</text>
+
+  <rect class="n" x="568" y="114" width="142" height="46" rx="6"/>
+  <text class="nm" x="639" y="135">Server Pod 2</text>
+  <text class="sb" x="639" y="150">:query reader</text>
+
+  <!-- Lifelines -->
+  <line class="lifeline" x1="102" y1="160" x2="102" y2="584"/>
+  <line class="lifeline" x1="278" y1="160" x2="278" y2="584"/>
+  <line class="lifeline" x1="459" y1="160" x2="459" y2="584"/>
+  <line class="lifeline" x1="639" y1="160" x2="639" y2="584"/>
+
+  <!-- Step 01 -->
+  <rect class="pill-bg" x="34" y="182" width="24" height="16" rx="8"/><text class="pill-num" x="46" y="194">01</text>
+  <text class="seq-lbl" x="64" y="194">U-10 Batched Lease &amp; Revision CAS (Rev N -&gt; N+1)</text>
+  <path class="ar-navy" d="M102,208 H272" marker-end="url(#fc3-arrow-navy)"/>
+  <path class="ar-sec" d="M278,232 H108" marker-end="url(#fc3-arrow-sec)"/>
+  <rect class="mask" x="126" y="223" width="132" height="14" rx="2"/>
+  <text class="seq-sub" x="192" y="233" text-anchor="middle">Committed Receipt</text>
+
+  <!-- Step 02 -->
+  <rect class="pill-bg" x="34" y="258" width="24" height="16" rx="8"/><text class="pill-num" x="46" y="270">02</text>
+  <text class="seq-acc" x="64" y="270">U-11 Post-Commit Only: RemoveAsync (No Redis L2 Step Payload Write)</text>
+  <path class="ar-main" d="M102,286 H453" marker-end="url(#fc3-arrow-main)"/>
+  <path class="ar-main" d="M459,308 H633" marker-end="url(#fc3-arrow-main)"/>
+  <rect class="mask" x="478" y="298" width="138" height="14" rx="2"/>
+  <text class="seq-sub" x="547" y="308" text-anchor="middle">Evict Pod 2 L1 (&lt;1ms)</text>
+
+  <!-- Step 03 -->
+  <rect class="pill-bg" x="34" y="340" width="24" height="16" rx="8"/><text class="pill-num" x="46" y="352">03</text>
+  <text class="seq-lbl" x="64" y="352">Concurrent External GET :query Arrives at Pod 2 During 60s Agent Turn</text>
+  <path class="ar-main" d="M639,368 H284" marker-end="url(#fc3-arrow-main)"/>
+  <rect class="mask" x="340" y="359" width="238" height="14" rx="2"/>
+  <text class="seq-sub" x="459" y="369" text-anchor="middle">1 Single-Flight SELECT (No Turn Lock)</text>
+  <path class="ar-sec" d="M278,396 H633" marker-end="url(#fc3-arrow-sec)"/>
+  <rect class="mask" x="352" y="387" width="214" height="14" rx="2"/>
+  <text class="seq-sub" x="459" y="397" text-anchor="middle">UTF-8 Snapshot (Gen G, Rev N+1)</text>
+
+  <!-- Step 04 -->
+  <rect class="pill-bg" x="34" y="428" width="24" height="16" rx="8"/><text class="pill-num" x="46" y="440">04</text>
+  <text class="seq-acc" x="64" y="440">Pod 2 Serves Subsequent :query Polls From L1 in &lt;0.1ms (FailSafe=false)</text>
+  <rect class="n-focal" x="410" y="454" width="298" height="44" rx="6"/>
+  <text class="sb" x="559" y="472">[ImmutableObject(true)] UTF-8 snapshot;</text>
+  <text class="sb" x="559" y="487">monotonic (G, Rev) guard blocks stale fill</text>
+
+  <!-- Step 05 -->
+  <rect class="pill-bg" x="34" y="518" width="24" height="16" rx="8"/><text class="pill-num" x="46" y="530">05</text>
+  <text class="seq-lbl" x="64" y="530">U-13 / U-17 Boundary: Internal Operators Bypass Cache -&gt; ReadRunAsync</text>
+  <path class="ar-navy" d="M102,548 H272" marker-end="url(#fc3-arrow-navy)"/>
+  <rect class="mask" x="116" y="556" width="148" height="14" rx="2"/>
+  <text class="seq-sub" x="190" y="566" text-anchor="middle">Pause / Migrate / Replay</text>
+
+  <!-- RIGHT PANEL: BoundedCache (U-21) Decision Tree -->
+  <rect class="panel" x="744" y="70" width="520" height="534" rx="10"/>
+  <text class="sec-h" x="760" y="96">B · BOUNDEDCACHE (U-21) &amp; HYBRIDCACHE SELECTION</text>
+
+  <!-- Q1 -->
+  <rect class="n-q" x="772" y="114" width="464" height="52" rx="8"/>
+  <text class="nm" x="1004" y="136">1. Must survive eviction or fence a write?</text>
+  <text class="sb" x="1004" y="153">leases, step memos, effect permits, replay ledger</text>
+
+  <path class="ar-navy" d="M876,166 V196" marker-end="url(#fc3-arrow-navy)"/>
+  <text class="seq-lbl" x="842" y="185">YES</text>
+
+  <rect class="n-store" x="772" y="196" width="212" height="62" rx="8"/>
+  <text class="eb-navy" x="878" y="215">BFI001 STORE OWNER</text>
+  <text class="nm" x="878" y="234">PostgreSQL Only</text>
+  <text class="sb" x="878" y="249">never cache (U-10, U-12)</text>
+
+  <path class="ar-main" d="M1124,166 V196" marker-end="url(#fc3-arrow-main)"/>
+  <text class="seq-acc" x="1134" y="185">NO</text>
+
+  <!-- Q2 -->
+  <rect class="n-q" x="1004" y="196" width="232" height="62" rx="8"/>
+  <text class="nm" x="1120" y="220">2. Cross-pod L2 or</text>
+  <text class="nm" x="1120" y="237">pub/sub needed?</text>
+  <text class="sb" x="1120" y="252">scale-out / invalidation</text>
+
+  <path class="ar-navy" d="M1060,258 V298 H878 V314" marker-end="url(#fc3-arrow-navy)"/>
+  <text class="seq-lbl" x="954" y="292">NO (LOCAL)</text>
+
+  <rect class="n" x="772" y="314" width="212" height="84" rx="8"/>
+  <text class="eb-navy" x="878" y="333">BFI021 · 0 B HIT ALLOC</text>
+  <text class="nm" x="878" y="353">BoundedCache.Lru / Lfu</text>
+  <text class="sb" x="878" y="370">struct keys, Half[], live</text>
+  <text class="sb" x="878" y="385">CLR delegates (20-100ns)</text>
+
+  <path class="ar-main" d="M1168,258 V314" marker-end="url(#fc3-arrow-main)"/>
+  <text class="seq-acc" x="1176" y="292">YES</text>
+
+  <!-- Q3 -->
+  <rect class="n-q" x="1004" y="314" width="232" height="84" rx="8"/>
+  <text class="nm" x="1120" y="342">3. Inner hot loop</text>
+  <text class="nm" x="1120" y="359">(&gt;10k reads/s/pod)?</text>
+  <text class="sb" x="1120" y="378">embeddings, program IR</text>
+
+  <path class="ar-main" d="M1060,398 V438 H878 V456" marker-end="url(#fc3-arrow-main)"/>
+  <text class="seq-acc" x="946" y="432">YES (2-TIER)</text>
+
+  <path class="ar-main" d="M1168,398 V456" marker-end="url(#fc3-arrow-main)"/>
+  <text class="seq-acc" x="1176" y="432">NO (TIER 1)</text>
+
+  <rect class="n-focal" x="772" y="456" width="218" height="124" rx="8"/>
+  <text class="eb" x="881" y="476">COMPOSED TIER 0 + TIER 1</text>
+  <text class="nm" x="881" y="497">BoundedCache L1 +</text>
+  <text class="nm" x="881" y="514">HybridCache L2 Seam</text>
+  <text class="sb" x="881" y="534">cap HybridCache L1 &lt;= 1m</text>
+  <text class="sb" x="881" y="550">(no double-L1 RAM waste);</text>
+  <text class="sb" x="881" y="566">raw byte[] via IBuffer</text>
+
+  <rect class="n-focal" x="1006" y="456" width="230" height="124" rx="8"/>
+  <text class="eb" x="1121" y="476">ADD BIFROST FUSION CACHE</text>
+  <text class="nm" x="1121" y="497">Direct HybridCache?</text>
+  <text class="nm" x="1121" y="514">DI Seam</text>
+  <text class="sb" x="1121" y="534">mutable -&gt; FailSafe=false</text>
+  <text class="sb" x="1121" y="550">immutable -&gt; FailSafe=true</text>
+  <text class="sb" x="1121" y="566">no Use*Cache flags (BFI034)</text>
+
+  <!-- Footer -->
+  <line class="hair" x1="16" y1="622" x2="1264" y2="622"/>
+  <text class="lg" x="16" y="648">Invariant Impact: BFI021 continues banning raw BitFaster.Caching outside BoundedCache; extend BFI021 to ban raw new MemoryCache /</text>
+  <text class="lg" x="16" y="668">new FusionCache outside Bifrost.Caching.Fusion, and migrate ServerProgramPlanner / WorkflowProgramResolver dictionaries to BoundedCache.</text>
+</svg>

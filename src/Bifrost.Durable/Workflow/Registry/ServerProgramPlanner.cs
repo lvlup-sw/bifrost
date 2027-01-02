@@ -4,19 +4,20 @@
 // </copyright>
 // =============================================================================
 
-using System.Collections.Concurrent;
 using System.Collections.Immutable;
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
-using Bifrost.Collections;
 using Bifrost.Buffers;
+using Bifrost.Caching;
+using Bifrost.Collections;
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow.Kernel;
 using Bifrost.Execution.Continuation;
 using Bifrost.Execution.Portable;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
+using BitFaster.Caching;
 
 namespace Bifrost.Durable.Workflow.Registry;
 
@@ -43,10 +44,14 @@ internal sealed class ServerProgramPlanner
     /// <summary>The prefix of the deployment id of a run of a published program.</summary>
     internal const string DeploymentPrefix = "program:";
 
+    private const int ProgramCacheCapacity = 4_096;
+
     private readonly ProgramRegistry registry;
     private readonly TimeProvider clock;
-    private readonly ConcurrentDictionary<(string Tenant, string Digest), ServerProgram> programs = new();
-    private readonly ConcurrentDictionary<(string Tenant, string Workflow), OwnerView> owners = new();
+    private readonly ICache<(string Tenant, string Digest), ServerProgram> programs =
+        BoundedCache.Lru<(string Tenant, string Digest), ServerProgram>(ProgramCacheCapacity);
+    private readonly ICache<(string Tenant, string Workflow), OwnerView> owners =
+        BoundedCache.Lru<(string Tenant, string Workflow), OwnerView>(ProgramCacheCapacity);
 
     /// <summary>Initializes a new instance of the <see cref="ServerProgramPlanner"/> class.</summary>
     /// <param name="registry">The program registry of the server.</param>
@@ -108,21 +113,41 @@ internal sealed class ServerProgramPlanner
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(tenant);
         ArgumentException.ThrowIfNullOrWhiteSpace(workflowName);
+
+        if (this.registry.ArtifactCache is { } artifactCache)
+        {
+            var cachedOwner = await this.ResolveOwnerThroughArtifactCacheAsync(tenant, workflowName, artifactCache, cancellationToken);
+            return cachedOwner is { } cachedService
+                ? await this.Resolver.ResolveStartAsync(tenant, cachedService, cancellationToken)
+                : new ProgramStartResolution.NoProgram();
+        }
+
         var key = (tenant, workflowName);
-        if (!this.owners.TryGetValue(key, out var owner) || this.clock.GetElapsedTime(owner.ReadAt) >= WorkflowProgramResolver.StartRefreshWindow)
+        if (!this.owners.TryGet(key, out var owner) || this.clock.GetElapsedTime(owner.ReadAt) >= WorkflowProgramResolver.StartRefreshWindow)
         {
             var stampBefore = this.Resolver.ReadInvalidationStamp(tenant);
             Interlocked.Increment(ref this.ownerReads);
             owner = new OwnerView(this.clock.GetTimestamp(), await this.registry.ReadOwnerAsync(tenant, workflowName, cancellationToken));
-            if (this.Resolver.ReadInvalidationStamp(tenant) == stampBefore)
-            {
-                this.owners[key] = owner;
-            }
+            this.TryCacheOwnerView(key, tenant, stampBefore, owner);
         }
 
         return owner.Service is { } service
             ? await this.Resolver.ResolveStartAsync(tenant, service, cancellationToken)
             : new ProgramStartResolution.NoProgram();
+    }
+
+    private void TryCacheOwnerView((string Tenant, string Workflow) key, string tenant, (long All, long Tenant) stampBefore, OwnerView owner)
+    {
+        if (this.Resolver.ReadInvalidationStamp(tenant) != stampBefore)
+        {
+            return;
+        }
+
+        this.owners.AddOrUpdate(key, owner);
+        if (this.Resolver.ReadInvalidationStamp(tenant) != stampBefore)
+        {
+            _ = this.owners.TryRemove(KeyValuePair.Create(key, owner));
+        }
     }
 
     /// <summary>Gives the program of a published program that the resolver found.</summary>
@@ -132,7 +157,7 @@ internal sealed class ServerProgramPlanner
     {
         ArgumentNullException.ThrowIfNull(published);
         var key = (published.Tenant, published.GraphDigest);
-        return this.programs.TryGetValue(key, out var held)
+        return this.programs.TryGet(key, out var held)
             ? held
             : this.programs.GetOrAdd(key, static (_, source) => ServerProgram.Create(source), published);
     }
@@ -149,7 +174,7 @@ internal sealed class ServerProgramPlanner
     internal bool TryGetPinned(string tenant, string? deploymentId, string graphDigest, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out ServerProgram? program)
     {
         program = null;
-        return IsProgramDeployment(deploymentId) && this.programs.TryGetValue((tenant, graphDigest), out program);
+        return IsProgramDeployment(deploymentId) && this.programs.TryGet((tenant, graphDigest), out program);
     }
 
     /// <summary>
@@ -168,13 +193,38 @@ internal sealed class ServerProgramPlanner
             return null;
         }
 
-        if (this.programs.TryGetValue((tenant, graphDigest), out var held))
+        if (this.programs.TryGet((tenant, graphDigest), out var held))
         {
             return held;
         }
 
         var resolved = await this.Resolver.ResolvePinnedAsync(tenant, deploymentId![DeploymentPrefix.Length..], graphDigest, cancellationToken);
         return resolved?.Match<ServerProgram?>(static _ => null, this.Program);
+    }
+
+    private async ValueTask<ProgramService?> ResolveOwnerThroughArtifactCacheAsync(
+        string tenant,
+        string workflowName,
+        IProgramArtifactCache artifactCache,
+        CancellationToken cancellationToken)
+    {
+        var (found, cachedOwner) = await artifactCache.TryGetWorkflowOwnerAsync(tenant, workflowName, cancellationToken);
+        if (found)
+        {
+            return cachedOwner;
+        }
+
+        var localStamp = this.Resolver.ReadInvalidationStamp(tenant);
+        long epochBefore = await artifactCache.TryGetTenantEpochAsync(tenant, cancellationToken);
+        Interlocked.Increment(ref this.ownerReads);
+        var loaded = await this.registry.ReadOwnerAsync(tenant, workflowName, cancellationToken);
+        long epochAfter = await artifactCache.TryGetTenantEpochAsync(tenant, cancellationToken);
+        if (this.Resolver.ReadInvalidationStamp(tenant) == localStamp && epochAfter == epochBefore)
+        {
+            await artifactCache.SetWorkflowOwnerAsync(tenant, workflowName, loaded, epochBefore, cancellationToken);
+        }
+
+        return loaded;
     }
 
     private sealed record OwnerView(long ReadAt, ProgramService? Service);
@@ -198,7 +248,12 @@ internal sealed class ServerProgram
         this.Activation = activation;
         this.Catalog = catalog;
         this.functions = functions;
+        this.UsesSleepTargets = service.Graph.Workflows.Any(static workflow =>
+            workflow.Nodes.Any(static node => node is { Kind: NodeKind.Sleep, Function.OutputSchema: PlatformSchemas.Instant }));
     }
+
+    /// <summary>Gets a value indicating whether this program must plan against a database clock sample.</summary>
+    internal bool UsesSleepTargets { get; }
 
     /// <summary>Gets the tenant that published the program.</summary>
     internal string Tenant { get; }
@@ -291,7 +346,7 @@ internal sealed class ServerProgram
         var planned = DurableCoordinator.PlanResolvedKernelCursorStatic(
             execution, routes: null, expectedRunRevision: 0, run, cursor.Node, cursor.State, cursor.Iterations, now, terminalEndNode: cursor.End)
             ?? throw new InvalidOperationException("The entry of the workflow has no plan.");
-        return this.AttachTerminalEmission(run, expectedRevision: 0, planned, now, throwOnProjectionFailure: true)!;
+        return this.AttachTerminalEmission(run, expectedRevision: 0, planned, now)!;
     }
 
     /// <summary>
@@ -359,12 +414,14 @@ internal sealed class ServerProgram
             using var budget = DurableCoordinator.BeginTransitionBudget(execution.Bindings);
             if (node is not null)
             {
-                return DurableCoordinator.PlanResolvedKernelCursorStatic(execution, routes: null, expectedRevision, run, node, state, loops, now);
+                var positioned = DurableCoordinator.PlanResolvedKernelCursorStatic(execution, routes: null, expectedRevision, run, node, state, loops, now);
+                return this.AttachTerminalEmission(run, expectedRevision, positioned, now);
             }
 
             var entry = DurableCoordinator.ResolveKernelCursorStatic(execution, execution.Table.Entry, state, loops);
-            return DurableCoordinator.PlanResolvedKernelCursorStatic(
+            var first = DurableCoordinator.PlanResolvedKernelCursorStatic(
                 execution, routes: null, expectedRevision, run, entry.Node, entry.State, entry.Iterations, now, terminalEndNode: entry.End);
+            return this.AttachTerminalEmission(run, expectedRevision, first, now);
         }
         catch (Exception error) when (error is not OperationCanceledException)
         {
@@ -480,7 +537,7 @@ internal sealed class ServerProgram
             transition.Carry([record]);
         }
 
-        return this.AttachTerminalEmission(run, expectedRevision, transition, now, throwOnProjectionFailure: false);
+        return this.AttachTerminalEmission(run, expectedRevision, transition, now, WorkflowKernel.DecisionInputKind.Job, invocationId.ToString("N"));
     }
 
     /// <summary>
@@ -578,9 +635,7 @@ internal sealed class ServerProgram
             run,
             expectedRevision,
             DurableCoordinator.PlanEmbeddedKernelSignalConsumed(
-                this.Catalog, routes: null, run, expectedRevision, node, state, loops, runOriginJson: null, payload, now, deliveryId),
-            now,
-            throwOnProjectionFailure: false);
+                this.Catalog, routes: null, run, expectedRevision, node, state, loops, runOriginJson: null, payload, now, deliveryId), now, WorkflowKernel.DecisionInputKind.Signal, deliveryId);
 
     /// <summary>Plans the transition of an approval decision or of an approval timeout (DR-4, DR-5).</summary>
     /// <param name="run">The run.</param>
@@ -597,9 +652,7 @@ internal sealed class ServerProgram
             run,
             expectedRevision,
             DurableCoordinator.PlanEmbeddedKernelApprovalDecision(
-                this.Catalog, routes: null, run, expectedRevision, node, state, loops, runOriginJson: null, outcome, now),
-            now,
-            throwOnProjectionFailure: false);
+                this.Catalog, routes: null, run, expectedRevision, node, state, loops, runOriginJson: null, outcome, now), now, WorkflowKernel.DecisionInputKind.Approval, node);
 
     /// <summary>Plans the transition of a due sleep or of a signal timeout (DR-4, DR-5).</summary>
     /// <param name="due">The claimed wake, with the deployment id that the run stores.</param>
@@ -621,7 +674,7 @@ internal sealed class ServerProgram
         {
             ActivationId = this.Activation.Manifest.Identity,
         };
-        return this.AttachTerminalEmission(identity, due.Revision, transition, now, throwOnProjectionFailure: true);
+        return this.AttachTerminalEmission(identity, due.Revision, transition, now, WorkflowKernel.DecisionInputKind.Timer);
     }
 
     private DurableCoordinator.EmbeddedKernelTransition? AttachTerminalEmission(
@@ -629,7 +682,8 @@ internal sealed class ServerProgram
         int expectedRevision,
         DurableCoordinator.EmbeddedKernelTransition? transition,
         DateTimeOffset now,
-        bool throwOnProjectionFailure)
+        WorkflowKernel.DecisionInputKind kind = WorkflowKernel.DecisionInputKind.Position,
+        string? inputId = null)
     {
         if (transition is null
             || transition.Failure is not null
@@ -641,42 +695,42 @@ internal sealed class ServerProgram
             return transition;
         }
 
-        int committedRevision = expectedRevision + 1;
-        Guid emissionId = WorkflowEmissionReceipt.Key(run, committedRevision, endNode, arm: null);
-        Guid runDocId = WorkflowRunDocument.Key(run);
-        var completion = new CompletionReceipt(
-            emissionId,
-            runDocId,
-            run.Tenant,
-            run.Scope,
-            run.Generation,
-            run.Workflow,
-            run.GraphDigest,
-            this.Activation.Manifest.Identity,
-            endNode,
-            committedRevision,
-            Approval: null,
-            InvocationId: null,
-            WorkId: null,
-            OutcomeRevision: null,
-            ChildCallId: null);
+        try
+        {
+            var execution = DurableCoordinator.CreateKernelExecutionStatic(this.Catalog, run, null, now)
+                ?? throw new InvalidOperationException("The terminal program is no longer available.");
+            var arrival = EmbeddedWorkflowKernelStore.BuildKernelTerminalArrival(
+                execution, run, checked(expectedRevision + 1), transition.StateElement, transition.LoopIterations,
+                endNode, transition.TerminalApproval, transition.TerminalApprovalGrant, transition.TerminalDispatch, transition.TerminalChildCall);
+            var completion = arrival.ToCompletion(this.Activation, portable: true);
+            transition.Carry([this.ProjectEmission(transition, emit, completion)]);
+            return transition;
+        }
+        catch (Exception error) when (error is not OperationCanceledException)
+        {
+            return transition.ToReviewDecision(
+                expectedRevision, runOriginJson: null,
+                WorkflowKernel.DecisionFailure.Of(error, kind, endNode, inputId ?? endNode), now);
+        }
+    }
+
+    private WorkflowKernel.KernelSideRecord ProjectEmission(
+        DurableCoordinator.EmbeddedKernelTransition transition, TerminalEmission emit, CompletionReceipt completion)
+    {
+        Guid emissionId = completion.EmissionId;
         JsonElement receiptArg = PortableInputs.Receipt(completion);
         var (projected, projectionError) = WorkflowCodeGateway.Invoke(this.functions, emit.Projection, [transition.StateElement, receiptArg], "terminal-projection").Match(
             static value => (value, (WorkflowCodeFailure?)null),
             static failure => (default(JsonElement), (WorkflowCodeFailure?)failure));
         if (projectionError is { } failed)
         {
-            if (throwOnProjectionFailure)
-            {
-                failed.Throw();
-            }
-
-            return BuildProjectionReviewTransition(expectedRevision, committedRevision, endNode, transition, failed, now);
+            failed.Throw();
         }
 
         string payloadJson = projected.GetRawText();
         string payloadDigest = Utf8Sha256.HexLower(payloadJson);
-        string codecDigest = this.SchemaDigest(emit.Projection.OutputSchema) ?? string.Empty;
+        string codecDigest = this.SchemaDigest(emit.Projection.OutputSchema)
+            ?? throw new InvalidOperationException("The terminal projection has no registered schema.");
         var receipt = new WorkflowEmissionReceipt(
             emissionId,
             completion,
@@ -686,33 +740,15 @@ internal sealed class ServerProgram
             payloadDigest,
             payloadJson);
         string receiptJson = JsonSerializer.Serialize(receipt, DurableWebJsonContext.Default.WorkflowEmissionReceipt);
-        transition.Carry([WorkflowKernel.KernelSideRecord.TerminalMessage(
+        return WorkflowKernel.KernelSideRecord.TerminalMessage(
             emissionId,
             emit.MessageVersion,
-            endNode,
+            completion.End,
             emit.Projection.OutputSchema,
             codecDigest,
             payloadDigest,
-            receiptJson)]);
-        return transition;
+            receiptJson);
     }
-
-    private static DurableCoordinator.EmbeddedKernelTransition BuildProjectionReviewTransition(
-        int expectedRevision,
-        int committedRevision,
-        string endNode,
-        DurableCoordinator.EmbeddedKernelTransition transition,
-        WorkflowCodeFailure failed,
-        DateTimeOffset now) =>
-        transition.ToReviewDecision(
-            expectedRevision,
-            runOriginJson: null,
-            WorkflowKernel.DecisionFailure.Of(
-                failed.Exception,
-                WorkflowKernel.DecisionInputKind.Position,
-                endNode,
-                "terminal-projection:" + committedRevision.ToString(CultureInfo.InvariantCulture)),
-            now);
 
     /// <summary>
     /// Decides on the payload of a signal for a run of the program (DR-5): it must fit the payload schema that the

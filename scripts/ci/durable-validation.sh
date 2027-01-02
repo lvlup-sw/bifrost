@@ -25,6 +25,7 @@ cleanup() {
   if (( ${#containers[@]} > 0 )); then
     "$engine" rm -f "${containers[@]}" >/dev/null || true
   fi
+  dotnet build-server shutdown >/dev/null 2>&1 || true
   rm -rf -- "$work"
 }
 trap cleanup EXIT
@@ -65,19 +66,21 @@ test_durable_and_lock_wait_cases() {
   require_lock_wait_cases "$ledger" Bifrost.Server.Tests
 }
 
+# Use the EF version actually resolved for the schema build, including on an older worker image.
 dotnet_ef_tool() {
-  local tools_dir=$1
-  if [[ -x /tools/dotnet-ef ]]; then
-    echo /tools/dotnet-ef
-    return
-  fi
-  if command -v dotnet-ef >/dev/null 2>&1; then
-    command -v dotnet-ef
-    return
-  fi
-  if [[ ! -x "$tools_dir/dotnet-ef" ]]; then
-    dotnet tool install --tool-path "$tools_dir" dotnet-ef --version 10.0.4 >/dev/null
-  fi
+  local tools_dir=$1 version executable
+  version=$(jq -er '
+    [.libraries | keys[] | select(startswith("Microsoft.EntityFrameworkCore/")) | split("/")[1]]
+    | if length == 1 then .[0] else error("Expected one EF runtime version") end
+  ' src/Bifrost.Schema/obj/project.assets.json) || return 1
+  for executable in /tools/dotnet-ef "$(command -v dotnet-ef || true)" "$tools_dir/dotnet-ef"; do
+    if [[ -x "$executable" ]] && [[ $("$executable" --version | tail -1) == "$version" ]]; then
+      echo "$executable"
+      return
+    fi
+  done
+  dotnet tool install --tool-path "$tools_dir" dotnet-ef --version "$version" >&2 || return 1
+  [[ $("$tools_dir/dotnet-ef" --version | tail -1) == "$version" ]] || return 1
   echo "$tools_dir/dotnet-ef"
 }
 
@@ -85,6 +88,7 @@ verify_schema_fast_guards() {
   local tools="$work/schema-tools" ef model
   bash scripts/ci/schema-ownership.sh
   ef=$(dotnet_ef_tool "$tools")
+  "$ef" --version
   for model in Allocator Effects Scheduler Catalog Control Runner; do
     "$ef" migrations has-pending-model-changes --framework net10.0 --configuration Release --project src/Bifrost.Schema --context "${model}Context" --no-build
   done
@@ -215,12 +219,10 @@ if [[ "$mode" == source || "$mode" == source-with-coverage ]]; then
   # when the change touches authoring, contracts, generators, durable runtime or build config.
   if [[ $(dotnet --version) == 11.* ]] && {
     [[ "$mode" != source-with-coverage ]] ||
-    touches '^(src/(Bifrost|Bifrost\.Contracts|Bifrost\.Generators|Bifrost\.Durable|Bifrost\.Schema)/|tests/Bifrost\.Durable\.Tests/(Authoring|PublicWorkflowSymbols|CompiledExtensions)|Directory\.(Build|Packages)|global\.json)'
+    touches '^(src/(Bifrost|Bifrost\.Contracts|Bifrost\.Generators|Bifrost\.Durable|Bifrost\.Schema)/|tests/Bifrost\.Durable\.Net11\.Tests/|Directory\.(Build|Packages)|global\.json)'
   }; then
     echo "--- Verifying C# 15 payment decisions on PostgreSQL"
-    dotnet build tests/Bifrost.Durable.Tests -c Release -p:BifrostMultiTarget=true -f net11.0
-    dotnet tests/Bifrost.Durable.Tests/bin/Release/net11.0/Bifrost.Durable.Tests.dll \
-      --treenode-filter '/*/*/*/(Authoring*|PublicWorkflowSymbols*|CompiledExtensions*)'
+    dotnet tests/Bifrost.Durable.Net11.Tests/bin/Release/net11.0/Bifrost.Durable.Net11.Tests.dll
   fi
 
   echo "--- Verifying PostgreSQL runtimes"
@@ -255,7 +257,7 @@ else
   echo "--- Verifying the installed package consumers"
   commit=$(git rev-parse --short=12 HEAD)
   packages="$work/bifrost-native-packages"
-  dotnet pack bifrost.slnx -c Release -p:MinVerVersionOverride="3.0.0-r3.g$commit" -o "$packages"
+  dotnet pack eng/release/pack.slnf -c Release -p:MinVerVersionOverride="3.0.0-r3.g$commit" -o "$packages"
   stage_external_nuget_fallback "$work/external-nuget-fallback"
   export NUGET_HTTP_CACHE_PATH="$work/nuget-http-cache"
   for database in order_export pr_assurance schedule_roles primitive_roles schema_archives durable_worker; do
@@ -284,8 +286,9 @@ else
       bash scripts/ci/installed-durable-worker.sh "$packages" "3.0.0-r3.g$commit"
   }
 
-  # Roslyn's shared server can retain analyzer paths after a probe deletes its package directory.
-  export UseSharedCompilation=false
+  # Keep probe package directories alive for the full job so shared VBCSCompiler stays warm across all lanes.
+  export BIFROST_PROBE_PACKAGES_DIR="$work/shared-probe-packages"
+  mkdir -p "$BIFROST_PROBE_PACKAGES_DIR"
 
   # Each lane reads the same immutable archives and uses its own probe directories and databases.
   checks=(physical-recovery public-consumers role-pilots installed-recovery)

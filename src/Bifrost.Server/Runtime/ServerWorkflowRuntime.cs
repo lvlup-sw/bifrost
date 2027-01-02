@@ -93,6 +93,12 @@ public sealed partial class ServerWorkflowRuntime
         new EventId(5412, "StepFaulted"),
         "The host could not finish the step of the invocation {InvocationId}. The step runs again when its lease ends.");
 
+    private static readonly Action<ILogger, string, string, int, string, Exception?> CheckpointReconstructionDeferred =
+        LoggerMessage.Define<string, string, int, string>(
+            LogLevel.Warning,
+            new EventId(5414, "CheckpointReconstructionDeferred"),
+            "The host deferred unadmitted checkpoint recovery for {Tenant}/{WorkflowName}@{WorkflowVersion}/{Scope} because checkpoint reconstruction failed.");
+
     private readonly ServerKernel kernel;
     private readonly GroupCommitLane<WorkflowKernel.SignalIngressBatchItem, WorkflowKernel.WaitInputResult> signalIngressLane;
     private readonly GroupCommitLane<WorkflowKernel.RunKey, ServerWorkflowStore.WorkflowRunReadRow?> runReadLane;
@@ -2115,6 +2121,7 @@ public sealed partial class ServerWorkflowRuntime
 
     private void PulseAttachWaiters(string tenant, string workflowName, int workflowVersion, string scope)
     {
+        this.EvictObservedSnapshotDetached(tenant, workflowName, workflowVersion, scope);
         if (this.attachWaiters.TryRemove((tenant, workflowName, workflowVersion, scope), out var tcs))
         {
             tcs.TrySetResult(true);
@@ -2416,7 +2423,7 @@ public sealed partial class ServerWorkflowRuntime
                     scope,
                     generation: 1,
                     revision: 1,
-                    DescribeWait(binding, continuation.NextNode!, planned is not null ? planned.SleepDelay : SleepDelayFromMs(continuation.SleepDurationMs)),
+                    DescribeWait(binding, continuation.NextNode!, planned is not null ? planned.SleepDelay : SleepDelayFromMs(continuation.SleepDurationMs), planned?.SleepUntil),
                     continuation.NextNode!,
                     stateJson,
                     loopsJson,
@@ -2469,6 +2476,7 @@ public sealed partial class ServerWorkflowRuntime
         if (inserted)
         {
             this.RememberStartedWorkflowRun(tenant, workflowName, workflowVersion, scope);
+            await this.EvictObservedSnapshotAsync(tenant, workflowName, workflowVersion, scope);
             return (await this.QueryWorkflowStateAsync(tenant, workflowName, workflowVersion, scope, cancellationToken))!;
         }
 
@@ -2816,14 +2824,20 @@ public sealed partial class ServerWorkflowRuntime
             WorkflowKernel.StepLeaseClaim? claim = requiredWorkId is { } work && requiredLeaseId is { } lease
                 ? new WorkflowKernel.StepLeaseClaim(WorkflowKernel.WorkId.From(work), WorkflowKernel.LeaseId.From(lease))
                 : null;
-            return await this.EnterWaitAsync(tenant, run, expectedRevision, continuation, claim, cancellationToken, planned);
+            bool enteredWait = await this.EnterWaitAsync(tenant, run, expectedRevision, continuation, claim, cancellationToken, planned);
+            if (enteredWait)
+            {
+                await this.EvictObservedSnapshotAsync(tenant, run.WorkflowName, run.WorkflowVersion, run.Scope);
+            }
+
+            return enteredWait;
         }
 
         bool hasStagedDispatch = continuation.NextDispatch is not null && continuation.NextNode is not null;
         using var checkpoint = new CheckpointPublication(hasStagedDispatch);
         try
         {
-            return await this.LaneOf(planned?.Pool).Kernel.EnqueueContinuationCasCommitAsync(
+            bool committed = await this.LaneOf(planned?.Pool).Kernel.EnqueueContinuationCasCommitAsync(
                 tenant,
                 run,
                 expectedRevision,
@@ -2831,6 +2845,12 @@ public sealed partial class ServerWorkflowRuntime
                 requiredWorkId,
                 requiredLeaseId,
                 cancellationToken);
+            if (committed)
+            {
+                await this.EvictObservedSnapshotAsync(tenant, run.WorkflowName, run.WorkflowVersion, run.Scope);
+            }
+
+            return committed;
         }
         catch (Exception) when (hasStagedDispatch)
         {
@@ -3081,8 +3101,11 @@ public sealed partial class ServerWorkflowRuntime
     internal bool KnowsStartedWorkflowRun(string tenant, ServerWorkflowStartRequest request) =>
         this.knownStartedRuns.TryGet((tenant, request.WorkflowName, request.WorkflowVersion, request.Scope), out _);
 
-    internal void RememberStartedWorkflowRun(string tenant, string workflowName, int workflowVersion, string scope) =>
+    internal void RememberStartedWorkflowRun(string tenant, string workflowName, int workflowVersion, string scope)
+    {
         this.knownStartedRuns.AddOrUpdate((tenant, workflowName, workflowVersion, scope), 1);
+        this.EvictObservedSnapshotDetached(tenant, workflowName, workflowVersion, scope);
+    }
 
     /// <summary>
     /// Synthesizes step-level execution history for a workflow run directly from <c>bifrost_server.workflow_checkpoint</c>
@@ -3130,7 +3153,7 @@ public sealed partial class ServerWorkflowRuntime
         var state = DeserializeStoredStateEnvelope(hydrated.StateJson);
         var loops = JsonSerializer.Deserialize<Dictionary<string, int>>(hydrated.LoopsJson, WireOptions)
             ?? new Dictionary<string, int>(StringComparer.Ordinal);
-        var staged = DeserializeStoredStagedDispatch(hydrated.StagedJson, state?.Payload, out bool needsProgramInput);
+        var staged = DeserializeStoredStagedDispatch(hydrated.StagedJson, state?.Payload, out bool needsProgramInput, hasState: state is not null);
         string resolvedScope = hydrated.Scope;
         string resolvedWfName = hydrated.WorkflowName;
         int resolvedWfVer = hydrated.WorkflowVersion;
@@ -3148,6 +3171,7 @@ public sealed partial class ServerWorkflowRuntime
                 resolvedWfName,
                 resolvedWfVer,
                 resolvedScope,
+                generation,
                 currentNode,
                 state.Payload,
                 staged,
@@ -3898,7 +3922,8 @@ public sealed partial class ServerWorkflowRuntime
     internal static StagedDispatchIntentV1? DeserializeStoredStagedDispatch(
         string json,
         object? statePayload,
-        out bool needsProgramInput)
+        out bool needsProgramInput,
+        bool hasState = true)
     {
         needsProgramInput = false;
         if (string.IsNullOrWhiteSpace(json))
@@ -3912,12 +3937,13 @@ public sealed partial class ServerWorkflowRuntime
             return null;
         }
 
-        return HydrateCompactStagedDispatchElement(root, statePayload, out needsProgramInput);
+        return HydrateCompactStagedDispatchElement(root, statePayload, hasState, out needsProgramInput);
     }
 
     private static StagedDispatchIntentV1 HydrateCompactStagedDispatchElement(
         JsonElement el,
         object? statePayload,
+        bool hasState,
         out bool needsProgramInput) =>
         new()
         {
@@ -3926,35 +3952,38 @@ public sealed partial class ServerWorkflowRuntime
             OperationKey = el.GetProperty("k").GetString()!,
             RequestSchemaId = el.GetProperty("s").GetString()!,
             DeadlineUtc = el.GetProperty("u").GetString()!,
-            Request = ResolveCompactRequest(el, statePayload, out needsProgramInput),
+            Request = ResolveCompactRequest(el, statePayload, hasState, out needsProgramInput),
             FairnessKey = el.TryGetProperty("f", out var fProp) && fProp.ValueKind == JsonValueKind.String ? fProp.GetString() : null,
             Pool = el.TryGetProperty("o", out var oProp) && oProp.ValueKind == JsonValueKind.String ? oProp.GetString() : null,
         };
 
-    private static JsonElement ResolveCompactRequest(JsonElement el, object? statePayload, out bool needsProgramInput)
+    /// <summary>A checkpoint names exactly one input source. Never deliver an undefined value
+    /// to a worker if a saved input or its pinned program can no longer be read.</summary>
+    private static JsonElement ResolveCompactRequest(
+        JsonElement el,
+        object? statePayload,
+        bool hasState,
+        out bool needsProgramInput)
     {
         needsProgramInput = false;
-        if (el.TryGetProperty("q", out var qProp) && qProp.ValueKind != JsonValueKind.Undefined)
+        bool marked = el.TryGetProperty("r", out var marker);
+        if (el.TryGetProperty("q", out var explicitInput))
         {
-            return qProp.Clone();
+            return marked ? throw new JsonException("Ambiguous checkpoint input.") : explicitInput.Clone();
         }
 
-        if (!el.TryGetProperty("r", out var rProp) || rProp.ValueKind != JsonValueKind.String)
-        {
-            return default;
-        }
-
-        string? source = rProp.GetString();
-        if (string.Equals(source, RequestSourceState, StringComparison.Ordinal))
+        string? source = marked && marker.ValueKind == JsonValueKind.String ? marker.GetString() : null;
+        if (source == RequestSourceState && hasState)
         {
             return UnwrapOrSerializeJsonElement(statePayload).Clone();
         }
 
-        if (string.Equals(source, RequestSourceProgram, StringComparison.Ordinal))
+        if (source != RequestSourceProgram || !hasState)
         {
-            needsProgramInput = true;
+            throw new JsonException("Missing checkpoint input or unrecognized source.");
         }
 
+        needsProgramInput = true;
         return default;
     }
 
@@ -3965,29 +3994,31 @@ public sealed partial class ServerWorkflowRuntime
         string workflowName,
         int workflowVersion,
         string scope,
-        string currentNode,
+        long generation,
+        string? currentNode,
         object? statePayload,
         StagedDispatchIntentV1 staged,
         CancellationToken cancellationToken)
     {
-        if (await this.ResolveProgramAsync(tenant, deploymentId, graphDigest, cancellationToken) is not { } program)
+        if (string.IsNullOrEmpty(currentNode) ||
+            await this.ResolveProgramAsync(tenant, deploymentId, graphDigest, cancellationToken) is not { } program)
         {
-            return staged;
+            throw new InvalidOperationException("Pinned program or node is unavailable for checkpoint reconstruction.");
         }
 
         var runIdentity = new WorkflowRunIdentity(
             tenant,
             scope,
-            1L,
+            generation,
             new VersionedKey(workflowName, workflowVersion),
             graphDigest)
         {
             ActivationId = deploymentId,
         };
-        JsonElement stateEl = statePayload is not null ? UnwrapOrSerializeJsonElement(statePayload) : default;
+        JsonElement stateEl = UnwrapOrSerializeJsonElement(statePayload);
         return program.TryPrepareDispatchInput(runIdentity, currentNode, stateEl, out var reconstructed, out _)
             ? staged with { Request = reconstructed }
-            : staged;
+            : throw new InvalidOperationException("The pinned program cannot reconstruct this dispatch.");
     }
 
     private static bool TryReconstructProgramStepInput(

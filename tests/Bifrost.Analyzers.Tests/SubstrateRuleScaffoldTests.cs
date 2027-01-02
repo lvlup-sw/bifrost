@@ -14,9 +14,9 @@ using Bifrost.Analyzers.Tests.Fixtures;
 namespace Bifrost.Analyzers.Tests;
 
 /// <summary>
-/// The shared parts of BFI019 to BFI026 (U-21): each rule is wired into the analyzer, the eight share one scope
+/// Each U-21 substrate rule is wired into the analyzer. The rules share one scope
 /// schema, and a rule declares the names of its <c>lists</c> and <c>settings</c> beside its code. No test here
-/// depends on what a rule reports, so the eight rules change without a change to this file.
+/// depends on what a rule reports, so the rules change without a change to this file.
 /// </summary>
 public sealed class SubstrateRuleScaffoldTests
 {

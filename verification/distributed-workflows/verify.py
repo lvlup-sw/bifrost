@@ -135,7 +135,7 @@ def check_lean_and_z3(work, history=None, capture=None, arms=None):
     print("Z3: all 12 queries matched", flush=True)
 
 
-def check_tlc(work, jar, logs, suite, history=None, capture=None, arms=None):
+def check_tlc(work, jar, logs, suite, history=None, capture=None, arms=None, no_build=False):
     shutil.copyfile(ROOT / "Unified.tla", work / "Unified.tla")
     shutil.copyfile(ROOT / "Observed.tla", work / "Observed.tla")
     combined = (ROOT / "Unified.cfg").read_text()
@@ -238,7 +238,7 @@ def check_tlc(work, jar, logs, suite, history=None, capture=None, arms=None):
             return
 
     if suite == "runtime":
-        frames = runtime_replay.capture(work, logs)
+        frames = runtime_replay.capture(work, logs, no_build)
         compile_lean(work, {"Escrow", "Composition", "Fleet", "Unified", "Multi", "Shared",
                             "Continuity", "Adaptive", "Locality", "Kernel", "Suspension", "Runtime"})
         for module in ("Runtime", "Continuity", "Contract", "Adaptive"):
@@ -491,7 +491,10 @@ def main():
     parser.add_argument("--arms", type=Path, help="arm_probe.py final-arm capture")
     parser.add_argument("--pg-bin", type=Path,
                         help="run local disposable PostgreSQL probes instead of using captures")
+    parser.add_argument("--no-build", action="store_true", help="run prebuilt Release runtime captures at the current commit")
     args = parser.parse_args()
+    if args.no_build and args.suite != "runtime":
+        parser.error("--no-build requires --suite runtime")
     if args.pg_bin and (args.suite not in ("five", "all") or args.history or args.capture or args.arms):
         parser.error("--pg-bin requires --suite five or all and no saved input paths")
     if args.arms and args.suite not in ("all", "five", "proofs", "models", "controls"):
@@ -522,7 +525,7 @@ def main():
             compile_lean(work, {"Escrow", "Composition", "Fleet", "Unified", "Multi", "Shared",
                                 "Continuity", "Locality", "Kernel", "Suspension"})
         if args.suite != "proofs":
-            check_tlc(work, args.jar.resolve(), args.logs, args.suite, history, args.capture, args.arms)
+            check_tlc(work, args.jar.resolve(), args.logs, args.suite, history, args.capture, args.arms, args.no_build)
 
 
 if __name__ == "__main__":

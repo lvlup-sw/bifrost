@@ -14,6 +14,7 @@ using Bifrost.Durable.Workflow.Registry;
 using Bifrost.Execution;
 using Bifrost.Postgres;
 using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.Caching.Hybrid;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
@@ -119,6 +120,7 @@ public static partial class BifrostServerRegistration
         services.AddSingleton<IHostedService>(static provider => new OpenAttemptDrain(provider.GetService<DurableWorkerDrain>()));
         services.AddSingleton<IHostedService>(registration.RecoverySweeper);
         services.TryAddSingleton(registration.Escrow);
+        services.TryAddSingleton(registration.Transfers);
         services.TryAddSingleton(registration.HttpRelay);
         if (options.EnableBackgroundR14Relays)
         {
@@ -149,7 +151,12 @@ public static partial class BifrostServerRegistration
         public ProgramRegistry Programs(IServiceProvider provider) => new(
             ServerDatabase(provider),
             ProgramPolicyOf(options, provider.GetRequiredService<IHttpContextAccessor>()),
-            provider.GetService<ProgramPublicationLimits>());
+            provider.GetService<ProgramPublicationLimits>(),
+            provider.GetService<HybridCache>() is { } hybridCache
+                ? new HybridProgramArtifactCache(
+                    hybridCache,
+                    provider.GetService<ILoggerFactory>()?.CreateLogger<HybridProgramArtifactCache>() ?? (ILogger)NullLogger.Instance)
+                : null);
 
         public HttpStepExecutor StepExecutor(IServiceProvider provider)
         {
@@ -199,6 +206,7 @@ public static partial class BifrostServerRegistration
                 DiscoveryClock = clock ?? TimeProvider.System,
                 Logger = provider.GetService<ILoggerFactory>()?.CreateLogger<ServerDeploymentRegistry>() ?? (ILogger)NullLogger.Instance,
                 Programs = provider.GetRequiredService<ServerProgramPlanner>(),
+                Cache = provider.GetService<HybridCache>(),
             });
         }
 
@@ -272,6 +280,7 @@ public static partial class BifrostServerRegistration
             {
                 Drain = provider.GetService<DurableWorkerDrain>(),
                 Programs = provider.GetRequiredService<ServerProgramPlanner>(),
+                QueryCache = provider.GetService<HybridCache>(),
                 Logger = provider.GetService<ILoggerFactory>()?.CreateLogger<ServerWorkflowRuntime>() ?? (ILogger)NullLogger.Instance,
             };
             runtime.AttachBucketDirectoryCache(provider.GetRequiredService<BucketEpochDirectoryCache>());
@@ -320,6 +329,16 @@ public static partial class BifrostServerRegistration
                 provider.GetService<ILoggerFactory>()?.CreateLogger("Bifrost.Server.CrossDomainRelay") ?? NullLogger.Instance));
             runtime.CrossDomainRelayWake = relay.Value.Pulse;
             return relay.Transfer();
+        }
+
+        public CapacityEscrowTransferLane Transfers(IServiceProvider provider)
+        {
+            var outbox = provider.GetService<CapacityEscrowOutboxHostedService>();
+            var stopping = provider.GetService<IHostApplicationLifetime>()?.ApplicationStopping ?? CancellationToken.None;
+            return new CapacityEscrowTransferLane(
+                ServerDatabase(provider), options.CellId, provider.GetRequiredService<CapacityEscrowCoordinator>(),
+                outbox is null ? null : outbox.NotifyEscrowActivity,
+                lifetimeToken: stopping);
         }
 
         public CapacityEscrowOutboxHostedService EscrowOutbox(IServiceProvider provider) => new(

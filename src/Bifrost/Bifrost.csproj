@@ -33,6 +33,7 @@
     <InternalsVisibleTo Include="Bifrost.Durable.RabbitMQ" />
     <InternalsVisibleTo Include="Bifrost.Durable.Redis" />
     <InternalsVisibleTo Include="Bifrost.Durable.Wolverine" />
+    <InternalsVisibleTo Include="Bifrost.Durable.Net11.Tests" />
     <InternalsVisibleTo Include="Bifrost.Durable.Wolverine.Tests" />
     <InternalsVisibleTo Include="Bifrost.Quartz" />
     <InternalsVisibleTo Include="Bifrost.Server" />
@@ -41,6 +42,7 @@
     <InternalsVisibleTo Include="Bifrost.Agents" />
     <InternalsVisibleTo Include="Bifrost.Agents.AgentFramework" />
     <InternalsVisibleTo Include="Bifrost.Agents.AgentFramework.Npgsql" />
+    <InternalsVisibleTo Include="Bifrost.Agents.AgentFramework.Npgsql.Tests" />
     <InternalsVisibleTo Include="Bifrost.Agents.Mcp" />
     <InternalsVisibleTo Include="Bifrost.Testing" />
     <InternalsVisibleTo Include="Bifrost.WorkerRunner.Docker" />

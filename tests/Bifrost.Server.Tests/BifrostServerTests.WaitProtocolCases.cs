@@ -36,14 +36,14 @@ public sealed partial class BifrostServerTests
     private const string PaymentSignal = "payment.captured";
 
     /// <summary>
-    /// A signal node of a node table opens a named visit with its deadline. A signal for it takes two calls of
-    /// <c>apply_wait_inputs_v1</c>, the snapshot and the commit, and no registration, and the worker decides with no
+    /// A signal node of a node table opens a named visit with its deadline. A signal reads the snapshot through
+    /// <c>deliver_signals_batch_v1</c> and commits through <c>apply_wait_inputs_v1</c>. The worker decides with no
     /// lock held. The deadline of a second run fires: the worker sees <c>SignalTimedOut</c> and the visit is
     /// <c>TimedOut</c>. The guard sees each commit.
     /// </summary>
     /// <returns>A task that completes when the test ends.</returns>
     [Test]
-    public async Task NamedSignalWaitTakesTwoApplyCallsWithNoLockAndItsDeadlineFires()
+    public async Task NamedSignalWaitTakesOneIngressAndOneApplyWithNoLockAndItsDeadlineFires()
     {
         await using var db = await PrivateDatabase.CreateAsync(RequireWaitProtocolDatabase());
         var evaluated = new ConcurrentQueue<BindingEvaluateKindV1>();
@@ -85,11 +85,13 @@ public sealed partial class BifrostServerTests
         await Assert.That(visit.TimeoutAt).IsNotNull();
         await Assert.That(visit.QueueKind).IsEqualTo((short)4);
 
-        long applies = log.Count("apply_wait_inputs_v1(") + log.Count("deliver_signals_batch_v1(");
+        long ingresses = log.Count("deliver_signals_batch_v1(");
+        long applies = log.Count("apply_wait_inputs_v1(");
         registrations = log.Count("register_waits_batch_v1(");
         var paid = await runtime.SignalWorkflowAsync(tenant, SignalFlow, 1, "paid", SignalOf(PaymentSignal, "pay-1"), deadline.Token);
         await Assert.That(paid.Status).IsEqualTo(ServerWorkflowRunStatus.Succeeded);
-        await Assert.That(log.Count("apply_wait_inputs_v1(") + log.Count("deliver_signals_batch_v1(") - applies).IsEqualTo(2L);
+        await Assert.That(log.Count("deliver_signals_batch_v1(") - ingresses).IsEqualTo(1L);
+        await Assert.That(log.Count("apply_wait_inputs_v1(") - applies).IsEqualTo(1L);
         await Assert.That(log.Count("register_waits_batch_v1(") - registrations).IsEqualTo(0L);
         await Assert.That(locked).IsEmpty();
 
@@ -1408,7 +1410,7 @@ public sealed partial class BifrostServerTests
     {
         public async ValueTask DisposeAsync()
         {
-            await this.App.StopAsync();
+            await Bifrost.Tests.Shared.AsyncResourceStack.StopWebApplicationAsync(this.App);
             await this.App.DisposeAsync();
             await this.Source.DisposeAsync();
             this.Loggers.Dispose();

@@ -456,7 +456,7 @@ public sealed class DuplicateAttemptStepKeyAnalyzerTests
                     }
                 }
                 """;
-            var sdkCompilation = CSharpCompilation.Create(
+            var sdkCompilation = Bifrost.Tests.Shared.InMemoryCompilationHost.CreateWithReferences(
                 "Bifrost.Server.Sdk",
                 [CSharpSyntaxTree.ParseText(sdkStub)],
                 baseReferences,
@@ -471,7 +471,7 @@ public sealed class DuplicateAttemptStepKeyAnalyzerTests
             baseReferences.Add(MetadataReference.CreateFromImage(peStream.ToArray()));
         }
 
-        var compilation = CSharpCompilation.Create(
+        var compilation = Bifrost.Tests.Shared.InMemoryCompilationHost.CreateWithReferences(
             "AnalyzerTestAssembly",
             [syntaxTree],
             baseReferences,

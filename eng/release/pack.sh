@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if [[ $# -ne 3 ]]; then
-  echo 'Usage: eng/release/pack.sh PROFILE TAG EMPTY_ARCHIVE_DIRECTORY' >&2
+if [[ $# -ne 3 && ( $# -ne 5 || $4 != --rehearsal ) ]]; then
+  echo 'Usage: eng/release/pack.sh PROFILE TAG EMPTY_ARCHIVE_DIRECTORY [--rehearsal HEAD_SHA]' >&2
   exit 2
 fi
 
@@ -19,10 +19,21 @@ out=$(realpath -- "$3")
 cd "$root"
 [[ -z $(find "$out" -mindepth 1 -print -quit) ]]
 printf -v tag_ref 'refs/tags/%s' "$tag"
-commit=$(git rev-parse --verify "$tag_ref^{commit}")
+if [[ $# == 5 ]]; then
+  # An offline rehearsal cannot name a stable version or shadow an existing release.
+  [[ $profile == product && $tag =~ ^v([0-9]+\.[0-9]+\.[0-9]+-rc|0\.0\.0-dryrun)\.[1-9][0-9]*$ ]]
+  [[ $5 =~ ^[0-9a-f]{40}$ ]] && [[ $5 == "$(git rev-parse --verify HEAD)" ]] || exit 2
+  if git show-ref --verify --quiet "$tag_ref"; then
+    echo "The requested rehearsal version already has a tag." >&2
+    exit 2
+  fi
+  commit=$5
+else
+  commit=$(git rev-parse --verify "$tag_ref^{commit}")
+fi
 [[ $(git rev-parse HEAD) == "$commit" ]]
 if [[ -n $(git status --porcelain --untracked-files=all) ]]; then
-  echo "Release archives require a clean checkout of the tagged commit." >&2
+  echo "Release archives require a clean checkout of the selected commit." >&2
   exit 1
 fi
 dotnet build eng/Bifrost.Release -c Release
@@ -35,16 +46,23 @@ case "$profile" in
   product)
     # The tag must list its whole public API as shipped, or every later PR fails the placement gate.
     bash scripts/check-public-api-rolled.sh
-    dotnet restore bifrost.slnx
-    dotnet pack bifrost.slnx -c Release --no-restore -p:MinVerVersionOverride="$version" -o "$scratch"
+    contracts_version=$(dotnet msbuild src/Bifrost/Bifrost.csproj -getProperty:BifrostProductContractsVersion)
+    [[ $contracts_version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+    dotnet restore eng/release/pack.slnf -p:BifrostUsePublishedContracts=true
+    dotnet pack eng/release/pack.slnf -c Release --no-restore -p:BifrostUsePublishedContracts=true -p:MinVerVersionOverride="$version" -o "$scratch"
     # Verify the SDK offline. Only the certified roster below can select archives for the handoff.
     npm --prefix contracts ci
     npm --prefix src/Bifrost.Platform.Contracts ci
     npm --prefix contracts run build
     npm --prefix contracts/sdk ci
     npm --prefix contracts/sdk test
-    node eng/release/pack-sdk.mjs "$version" "$scratch"
-    "${verifier[@]}" verify-sdk "$tag" "$(node -p "require('./contracts/package.json').version")" "$scratch"
+    node eng/release/pack-sdk.mjs "$version" "$scratch" "$contracts_version"
+    "${verifier[@]}" verify-sdk "$tag" "$contracts_version" "$scratch"
+    if [[ $# == 5 ]]; then
+      # The SDK still has no publication lane. Keep it separate from the certified product roster.
+      mkdir "$out-sdk"
+      cp "$scratch/lvlup-sw-bifrost-$version.tgz" "$out-sdk/"
+    fi
     ;;
   bifrost-contracts)
     [[ "$version" == "$(node -p "require('./contracts/package.json').version")" ]]

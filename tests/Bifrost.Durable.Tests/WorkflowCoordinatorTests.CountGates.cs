@@ -4,6 +4,7 @@
 // </copyright>
 // =============================================================================
 
+using System.Collections.Concurrent;
 using System.Collections.Immutable;
 using System.Globalization;
 using System.Reflection;
@@ -34,31 +35,6 @@ namespace Bifrost.Durable.Tests;
 public sealed partial class WorkflowCoordinatorTests
 {
     private const string CountService = "count-gates";
-
-    private static readonly System.Text.RegularExpressions.Regex NewProtocolCall = new(
-        @"bifrost_server\.(read_workflow_snapshots|register_waits_batch|start_children_batch|deliver_signals_batch|apply_wait_inputs|renew_leases|hand_off_cross_pool|migrate_run|abandon_run|claim_emission_relays|settle_emission_relays|publish_program|activate_program|claim_workflow_names|retire_program|publish_adapter|read_program_catalog)_v1\(",
-        System.Text.RegularExpressions.RegexOptions.Compiled);
-
-    private static readonly string[] FinishFunctions =
-    [
-        "hand_off_lease_v2(",
-        "hand_off_lease_compact_v1(",
-        "hand_off_v2(",
-        "advance_leases_v2(",
-        "finish_carriers_v2(",
-        "hand_off_cross_pool_v1(",
-    ];
-
-    private static readonly string[] LaneFunctions =
-    [
-        "claim_queued_leases_v2(",
-        "hand_off_lease_v2(",
-        "hand_off_lease_compact_v1(",
-        "hand_off_v2(",
-        "advance_leases_v2(",
-        "finish_carriers_v2(",
-        "hand_off_cross_pool_v1(",
-    ];
 
     /// <summary>
     /// A count job with no case fails by its name. The control gives the check a job that nobody measures, and the
@@ -373,6 +349,38 @@ public sealed partial class WorkflowCoordinatorTests
     private static readonly SemaphoreSlim BatchGate = new(1, 1);
     private static BatchMeasure? batchResult;
 
+    /// <summary>Count handler entries, not just committed checkpoints. A fenced second write can hide a repeated handler.</summary>
+    [Test]
+    public async Task TenThousandFusedStartsExecuteEachOfThreeVisitsExactlyOnce()
+    {
+        const int runs = 10000;
+        var entries = new ConcurrentDictionary<Guid, int>();
+        var effects = new ConcurrentDictionary<Guid, int>();
+        await using var bench = await CountBench.StartAsync(
+            work: (_, input, context, _) =>
+            {
+                entries.AddOrUpdate(context.InvocationId, 1, static (_, count) => count + 1);
+                effects.AddOrUpdate(context.EffectId, 1, static (_, count) => count + 1);
+                return ValueTask.FromResult(input + 1);
+            },
+            maxInFlight: 128,
+            pollInterval: TimeSpan.FromMilliseconds(10),
+            runTimeout: TimeSpan.FromMinutes(10));
+        await bench.StartManyAsync("three", runs, 0);
+        await bench.WaitForSucceededAsync(runs);
+        long active = await bench.CountAsync("SELECT count(*) FROM bifrost_server.workflow_slot WHERE tenant = $1");
+        long queued = await bench.CountAsync("SELECT count(*) FROM bifrost_server.workflow_queue WHERE tenant = $1");
+        long succeeded = await bench.CountAsync("SELECT count(*) FROM bifrost_server.workflow_run WHERE tenant = $1 AND status = 'Succeeded'");
+        Console.WriteLine($"starts={runs} succeeded={succeeded} invocations={entries.Count} effects={effects.Count} calls={entries.Values.Sum()} slots={active} queued={queued}");
+        await Assert.That(entries.Count).IsEqualTo(3 * runs);
+        await Assert.That(entries.Values.Max()).IsEqualTo(1);
+        await Assert.That(effects.Count).IsEqualTo(3 * runs);
+        await Assert.That(effects.Values.Max()).IsEqualTo(1);
+        await Assert.That(succeeded).IsEqualTo((long)runs);
+        await Assert.That(active).IsEqualTo(0L);
+        await Assert.That(queued).IsEqualTo(0L);
+    }
+
     /// <summary>Gives the one measurement of the batch to the five jobs that read it. The first case runs it, and the others wait for it.</summary>
     private static async Task<BatchMeasure> ThreeStepBatchAsync()
     {
@@ -387,10 +395,56 @@ public sealed partial class WorkflowCoordinatorTests
         }
     }
 
+    // VACUUM and ANALYZE use ShareUpdateExclusive. This lock is compatible with the
+    // RowExclusive and RowShare locks acquired by the real writers and readers.
+    private const string BatchTables = "bifrost_server.workflow_run, bifrost_server.workflow_checkpoint, bifrost_server.workflow_slot, "
+        + "bifrost_allocation.generation, bifrost_allocation.pool, bifrost_allocation.pool_tenant_active";
+
+    private static async Task ReserveBatchTablesAsync(NpgsqlTransaction tx, CancellationToken token)
+    {
+        await using var reserve = new NpgsqlCommand("LOCK TABLE " + BatchTables + " IN SHARE UPDATE EXCLUSIVE MODE", tx.Connection, tx);
+        await reserve.ExecuteNonQueryAsync(token);
+    }
+
+    /// <summary>The measurement must permit normal writes and release its maintenance lock at the end.</summary>
+    /// <returns>A task that completes when the test ends.</returns>
+    [Test]
+    [NotInParallel]
+    public async Task BatchWindowAllowsWritersAndDefersTableMaintenance()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var token = timeout.Token;
+        await using var store = await CountDatabase.CreateAsync();
+        await using var guard = await WorkflowConnectionScope.OpenFromConnectionStringAsync(store.ConnectionString, token);
+        await using var peer = await WorkflowConnectionScope.OpenFromConnectionStringAsync(store.ConnectionString, token);
+        await using var reservation = await guard.Connection.BeginTransactionAsync(System.Data.IsolationLevel.ReadCommitted, token);
+        await ReserveBatchTablesAsync(reservation, token);
+        await using (var writer = await peer.Connection.BeginTransactionAsync(token))
+        {
+            await using var write = new NpgsqlCommand("LOCK TABLE " + BatchTables + " IN ROW EXCLUSIVE MODE NOWAIT", peer.Connection, writer);
+            await write.ExecuteNonQueryAsync(token);
+            await writer.RollbackAsync(token);
+        }
+
+        await using (var maintenance = await peer.Connection.BeginTransactionAsync(token))
+        {
+            await using var scan = new NpgsqlCommand("LOCK TABLE " + BatchTables + " IN SHARE UPDATE EXCLUSIVE MODE NOWAIT", peer.Connection, maintenance);
+            var blocked = await Assert.ThrowsAsync<PostgresException>(() => scan.ExecuteNonQueryAsync(token));
+            await Assert.That(blocked!.SqlState).IsEqualTo(PostgresErrorCodes.LockNotAvailable);
+            await maintenance.RollbackAsync(token);
+        }
+
+        await reservation.RollbackAsync(token);
+        await using var after = await peer.Connection.BeginTransactionAsync(token);
+        await ReserveBatchTablesAsync(after, token);
+        await after.RollbackAsync(token);
+    }
+
     /// <summary>
-    /// Runs a batch of 2,048 runs of three steps on the embedded host once, and measures what the five jobs of this batch
-    /// need: statements, WAL, HOT updates, sequential scans and allocator rows. The supervisor polls every second, so its
-    /// poll is a small part of the statements, as it is in the benchmark at 4,000 runs a second.
+    /// Measures statements, WAL, HOT updates, sequential scans and allocator rows for 2,048 three-step runs.
+    /// The supervisor polls once a second, as in the embedded benchmark. The instance-wide WAL position includes
+    /// autovacuum. Reserve the private clone's six write targets while retaining ordinary writes, row locks and WAL.
+    /// Read committed holds no snapshot between statements. Measure maintenance separately before checking the budget.
     /// </summary>
     private static async Task<BatchMeasure> MeasureThreeStepBatchAsync()
     {
@@ -400,6 +454,9 @@ public sealed partial class WorkflowCoordinatorTests
         await bench.StartManyAsync("three", warmup, 0);
         await bench.WaitForSucceededAsync(warmup);
         await bench.ExecuteAsync("VACUUM ANALYZE");
+        await using var guard = await WorkflowConnectionScope.OpenAsync(bench.Observer, bench.Token);
+        await using var reservation = await guard.Connection.BeginTransactionAsync(System.Data.IsolationLevel.ReadCommitted, bench.Token);
+        await ReserveBatchTablesAsync(reservation, bench.Token);
         await bench.ExecuteAsync("CHECKPOINT");
         var before = await bench.ReadTableStatsAsync(warmup * 3L);
         var writesBefore = await bench.ReadWritesAsync();
@@ -412,6 +469,10 @@ public sealed partial class WorkflowCoordinatorTests
         long wal = await bench.WalSinceAsync(lsn);
         var after = await bench.ReadTableStatsAsync(minimumUpdates: before.Updates + (measured * 3L));
         var writesAfter = await bench.ReadWritesAsync();
+        await reservation.RollbackAsync(bench.Token);
+        await bench.ExecuteAsync("VACUUM ANALYZE " + BatchTables);
+        long includingMaintenance = await bench.WalSinceAsync(lsn);
+        Console.WriteLine($"batch_lsn={lsn} workflows={measured} workload_wal={wal} including_maintenance_wal={includingMaintenance}");
         string tables = string.Join(", ", writesAfter
             .Select(pair => (pair.Key, Delta: pair.Value - writesBefore.GetValueOrDefault(pair.Key)))
             .Where(item => item.Delta > 0)
@@ -424,7 +485,7 @@ public sealed partial class WorkflowCoordinatorTests
         {
             Detail = string.Create(
                 CultureInfo.InvariantCulture,
-                $"statements/run={result.StatementsPerRun:F4} wal/run={result.WalPerRun:F1} hot={hot:F4} seq={result.SeqScans} intents={result.IntentInserts} writes: {tables}"),
+                $"statements/run={result.StatementsPerRun:F4} wal/run={result.WalPerRun:F1} hot={hot:F4} seq={result.SeqScans} intents={result.IntentInserts} hot_updates={after.HotUpdates - before.HotUpdates} updates={after.Updates - before.Updates} writes: {tables}"),
         };
     }
 
@@ -469,6 +530,33 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(new EmbeddedKernelStagedDispatch(Guid.CreateVersion7()).OperationKey).IsNull();
     }
 
+    /// <summary>Read old UUID strings and the compact network-order representation without changing SQL identity fields.</summary>
+    [Test]
+    public async Task EmbeddedCursorReadsLegacyAndCompactIdsAndRejectsTruncatedBytes()
+    {
+        var id = Guid.Parse("00112233-4455-6677-8899-aabbccddeeff");
+        var other = Guid.CreateVersion7();
+        var stageType = DurableDefaultJsonContext.Default.EmbeddedKernelStagedDispatch;
+        var originType = DurableDefaultJsonContext.Default.EmbeddedKernelRunOrigin;
+        var staged = new EmbeddedKernelStagedDispatch(id, other);
+        var origin = new EmbeddedKernelRunOrigin(
+            DateTimeOffset.UnixEpoch, "{}", FirstInvocationId: other, FirstCursorId: id, DeliveryId: id);
+        string compact = JsonSerializer.Serialize(staged, stageType);
+        string compactOrigin = JsonSerializer.Serialize(origin, originType);
+        await Assert.That(compact).Contains("ABEiM0RVZneImaq7zN3u/w==");
+        await Assert.That(compact).Contains(other.ToString("D"));
+        await Assert.That(compactOrigin).Contains(id.ToString("D"));
+        await Assert.That(JsonSerializer.Deserialize(compact, stageType)).IsEqualTo(staged);
+        await Assert.That(JsonSerializer.Deserialize(compactOrigin, originType)).IsEqualTo(origin);
+        string legacy = JsonSerializer.Serialize(new { c = id, i = other });
+        string legacyOrigin = JsonSerializer.Serialize(new { c = origin.CapturedAt, f = "{}", i = other, u = id, d = id });
+        await Assert.That(JsonSerializer.Deserialize(legacy, stageType)).IsEqualTo(staged);
+        await Assert.That(JsonSerializer.Deserialize(legacyOrigin, originType)).IsEqualTo(origin);
+        var end = new EmbeddedKernelStagedDispatch(Guid.Empty, PreviousStepOutcome: 1);
+        await Assert.That(JsonSerializer.Deserialize(JsonSerializer.Serialize(end, stageType), stageType)).IsEqualTo(end);
+        await Assert.ThrowsAsync<JsonException>(() => Task.FromResult(JsonSerializer.Deserialize("""{"c":"AQID"}""", stageType)));
+    }
+
     /// <summary>A batch of 2,048 three-step runs writes at most 4,750 WAL bytes for each run.</summary>
     /// <returns>A task that completes when the test ends.</returns>
     [Test]
@@ -488,6 +576,7 @@ public sealed partial class WorkflowCoordinatorTests
     public async Task AnEmbeddedBatchOfThreeStepRunsKeepsAtLeast99PercentOfItsUpdatesHot()
     {
         var batch = await ThreeStepBatchAsync();
+        Console.WriteLine(batch.Detail);
         await Assert.That(batch.Hot).IsGreaterThanOrEqualTo(0.99).Because(batch.Detail);
     }
 
@@ -564,10 +653,10 @@ public sealed partial class WorkflowCoordinatorTests
         await bench.RunToEndAsync("three");
         await Task.Delay(TimeSpan.FromMilliseconds(1500), bench.Token);
         long before = bench.Exchanges.Exchanges;
-        long added = bench.Exchanges.CountMatching(NewProtocolCall);
+        long added = bench.Exchanges.NewCalls;
         await Task.Delay(TimeSpan.FromMilliseconds(1000), bench.Token);
 
-        await Assert.That(bench.Exchanges.CountMatching(NewProtocolCall) - added).IsEqualTo(0L)
+        await Assert.That(bench.Exchanges.NewCalls - added).IsEqualTo(0L)
             .Because($"{bench.Exchanges.Exchanges - before} statements in the idle second, of the kinds of v4.1.0");
     }
 
@@ -704,6 +793,36 @@ public sealed partial class WorkflowCoordinatorTests
             serviceType == typeof(EmbeddedWorkflowKernelService) ? null : inner.GetService(serviceType);
     }
 
+    /// <summary>Dropping a fixture must retire just its own schema slots before assembly cleanup.</summary>
+    /// <returns>A task that completes after both database owners have released their pools.</returns>
+    [Test]
+    [NotInParallel]
+    public async Task DroppingAnOwnedDatabaseRetiresOnlyItsOwnSchemaPools()
+    {
+        const string pool = "shared-cleanup-check";
+        string first;
+        string second;
+        await using (var sibling = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(CancellationToken.None))
+        {
+            second = sibling.ConnectionString;
+            _ = PostgresTestTemplateDatabase.AcquireSchemaSlot(second, pool, ["msg", "queue"]);
+            await using (var counted = await CountDatabase.CreateAsync())
+            {
+                first = counted.ConnectionString;
+                _ = PostgresTestTemplateDatabase.AcquireSchemaSlot(first, pool, ["msg", "queue"]);
+                _ = PostgresTestTemplateDatabase.AcquireSchemaSlot(first, "another", ["doc"]);
+                await Assert.That(PostgresTestTemplateDatabase.HasSchemaPool(first, pool)).IsTrue();
+                await Assert.That(PostgresTestTemplateDatabase.HasSchemaPool(first, "another")).IsTrue();
+            }
+
+            await Assert.That(PostgresTestTemplateDatabase.HasSchemaPool(first, pool)).IsFalse();
+            await Assert.That(PostgresTestTemplateDatabase.HasSchemaPool(first, "another")).IsFalse();
+            await Assert.That(PostgresTestTemplateDatabase.HasSchemaPool(second, pool)).IsTrue();
+        }
+
+        await Assert.That(PostgresTestTemplateDatabase.HasSchemaPool(second, pool)).IsFalse();
+    }
+
     private sealed record BatchMeasure(double StatementsPerRun, double WalPerRun, double Hot, long SeqScans, long IntentInserts, string Detail);
 
     private sealed record TableStats(long SeqScans, long Updates, long HotUpdates, long IntentInserts);
@@ -743,7 +862,7 @@ public sealed partial class WorkflowCoordinatorTests
                 ?? throw new InvalidOperationException("Set BIFROST_DURABLE_WAL_TEST_CONN or BIFROST_ALLOCATION_TEST_CONN. A count gate that does not run is a failure.");
             var (name, connectionString, admin) = await PostgresTestTemplateDatabase.CreateFromTemplateAsync(
                 baseConnection,
-                "coordinator-all-stores-v1",
+                "coordinator-count-stores-v1",
                 "bifrost_cg",
                 InstallWorkflowStoresTemplateAsync);
             return new CountDatabase(admin, name, connectionString);
@@ -755,6 +874,7 @@ public sealed partial class WorkflowCoordinatorTests
             var connection = connectionScope.Connection;
             await using var drop = new NpgsqlCommand($"DROP DATABASE IF EXISTS {PgIdentifier.Quote(this.name)} WITH (FORCE)", connection);
             await drop.ExecuteNonQueryAsync();
+            PostgresTestTemplateDatabase.RetireDroppedDatabase(this.ConnectionString);
         }
     }
 
@@ -795,10 +915,10 @@ public sealed partial class WorkflowCoordinatorTests
         public NpgsqlDataSource Observer { get; }
 
         /// <summary>Gets the number of exchanges so far that called one of the lane functions of the kernel.</summary>
-        public long LaneCalls => LaneFunctions.Sum(function => this.Exchanges.Count(function));
+        public long LaneCalls => this.Exchanges.LaneCalls;
 
         /// <summary>Gets the number of exchanges so far that called a lane function that finishes or hands off a step, which excludes the claims.</summary>
-        public long FinishCalls => FinishFunctions.Sum(function => this.Exchanges.Count(function));
+        public long FinishCalls => this.Exchanges.FinishCalls;
 
         /// <summary>Gets the number of exchanges so far that called any function of the kernel.</summary>
         public long KernelCalls => this.Exchanges.CountMatching(KernelCall);
@@ -841,7 +961,8 @@ public sealed partial class WorkflowCoordinatorTests
             TimeProvider? clock = null,
             Func<BindingReference, ImmutableArray<JsonElement>, WorkflowActivationContext, JsonElement>? bindings = null,
             Action<IServiceCollection>? services = null,
-            Action<IServiceCollection>? lateServices = null)
+            Action<IServiceCollection>? lateServices = null,
+            TimeSpan? runTimeout = null)
         {
             CountBench? self = null;
             work ??= async (_, input, _, token) =>
@@ -890,6 +1011,11 @@ public sealed partial class WorkflowCoordinatorTests
                     services: services,
                     lateServices: lateServices);
                 bench = new CountBench(database, prefix, counted, observer, host) { Tenant = tenant };
+                if (runTimeout is { } duration)
+                {
+                    bench.timeout.CancelAfter(duration);
+                }
+
                 self = bench;
                 bench.Operations = ExchangeCounter.Open(database.ConnectionString);
                 bench.Coordinator = new DurableCoordinator(

@@ -44,6 +44,8 @@ internal sealed class BoundedBufferChecks
 
     private const string CacheDropIn = "BoundedCache.Lru<TKey, TValue>(capacity) or BoundedCache.Lfu<TKey, TValue>(capacity)";
 
+    private const string ManagedCacheDropIn = "BoundedCache.Lru<TKey, TValue>(capacity), BoundedCache.Lfu<TKey, TValue>(capacity), or services.AddBifrostFusionCache()";
+
     private const string HttpBodyDropIn =
         "BoundedIngress.ReadAsync<T>, Http2RelayClient, BoundedStreamReader.ReadJsonAsync(content, typeInfo, maxBytes, cancellationToken), or BoundedStreamReader.ReadToPooledWriterAsync(stream, maxBytes, cancellationToken)";
 
@@ -59,6 +61,7 @@ internal sealed class BoundedBufferChecks
     private readonly HashSet<string> utf8HashOwners;
     private readonly HashSet<string> cosineOwners;
     private readonly HashSet<string> cacheOwners;
+    private readonly HashSet<string> fusionCacheOwners;
     private readonly HashSet<string> httpBodyOwners;
     private readonly HashSet<string> threadScratchOwners;
     private readonly bool checksHttpBody;
@@ -77,6 +80,7 @@ internal sealed class BoundedBufferChecks
         this.utf8HashOwners = Owners(scope, BoundedBufferAndArrayPoolRule.Utf8HashOwners);
         this.cosineOwners = Owners(scope, BoundedBufferAndArrayPoolRule.CosineOwners);
         this.cacheOwners = Owners(scope, BoundedBufferAndArrayPoolRule.CacheOwners);
+        this.fusionCacheOwners = Owners(scope, BoundedBufferAndArrayPoolRule.FusionCacheOwners);
         this.httpBodyOwners = Owners(scope, BoundedBufferAndArrayPoolRule.HttpBodyOwners);
         this.threadScratchOwners = Owners(scope, BoundedBufferAndArrayPoolRule.ThreadScratchOwners);
         this.checksHttpBody = scope.List(BoundedBufferAndArrayPoolRule.HttpBodyProjects).Contains(project, StringComparer.Ordinal);
@@ -115,6 +119,11 @@ internal sealed class BoundedBufferChecks
                 return;
             case "CosineSimilarity":
                 this.CheckCosine(context, method);
+                return;
+            case "AddMemoryCache":
+            case "AddFusionCache":
+            case "WithSystemTextJsonSerializer":
+                this.CheckManagedCacheWiring(context, method);
                 return;
             case "Read":
             case "ReadAsync":
@@ -161,6 +170,11 @@ internal sealed class BoundedBufferChecks
             case "CosineSimilarity":
                 this.CheckCosine(context, method);
                 return;
+            case "AddMemoryCache":
+            case "AddFusionCache":
+            case "WithSystemTextJsonSerializer":
+                this.CheckManagedCacheWiring(context, method);
+                return;
             case "ReadAsStream":
             case "ReadAsStreamAsync":
             case "ReadAsByteArrayAsync":
@@ -198,21 +212,29 @@ internal sealed class BoundedBufferChecks
         }
     }
 
-    /// <summary>Checks one object creation: a cache, a cache builder or a scheduler of the cache package.</summary>
+    /// <summary>Checks one object creation: a BitFaster cache type, raw MemoryCache, or raw FusionCache.</summary>
     /// <param name="context">The operation context of an <see cref="IObjectCreationOperation"/>.</param>
     public void CheckObjectCreation(OperationAnalysisContext context)
     {
         var created = ((IObjectCreationOperation)context.Operation).Type;
-        if (!BoundedBufferNames.IsCachePackageType(created) || IsOwner(context, this.cacheOwners))
+        if (BoundedBufferNames.IsCachePackageType(created) && !IsOwner(context, this.cacheOwners))
         {
+            this.ReportBuffer(
+                context,
+                context.Operation.Syntax.GetLocation(),
+                "new " + created?.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat),
+                CacheDropIn);
             return;
         }
 
-        this.ReportBuffer(
-            context,
-            context.Operation.Syntax.GetLocation(),
-            "new " + created?.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat),
-            CacheDropIn);
+        if (BoundedBufferNames.IsRawMemoryOrFusionCache(created) && !IsOwner(context, this.fusionCacheOwners))
+        {
+            this.ReportBuffer(
+                context,
+                context.Operation.Syntax.GetLocation(),
+                "new " + created?.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat),
+                ManagedCacheDropIn);
+        }
     }
 
     /// <summary>Checks one declared type: a class or struct that brings its own <c>IBufferWriter&lt;byte&gt;</c>.</summary>
@@ -606,6 +628,17 @@ internal sealed class BoundedBufferChecks
         }
 
         this.ReportBuffer(context, context.Operation.Syntax.GetLocation(), "TensorPrimitives.CosineSimilarity", CosineDropIn);
+    }
+
+    private void CheckManagedCacheWiring(OperationAnalysisContext context, IMethodSymbol method)
+    {
+        if (!BoundedBufferNames.IsRawManagedCacheWiring(method) || IsOwner(context, this.fusionCacheOwners))
+        {
+            return;
+        }
+
+        var symbol = (method.ContainingType?.Name ?? string.Empty) + "." + method.Name;
+        this.ReportBuffer(context, context.Operation.Syntax.GetLocation(), symbol, ManagedCacheDropIn);
     }
 
     private void CheckReadLoop(OperationAnalysisContext context, IInvocationOperation invocation, IMethodSymbol method)

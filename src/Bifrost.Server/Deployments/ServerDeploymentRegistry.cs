@@ -18,12 +18,14 @@ using Bifrost.Concurrency;
 using Bifrost.Conventions;
 using Bifrost.Contracts;
 using Bifrost.Contracts.Generated;
+using Bifrost.Discovery;
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow.Registry;
 using Bifrost.Postgres;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
 using BitFaster.Caching;
+using Microsoft.Extensions.Caching.Hybrid;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Npgsql;
@@ -245,7 +247,7 @@ public sealed class ServerDeploymentRegistry : IDisposable
     private const string TenantFingerprintSql =
         "SELECT (count(*)::bigint << 48) # COALESCE(bit_xor(hashtextextended(deployment_id, CASE WHEN draining THEN 1 ELSE 0 END)), 0) FROM bifrost_server.deployment WHERE tenant = $1";
     private const string DeploymentWakePrefix = "deployment:";
-    private const string PortableJobsCapability = "portable-jobs.v1";
+    private const string PortableJobsCapability = DiscoveryContracts.PortableJobsCapability;
     private const int NegativeCacheCapacity = 4_096;
     private const int VersionedKeyCacheCapacity = 4_096;
     private static readonly TimeSpan SmallPoolFallbackTtl = TimeSpan.FromMilliseconds(100);
@@ -254,6 +256,12 @@ public sealed class ServerDeploymentRegistry : IDisposable
         LogLevel.Warning,
         new EventId(5401, "DeploymentQuarantined"),
         "Stored deployment '{DeploymentId}' of tenant '{Tenant}' does not compile and is quarantined; it serves no start and no step: {Reason}");
+
+    private static readonly Action<ILogger, string, string, Exception?> DeploymentPointerInvalidationFailed =
+        LoggerMessage.Define<string, string>(
+            LogLevel.Warning,
+            new EventId(3103, nameof(DeploymentPointerInvalidationFailed)),
+            "Best-effort post-commit deployment pointer invalidation failed for tenant '{Tenant}', deployment '{DeploymentId}'.");
 
     private static JsonSerializerOptions WireOptions => ServerWireJson.Options;
 
@@ -307,6 +315,17 @@ public sealed class ServerDeploymentRegistry : IDisposable
 
     /// <summary>Gets the planner of published format 4 programs, or null when not wired by DI.</summary>
     internal ServerProgramPlanner? Programs { get; init; }
+
+    /// <summary>Gets the optional <see cref="HybridCache"/> for Class D.1 <c>ptr:deploy:</c> post-commit invalidation.</summary>
+    internal HybridCache? Cache { get; init; }
+
+    /// <summary>Formats the Class D.1 pointer cache key for a single tenant deployment.</summary>
+    internal static string DeploymentPointerKey(string tenant, string deploymentId) =>
+        $"ptr:deploy:v1:{tenant.Length}:{tenant}:{deploymentId}";
+
+    /// <summary>Formats the Class D.1 pointer cache key for a tenant deployment catalog.</summary>
+    internal static string TenantDeploymentsPointerKey(string tenant) =>
+        $"ptr:deploy:v1:{tenant.Length}:{tenant}:catalog";
 
     /// <summary>Initializes a new instance of the <see cref="ServerDeploymentRegistry"/> class.</summary>
     /// <param name="dataSource">The PostgreSQL data source.</param>
@@ -565,6 +584,7 @@ public sealed class ServerDeploymentRegistry : IDisposable
         }
 
         this.wakeNotifier?.PulseLocal(GetDeploymentWakeKey(tenant));
+        await this.InvalidateDeploymentPointersAsync(tenant, deploymentId);
         return (await this.GetDeploymentStatusAsync(tenant, deploymentId, cancellationToken))!;
 
         static async ValueTask<StoredDeployment?> ReadDeploymentAsync(NpgsqlCommand command, CancellationToken token)
@@ -659,9 +679,28 @@ public sealed class ServerDeploymentRegistry : IDisposable
         }
 
         this.wakeNotifier?.PulseLocal(GetDeploymentWakeKey(tenant));
+        await this.InvalidateDeploymentPointersAsync(tenant, deploymentId);
 
         this.RebuildTenantActiveJobEndpoints(tenant);
         return await this.GetDeploymentStatusAsync(tenant, deploymentId, cancellationToken);
+    }
+
+    private async ValueTask InvalidateDeploymentPointersAsync(string tenant, string deploymentId)
+    {
+        if (this.Cache is not { } cache)
+        {
+            return;
+        }
+
+        try
+        {
+            await cache.RemoveAsync(DeploymentPointerKey(tenant, deploymentId), CancellationToken.None);
+            await cache.RemoveAsync(TenantDeploymentsPointerKey(tenant), CancellationToken.None);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            DeploymentPointerInvalidationFailed(this.Logger, tenant, deploymentId, ex);
+        }
     }
 
     /// <summary>Reads the status and live PostgreSQL drain counters for <paramref name="deploymentId"/>.</summary>
@@ -2045,61 +2084,20 @@ public sealed class ServerDeploymentRegistry : IDisposable
     /// <exception cref="DeploymentPreflightException">The manifest breaks one of these rules.</exception>
     private static Dictionary<string, JobContract> ReadJobContracts(HandlerDiscoveryManifestV1 manifest)
     {
+        if (DiscoveryContracts.Check(manifest) is { } problem)
+        {
+            throw new DeploymentPreflightException(problem);
+        }
+
         var contracts = new Dictionary<string, JobContract>(StringComparer.Ordinal);
-        if (manifest.JobContracts is not { Count: > 0 } stated)
+        foreach (var contract in manifest.JobContracts ?? [])
         {
-            return contracts;
-        }
-
-        if (manifest.Capabilities is null || !manifest.Capabilities.Contains(PortableJobsCapability, StringComparer.Ordinal))
-        {
-            throw new DeploymentPreflightException(
-                $"Worker deployment '{manifest.DeploymentName}' states job contracts without the capability '{PortableJobsCapability}'.");
-        }
-
-        foreach (var contract in stated)
-        {
-            if (contract is null ||
-                string.IsNullOrWhiteSpace(contract.JobName) ||
-                contract.JobVersion < 1 ||
-                string.IsNullOrWhiteSpace(contract.RequestSchemaId) ||
-                string.IsNullOrWhiteSpace(contract.ResultSchemaId) ||
-                !IsSchemaDigest(contract.RequestSchemaDigest) ||
-                !IsSchemaDigest(contract.ResultSchemaDigest))
-            {
-                throw new DeploymentPreflightException(
-                    $"Worker deployment '{manifest.DeploymentName}' states a job contract without a job key, schema ids, or two digests of 64 lowercase hexadecimal characters.");
-            }
-
-            string jobKey = FormatVersionedKey(contract.JobName, contract.JobVersion);
-            if (!contracts.TryAdd(
-                jobKey,
-                new JobContract(contract.RequestSchemaId, contract.RequestSchemaDigest, contract.ResultSchemaId, contract.ResultSchemaDigest)))
-            {
-                throw new DeploymentPreflightException(
-                    $"Worker deployment '{manifest.DeploymentName}' states the job contract of '{jobKey}' twice.");
-            }
+            contracts.Add(
+                FormatVersionedKey(contract.JobName, contract.JobVersion),
+                new JobContract(contract.RequestSchemaId, contract.RequestSchemaDigest, contract.ResultSchemaId, contract.ResultSchemaDigest));
         }
 
         return contracts;
-    }
-
-    private static bool IsSchemaDigest(string? text)
-    {
-        if (text is not { Length: 64 })
-        {
-            return false;
-        }
-
-        foreach (char ch in text)
-        {
-            if (!char.IsAsciiDigit(ch) && ch is not (>= 'a' and <= 'f'))
-            {
-                return false;
-            }
-        }
-
-        return true;
     }
 
     /// <summary>

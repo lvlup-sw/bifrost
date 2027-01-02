@@ -37,11 +37,16 @@ dotnet build "$repository/eng/Bifrost.PackageConsumers" -c Release
 verifier=(dotnet "$repository/eng/Bifrost.PackageConsumers/bin/Release/net10.0/Bifrost.PackageConsumers.dll")
 "${verifier[@]}" prepare "$archives" "$probe" "$repository" "$pilot_commit"
 
+native_packages="${BIFROST_PROBE_PACKAGES_DIR:+$BIFROST_PROBE_PACKAGES_DIR/role-packages-native}"
+native_packages="${native_packages:-$probe/native-packages}"
+role_packages="${BIFROST_PROBE_PACKAGES_DIR:+$BIFROST_PROBE_PACKAGES_DIR/role-packages}"
+role_packages="${role_packages:-$probe/packages}"
+
 if [[ -n ${BIFROST_NATIVE_RID:-} ]]; then
   cp -a "$probe/Bifrost" "$probe/native-project"
   project="$probe/native-project/Consumer.csproj"
   (
-    dotnet restore "$project" --configfile "$probe/NuGet.Config" --packages "$probe/native-packages" \
+    dotnet restore "$project" --configfile "$probe/NuGet.Config" --packages "$native_packages" \
       --runtime "$BIFROST_NATIVE_RID" -p:PublishAot=true
     dotnet publish "$project" -c Release --runtime "$BIFROST_NATIVE_RID" --no-restore \
       -p:PublishAot=true -o "$probe/native"
@@ -67,7 +72,7 @@ roles_slnx="$probe/roles.slnx"
   echo '</Solution>'
 } >"$roles_slnx"
 
-dotnet restore "$roles_slnx" --configfile "$probe/NuGet.Config" --packages "$probe/packages"
+dotnet restore "$roles_slnx" --configfile "$probe/NuGet.Config" --packages "$role_packages"
 dotnet build "$roles_slnx" -c Release --no-restore
 
 for role in "${roles[@]}"; do

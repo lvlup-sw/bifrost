@@ -15,6 +15,7 @@ candidate_db="bifrost_schema_candidate_$suffix"
 test_role="bifrost_schema_dml_$suffix"
 legacy_logs=$(mktemp -d)
 legacy_pids=()
+preflight_pid=
 sql() { "${pg[@]}" psql -XAtq -v ON_ERROR_STOP=1 -U postgres -d "$1" "${@:2}"; }
 create() { "${pg[@]}" createdb -U postgres "$@"; }
 drop() { "${pg[@]}" dropdb -U postgres --if-exists "$1"; }
@@ -24,6 +25,11 @@ cleanup() {
         kill "$pid" 2>/dev/null || true
         wait "$pid" 2>/dev/null || true
     done
+    if [[ -n "$preflight_pid" ]]; then
+        kill "$preflight_pid" 2>/dev/null || true
+        wait "$preflight_pid" 2>/dev/null || true
+        cat "$legacy_logs/preflight.log" >&2
+    fi
     rm -rf -- "$legacy_logs"
     drop "$candidate_db"
     drop "$template_db"
@@ -50,6 +56,11 @@ INSERT INTO bifrost_allocation.intent
 VALUES ('tenant','00000000-0000-0000-0000-000000000001','scope',1,'pool','delivery',decode(repeat('ab',32),'hex'),'original',now()+interval '1 day');
 SQL
 }
+
+# The preflight matrix owns a separate database and reader role. Run it beside the
+# legacy stores and require both results before the populated workflow upgrade.
+bash "$root/scripts/ci/workflow-preflight.sh" >"$legacy_logs/preflight.log" 2>&1 &
+preflight_pid=$!
 
 export BIFROST_SCHEMA_WORKLOAD_SYSTEM
 BIFROST_SCHEMA_WORKLOAD_SYSTEM=$("$engine" exec "$SCHEMA_TEST_INDEPENDENT_CONTAINER" psql -XAtq -U postgres -c 'SELECT system_identifier FROM pg_control_system()')
@@ -327,6 +338,11 @@ echo "Verified concurrent apply, drift, invalid histories, atomic retry and DML-
 SCHEMA_TEST_OWNER_CONN="$SCHEMA_TEST_CONNECTION;Database=$candidate_db" \
 SCHEMA_TEST_RUNTIME_CONN="$SCHEMA_TEST_CONNECTION;Database=$candidate_db;Username=$test_role;Password=$suffix" \
     dotnet "$root/tests/Bifrost.Durable.Tests/bin/Release/net10.0/Bifrost.Durable.Tests.dll" --treenode-filter '/*/*/DmlOnlySchemaHostTests/*'
+preflight_status=0
+wait "$preflight_pid" || preflight_status=$?
+preflight_pid=
+cat "$legacy_logs/preflight.log"
+(( preflight_status == 0 )) || exit "$preflight_status"
 # A populated v4.1.0 workflow store (migrations 1 to 3) keeps its runs, signals and checkpoints through the upgrade.
 BIFROST_ALLOCATION_TEST_CONN="$SCHEMA_TEST_CONNECTION;Database=postgres" \
     dotnet "$root/tests/Bifrost.Server.Tests/bin/Release/net10.0/Bifrost.Server.Tests.dll" --treenode-filter '/*/*/WorkflowStoreUpgradeTests/*'

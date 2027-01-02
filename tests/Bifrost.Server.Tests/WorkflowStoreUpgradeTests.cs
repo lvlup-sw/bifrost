@@ -50,11 +50,14 @@ public sealed class WorkflowStoreUpgradeTests
     {
         await using var db = await UpgradeDatabase.CreateAsync();
         await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(db.ConnectionString);
+        var empty = await PlanAsync(source);
+        await Assert.That(empty.State).IsEqualTo("empty");
         await InstallReleasedStoreAsync(source);
 
         var released = await PlanAsync(source);
         await Assert.That(released.State).IsEqualTo("pending");
         await Assert.That(await ScalarAsync<long>(source, "SELECT count(*) FROM bifrost_workflow_history.history")).IsEqualTo(3L);
+        await Assert.That(released.Apply.SequenceEqual(empty.Apply.Skip(3))).IsTrue();
         await ExecuteAsync(source, Seed);
         await ExecuteAsync(source, """
             UPDATE bifrost_server.workflow_run
@@ -72,7 +75,7 @@ public sealed class WorkflowStoreUpgradeTests
 
         var current = await PlanAsync(source);
         await Assert.That(current.State).IsEqualTo("current");
-        await Assert.That(await ScalarAsync<long>(source, "SELECT count(*) FROM bifrost_workflow_history.history")).IsEqualTo(25L);
+        await WorkflowStoreTests.VerifyHistoryAsync(source, empty.Apply);
         await Assert.That(await ScalarAsync<bool>(
             source,
             """

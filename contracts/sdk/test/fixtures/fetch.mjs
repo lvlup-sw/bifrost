@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { caseJobs } from "./case-jobs.mjs";
 import { createFetchHandler } from "../../dist/fetch.js";
 import { signedHeaders } from "../../dist/wire.js";
 import corpus from "./worker-protocol/cases.json" with {type:"json"};
@@ -10,15 +11,9 @@ export const execute = "/bifrost/v1/steps:execute";
 /** Builds a fresh, private test deployment with a deterministic replay store. */
 export function testHandler(overrides = {}) {
   const used = new Set();
-  const run = {
-    echo: input => input,
-    fail: () => { throw new Error("case"); },
-    yield: (_, context) => context.yieldUntil(new Date("2100-01-01T00:00:00Z"), "later"),
-    memo: async (_, context) => ({value: await context.memo("sub", () => "computed")}),
-  };
   return createFetchHandler({
     tenant: active.tenant, deploymentName: "fetch-tests", transport: keys,
-    jobs: corpus.contracts.map(contract => ({contract,run:run[contract.jobName]})),
+    jobs: caseJobs(),
     async reserveAttempt(key, expiresAt) {
       assert.ok(expiresAt > Date.now());
       assert.match(key, /^[0-9a-f]{64}$/);
@@ -60,7 +55,8 @@ function checkFrame(actual, expected, name) {
 /** Runs identical request bodies through the in-process and workerd Fetch bindings. */
 export async function exercise(send, binding) {
   for (const [i, entry] of corpus.cases.entries()) {
-    const request = sign(binding, entry.raw ?? {...active, ...entry.with, workId: String(i+1).padStart(8,"0") + active.workId.slice(8)},
+    const workId = entry.compareResultBytes ? active.workId : String(i+1).padStart(8,"0") + active.workId.slice(8);
+    const request = sign(binding, entry.raw ?? {...active, ...entry.with, workId},
       entry.path, keys, entry.method);
     const reply = await send(request);
     const expected = entry.expect;

@@ -32,11 +32,17 @@ props=(-p:BifrostPackageVersion="$version" -p:HostingPackageVersion="$hosting")
 build_consumer() {
     local directory=$1
     local project=$2
+    local subdir_name
+    local packages_dir
+    subdir_name=$(basename "$directory")
+    packages_dir="${BIFROST_PROBE_PACKAGES_DIR:+$BIFROST_PROBE_PACKAGES_DIR/one-job-$subdir_name}"
+    packages_dir="${packages_dir:-$directory/packages}"
+    mkdir -p "$packages_dir"
     cp "$repo/tests/bifrost-primitive-roles/NuGet.Config" "$directory"
     (
         cd "$directory"
-        dotnet restore "$project.csproj" --configfile NuGet.Config --packages "$directory/packages" "${props[@]}"
-        for package in "$directory"/packages/levelup.*/*/*.nupkg; do
+        dotnet restore "$project.csproj" --configfile NuGet.Config --packages "$packages_dir" "${props[@]}"
+        for package in "$packages_dir"/levelup.*/*/*.nupkg; do
             archive=$(find "$BIFROST_PRIMITIVE_FEED" -maxdepth 1 -iname "${package##*/}" -print -quit)
             cmp -- "$archive" "$package"
         done
@@ -74,8 +80,10 @@ sed "s/@CONTRACT_VERSION@/${contract_version%.nupkg}/" "$fixture/Shared.csproj.i
 cp "$fixture/HttpClient/Program.cs" "$probe/client"
 cp "$fixture/HttpClient/Client.csproj.in" "$probe/client/Client.csproj"
 build_consumer "$probe/client" Client
-client_roles=("$probe/client"/packages/levelup.*)
-if (( ${#client_roles[@]} != 2 )) || [[ ! -d "$probe/client/packages/levelup.bifrost.client" || ! -d "$probe/client/packages/levelup.bifrost.contracts" ]]; then
+client_packages="${BIFROST_PROBE_PACKAGES_DIR:+$BIFROST_PROBE_PACKAGES_DIR/one-job-client}"
+client_packages="${client_packages:-$probe/client/packages}"
+client_roles=("$client_packages"/levelup.*)
+if (( ${#client_roles[@]} != 2 )) || [[ ! -d "$client_packages/levelup.bifrost.client" || ! -d "$client_packages/levelup.bifrost.contracts" ]]; then
     echo "The HTTP-only client restored unexpected product roles." >&2
     exit 1
 fi

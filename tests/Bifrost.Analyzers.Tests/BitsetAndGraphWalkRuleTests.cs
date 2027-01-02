@@ -1628,11 +1628,7 @@ public sealed class BitsetAndGraphWalkRuleTests
     public async Task EveryRepositoryModelTypeIsDeclared()
     {
         var models = Strings(RepositoryLists()["modelTypes"]);
-        var host = CSharpCompilation.Create(
-            "ModelProbe",
-            references: (AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES") as string ?? string.Empty)
-                .Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries)
-                .Select(path => MetadataReference.CreateFromFile(path)));
+        var host = Bifrost.Tests.Shared.InMemoryCompilationHost.CreateFromHost("ModelProbe");
         var twins = models.Where(model => model.StartsWith(GeneratorModelNamespace, StringComparison.Ordinal)).ToList();
         var ontology = Directory.EnumerateFiles(Path.Combine(RepoRoot.Path, "src", "Bifrost.Ontology"), "*.cs", SearchOption.AllDirectories)
             .Where(path => !path.Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar).Any(part => part is "bin" or "obj"))

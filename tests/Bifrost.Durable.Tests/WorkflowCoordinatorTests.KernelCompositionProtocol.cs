@@ -677,14 +677,22 @@ public sealed partial class WorkflowCoordinatorTests
                 p => p.Retry(3, TimeSpan.Zero))
             .End("done");
 
-        string[] wideArms = [.. Enumerable.Range(0, 32).Select(static index => $"arm-{index:D2}")];
-        var wide = definition.Workflow("wide-fork", 1, number).Fork("split", wideArms);
-        foreach (string arm in wideArms)
-        {
-            wide.Dispatch(arm, work, d => d.Request("kcp.id", KCompIdentity).Deadline("kcp.dl", KCompMaxDeadline).OnSuccess("kcp.rep", KCompReplace, "join"));
-        }
+        AddFork(4);
+        AddFork(8);
+        AddFork(32);
 
-        wide.JoinAll("join", "done", "kcp.merge.sum", KcpSum, wideArms).End("done");
+        void AddFork(int width)
+        {
+            var name = width == 32 ? "wide-fork" : $"inline-fork-{width}";
+            string[] wideArms = [.. Enumerable.Range(0, width).Select(static index => $"arm-{index:D2}")];
+            var wide = definition.Workflow(name, 1, number).Fork("split", wideArms);
+            foreach (string arm in wideArms)
+            {
+                wide.Dispatch(arm, work, d => d.Request("kcp.id", KCompIdentity).Deadline("kcp.dl", KCompMaxDeadline).OnSuccess("kcp.rep", KCompReplace, "join"));
+            }
+
+            wide.JoinAll("join", "done", "kcp.merge.sum", KcpSum, wideArms).End("done");
+        }
 
         var compiled = ServiceCompiler.Compile(definition.Build());
         return compiled.Service ?? throw new InvalidOperationException(string.Join(Environment.NewLine, compiled.Diagnostics));

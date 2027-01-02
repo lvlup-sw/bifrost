@@ -27,12 +27,15 @@ public sealed class WorkflowStoreTests
         await using var db = await PrivateDatabase.CreateAsync(baseConn!);
         await using var dataSource = BifrostNpgsqlDataSourceDefaults.CreatePooled(db.ConnectionString);
 
+        var empty = await PlanAsync(dataSource);
+        await Assert.That(empty.State).IsEqualTo("empty");
+        await Assert.That(empty.Apply.Count).IsGreaterThan(0);
         await ServerWorkflowRuntime.InitializeStorageAsync(dataSource);
         await ServerWorkflowRuntime.InitializeStorageAsync(dataSource);
 
         var plan = await PlanAsync(dataSource);
         await Assert.That(plan.State).IsEqualTo("current");
-        await Assert.That(await ScalarAsync<long>(dataSource, "SELECT count(*) FROM bifrost_workflow_history.history")).IsEqualTo(25L);
+        await VerifyHistoryAsync(dataSource, empty.Apply);
         await Assert.That(await ScalarAsync<long>(
             dataSource,
             "SELECT count(*) FROM pg_proc WHERE pronamespace = 'bifrost_server'::regnamespace AND proname IN (" +
@@ -68,6 +71,9 @@ public sealed class WorkflowStoreTests
 
         await using var db = await PrivateDatabase.CreateAsync(baseConn!);
         await using var dataSource = BifrostNpgsqlDataSourceDefaults.CreatePooled(db.ConnectionString);
+        var empty = await PlanAsync(dataSource);
+        await Assert.That(empty.State).IsEqualTo("empty");
+        await Assert.That(empty.Apply.Count).IsGreaterThan(0);
         await ServerWorkflowRuntime.InitializeStorageAsync(dataSource);
         await ExecuteAsync(
             dataSource,
@@ -79,13 +85,14 @@ public sealed class WorkflowStoreTests
 
         var before = await PlanAsync(dataSource);
         await Assert.That(before.State).IsEqualTo("legacy");
-        await Assert.That(before.Adopt.Count).IsEqualTo(25);
+        await Assert.That(before.Adopt.SequenceEqual(empty.Apply)).IsTrue();
         await Assert.That(before.Apply.Count).IsEqualTo(0);
 
         await ServerWorkflowRuntime.InitializeStorageAsync(dataSource);
 
         var after = await PlanAsync(dataSource);
         await Assert.That(after.State).IsEqualTo("current");
+        await VerifyHistoryAsync(dataSource, empty.Apply);
         await Assert.That(await ScalarAsync<string>(
             dataSource,
             "SELECT deployment_name FROM bifrost_server.deployment WHERE tenant = 'tenant-a' AND deployment_id = 'dep-1'"))
@@ -218,6 +225,14 @@ public sealed class WorkflowStoreTests
         await Assert.That(await pending is false).IsTrue();
         await Assert.That(await ScalarAsync<long>(source, "SELECT count(*) FROM bifrost_server.workflow_slot")).IsEqualTo(1L);
         await Assert.That(await ScalarAsync<int>(source, "SELECT active_count FROM bifrost_allocation.pool WHERE pool = 'race'")).IsEqualTo(1);
+    }
+
+    /// <summary>Require the full ordered migration IDs reported by the candidate on the empty store.</summary>
+    internal static async Task VerifyHistoryAsync(NpgsqlDataSource source, IReadOnlyList<string> expected)
+    {
+        string[] actual = await ScalarAsync<string[]>(source,
+            """SELECT array_agg("MigrationId"::text ORDER BY "MigrationId" COLLATE "C") FROM bifrost_workflow_history.history""");
+        await Assert.That(actual.SequenceEqual(expected)).IsTrue().Because(string.Join(", ", actual));
     }
 
     private static Task<SchemaPlan> PlanAsync(NpgsqlDataSource dataSource) => PlanStoreAsync(dataSource, "workflow");

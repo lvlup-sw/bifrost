@@ -2,8 +2,12 @@
 import copy
 import importlib.util
 import json
+import os
 from pathlib import Path
+import shutil
+import subprocess
 import sys
+import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -165,6 +169,48 @@ steps:
         self.assertEqual(steps[1]['artifact_paths'], ['one', 'two'])
 
 
+class LocalAgentTests(unittest.TestCase):
+    def test_local_list_uses_an_isolated_agent_dry_run(self):
+        with tempfile.TemporaryDirectory() as directory:
+            self.check_agent(Path(directory))
+
+    def check_agent(self, root):
+        env = dict(PATH=str(root) + os.pathsep + os.environ["PATH"], HOME=str(root),
+                   GIT_CONFIG_NOSYSTEM="1", LOCAL_CI_ENGINE="false", BUILDKITE_JOB_ID="inherited",
+                   BUILDKITE_AGENT_ACCESS_TOKEN="inherited", BUILDKITE_AGENT_ENDPOINT="inherited")
+
+        def run(*command):
+            result = subprocess.run(command, cwd=root, capture_output=True, text=True, env=env)
+            self.assertEqual(0, result.returncode, result.stderr)
+            return result.stdout
+
+        agent = root / "buildkite-agent"
+        agent.write_text("""#!/bin/sh
+set -eu
+if [ "$1" = --version ]; then echo 'buildkite-agent version 3.115.0'; exit 0; fi
+test "$1 $2 $3" = 'pipeline upload --dry-run'
+test "$BUILDKITE_AGENT_ACCESS_TOKEN" = offline-parser
+test "$BUILDKITE_AGENT_ENDPOINT" = http://127.0.0.1:1
+test -z "${BUILDKITE_JOB_ID:-}"
+cat .buildkite/pipeline.yml
+""")
+        agent.chmod(0o700)
+        run("git", "init", "-q")
+        run("git", "config", "user.name", "Local test")
+        run("git", "config", "user.email", "test@localhost")
+        run("git", "commit", "--quiet", "--allow-empty", "-m", "base")
+        base = run("git", "rev-parse", "HEAD").strip()
+        (root / ".buildkite").mkdir()
+        pipeline = dict(image="ghcr.io/lvlup-sw/ci-worker-validation:stable", steps=[dict(key="dry", command="true")])
+        (root / ".buildkite/pipeline.yml").write_text(json.dumps(pipeline))
+        for name in ("local.sh", "local_pipeline.py"):
+            shutil.copy(ROOT / "scripts/ci" / name, root / name)
+        run("git", "add", ".buildkite", "local.sh", "local_pipeline.py")
+        run("git", "commit", "--quiet", "-m", "add pipeline")
+        result = run("bash", "local.sh", "--list", "--no-fetch", "--base", base)
+        self.assertIn("dry", result)
+
+
 class BenchDriverTests(unittest.TestCase):
     def test_the_step_of_a_product_change_builds_the_bench_drivers(self):
         """The coverage step runs for src/**, and bifrost.slnx does not have the drivers."""
@@ -172,7 +218,6 @@ class BenchDriverTests(unittest.TestCase):
         self.assertIn('\n    bash scripts/ci/dispatch-benchmarks.sh drivers', branch.partition('\n  else\n')[0])
 
 
-@unittest.skipUnless(HAS_YAML, 'PyYAML is not installed')
 class RepositoryPipelineTests(unittest.TestCase):
     """The local-CI parity guard: every Buildkite PR step has a local twin that local.sh runs in the step's own image."""
 
@@ -188,6 +233,10 @@ class RepositoryPipelineTests(unittest.TestCase):
                 'src/Bifrost.Contracts/WireJson.cs', 'contracts/main.tsp',
             ]),
             ('schema-migrations', 'scripts/ci/durable-validation.sh schema-migrations', [
+                'scripts/ci/workflow-preflight.sh',
+                'docs/operations/service-release.md',
+                'src/Shared/BifrostTransport/DiscoveryContracts.cs',
+                'src/Bifrost.Platform.Contracts/fixtures/service-definition-v4/cases.json',
                 'scripts/ci/services.sh',
                 'scripts/ci/postgres-image.txt',
             ]),
@@ -285,6 +334,89 @@ class RepositoryPipelineTests(unittest.TestCase):
             visit(step)
         planned = [step['key'] for step in lp.plan(lp.parse(text, []), run_all=True)]
         self.assertEqual(sorted(source), sorted(planned))
+
+
+class PipelineCostGuardTests(unittest.TestCase):
+    """Check 24.5 (U-24): canary PR vCPU-budget matrix, narrowed pr-large globs, shared compilation, and ratcheted timeouts."""
+
+    QUEUE_VCPUS = {
+        'pr-small': 2,
+        'pr-medium': 8,
+        'pr-large': 16,
+    }
+
+    def _active_steps(self, changed):
+        text = (ROOT / '.buildkite/pipeline.yml').read_text(encoding='utf-8')
+        return [s for s in lp.plan(lp.parse(text, changed)) if not s['skip']]
+
+    def test_docs_pr_triggers_zero_pr_large_and_at_most_four_vcpus(self):
+        active = self._active_steps(['docs/operations/local-ci.md'])
+        pr_large = [s['key'] for s in active if s['queue'] == 'pr-large']
+        total_vcpus = sum(self.QUEUE_VCPUS.get(s['queue'], 2) for s in active)
+        self.assertEqual(pr_large, [], f'docs PR must trigger 0 pr-large jobs, got {pr_large}')
+        self.assertLessEqual(total_vcpus, 4, f'docs PR exceeded 4 vCPUs: {[(s["key"], s["queue"]) for s in active]}')
+
+    def test_release_metadata_pr_skips_coverage_package_consumers_and_samples(self):
+        active = {s['key'] for s in self._active_steps(['eng/release/candidate.json', 'CHANGELOG.md'])}
+        for forbidden in ('coverage', 'package-consumers', 'samples'):
+            self.assertNotIn(forbidden, active, f'release metadata PR must not trigger {forbidden}')
+
+    def test_ontology_pr_skips_durable_and_release_heavy_lanes(self):
+        active = {s['key'] for s in self._active_steps(['src/Bifrost.Ontology/OntologyGraph.cs'])}
+        for forbidden in ('schema-migrations', 'dispatch-benchmarks', 'queue-mutations', 'release-dry-run'):
+            self.assertNotIn(forbidden, active, f'ontology PR must not trigger {forbidden}')
+
+    def test_no_pr_large_step_has_bare_eng_docs_or_scripts_glob_without_exclude(self):
+        text = (ROOT / '.buildkite/pipeline.yml').read_text(encoding='utf-8')
+        doc = lp.yaml_document(text)
+        bare_forbidden = {'eng/**', 'docs/**', 'scripts/**'}
+        for step in doc['steps']:
+            if not isinstance(step, dict) or lp.queue_of(step) != 'pr-large':
+                continue
+            rule = step.get('if_changed')
+            if isinstance(rule, dict):
+                include = set(lp.as_list(rule.get('include')))
+                exclude = lp.as_list(rule.get('exclude'))
+                if include & bare_forbidden:
+                    self.assertTrue(exclude, f'{step.get("key")}: broad glob requires explicit exclude list')
+            else:
+                include = set(lp.as_list(rule))
+                self.assertFalse(include & bare_forbidden, f'{step.get("key")}: bare broad glob without exclude: {include & bare_forbidden}')
+
+    def test_zero_use_shared_compilation_false_in_scripts_and_buildkite(self):
+        hits = []
+        for root_name in ('scripts', '.buildkite'):
+            for path in (ROOT / root_name).rglob('*'):
+                if not path.is_file() or path.name == 'test_local_pipeline.py':
+                    continue
+                try:
+                    content = path.read_text(encoding='utf-8')
+                except UnicodeDecodeError:
+                    continue
+                if 'UseSharedCompilation=false' in content:
+                    hits.append(str(path.relative_to(ROOT)))
+        self.assertEqual(hits, [], f'UseSharedCompilation=false is forbidden under U-24: {hits}')
+
+    def test_ratcheted_step_timeouts(self):
+        text = (ROOT / '.buildkite/pipeline.yml').read_text(encoding='utf-8')
+        steps = {
+            s['key']: s
+            for s in lp.yaml_document(text)['steps']
+            if isinstance(s, dict) and 'key' in s
+        }
+        expected_max = {
+            'coverage': 22,
+            'package-consumers': 18,
+            'release-dry-run': 18,
+            'builder-api': 5,
+            'samples': 10,
+        }
+        for key, ceiling in expected_max.items():
+            self.assertLessEqual(
+                steps[key]['timeout_in_minutes'],
+                ceiling,
+                f'{key} timeout {steps[key]["timeout_in_minutes"]}m exceeds ceiling {ceiling}m',
+            )
 
 
 if __name__ == '__main__':

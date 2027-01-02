@@ -255,7 +255,7 @@ public sealed class GeneratedCodeStamperTests
     {
         var stamped = GeneratedCodeStamper.Stamp(Wrap(typeDeclaration));
 
-        var compilation = CSharpCompilation.Create(
+        var compilation = Bifrost.Tests.Shared.InMemoryCompilationHost.CreateWithReferences(
             "StampSemanticTest",
             [CSharpSyntaxTree.ParseText(stamped, new CSharpParseOptions(LanguageVersion.Latest))],
             CoreReferences(),

@@ -231,7 +231,7 @@ public sealed partial class WorkflowCoordinatorTests
             await child.WaitForExitAsync();
         }
 
-        await host.StopAsync();
+        await Bifrost.Tests.Shared.AsyncResourceStack.StopWebApplicationAsync(host);
         using var remote = QueueHttp(peer);
         var resumed = new BifrostClient(remote);
         for (int i = 0; i < 50; i++) await resumed.ManageQueueAsync(confirm);

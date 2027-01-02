@@ -6,6 +6,7 @@
 
 using System.Collections.Concurrent;
 using System.Data;
+using System.Diagnostics;
 using System.Text.Json;
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow;
@@ -30,6 +31,122 @@ namespace Bifrost.Durable.Tests;
 /// </summary>
 public sealed partial class WorkflowCoordinatorTests
 {
+    [Test]
+    [Arguments("before")]
+    [Arguments("before-expired")]
+    [Arguments("lookup")]
+    [Arguments("lookup-expired")]
+    [Arguments("unknown")]
+    [Arguments("unknown-expired")]
+    [Arguments("blind-control")]
+    public async Task ReplacementChecksTheIndependentReceiverBeforeAnyResend(string boundary)
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(2));
+        var token = deadline.Token;
+        await using var fixture = await Fixture.StartAsync(effects: true);
+        await using var receiver = await EffectReceiver.StartAsync(token);
+        var (_, claim) = await StartEffectVisitAsync(fixture);
+        var intent = NewEffect(boundary);
+        var grant = await fixture.Effects.AuthorizeExternalAsync(claim, intent, token);
+        await Assert.That(grant.Disposition).IsEqualTo(WorkflowEffectDisposition.SendAuthorized);
+        var effect = grant.Case ?? throw new InvalidOperationException("Missing send authorization.");
+        bool before = boundary.StartsWith("before", StringComparison.Ordinal);
+        bool expired = boundary.EndsWith("-expired", StringComparison.Ordinal);
+        bool lookup = !boundary.StartsWith("unknown", StringComparison.Ordinal);
+        string action = before ? "before" : boundary == "blind-control" ? "unkeyed" : "hold";
+        await InterruptProviderProcessAsync(receiver, effect.Id, action, token);
+        await Assert.That(await receiver.CountAsync(token)).IsEqualTo(before ? 0L : 1L);
+
+        if (boundary == "blind-control")
+        {
+            await receiver.SendAsync(effect.Id, token, "unprotected");
+            var duplicates = await receiver.CountAsync(token);
+            await Assert.That(duplicates).IsEqualTo(2L);
+            Console.WriteLine($"{DateTimeOffset.UtcNow:O} boundary={boundary} key={effect.Id} writes={duplicates}");
+            return;
+        }
+
+        if (expired)
+        {
+            await fixture.ExecuteEffectFixtureSqlAsync(
+                "UPDATE bifrost_effects.review_case SET replay_until=clock_timestamp()-interval '1 second' WHERE tenant=$1 AND case_id=$2",
+                claim.Address.Tenant, effect.Id);
+        }
+
+        await fixture.ExecuteEffectFixtureSqlAsync(
+            "UPDATE bifrost_allocation.intent SET lease_expires_at=clock_timestamp()-interval '1 second' WHERE tenant=$1 AND work_id=$2",
+            claim.Address.Tenant, claim.WorkId);
+        var lease = await fixture.ClaimAsync(claim.Address.Tenant, claim.WorkId)
+            ?? throw new InvalidOperationException("Replacement failed to claim after expiry.");
+        await Assert.That(lease.LeaseId).IsNotEqualTo(claim.LeaseId);
+        var next = claim with { LeaseId = lease.LeaseId };
+        await using var replacement = fixture.OpenEffectScope();
+        var journal = replacement.ServiceProvider.GetRequiredService<WorkflowEffectJournal>();
+        var permission = await journal.AuthorizeExternalAsync(next, intent, token);
+        await Assert.That(permission.Disposition).IsEqualTo(WorkflowEffectDisposition.Existing);
+        await Assert.That(permission.Case?.Id).IsEqualTo(effect.Id);
+        var response = lookup ? await receiver.LookupAsync(next.Address.Tenant, effect.Id, token) : null;
+        WorkflowEffectObservation observation = !lookup
+            ? new WorkflowEffectObservation.Unknown("Provider lookup unavailable")
+            : response is null ? Exclude(effect) : new WorkflowEffectObservation.Applied(System.Text.Encoding.UTF8.GetString(response));
+        var recorded = await journal.ObserveAsync(next, effect.Id, effect.Revision, observation, token);
+        await Assert.That(recorded.Disposition).IsEqualTo(WorkflowEffectDisposition.Recorded);
+        var late = await fixture.Effects.ObserveAsync(claim, effect.Id, effect.Revision, Applied(effect), token);
+        await Assert.That(late.Disposition).IsEqualTo(WorkflowEffectDisposition.Ineligible);
+        var retry = await journal.AuthorizeExternalAsync(next, intent, token);
+        if (before && !expired)
+        {
+            await Assert.That(retry.Disposition).IsEqualTo(WorkflowEffectDisposition.SendAuthorized);
+            var fresh = retry.Case ?? throw new InvalidOperationException("Retry lost the original evidence.");
+            await Assert.That(fresh.Id).IsEqualTo(effect.Id);
+            string reply = await receiver.SendAsync(fresh.Id, token);
+            var saved = await journal.ObserveAsync(next, fresh.Id, fresh.Revision, new WorkflowEffectObservation.Applied(reply), token);
+            await Assert.That(saved.Disposition).IsEqualTo(WorkflowEffectDisposition.Recorded);
+            retry = await journal.AuthorizeExternalAsync(next, intent, token);
+        }
+
+        await Assert.That(retry.Disposition).IsEqualTo(WorkflowEffectDisposition.Existing);
+        if (!lookup)
+        {
+            await Assert.That(retry.Case?.Observation).IsEqualTo(observation);
+        }
+
+        var writes = await receiver.CountAsync(token);
+        await Assert.That(writes).IsEqualTo(before && expired ? 0L : 1L);
+        await Assert.That(receiver.Requests.Length).IsEqualTo(before && !expired ? 2 : 1);
+        await Assert.That(receiver.Requests.Distinct().Single()).IsEqualTo(effect.Id);
+        Console.WriteLine($"{DateTimeOffset.UtcNow:O} boundary={boundary} key={effect.Id} owner={claim.LeaseId} replacement={lease.LeaseId} requests={receiver.Requests.Length} writes={writes} late={late.Disposition} observation={observation.GetType().Name}");
+    }
+
+    private static async Task InterruptProviderProcessAsync(EffectReceiver receiver, Guid id, string action, CancellationToken token)
+    {
+        var start = new ProcessStartInfo("dotnet")
+        {
+            UseShellExecute = false,
+            ArgumentList =
+            {
+                typeof(WorkflowCoordinatorTests).Assembly.Location, "--treenode-filter",
+                "/*/*/WorkflowCoordinatorTests/" + nameof(ShutdownAfterExternalCommit),
+            },
+            Environment = { [PendingSend] = new Uri(receiver.Address, $"/{id:D}?action={action}").AbsoluteUri },
+        };
+        using var sender = Bifrost.Tests.Shared.AsyncResourceStack.StartTrackedProcess(start)
+            ?? throw new InvalidOperationException("Could not start the sender process.");
+        try
+        {
+            await (action == "before" ? receiver.BeforeAcceptance : receiver.Committed).WaitAsync(token);
+            await Assert.That(sender.HasExited).IsFalse();
+            Console.WriteLine($"{DateTimeOffset.UtcNow:O} pid={sender.Id} boundary={action} key={id} killing sender before response");
+        }
+        finally
+        {
+            if (!sender.HasExited) sender.Kill(entireProcessTree: true);
+            await sender.WaitForExitAsync(token);
+        }
+
+        await Assert.That(sender.ExitCode).IsNotEqualTo(0);
+    }
+
     /// <summary>
     /// Pre-provider-acceptance crash before external delivery allows exactly one verified retry once the prior
     /// attempt is proven not applied, and fails closed with Expired after the admission deadline passes.

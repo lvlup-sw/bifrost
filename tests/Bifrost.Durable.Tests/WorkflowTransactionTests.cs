@@ -303,6 +303,7 @@ public sealed class WorkflowTransactionTests
             var connection = connectionScope.Connection;
             await using var command = new NpgsqlCommand($"DROP DATABASE {PgIdentifier.Quote(name)} WITH (FORCE)", connection);
             await command.ExecuteNonQueryAsync();
+            PostgresTestTemplateDatabase.RetireDroppedDatabase(this.ConnectionString);
         }
     }
 }

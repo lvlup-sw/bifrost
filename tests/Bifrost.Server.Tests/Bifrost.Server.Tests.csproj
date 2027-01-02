@@ -9,6 +9,7 @@
   <ItemGroup>
     <Compile Include="../Shared/AsyncResourceStack.Postgres.cs" Link="AsyncResourceStack.Postgres.cs" />
     <Compile Include="../Shared/PostgresTestTemplateDatabase.cs" Link="PostgresTestTemplateDatabase.cs" />
+    <Compile Include="../Shared/PostgresCommitCounter.cs" Link="PostgresCommitCounter.cs" />
     <Compile Include="../Shared/TestTiming.cs" Link="TestTiming.cs" />
     <Compile Include="../Shared/ExchangeCounter.cs" Link="ExchangeCounter.cs" />
     <Compile Include="../Shared/RollbackEvidence.cs" Link="RollbackEvidence.cs" />
@@ -25,10 +26,10 @@
   <ItemGroup>
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
     <PackageReference Include="TUnit" />
-    <PackageReference Include="NSubstitute" />
   </ItemGroup>
 
   <ItemGroup>
+    <ProjectReference Include="..\..\src\Bifrost.Caching.Fusion\Bifrost.Caching.Fusion.csproj" />
     <ProjectReference Include="..\..\src\Bifrost.Inspector\Bifrost.Inspector.csproj" />
     <ProjectReference Include="..\..\src\Bifrost.Server\Bifrost.Server.csproj" />
     <ProjectReference Include="..\..\src\Bifrost.Server.Sdk\Bifrost.Server.Sdk.csproj" />

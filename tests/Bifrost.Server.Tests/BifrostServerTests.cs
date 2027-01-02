@@ -841,6 +841,11 @@ public sealed partial class BifrostServerTests
         await Assert.That(executor.TryGetLatestHeartbeat(workId, out _)).IsFalse();
     }
 
+    /// <remarks>
+    /// An idle pump can reserve a grant batch while it checks for queued work.
+    /// Leave room for that batch and the burst, and wait until the dispatcher accepts
+    /// direct grants. Overflow admission has a different contract.
+    /// </remarks>
     [Test]
     public async Task PreparedDirectClaimAndCompleteLanesHandleConcurrentBurstAndDeferredDispatchWithoutPendingRows()
     {
@@ -868,10 +873,13 @@ public sealed partial class BifrostServerTests
             });
         });
 
-        await using var serverApp = await StartServerHostAsync(db.ConnectionString, workerApp.BaseUri, poolCapacity: 128);
+        await using var serverApp = await StartServerHostAsync(db.ConnectionString, workerApp.BaseUri, poolCapacity: 256);
         var runtime = serverApp.App.Services.GetRequiredService<ServerWorkflowRuntime>();
 
         const int burstSize = 16;
+        var dispatcher = serverApp.App.Services.GetRequiredKeyedService<PostgresWorkDispatcher>("default");
+        await Bifrost.Tests.Shared.DeterministicLatch.PollUntilAsync(
+            _ => Task.FromResult(dispatcher.AvailableDirectSlots >= burstSize), TimeSpan.FromSeconds(10));
         var admitTasks = Enumerable.Range(0, burstSize).Select(i =>
             runtime.StartJobDeferredDispatchAsync(
                 "tenant-lanes",
@@ -914,35 +922,25 @@ public sealed partial class BifrostServerTests
 
         var receipts = admitted.Select(x => x.Receipt).ToArray();
 
-        var deadline = Stopwatch.StartNew();
-        while (deadline.Elapsed < TimeSpan.FromSeconds(10))
-        {
-            bool allDone = true;
-            for (int i = 0; i < receipts.Length; i++)
+        await Bifrost.Tests.Shared.DeterministicLatch.PollUntilAsync(
+            async _ =>
             {
-                var status = await runtime.GetJobStatusAsync("tenant-lanes", receipts[i].InvocationId);
-                if (status is { Status: "Succeeded" })
+                foreach (var receipt in receipts)
                 {
-                    continue;
+                    var status = await runtime.GetJobStatusAsync("tenant-lanes", receipt.InvocationId);
+                    if (status is not { Status: "Succeeded" }) return false;
                 }
 
-                allDone = false;
-                break;
-            }
-
-            if (allDone)
-            {
-                break;
-            }
-
-            await Task.Delay(15);
-        }
+                return true;
+            }, TimeSpan.FromSeconds(10));
 
         for (int i = 0; i < receipts.Length; i++)
         {
             var finalStatus = await runtime.GetJobStatusAsync("tenant-lanes", receipts[i].InvocationId);
             await Assert.That(finalStatus?.Status).IsEqualTo("Succeeded");
         }
+
+        await Assert.That(Volatile.Read(ref executedSteps)).IsEqualTo(burstSize);
     }
 
     /// <summary>Count admission SQL in the caller's execution context because dispatch polls the same database.</summary>
@@ -1200,10 +1198,7 @@ public sealed partial class BifrostServerTests
 
         await using var connScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(db.ConnectionString);
         var conn = connScope.Connection;
-        await using (var statFlush = new NpgsqlCommand("SELECT pg_stat_clear_snapshot()", conn))
-        {
-            await statFlush.ExecuteNonQueryAsync();
-        }
+        await ServerPerformanceDatabase.AwaitMeasuredRunStatsAsync(conn, runCount * 3L);
 
         await using var verifyCmd = new NpgsqlCommand(
             """
@@ -2053,6 +2048,10 @@ public sealed partial class BifrostServerTests
         }
     }
 
+    /// <summary>
+    /// Keep an independent reader at the start of the batch. The writer must have room for
+    /// the three-step run even when PostgreSQL cannot prune its old versions between sweeps.
+    /// </summary>
     [Test]
     [NotInParallel]
     [CountGate("wal-bytes-per-run", CountHost.Server)]
@@ -2204,9 +2203,15 @@ public sealed partial class BifrostServerTests
             serverApp.App.Services.GetRequiredService<NpgsqlDataSource>().Clear();
             WorkflowConnectionScope.ClearPool(db.ConnectionString);
 
-            await Task.Delay(50);
+            var (seqBefore, updBefore, hotBefore, newPageBefore) =
+                await ServerPerformanceDatabase.AwaitMeasuredRunStatsAsync(statsConn, warmupRuns * 3L);
+            await using var observer = await WorkflowConnectionScope.OpenFromConnectionStringAsync(harnessConnString);
+            await using var snapshot = await observer.Connection.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead);
+            await using (var pin = new NpgsqlCommand("SET TRANSACTION READ ONLY; SELECT pg_current_snapshot()", observer.Connection, snapshot))
+            {
+                await pin.ExecuteNonQueryAsync();
+            }
 
-            var (seqBefore, updBefore, hotBefore) = await ReadServerWorkflowRunTableStatsAsync(statsConn);
             long syncQueriesBefore = registry.DatabaseSyncQueryCount;
             long pgStatFingerprintBefore = hasPgStatStatements
                 ? await ReadPgStatQueryCallsMatchingAsync(statsConn, databaseName, "%hashtextextended(deployment_id%")
@@ -2283,6 +2288,7 @@ public sealed partial class BifrostServerTests
                 walDiff = (long)((await diffCmd.ExecuteScalarAsync()) ?? throw new InvalidOperationException("Expected non-null value."));
             }
 
+            await snapshot.RollbackAsync();
             long syncQueriesDelta = registry.DatabaseSyncQueryCount - syncQueriesBefore;
             int activityFingerprintDelta = Volatile.Read(ref fingerprintActivityCalls);
             long pgStatFingerprintDelta = hasPgStatStatements
@@ -2293,13 +2299,15 @@ public sealed partial class BifrostServerTests
             await serverApp.DisposeAsync();
             WorkflowConnectionScope.ClearPool(db.ConnectionString);
 
-            await Task.Delay(50);
-
-            var (seqAfter, updAfter, hotAfter) = await ReadServerWorkflowRunTableStatsAsync(statsConn);
+            var (seqAfter, updAfter, hotAfter, newPageAfter) =
+                await ServerPerformanceDatabase.AwaitMeasuredRunStatsAsync(statsConn, updBefore + (measuredRuns * 3L));
             long seqDelta = seqAfter - seqBefore;
             long updDelta = updAfter - updBefore;
             long hotDelta = hotAfter - hotBefore;
-            double hotRatio = updDelta > 0 ? (double)hotDelta / updDelta : 1.0;
+            long newPageDelta = newPageAfter - newPageBefore;
+            double hotRatio = (double)hotDelta / updDelta;
+            Console.WriteLine(FormattableString.Invariant(
+                $"workflow_run warmup={updBefore} measured={measuredRuns} updates={updDelta} hot={hotDelta} new_page={newPageDelta} seq={seqDelta} wal={walDiff} sweeps={workload.OverlappingSweeps}"));
             long maxAllowedFingerprintQueries = (long)Math.Floor(measuredRuns * 0.05);
             string wfRunDiag = hasPgStatStatements
                 ? await DescribePgStatQueriesMatchingAsync(statsConn, databaseName, "%workflow_run%")
@@ -2308,6 +2316,7 @@ public sealed partial class BifrostServerTests
             await Assert.That(workload.OverlappingSweeps).IsGreaterThanOrEqualTo(1);
             await Assert.That(seqDelta).IsEqualTo(0L).Because($"seqBefore={seqBefore}, seqAfter={seqAfter}, sweeps={workload.OverlappingSweeps}, wfRunQueries={wfRunDiag}");
             await Assert.That(updDelta).IsGreaterThanOrEqualTo(measuredRuns * 3L);
+            await Assert.That(updDelta - hotDelta).IsEqualTo(newPageDelta).Because("no update changes an indexed column");
             await Assert.That(hotRatio).IsGreaterThanOrEqualTo(0.99);
             await Assert.That(syncQueriesDelta).IsLessThanOrEqualTo(maxAllowedFingerprintQueries);
             await Assert.That((long)activityFingerprintDelta).IsLessThanOrEqualTo(maxAllowedFingerprintQueries);
@@ -2387,32 +2396,6 @@ public sealed partial class BifrostServerTests
         }
 
         return string.Join(" || ", parts);
-    }
-
-    private static async Task<(long SeqScan, long TupUpd, long TupHotUpd)> ReadServerWorkflowRunTableStatsAsync(NpgsqlConnection connection)
-    {
-        await using (var flushCmd = new NpgsqlCommand("SELECT pg_stat_force_next_flush(), pg_stat_clear_snapshot()", connection))
-        {
-            await flushCmd.ExecuteNonQueryAsync();
-        }
-
-        await using var cmd = new NpgsqlCommand(
-            """
-            SELECT coalesce(seq_scan, 0)::bigint,
-                   coalesce(n_tup_upd, 0)::bigint,
-                   coalesce(n_tup_hot_upd, 0)::bigint
-            FROM pg_stat_user_tables
-            WHERE schemaname = 'bifrost_server'
-              AND relname = 'workflow_run'
-            """,
-            connection);
-        await using var reader = await cmd.ExecuteReaderAsync();
-        if (!await reader.ReadAsync())
-        {
-            return (0L, 0L, 0L);
-        }
-
-        return (reader.GetInt64(0), reader.GetInt64(1), reader.GetInt64(2));
     }
 
     private static async Task WaitForZeroServerWorkflowSlotsAsync(NpgsqlConnection connection, TimeSpan timeout)
@@ -2760,17 +2743,21 @@ public sealed partial class BifrostServerTests
 
     private sealed record RunningApp(WebApplication App, Uri BaseUri) : IAsyncDisposable
     {
-        public async ValueTask DisposeAsync()
-        {
-            await this.App.StopAsync();
-            await this.App.DisposeAsync();
-        }
+        public ValueTask DisposeAsync() =>
+            Bifrost.Tests.Shared.AsyncResourceStack.StopAndDisposeWebApplicationAsync(this.App);
     }
 
     internal sealed class PrivateDatabase : IAsyncDisposable
     {
-        private readonly string adminConnectionString;
-        private readonly string dbName;
+        private readonly string? adminConnectionString;
+        private readonly string? dbName;
+        private readonly PostgresTestTemplateDatabase.LeasedTestDatabase? leased;
+
+        private PrivateDatabase(PostgresTestTemplateDatabase.LeasedTestDatabase leased)
+        {
+            this.leased = leased;
+            this.ConnectionString = leased.ConnectionString;
+        }
 
         private PrivateDatabase(string adminConnectionString, string dbName, string connectionString)
         {
@@ -2783,10 +2770,10 @@ public sealed partial class BifrostServerTests
 
         public static async Task<PrivateDatabase> CreateAsync(string baseConnectionString)
         {
-            var (dbName, connectionString, adminConnectionString) = await ServerTemplateDatabase.CreateMigratedAsync(
+            var leased = await ServerTemplateDatabase.LeaseMigratedAsync(
                 baseConnectionString,
                 "bifrost_srv");
-            return new PrivateDatabase(adminConnectionString, dbName, connectionString);
+            return new PrivateDatabase(leased);
         }
 
         public static async Task<PrivateDatabase> CreateEmptyAsync(string baseConnectionString)
@@ -2811,11 +2798,12 @@ public sealed partial class BifrostServerTests
         {
             WorkflowConnectionScope.ClearPool(source.ConnectionString);
 
+            string sourceDbName = source.dbName ?? source.leased?.DatabaseName ?? throw new InvalidOperationException("Source database name is unavailable.");
             string dbName = $"bifrost_srv_restore_{Guid.NewGuid():N}";
             await using (var connScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(baseConnectionString))
             {
                 var conn = connScope.Connection;
-                await using var cmd = new NpgsqlCommand(Bifrost.Tests.Shared.AsyncResourceStack.CreateDatabaseSql(dbName, source.dbName), conn);
+                await using var cmd = new NpgsqlCommand(Bifrost.Tests.Shared.AsyncResourceStack.CreateDatabaseSql(dbName, sourceDbName), conn);
                 await cmd.ExecuteNonQueryAsync();
             }
 
@@ -2828,6 +2816,17 @@ public sealed partial class BifrostServerTests
 
         public async ValueTask DisposeAsync()
         {
+            if (this.leased is not null)
+            {
+                await this.leased.DisposeAsync();
+                return;
+            }
+
+            if (this.adminConnectionString is null || this.dbName is null)
+            {
+                return;
+            }
+
             WorkflowConnectionScope.ClearPool(this.ConnectionString);
 
             await using var connScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(this.adminConnectionString);

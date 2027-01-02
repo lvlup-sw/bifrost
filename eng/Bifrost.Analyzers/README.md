@@ -26,7 +26,7 @@ An enrolled project must not replace, remove or silence this reference. `Reposit
 | BFI005 | U-16 | Ambient time or entropy in deterministic code | `deterministic` types and `symbols` |
 | BFI006 | U-14 | Direct execution or a bypass of a bounded writer in a capacity-managed component | `symbols`, `owners` and `receipts` |
 | BFI007 | U-12 | A durable position without its evidence, discovery or recovery binding, a binding with an empty body, an empty catalog, or a successor matrix that names a position outside its catalog or leaves a position unreached | `[DurablePositionCatalog]`, `[DurablePosition]`, `[DurableSuccessorMatrix]`, `[DurableSuccessor]` and `catalogs` |
-| BFI008 | U-18 | A direct timer, a detached launch, a discard catch or sync-over-async blocking outside the lifecycle owner | `owners` |
+| BFI008 | U-18 | Padding a wake deadline outside `WakeHorizonPolicy`, a direct timer, a detached launch, a discard catch or sync-over-async blocking outside the lifecycle owner | `owners` |
 | BFI009 | U-19 | A discard, `default` or catch-all arm over a closed outcome | `[ClosedOutcome]` and `closedOutcomes` |
 | BFI010 | U-15 | A static provider with a missing capability implementation, a duplicate mapping or a missing test binding | `[ProviderCapability]` and `[WorkflowVerb]` |
 
@@ -93,7 +93,7 @@ Every project that references Npgsql must activate BFI020. The compiler checks t
 
 ### BFI021, `BoundedBufferAndArrayPoolRule`
 
-Product and tool code uses `PooledArrayLease<T>`, `PooledByteBufferWriter`, bounded stream and frame readers, `Utf8Sha256`, `VectorMath` and `BoundedCache`. The rule reports raw pool calls, duplicate writers, unbounded read loops, pipe framing, UTF-8 hash conversions, duplicate cosine wrappers and a `BitFaster.Caching` cache, builder or scheduler created outside `BoundedCache`. Product code also gets BFI012 for raw HTTP ingress and response body reads.
+Product and tool code uses `PooledArrayLease<T>`, `PooledByteBufferWriter`, bounded stream and frame readers, `Utf8Sha256`, `VectorMath`, `BoundedCache`, and `services.AddBifrostFusionCache()`. The rule reports raw pool calls, duplicate writers, unbounded read loops, pipe framing, UTF-8 hash conversions, duplicate cosine wrappers, a `BitFaster.Caching` cache, builder or scheduler created outside `BoundedCache`, and raw `MemoryCache`/`FusionCache` construction or direct `AddMemoryCache`/`AddFusionCache`/`WithSystemTextJsonSerializer` wiring outside `FusionCacheServiceCollectionExtensions`. Product code also gets BFI012 for raw HTTP ingress and response body reads.
 
 ### BFI022, `CanonicalJsonBufferRule`
 
@@ -114,6 +114,10 @@ The two generators and the internal analyzer share `RoslynUnwrap` for syntax and
 ### BFI026, `UniversalLifecycleAndRetryCeremonyRule`
 
 In product code, keep teardown inside disposal or a `[ResourcePrimitive]` type. Guard the catch of a retry loop with the `ShouldRetry` method of `BackoffRetry`, or of `PostgresTransientRetry` for a PostgreSQL transaction. `RetryPolicyInventoryTests` pins the types that carry `[RetryPolicy]`. A catch that falls through can retry only if another pass is reachable. The rule checks for an exit on success, a backoff or a change to a loop flag. A poll loop with a logging catch is valid. BFI011 also checks disposable acquisitions, including awaited factory results. Use `using var`, `await using var`, a disposable owner's member or an immediate ownership transfer. An argument counts as an ownership transfer, except the request of an HTTP send. This is a known limit: BFI011 does not see a leak when the callee only borrows the argument. A rule that treats arguments as borrowed by default was measured on 2026-12-28 and rejected, because it gave 317 reports in 88 Ring 1 files and no confirmed product leak. Most of those reports were calls to the canonical owners (`ResourceAcquisition`, `ProcessLifetime.Own`, and `PgParamBuilder.Array` over `WrapBorrowed`). A local proves a transfer only while it holds the acquired value: a write that replaces the value, or a user-defined conversion to a scalar, ends the proof. A `[ResourcePrimitive]` that transfers in a `try` body after the acquisition must release in a `finally`, or in every `catch` with one that catches all exceptions. The result of `Interlocked.Exchange` cannot be discarded.
+
+### BFI035, `VerificationCostRule`
+
+Active across Rings 2 and 3 (U-24). Rejects raw `CSharpCompilation.Create` / `CSharpCompilation.CreateScriptCompilation` outside `Bifrost.Tests.Shared.InMemoryCompilationHost` (and declared benchmark owners) and rejects nested `dotnet build`, `msbuild`, `pack`, `publish`, `run`, or `test` subprocesses outside declared verification owners in `scopes.json`.
 
 ## Build cost
 

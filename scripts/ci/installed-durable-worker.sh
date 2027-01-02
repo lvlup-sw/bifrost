@@ -26,7 +26,10 @@ cat >"$scratch/NuGet.Config" <<'XML'
   </packageSourceMapping>
 </configuration>
 XML
-dotnet restore "$scratch/app/Consumer.csproj" --configfile "$scratch/NuGet.Config" --packages "$scratch/packages" -p:CandidateVersion="$version"
+probe_packages="${BIFROST_PROBE_PACKAGES_DIR:+$BIFROST_PROBE_PACKAGES_DIR/installed-durable-worker}"
+probe_packages="${probe_packages:-$scratch/packages}"
+mkdir -p "$probe_packages"
+dotnet restore "$scratch/app/Consumer.csproj" --configfile "$scratch/NuGet.Config" --packages "$probe_packages" -p:CandidateVersion="$version"
 dotnet run --project "$scratch/app/Consumer.csproj" -c Release --no-restore -p:CandidateVersion="$version"
 
 mkdir "$scratch/calendar"
@@ -36,5 +39,5 @@ cp "$root"/tests/Bifrost.Durable.Tests/WorkflowCoordinatorTests.{ArchiveSupport,
 cp "$root"/tests/Shared/AsyncResourceStack{,.WebApp}.cs "$scratch/calendar/"
 cp "$root"/src/Shared/Postgres/BifrostNpgsqlDataSourceDefaults.cs \
   "$root"/eng/Bifrost.Analyzers/Markers/ConventionMarkers.cs "$scratch/calendar/"
-dotnet restore "$scratch/calendar/CalendarOperator.csproj" --configfile "$scratch/NuGet.Config" --packages "$scratch/packages" -p:CandidateVersion="$version"
+dotnet restore "$scratch/calendar/CalendarOperator.csproj" --configfile "$scratch/NuGet.Config" --packages "$probe_packages" -p:CandidateVersion="$version"
 dotnet run --project "$scratch/calendar/CalendarOperator.csproj" -c Release --no-restore -p:CandidateVersion="$version"

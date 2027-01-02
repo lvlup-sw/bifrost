@@ -352,77 +352,53 @@ internal static partial class EmbeddedWorkflowKernelStore
                 LIMIT 1) THEN 4 ELSE 0 END)
         """;
 
-    private const string ReadOpenInspectedKernelRunsByTenantSql =
+    internal const string ReadOpenInspectedKernelRunsByTenantSql =
         "SELECT " + KernelRunProjectionColumns + """
-         FROM (
-            (
-                SELECT wr.*
-                FROM (
-                    SELECT pr.tenant, pr.workflow_name, pr.workflow_version, pr.scope, pr.started_at
-                    FROM bifrost_server.workflow_parked_run AS pr
-                    WHERE pr.tenant COLLATE "C" >= $4
-                      AND pr.tenant COLLATE "C" <= $4
-                      AND pr.workflow_name COLLATE "C" = $2
-                      AND pr.workflow_version = $3
-                      AND pr.scope NOT LIKE E'%\x1ffork:%'
-                    ORDER BY pr.tenant COLLATE "C", pr.workflow_name COLLATE "C", pr.workflow_version, pr.started_at DESC
-                ) AS pr
-                JOIN bifrost_server.workflow_run AS wr
-                  ON wr.tenant = pr.tenant
-                 AND wr.workflow_name = pr.workflow_name
-                 AND wr.workflow_version = pr.workflow_version
-                 AND wr.scope >= pr.scope
-                 AND wr.scope <= pr.scope
-                WHERE wr.service_schema = $1
-                  AND wr.status IN ('Waiting', 'Paused')
-                ORDER BY pr.started_at DESC
-                LIMIT $5
-            )
-            UNION ALL
-            (
-                SELECT wr.*
-                FROM bifrost_server.workflow_run AS wr
-                WHERE wr.tenant COLLATE "C" >= $4
-                  AND wr.tenant COLLATE "C" <= $4
-                  AND wr.workflow_name COLLATE "C" = $2
-                  AND wr.workflow_version = $3
-                  AND wr.service_schema = $1
-                  AND wr.scope NOT LIKE E'%\x1ffork:%'
-                  AND wr.status = 'Running'
-                  AND (EXISTS (SELECT 1 FROM bifrost_server.workflow_slot AS ws WHERE ws.tenant = $4 LIMIT 1)
-                       OR EXISTS (SELECT 1 FROM bifrost_server.workflow_queue AS wq WHERE wq.tenant = $4 AND wq.workflow_name = $2 AND wq.workflow_version = $3 LIMIT 1)
-                       OR EXISTS (SELECT 1 FROM bifrost_allocation.open_work AS ow WHERE ow.tenant = $4 LIMIT 1))
-                ORDER BY wr.tenant COLLATE "C" DESC, wr.workflow_name COLLATE "C" DESC, wr.workflow_version DESC, wr.started_at DESC
-                LIMIT $5
-            )
-        ) AS wr
-        ORDER BY wr.started_at DESC
+         FROM bifrost_server.workflow_open_run_keys AS live
+         CROSS JOIN LATERAL (
+             SELECT r.* FROM bifrost_server.workflow_run AS r
+             WHERE r.tenant = live.tenant AND r.workflow_name = live.workflow_name
+               AND r.workflow_version = live.workflow_version AND r.scope = live.scope
+             LIMIT 1
+         ) AS wr
+        WHERE live.tenant = $4
+          AND live.workflow_name = $2
+          AND live.workflow_version = $3
+          AND live.service_schema = $1
+          AND live.scope NOT LIKE E'%\x1ffork:%'
+          AND wr.status IN ('Running', 'Waiting', 'Paused')
+        ORDER BY live.started_at DESC
         LIMIT $5
         """;
 
     private const string ReadOpenInspectedKernelRunsAllTenantsSql =
         "SELECT " + KernelRunProjectionColumns + """
-         FROM bifrost_server.workflow_run AS wr
-        WHERE wr.workflow_name = $2
-          AND wr.workflow_version = $3
-          AND wr.service_schema = $1
-          AND wr.scope NOT LIKE E'%\x1ffork:%'
+         FROM bifrost_server.workflow_open_run_keys AS live
+         CROSS JOIN LATERAL (
+             SELECT r.* FROM bifrost_server.workflow_run AS r
+             WHERE r.tenant = live.tenant AND r.workflow_name = live.workflow_name
+               AND r.workflow_version = live.workflow_version AND r.scope = live.scope
+             LIMIT 1
+         ) AS wr
+        WHERE live.workflow_name = $2
+          AND live.workflow_version = $3
+          AND live.service_schema = $1
+          AND live.scope NOT LIKE E'%\x1ffork:%'
           AND wr.status IN ('Running', 'Waiting', 'Paused')
-        ORDER BY wr.started_at DESC
+        ORDER BY live.started_at DESC
         LIMIT $4
         """;
 
-    private const string ReadClosedInspectedKernelRunsByTenantSql =
+    internal const string ReadClosedInspectedKernelRunsByTenantSql =
         "SELECT " + KernelRunProjectionColumns + """
          FROM bifrost_server.workflow_run AS wr
-        WHERE wr.tenant COLLATE "C" >= $4
-          AND wr.tenant COLLATE "C" <= $4
-          AND wr.workflow_name COLLATE "C" = $2
+        WHERE wr.tenant = $4
+          AND wr.workflow_name = $2
           AND wr.workflow_version = $3
           AND wr.service_schema = $1
           AND wr.scope NOT LIKE E'%\x1ffork:%'
           AND wr.status NOT IN ('Running', 'Waiting', 'Paused')
-        ORDER BY wr.tenant COLLATE "C" DESC, wr.workflow_name COLLATE "C" DESC, wr.workflow_version DESC, wr.started_at DESC
+        ORDER BY wr.started_at DESC
         LIMIT $5
         """;
 
@@ -446,7 +422,7 @@ internal static partial class EmbeddedWorkflowKernelStore
                wr.current_node
         FROM bifrost_server.workflow_run AS wr
         WHERE wr.service_schema = $1
-          AND POSITION(E'\x1ffork:' IN wr.scope) = 0
+          AND wr.scope NOT LIKE E'%\x1ffork:%'
           AND wr.status IN ('Running', 'Waiting', 'Paused')
           AND wr.current_node IS NOT NULL
           AND ($2::text IS NULL OR wr.tenant = $2)

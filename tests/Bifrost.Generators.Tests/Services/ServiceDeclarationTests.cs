@@ -187,15 +187,10 @@ public sealed partial class ServiceDeclarationTests
         out Compilation output, params AdditionalText[] additionalFiles)
     {
         var parse = CSharpParseOptions.Default.WithLanguageVersion(LanguageVersion.Preview);
-        var files = ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!).Split(Path.PathSeparator)
-            .Append(typeof(ServiceDefinition).Assembly.Location)
-            .Append(typeof(Bifrost.Ontology.DomainOntology).Assembly.Location)
-            .Distinct(StringComparer.Ordinal);
-        var compilation = CSharpCompilation.Create(
+        var compilation = Bifrost.Tests.Shared.InMemoryCompilationHost.CreateFromHost(
             "Bifrost.ServiceFixture",
             sources.Select(file => CSharpSyntaxTree.ParseText(file.Source, parse, file.Path)),
-            files.Select(path => MetadataReference.CreateFromFile(path)),
-            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+            options: new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
         var driver = CSharpGeneratorDriver.Create(
             [new WorkflowIncrementalGenerator().AsSourceGenerator()],
             additionalFiles,
