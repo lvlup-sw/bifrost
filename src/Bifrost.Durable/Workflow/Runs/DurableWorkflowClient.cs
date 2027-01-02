@@ -315,22 +315,6 @@ public sealed class DurableWorkflowClient(DurableCoordinator coordinator, IDurab
         IsValidWireIdentifier(job.Job) &&
         IsValidWireIdentifier(deliveryKey);
 
-    private static bool IsValidWireIdentifier(string? value)
-    {
-        if (string.IsNullOrEmpty(value) || value.Length > 128 || !char.IsAsciiLetterOrDigit(value[0]))
-        {
-            return false;
-        }
-
-        for (int i = 1; i < value.Length; i++)
-        {
-            char c = value[i];
-            if (!char.IsAsciiLetterOrDigit(c) && c is not ('.' or '_' or ':' or '-'))
-            {
-                return false;
-            }
-        }
-
-        return true;
-    }
+    private static bool IsValidWireIdentifier(string? value) =>
+        !string.IsNullOrEmpty(value) && PortableIdentity.IsValidIdentifier(value);
 }

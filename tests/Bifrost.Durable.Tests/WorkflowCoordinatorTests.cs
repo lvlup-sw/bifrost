@@ -224,8 +224,6 @@ public sealed partial class WorkflowCoordinatorTests
 
         public IRemoteJobAttemptHistory RemoteAttemptHistory => scope.ServiceProvider.GetRequiredService<IRemoteJobAttemptHistory>();
 
-        public IRemoteJobAttemptHistoryV2 RemoteAttemptHistoryV2 => scope.ServiceProvider.GetRequiredService<IRemoteJobAttemptHistoryV2>();
-
         public IRemoteJobEffectFreeRerun? EffectFreeReruns => scope.ServiceProvider.GetService<IRemoteJobEffectFreeRerun>();
 
         public IRemoteJobWorkStop? WorkStop => scope.ServiceProvider.GetService<IRemoteJobWorkStop>();
@@ -922,11 +920,11 @@ public sealed partial class WorkflowCoordinatorTests
         public ImmutableArray<ActivationComponent> Readers { get; } =
             [.. RoleArtifacts.Requirements(coordinator).SchemaIds.Select(schema => new ActivationComponent(schema, Digest(schema)))];
 
-        public JsonElement Invoke(BindingReference binding, ImmutableArray<JsonElement> args, WorkflowActivationContext context)
+        public JsonElement Invoke(BindingReference binding, ReadOnlySpan<JsonElement> args, WorkflowActivationContext context)
         {
             if (customInvoke is not null)
             {
-                return customInvoke(binding, args, context);
+                return customInvoke(binding, [.. args], context);
             }
 
             return binding.Id switch

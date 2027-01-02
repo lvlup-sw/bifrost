@@ -20,10 +20,10 @@ namespace Bifrost.Durable.Allocation;
 public sealed record PostgresWorkDispatcherOptions
 {
     /// <summary>Number of concurrent in-process worker tasks executing leased allocations.</summary>
-    public int WorkerCount { get; set; } = Math.Clamp(Environment.ProcessorCount, 1, 16);
+    public int WorkerCount { get; set; } = 128;
 
     /// <summary>Additional prefetched leases buffered per worker when pool capacity allows.</summary>
-    public int PrefetchPerWorker { get; set; } = 31;
+    public int PrefetchPerWorker { get; set; }
 
     /// <summary>Maximum workflow allocations claimed in a single database grant or handoff statement.</summary>
     public int MaxGrantBatchSize { get; set; } = 128;
@@ -38,7 +38,7 @@ public sealed record PostgresWorkDispatcherOptions
     public TimeSpan CompletionFlushInterval { get; set; } = TimeSpan.FromMilliseconds(2);
 
     /// <summary>Worker lease duration requested on each claimed allocation.</summary>
-    public TimeSpan LeaseDuration { get; set; } = TimeSpan.FromMinutes(5);
+    public TimeSpan LeaseDuration { get; set; } = TimeSpan.FromSeconds(30);
 
     /// <summary>Idle backoff between empty grant polls when running continuously.</summary>
     public TimeSpan PollDelay { get; set; } = TimeSpan.FromMilliseconds(5);
@@ -6539,7 +6539,7 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
             }
 
             if (this.fastWakeLockCommand is not null &&
-                maxGrants > 0 &&
+                maxGrants >= 2 &&
                 await this.HasPendingRecoveryWorkAsync(cancellationToken))
             {
                 return await this.ExecuteRecoveryFloorHandoffAsync(
@@ -6584,37 +6584,8 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
                 return completed;
             }
 
-            int beforeCount = grantedDestination.Count;
             await this.ExecuteGrantAsync(grantBudget, grantedDestination, cancellationToken);
-            if (grantBudget == 1)
-            {
-                this.UpdateSingleGrantRecoveryProbe(grantedDestination, beforeCount);
-            }
-
             return completed;
-        }
-
-        private void UpdateSingleGrantRecoveryProbe(List<AllocatedWorkGrant> grantedDestination, int beforeCount)
-        {
-            bool claimedRecovery = ContainsRecoveredGrant(grantedDestination, beforeCount);
-            this.recoveryFloorActive = claimedRecovery;
-            if (!claimedRecovery)
-            {
-                this.nextRecoveryFloorProbeTicks = Stopwatch.GetTimestamp() + this.recoveryFloorProbeTicks;
-            }
-        }
-
-        private static bool ContainsRecoveredGrant(List<AllocatedWorkGrant> grantedDestination, int startIndex)
-        {
-            for (int i = startIndex; i < grantedDestination.Count; i++)
-            {
-                if (grantedDestination[i].RecoveredAttempt > 0)
-                {
-                    return true;
-                }
-            }
-
-            return false;
         }
 
         private static void ReadBatchHandoffRow(

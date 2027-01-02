@@ -250,8 +250,28 @@ run_tool apply allocator 20261204000021_StripeShardedRelaxedDispatch
 [[ $(sql "$candidate_db" -c "SELECT count(*)=0 FROM bifrost_allocation.pool_shard") == t ]]
 [[ $(sql "$candidate_db" -c "SELECT bool_and(dispatch_rank=-3 AND dispatch_scope='turn-scope' AND dispatch_generation=1 AND dispatch_stripe=0) FROM bifrost_allocation.workflow_pending WHERE pool='turn-pool'") == t ]]
 run_tool apply allocator 20261204000022_CompactDispatchWal
+run_tool apply allocator 20261225000055_DropCoordinatorRecord
+sql "$candidate_db" <<'SQL'
+INSERT INTO bifrost_allocation.work_result (service_schema, result_id, payload)
+VALUES ('migration', 'raw', jsonb_build_object(
+    'Id', 'raw', 'Address', '{"Tenant":"orders"}'::jsonb, 'ActivationId', 'a', 'Schema', 'v1',
+    'Digest', 'original', 'Json', '{"longer":1.00e+2, "a":"abcdef"}')),
+       ('migration', 'structured', '{"Id":"structured","Json":"","Payload":{"a":true}}'::jsonb);
+SQL
 run_tool apply allocator "$(target_for allocator)"
 assert_current allocator
+[[ $(sql "$candidate_db" <<'SQL'
+WITH results AS (
+    SELECT result_id, convert_from(payload, 'UTF8')::json AS doc
+    FROM bifrost_allocation.work_result WHERE service_schema='migration'
+)
+SELECT count(*)=2 AND bool_and(doc->'Json' IS NULL AND coalesce(CASE result_id
+    WHEN 'raw' THEN (doc->'Payload')::text = '{"longer":1.00e+2, "a":"abcdef"}'
+        AND doc->>'Digest'='original' AND doc#>>'{Address,Tenant}'='orders'
+    WHEN 'structured' THEN (doc->'Payload')::jsonb = '{"a":true}'::jsonb
+    ELSE false END, false)) FROM results;
+SQL
+) == t ]]
 [[ $(sql "$candidate_db" -c "SELECT count(*) FROM bifrost_allocation.work_history") == 0 ]]
 [[ $(sql "$candidate_db" -c "SELECT bool_and(first_grant_after IS NULL) AND count(*)=2 FROM bifrost_allocation.intent WHERE tenant='old-tenant'") == t ]]
 [[ $(sql "$candidate_db" -c "SELECT virtual_time=4123 FROM bifrost_allocation.workflow_pending WHERE tenant='old-tenant'") == t ]]
@@ -398,7 +418,7 @@ SQL
         assert_current_on "$logical_db" "$store"
     done
     [[ $(sql "$logical_db" -c "SELECT count(*)=1 FROM bifrost_server.workflow_run WHERE scope='scope-r' AND revision=3 AND generation=2") == t ]]
-    [[ $(sql "$logical_db" -c "SELECT count(*)=1 FROM bifrost_server.workflow_checkpoint WHERE state_envelope='{\"order\":9}'::jsonb AND revision=3") == t ]]
+    [[ $(sql "$logical_db" -c "SELECT count(*)=1 FROM bifrost_server.workflow_checkpoint WHERE state_envelope::jsonb='{\"order\":9}'::jsonb AND revision=3") == t ]]
     echo "Verified fresh and v4.1.0-upgraded 4-store logical pg_dump/pg_restore, physical copy, and drift rejection."
 )
 verify_logical_and_physical_restore

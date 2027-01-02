@@ -247,6 +247,7 @@ public static class DurableWorkflowRegistration
             services.TryAddScoped<DurableOutcomeWriter>();
             services.TryAddSingleton<DirectStepExecutionActive>();
             services.TryAddSingleton<DirectStepExecutionHub>();
+            services.TryAddSingleton<PoolGrantRegistry>();
             services.TryAddEnumerable(ServiceDescriptor.Singleton<IHostedService, DirectStepExecutionService>());
         }
 
@@ -269,6 +270,7 @@ public static class DurableWorkflowRegistration
         services.TryAddScoped<DurableOutcomeWriter>();
         services.TryAddSingleton<DirectStepExecutionActive>();
         services.TryAddSingleton<DirectStepExecutionHub>();
+        services.TryAddSingleton<PoolGrantRegistry>();
         services.TryAddEnumerable(ServiceDescriptor.Singleton<IHostedService, DirectStepExecutionService>());
         return services;
     }
@@ -412,7 +414,10 @@ public static class DurableWorkflowRegistration
         services.TryAddSingleton<IDurableInboxTransaction>(provider => provider.GetRequiredService<PostgresDurableMessageTransport>());
         services.TryAddEnumerable(ServiceDescriptor.Singleton<IHostedService, ActiveInternalTransportHostedService>());
         services.TryAddSingleton<DurableTerminalMessages>();
-        services.TryAddSingleton<PostgresAttemptStepMemoizer>(provider => new PostgresAttemptStepMemoizer(DataSource(provider)));
+        services.TryAddSingleton(provider => new PostgresMemoWriteLane(DataSource(provider), provider.GetService<TimeProvider>()));
+        services.TryAddSingleton<PostgresAttemptStepMemoizer>(provider => new PostgresAttemptStepMemoizer(
+            DataSource(provider),
+            provider.GetRequiredService<PostgresMemoWriteLane>()));
         services.TryAddSingleton<IAttemptStepMemoizer>(provider => provider.GetRequiredService<PostgresAttemptStepMemoizer>());
         services.TryAddSingleton<IWorkflowInspectionSource>(provider => new PostgresWorkflowInspectionSource(
             provider.GetRequiredService<VisitAndResultStore>(),
@@ -506,6 +511,7 @@ public static class DurableWorkflowRegistration
                 : static provider => new(EmbeddedWorkflowKernelService.HasWorkflows(provider.GetService<WorkflowActivationCatalog>())
                     ? "workflow"
                     : "allocator"));
+            services.TryAddSingleton<PoolGrantRegistry>();
             services.TryAddSingleton<EmbeddedWorkflowKernelService>();
             services.TryAddEnumerable(ServiceDescriptor.Singleton<IHostedService, EmbeddedWorkflowKernelService>(
                 provider => provider.GetRequiredService<EmbeddedWorkflowKernelService>()));

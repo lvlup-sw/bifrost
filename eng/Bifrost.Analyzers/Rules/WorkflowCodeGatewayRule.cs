@@ -139,6 +139,18 @@ internal static class WorkflowCodeGatewayRule
             return;
         }
 
+        if (IsClosedOutcomeThrow(context.ContainingSymbol, used))
+        {
+            reporter.Report(
+                context.ReportDiagnostic,
+                BfiCatalog.WorkflowCodeGateway,
+                context.Operation.Syntax.GetLocation(),
+                "WorkflowCodeFailure.Throw()",
+                "closed workflow transition methods",
+                "a closed review or failed outcome value (U-12)");
+            return;
+        }
+
         foreach (var restriction in restrictions)
         {
             var pattern = FindMatch(restriction.Patterns, used);
@@ -157,6 +169,36 @@ internal static class WorkflowCodeGatewayRule
             return;
         }
     }
+
+    private static bool IsClosedOutcomeThrow(ISymbol? containing, ISymbol used)
+    {
+        if (used is not IMethodSymbol target
+            || target.Name != "Throw"
+            || target.ContainingType is not { Name: "WorkflowCodeFailure" }
+            || containing is not IMethodSymbol caller)
+        {
+            return false;
+        }
+
+        return IsClosedTransitionReturnType(UnwrapAsyncReturnType(caller.ReturnType));
+    }
+
+    private static ITypeSymbol UnwrapAsyncReturnType(ITypeSymbol type)
+    {
+        if (type is INamedTypeSymbol named
+            && named.IsGenericType
+            && named.TypeArguments.Length == 1
+            && named.Name is "Task" or "ValueTask")
+        {
+            return named.TypeArguments[0];
+        }
+
+        return type;
+    }
+
+    private static bool IsClosedTransitionReturnType(ITypeSymbol type) =>
+        type is INamedTypeSymbol named
+        && named.Name is "EmbeddedKernelDecision" or "StepPlan" or "WorkflowCodeOutcome";
 
     private static SymbolPattern? FindMatch(ImmutableArray<SymbolPattern> patterns, ISymbol used)
     {

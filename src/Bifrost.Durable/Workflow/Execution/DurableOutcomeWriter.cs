@@ -4,6 +4,7 @@ using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
+using System.Text.Unicode;
 
 using Bifrost.Buffers;
 using Bifrost.Durable.Allocation;
@@ -630,10 +631,7 @@ public sealed partial class DurableOutcomeWriter(
                 Reason: "The activation's selected effect does not have an exact applied journal event."), cancellationToken);
     }
 
-    private string? ValidateResult(DispatchIntent intent, AllocationOutcome outcome, DurableTypedResult? result) =>
-        this.ValidateAndDigestResult(intent, outcome, result, out _) ? result!.Value.GetRawText() : null;
-
-    private bool ValidateAndDigestResult(
+    internal bool ValidateAndDigestResult(
         DispatchIntent intent,
         AllocationOutcome outcome,
         DurableTypedResult? result,
@@ -655,31 +653,23 @@ public sealed partial class DurableOutcomeWriter(
         }
 
         ReadOnlySpan<byte> rawUtf8 = JsonMarshal.GetRawUtf8Value(result.Value);
+        if (!Utf8.IsValid(rawUtf8))
+        {
+            throw new DecoderFallbackException("Invalid UTF-8 byte sequence in workflow result payload.");
+        }
+
+        bool strictlyCanonical = false;
         if (rawUtf8.IndexOf((byte)'/') >= 0)
         {
             EnsureUniqueJsonProperties(rawUtf8, rentedMemory: default);
         }
         else
         {
-            EnsureUniqueElementProperties(result.Value, depth: 1);
+            strictlyCanonical = true;
+            _ = ValidateElementAndCheckCanonical(result.Value, depth: 1, ref strictlyCanonical);
         }
 
-        _ = StrictUtf8.GetCharCount(rawUtf8);
-        string canonicalDigest = CanonicalJsonDigest.ComputeHex(result.Value);
-        if (outcome.ResultReference is not null)
-        {
-            string rawDigest = CanonicalJsonDigest.ComputeRawUtf8Hex(rawUtf8);
-            if (outcome.ResultReference != canonicalDigest && outcome.ResultReference != rawDigest)
-            {
-                throw new ArgumentException("The result does not match the activation's pinned result contract.", nameof(result));
-            }
-
-            computedDigest = outcome.ResultReference;
-        }
-        else
-        {
-            computedDigest = canonicalDigest;
-        }
+        computedDigest = ResolveResultDigest(rawUtf8, result.Value, outcome.ResultReference, strictlyCanonical);
 
         var batch = intent.Node == "batch" && transactions.DispatchRoutes?.BatchPolicyFor(intent.Run.GraphDigest, intent.Job) is not null;
         if (!(batch ? WorkflowBatchGroup.Accepts(result.Value, readers, result.Schema, executable.ResultReaderDigest)
@@ -691,33 +681,87 @@ public sealed partial class DurableOutcomeWriter(
         return true;
     }
 
-    private static readonly UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
+    private static string ResolveResultDigest(
+        ReadOnlySpan<byte> rawUtf8,
+        JsonElement value,
+        string? resultReference,
+        bool strictlyCanonical)
+    {
+        if (resultReference is not null)
+        {
+            if (!CanonicalJsonDigest.MatchesHex(rawUtf8, value, resultReference))
+            {
+                throw new ArgumentException("The result does not match the activation's pinned result contract.", nameof(value));
+            }
+
+            return resultReference;
+        }
+
+        return strictlyCanonical ? Utf8Sha256.HexLower(rawUtf8) : CanonicalJsonDigest.ComputeHex(value);
+    }
 
     internal static void EnsureUniqueElementProperties(JsonElement element, int depth = 1)
+    {
+        bool ignored = false;
+        _ = ValidateElementAndCheckCanonical(element, depth, ref ignored);
+    }
+
+    private static int ValidateElementAndCheckCanonical(JsonElement element, int depth, ref bool canonical)
+    {
+        switch (element.ValueKind)
+        {
+            case JsonValueKind.Object:
+                return ValidateObjectProperties(element, depth, ref canonical);
+            case JsonValueKind.Array:
+                return ValidateArrayElements(element, depth, ref canonical);
+            case JsonValueKind.String:
+                ReadOnlySpan<byte> strRaw = JsonMarshal.GetRawUtf8Value(element);
+                if (canonical && !IsUnescapedPrintableAsciiString(strRaw))
+                {
+                    canonical = false;
+                }
+
+                return strRaw.Length;
+            case JsonValueKind.Number:
+                ReadOnlySpan<byte> numRaw = JsonMarshal.GetRawUtf8Value(element);
+                if (canonical && !IsStrictCanonicalInteger(numRaw))
+                {
+                    canonical = false;
+                }
+
+                return numRaw.Length;
+            default:
+                return JsonMarshal.GetRawUtf8Value(element).Length;
+        }
+    }
+
+    private static int ValidateArrayElements(JsonElement array, int depth, ref bool canonical)
+    {
+        EnsureContainerDepth(depth);
+        ReadOnlySpan<byte> arrayUtf8 = JsonMarshal.GetRawUtf8Value(array);
+        EnsureNoTrailingComma(arrayUtf8);
+        int expectedLength = 2;
+        int count = 0;
+        foreach (var item in array.EnumerateArray())
+        {
+            int itemLen = ValidateElementAndCheckCanonical(item, depth + 1, ref canonical);
+            expectedLength += itemLen + (count > 0 ? 1 : 0);
+            count++;
+        }
+
+        if (canonical && expectedLength != arrayUtf8.Length)
+        {
+            canonical = false;
+        }
+
+        return arrayUtf8.Length;
+    }
+
+    private static void EnsureContainerDepth(int depth)
     {
         if (depth > 64)
         {
             ThrowMaxDepthExceeded();
-        }
-
-        switch (element.ValueKind)
-        {
-            case JsonValueKind.Object:
-                ValidateObjectProperties(element, depth);
-                break;
-            case JsonValueKind.Array:
-                EnsureNoTrailingComma(JsonMarshal.GetRawUtf8Value(element));
-                foreach (var item in element.EnumerateArray())
-                {
-                    if (item.ValueKind is not (JsonValueKind.Object or JsonValueKind.Array))
-                    {
-                        continue;
-                    }
-
-                    EnsureUniqueElementProperties(item, depth + 1);
-                }
-
-                break;
         }
     }
 
@@ -735,12 +779,16 @@ public sealed partial class DurableOutcomeWriter(
         }
     }
 
-    private static void ValidateObjectProperties(JsonElement obj, int depth)
+    private static int ValidateObjectProperties(JsonElement obj, int depth, ref bool canonical)
     {
+        EnsureContainerDepth(depth);
         ReadOnlySpan<byte> objUtf8 = JsonMarshal.GetRawUtf8Value(obj);
         EnsureNoTrailingComma(objUtf8);
         Span<(int Offset, int Length)> seen = stackalloc (int Offset, int Length)[64];
         int count = 0;
+        int expectedLength = 2;
+        int prevOffset = 0;
+        int prevLength = -1;
         ref byte objBase = ref MemoryMarshal.GetReference(objUtf8);
 
         foreach (var prop in obj.EnumerateObject())
@@ -749,46 +797,147 @@ public sealed partial class DurableOutcomeWriter(
             int len = nameUtf8.Length;
             if (count >= seen.Length || nameUtf8.IndexOf((byte)'\\') >= 0)
             {
+                canonical = false;
                 ValidateObjectPropertiesWithSet(obj, depth);
-                return;
+                return objUtf8.Length;
             }
 
             nint rel = len == 0 ? 0 : Unsafe.ByteOffset(ref objBase, ref MemoryMarshal.GetReference(nameUtf8));
             if (len > 0 && (nuint)rel > (nuint)(objUtf8.Length - len))
             {
+                canonical = false;
                 ValidateObjectPropertiesWithSet(obj, depth);
-                return;
+                return objUtf8.Length;
             }
 
             int offset = (int)rel;
-            for (int i = 0; i < count; i++)
+            if (ContainsSeenProperty(objUtf8, seen[..count], nameUtf8))
             {
-                var prev = seen[i];
-                if (prev.Length == len && (len == 0 || objUtf8.Slice(prev.Offset, len).SequenceEqual(nameUtf8)))
-                {
-                    ThrowDuplicateJsonProperty();
-                }
+                ThrowDuplicateJsonProperty();
+            }
+
+            if (canonical && !IsOrderedCanonicalKey(objUtf8, prevOffset, prevLength, nameUtf8))
+            {
+                canonical = false;
             }
 
             seen[count++] = (offset, len);
+            prevOffset = offset;
+            prevLength = len;
+
+            int valueLen = ValidateElementAndCheckCanonical(prop.Value, depth + 1, ref canonical);
+            expectedLength += len + 3 + valueLen + (count > 1 ? 1 : 0);
         }
 
-        foreach (var prop in obj.EnumerateObject())
+        if (canonical && expectedLength != objUtf8.Length)
         {
-            var val = prop.Value;
-            if (val.ValueKind is JsonValueKind.Object or JsonValueKind.Array)
+            canonical = false;
+        }
+
+        return objUtf8.Length;
+    }
+
+    private static bool ContainsSeenProperty(
+        ReadOnlySpan<byte> objUtf8,
+        ReadOnlySpan<(int Offset, int Length)> seen,
+        ReadOnlySpan<byte> nameUtf8)
+    {
+        int len = nameUtf8.Length;
+        for (int i = 0; i < seen.Length; i++)
+        {
+            var prev = seen[i];
+            if (prev.Length == len && (len == 0 || objUtf8.Slice(prev.Offset, len).SequenceEqual(nameUtf8)))
             {
-                EnsureUniqueElementProperties(val, depth + 1);
+                return true;
             }
         }
+
+        return false;
+    }
+
+    private static bool IsOrderedCanonicalKey(
+        ReadOnlySpan<byte> objUtf8,
+        int prevOffset,
+        int prevLength,
+        ReadOnlySpan<byte> nameUtf8)
+    {
+        if (!IsUnescapedPrintableAscii(nameUtf8))
+        {
+            return false;
+        }
+
+        if (prevLength < 0)
+        {
+            return true;
+        }
+
+        ReadOnlySpan<byte> prevName = prevLength == 0 ? [] : objUtf8.Slice(prevOffset, prevLength);
+        return prevName.SequenceCompareTo(nameUtf8) < 0;
+    }
+
+    private static bool IsUnescapedPrintableAsciiString(ReadOnlySpan<byte> quotedUtf8) =>
+        quotedUtf8.Length >= 2
+        && quotedUtf8[0] == (byte)'"'
+        && quotedUtf8[^1] == (byte)'"'
+        && IsUnescapedPrintableAscii(quotedUtf8.Slice(1, quotedUtf8.Length - 2));
+
+    private static bool IsUnescapedPrintableAscii(ReadOnlySpan<byte> utf8)
+    {
+        for (int i = 0; i < utf8.Length; i++)
+        {
+            byte b = utf8[i];
+            if (b < 0x20 || b > 0x7E || b == (byte)'\\' || b == (byte)'"')
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static bool IsStrictCanonicalInteger(ReadOnlySpan<byte> raw)
+    {
+        if (raw.IsEmpty)
+        {
+            return false;
+        }
+
+        if (raw.Length == 1)
+        {
+            return raw[0] is >= (byte)'0' and <= (byte)'9';
+        }
+
+        int start = raw[0] == (byte)'-' ? 1 : 0;
+        if (start >= raw.Length || raw[start] is < (byte)'1' or > (byte)'9')
+        {
+            return false;
+        }
+
+        for (int i = start + 1; i < raw.Length; i++)
+        {
+            if (raw[i] is < (byte)'0' or > (byte)'9')
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     private static void ValidateObjectPropertiesWithSet(JsonElement obj, int depth)
     {
-        var names = new HashSet<string>(StringComparer.Ordinal);
+        var names = new HashSet<byte[]>(ByteArraySequenceComparer.Instance);
+        bool ignored = false;
         foreach (var prop in obj.EnumerateObject())
         {
-            if (!names.Add(prop.Name))
+            ReadOnlySpan<byte> rawName = JsonMarshal.GetRawUtf8PropertyName(prop);
+            if (rawName.IndexOf((byte)'\\') >= 0)
+            {
+                FallbackParseCheck(JsonMarshal.GetRawUtf8Value(obj), default);
+                return;
+            }
+
+            if (!names.Add(rawName.ToArray()))
             {
                 ThrowDuplicateJsonProperty();
             }
@@ -796,9 +945,30 @@ public sealed partial class DurableOutcomeWriter(
             var val = prop.Value;
             if (val.ValueKind is JsonValueKind.Object or JsonValueKind.Array)
             {
-                EnsureUniqueElementProperties(val, depth + 1);
+                _ = ValidateElementAndCheckCanonical(val, depth + 1, ref ignored);
             }
         }
+    }
+
+    private sealed class ByteArraySequenceComparer : IEqualityComparer<byte[]>
+    {
+        internal static readonly ByteArraySequenceComparer Instance = new();
+
+        public bool Equals(byte[]? x, byte[]? y) =>
+            ReferenceEquals(x, y) || (x is not null && y is not null && x.AsSpan().SequenceEqual(y));
+
+        public int GetHashCode(byte[] obj)
+        {
+            var hash = default(HashCode);
+            hash.AddBytes(obj);
+            return hash.ToHashCode();
+        }
+    }
+
+    internal static void ValidateNoDuplicateProperties(JsonElement element)
+    {
+        bool ignored = false;
+        _ = ValidateElementAndCheckCanonical(element, depth: 1, ref ignored);
     }
 
     private static void FallbackParseCheck(ReadOnlySpan<byte> utf8, ReadOnlyMemory<byte> rentedMemory)

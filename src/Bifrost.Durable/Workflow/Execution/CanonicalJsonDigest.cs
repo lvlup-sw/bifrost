@@ -42,7 +42,7 @@ internal static class CanonicalJsonDigest
     {
         try
         {
-            CanonicalJson.WriteTo(writer, element);
+            CanonicalJson.WriteTo(writer, element, relaxedEscaping: true);
             writer.Flush();
         }
         catch (InvalidOperationException error)
@@ -52,101 +52,148 @@ internal static class CanonicalJsonDigest
     }
 
     /// <summary>
-    /// Returns whether PostgreSQL <c>jsonb</c> stores the element so that it reads back with the same canonical digest.
-    /// It does not for a top-level <c>null</c>, a string or name with a NUL character, a number with an exponent, or a
-    /// negative zero, because <c>jsonb</c> rejects or rewrites those values.
+    /// Scans raw JSON UTF-8 string bytes with zero managed allocations to detect escaped NUL (<c>\u0000</c>)
+    /// while validating paired UTF-16 surrogate escapes (<c>\uD800..\uDFFF</c>) identically to <c>Utf8JsonReader</c>.
     /// </summary>
-    internal static bool JsonbPreserves(JsonElement element)
+    internal static bool ContainsJsonNullEscapeUtf8(ReadOnlySpan<byte> raw, bool stripQuotes)
     {
-        if (element.ValueKind == JsonValueKind.Null)
+        ReadOnlySpan<byte> span = stripQuotes && raw.Length >= 2 && raw[0] == (byte)'"' && raw[^1] == (byte)'"'
+            ? raw.Slice(1, raw.Length - 2)
+            : raw;
+        int idx = span.IndexOf((byte)'\\');
+        if (idx < 0)
         {
             return false;
         }
 
-        try
+        bool hasNull = false;
+        while (idx >= 0 && idx < span.Length)
         {
-            return JsonbPreservesValue(element);
+            if (idx + 1 >= span.Length)
+            {
+                break;
+            }
+
+            byte esc = span[idx + 1];
+            if (esc != (byte)'u')
+            {
+                idx = FindNextBackslash(span, idx + 2);
+                continue;
+            }
+
+            int codeUnit = ParseHex4(span, idx + 2);
+            if (codeUnit == 0)
+            {
+                hasNull = true;
+                idx = FindNextBackslash(span, idx + 6);
+                continue;
+            }
+
+            idx = ValidateSurrogateEscape(span, idx, codeUnit);
         }
-        catch (InvalidOperationException error)
-        {
-            throw new ArgumentException("JSON string contains an unpaired UTF-16 surrogate.", nameof(element), error);
-        }
+
+        return hasNull;
     }
 
-    private static bool JsonbPreservesValue(JsonElement element)
+    private static int FindNextBackslash(ReadOnlySpan<byte> span, int start)
     {
-        switch (element.ValueKind)
+        if (start >= span.Length)
         {
-            case JsonValueKind.Object:
-                foreach (var prop in element.EnumerateObject())
-                {
-                    ReadOnlySpan<byte> rawName = JsonMarshal.GetRawUtf8PropertyName(prop);
-                    if ((rawName.IndexOf((byte)'\\') >= 0 && prop.Name.Contains('\0', StringComparison.Ordinal))
-                        || !JsonbPreservesValue(prop.Value))
-                    {
-                        return false;
-                    }
-                }
-
-                return true;
-            case JsonValueKind.Array:
-                foreach (var item in element.EnumerateArray())
-                {
-                    if (!JsonbPreservesValue(item))
-                    {
-                        return false;
-                    }
-                }
-
-                return true;
-            case JsonValueKind.String:
-                ReadOnlySpan<byte> rawString = JsonMarshal.GetRawUtf8Value(element);
-                if (rawString.IndexOf((byte)'\\') < 0)
-                {
-                    return true;
-                }
-
-                return !(element.GetString() ?? string.Empty).Contains('\0', StringComparison.Ordinal);
-            case JsonValueKind.Number:
-                ReadOnlySpan<byte> raw = JsonMarshal.GetRawUtf8Value(element);
-                return raw.IndexOfAny((byte)'e', (byte)'E') < 0 && !(raw.Length > 1 && raw[0] == (byte)'-' && raw[1..].IndexOfAnyExcept((byte)'0', (byte)'.') < 0);
-            default:
-                return true;
+            return -1;
         }
+
+        int rel = span[start..].IndexOf((byte)'\\');
+        return rel < 0 ? -1 : start + rel;
     }
+
+    private static int ValidateSurrogateEscape(ReadOnlySpan<byte> span, int idx, int codeUnit)
+    {
+        if (codeUnit is >= 0xDC00 and <= 0xDFFF)
+        {
+            throw new InvalidOperationException("Unpaired low UTF-16 surrogate in JSON string.");
+        }
+
+        if (codeUnit is < 0xD800 or > 0xDBFF)
+        {
+            return FindNextBackslash(span, idx + 6);
+        }
+
+        int next = idx + 6;
+        if (next + 6 > span.Length || span[next] != (byte)'\\' || span[next + 1] != (byte)'u')
+        {
+            throw new InvalidOperationException("Unpaired high UTF-16 surrogate in JSON string.");
+        }
+
+        int low = ParseHex4(span, next + 2);
+        if (low is < 0xDC00 or > 0xDFFF)
+        {
+            throw new InvalidOperationException("Unpaired high UTF-16 surrogate in JSON string.");
+        }
+
+        return FindNextBackslash(span, next + 6);
+    }
+
+    private static int ParseHex4(ReadOnlySpan<byte> span, int offset)
+    {
+        if (offset + 4 > span.Length)
+        {
+            throw new InvalidOperationException("Truncated JSON unicode escape.");
+        }
+
+        int value = 0;
+        for (int i = 0; i < 4; i++)
+        {
+            int digit = HexValue(span[offset + i]);
+            if (digit < 0)
+            {
+                throw new InvalidOperationException("Invalid hex digit in JSON unicode escape.");
+            }
+
+            value = (value << 4) | digit;
+        }
+
+        return value;
+    }
+
+    private static int HexValue(byte b) => b switch
+    {
+        >= (byte)'0' and <= (byte)'9' => b - (byte)'0',
+        >= (byte)'a' and <= (byte)'f' => b - (byte)'a' + 10,
+        >= (byte)'A' and <= (byte)'F' => b - (byte)'A' + 10,
+        _ => -1,
+    };
 
     internal static string ComputeRawUtf8Hex(ReadOnlySpan<byte> rawUtf8) => Utf8Sha256.HexLower(rawUtf8);
 
-    internal static bool MatchesHex(JsonElement element, string expectedHex)
+    internal static bool MatchesHex(JsonElement element, string expectedHex) =>
+        MatchesHex(JsonMarshal.GetRawUtf8Value(element), element, expectedHex);
+
+    internal static bool MatchesHex(ReadOnlySpan<byte> rawUtf8, JsonElement element, string expectedHex)
     {
         if (expectedHex.Length != 64)
         {
             return false;
         }
 
-        ReadOnlySpan<byte> rawUtf8 = JsonMarshal.GetRawUtf8Value(element);
-        bool escaped = rawUtf8.Contains((byte)'\\');
         Span<byte> hash = stackalloc byte[SHA256.HashSizeInBytes];
-        if (!escaped)
-        {
-            SHA256.HashData(rawUtf8, hash);
-            if (HashEqualsLowerHex(hash, expectedHex))
-            {
-                return true;
-            }
-        }
-
-        ComputeHash(element, hash);
+        SHA256.HashData(rawUtf8, hash);
         if (HashEqualsLowerHex(hash, expectedHex))
         {
             return true;
         }
 
-        if (!escaped)
+        ComputeHash(element, hash);
+        return HashEqualsLowerHex(hash, expectedHex);
+    }
+
+    internal static bool MatchesBytesHex(ReadOnlySpan<byte> rawUtf8, string expectedHex)
+    {
+        if (expectedHex.Length != 64)
         {
             return false;
         }
 
+        Span<byte> hash = stackalloc byte[SHA256.HashSizeInBytes];
         SHA256.HashData(rawUtf8, hash);
         return HashEqualsLowerHex(hash, expectedHex);
     }

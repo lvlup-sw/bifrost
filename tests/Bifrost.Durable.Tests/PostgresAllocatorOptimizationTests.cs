@@ -543,12 +543,13 @@ public sealed class PostgresAllocatorOptimizationTests
         {
             using var doc = JsonDocument.Parse(valid);
             string expectedDigest = Utf8Sha256.HexLower(valid);
-            string? returned = InvokeValidateResult(
-                writer,
+            bool accepted = writer.ValidateAndDigestResult(
                 intent,
                 new AllocationOutcome(AllocationOutcomeKind.Succeeded, ResultReference: expectedDigest),
-                new DurableTypedResult(Schema, doc.RootElement));
-            await Assert.That(returned).IsEqualTo(valid);
+                new DurableTypedResult(Schema, doc.RootElement),
+                out string? digest);
+            await Assert.That(accepted).IsTrue();
+            await Assert.That(digest).IsEqualTo(expectedDigest);
         }
 
         string[] invalidDuplicates =
@@ -562,36 +563,32 @@ public sealed class PostgresAllocatorOptimizationTests
         foreach (string dup in invalidDuplicates)
         {
             using var dupDoc = JsonDocument.Parse(dup);
-            Assert.Throws<JsonException>(() => InvokeValidateResult(
-                writer,
+            Assert.Throws<JsonException>(() => writer.ValidateAndDigestResult(
                 intent,
                 new AllocationOutcome(AllocationOutcomeKind.Succeeded),
-                new DurableTypedResult(Schema, dupDoc.RootElement)));
+                new DurableTypedResult(Schema, dupDoc.RootElement), out _));
         }
 
         Assert.Throws<JsonException>(() => DurableOutcomeWriter.EnsureUniqueJsonProperties("{\"a\":1} {\"b\":2}"u8));
 
         using var trailingCommaArray = JsonDocument.Parse("[1, 2, ]", new JsonDocumentOptions { AllowTrailingCommas = true });
-        Assert.Throws<JsonException>(() => InvokeValidateResult(
-            writer,
+        Assert.Throws<JsonException>(() => writer.ValidateAndDigestResult(
             intent,
             new AllocationOutcome(AllocationOutcomeKind.Succeeded),
-            new DurableTypedResult(Schema, trailingCommaArray.RootElement)));
+            new DurableTypedResult(Schema, trailingCommaArray.RootElement), out _));
 
         using var commentedArray = JsonDocument.Parse("[1 /*comment*/, 2]", new JsonDocumentOptions { CommentHandling = JsonCommentHandling.Skip });
-        Assert.Throws<JsonException>(() => InvokeValidateResult(
-            writer,
+        Assert.Throws<JsonException>(() => writer.ValidateAndDigestResult(
             intent,
             new AllocationOutcome(AllocationOutcomeKind.Succeeded),
-            new DurableTypedResult(Schema, commentedArray.RootElement)));
+            new DurableTypedResult(Schema, commentedArray.RootElement), out _));
 
         string deepArray = new string('[', 65) + "1" + new string(']', 65);
         using var deepArrayDoc = JsonDocument.Parse(deepArray, new JsonDocumentOptions { MaxDepth = 128 });
-        Assert.Throws<JsonException>(() => InvokeValidateResult(
-            writer,
+        Assert.Throws<JsonException>(() => writer.ValidateAndDigestResult(
             intent,
             new AllocationOutcome(AllocationOutcomeKind.Succeeded),
-            new DurableTypedResult(Schema, deepArrayDoc.RootElement)));
+            new DurableTypedResult(Schema, deepArrayDoc.RootElement), out _));
     }
 
     [Test]
@@ -1686,13 +1683,6 @@ public sealed class PostgresAllocatorOptimizationTests
             return new AllocationOutcome(AllocationOutcomeKind.Succeeded, ResultReference: "ok-async");
         }
     }
-
-    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "ValidateResult")]
-    private static extern string? InvokeValidateResult(
-        DurableOutcomeWriter writer,
-        DispatchIntent intent,
-        AllocationOutcome outcome,
-        DurableTypedResult? result);
 
     private sealed class AcceptAnyJsonReader : IDurableResultReader
     {

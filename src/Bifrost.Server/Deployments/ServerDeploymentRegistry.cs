@@ -1599,6 +1599,12 @@ public sealed class ServerDeploymentRegistry : IDisposable
 
     internal string? TryResolveJobDeploymentForNewStart(string tenant, string jobName, int jobVersion, string? deploymentOverride)
     {
+        if (!string.IsNullOrWhiteSpace(deploymentOverride) && this.QuarantineReason(tenant, deploymentOverride) is { } quarantineReason)
+        {
+            throw new DeploymentConflictException(
+                $"Deployment '{deploymentOverride}' is quarantined ({quarantineReason}) and does not accept new job admissions.");
+        }
+
         string jobKey = FormatVersionedKey(jobName, jobVersion);
         lock (this.routingGate)
         {
@@ -2179,10 +2185,10 @@ public sealed class ServerDeploymentRegistry : IDisposable
     /// </summary>
     /// <param name="service">The compiled service.</param>
     /// <returns>A description of the node, or null when the server can run every node, or the service is a format 4 program.</returns>
-    internal static string? UnservedLegacyNode(CompiledService service)
+    internal static string? UnservedWorkerNode(CompiledService service)
     {
         ArgumentNullException.ThrowIfNull(service);
-        return service.Graph.FormatVersion == 4 ? null : FindUnservedNode(service, UnservedLegacyFeature);
+        return service.Graph.FormatVersion == 4 ? null : FindUnservedNode(service, UnservedWorkerFeature);
     }
 
     /// <summary>
@@ -2199,14 +2205,14 @@ public sealed class ServerDeploymentRegistry : IDisposable
     }
 
     /// <summary>
-    /// The one list of the features of a format 4 program that the server does not run. Remove an entry when the server
-    /// runs the feature. The list of worker graphs is <see cref="UnservedLegacyFeature"/>, which does not change with it.
+    /// The one list of the features of a format 4 program that the server does not run. Empty now that
+    /// <c>End.Emit</c> co-commits terminal emission receipts through <c>ServerProgramPlanner</c> (#770 PR 4.3).
+    /// The list of worker graphs is <see cref="UnservedWorkerFeature"/>, which does not change with it.
     /// </summary>
-    private static string? UnservedProgramFeature(NodeDefinition node) =>
-        node.Emit is not null ? "an emission at an end" : null;
+    private static string? UnservedProgramFeature(NodeDefinition node) => null;
 
     /// <summary>The features that a worker graph cannot have on the server.</summary>
-    private static string? UnservedLegacyFeature(NodeDefinition node) => node.Kind switch
+    private static string? UnservedWorkerFeature(NodeDefinition node) => node.Kind switch
     {
         NodeKind.Fork => "a fork",
         NodeKind.Join => "a join",
@@ -2261,7 +2267,7 @@ public sealed class ServerDeploymentRegistry : IDisposable
                 throw new DeploymentPreflightException($"Portable ServiceDefinition[{i}] failed CompileJson validation: {diagnostics}");
             }
 
-            if (UnservedLegacyNode(result.Service) is { } unserved)
+            if (UnservedWorkerNode(result.Service) is { } unserved)
             {
                 throw new DeploymentPreflightException($"ServiceDefinition[{i}] is a worker graph that the server cannot run: {unserved}");
             }
@@ -2457,8 +2463,8 @@ public sealed class ServerDeploymentRegistry : IDisposable
 
         await using (var runCmd = new NpgsqlCommand(
             """
-            SELECT DISTINCT COALESCE(cp.state_envelope->>'schemaId', cp.state_envelope->>'s'),
-                            COALESCE((cp.state_envelope->>'schemaVersion')::integer, (cp.state_envelope->>'v')::integer)
+            SELECT DISTINCT COALESCE(NULLIF(cp.state_envelope, '')::jsonb->>'schemaId', NULLIF(cp.state_envelope, '')::jsonb->>'s'),
+                            COALESCE((NULLIF(cp.state_envelope, '')::jsonb->>'schemaVersion')::integer, (NULLIF(cp.state_envelope, '')::jsonb->>'v')::integer)
             FROM bifrost_server.workflow_run AS wr
             LEFT JOIN LATERAL (
                 SELECT wc.state_envelope

@@ -893,11 +893,11 @@ public sealed partial class ServerDeploymentRegistryTests
             """
             WITH moved AS (
                 UPDATE bifrost_server.workflow_run AS r
-                SET staged_dispatch = r.staged_dispatch
-                    || jsonb_build_object('u', to_jsonb((r.staged_dispatch->>'u')::timestamptz - interval '1 hour'))
-                    || CASE WHEN (r.staged_dispatch->>'deadlineUtc')::timestamptz > now() + interval '100 years' THEN '{}'::jsonb
-                            ELSE jsonb_build_object('deadlineUtc', to_jsonb((r.staged_dispatch->>'deadlineUtc')::timestamptz - interval '1 hour')) END
-                WHERE r.tenant = $1 AND r.staged_dispatch ? 'u'
+                SET staged_dispatch = (r.staged_dispatch::jsonb
+                    || jsonb_build_object('u', to_jsonb((r.staged_dispatch::jsonb->>'u')::timestamptz - interval '1 hour'))
+                    || CASE WHEN (r.staged_dispatch::jsonb->>'deadlineUtc')::timestamptz > now() + interval '100 years' THEN '{}'::jsonb
+                            ELSE jsonb_build_object('deadlineUtc', to_jsonb((r.staged_dispatch::jsonb->>'deadlineUtc')::timestamptz - interval '1 hour')) END)::text
+                WHERE r.tenant = $1 AND NULLIF(r.staged_dispatch, '')::jsonb ? 'u'
                 RETURNING r.run_id)
             UPDATE bifrost_server.workflow_queue AS q
             SET not_before = q.not_before - interval '1 hour'

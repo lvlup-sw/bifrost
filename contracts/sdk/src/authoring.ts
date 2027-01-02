@@ -432,15 +432,18 @@ export function end(
 }
 
 /**
- * Waits until a duration passes. The duration reads `state` and gives a duration.
+ * Waits until a duration passes or until a target instant is reached.
  * A fixed sleep is `durationValue(seconds(n))`.
  */
 export function sleep(
   key: string,
-  options: Omit<StepSettings, "timeout"> & {
-    readonly duration: PortableExpressionV1;
-    readonly then?: Destination;
-  },
+  options: Omit<StepSettings, "timeout"> &
+    (
+      | { readonly duration: PortableExpressionV1; readonly until?: undefined }
+      | { readonly until: PortableExpressionV1; readonly duration?: undefined }
+    ) & {
+      readonly then?: Destination;
+    },
 ): WorkflowStep {
   const { timeout: _timeout, ...settings } = settingsOf(options);
   return present({
@@ -448,6 +451,7 @@ export function sleep(
     key,
     routes: routes([["Next", "next", options.then]]),
     duration: options.duration,
+    until: options.until,
     ...settings,
   });
 }

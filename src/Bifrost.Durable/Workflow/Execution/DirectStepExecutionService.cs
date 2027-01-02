@@ -44,6 +44,7 @@ internal sealed partial class DirectStepExecutionService(
 
     private readonly HostActivationCheck[] roles = registrations.Where(role => role.Role == ServiceRole.Dispatcher).ToArray();
     private readonly Hosting.DurableWorkerDrain? drain = rootServices.GetService<Hosting.DurableWorkerDrain>();
+    private readonly PoolGrantRegistry grantRegistry = rootServices.GetService<PoolGrantRegistry>() ?? new PoolGrantRegistry();
     private readonly ConcurrentDictionary<Guid, ActiveLease> activeLeases = new();
     private readonly ConcurrentDictionary<string, Guid> reclaimCursors = new(StringComparer.Ordinal);
 
@@ -67,13 +68,7 @@ internal sealed partial class DirectStepExecutionService(
             return;
         }
 
-        var graphs = this.roles.Select(role => role.GraphDigest).ToHashSet(StringComparer.Ordinal);
-        var customLaunchers = rootServices.GetService<IsolatedWorkerLaunchers>();
-        bool recoveryEnabled = rootServices.GetService<RecoveryRuntimeSession>() is not null;
-        var activations = rootServices.GetService<WorkflowActivationCatalog>();
-        bool customEffectReconciler = await DurableDispatchRoutes.HasCustomWorkerEffectReconcilerAsync(rootServices);
-        bool kernelTimedRetries = DurableDispatchRoutes.IsKernelTimedRetriesEnabled(rootServices);
-        string[] pools = routes.DirectPoolsFor(graphs, customLaunchers, recoveryEnabled, activations, customEffectReconciler, kernelTimedRetries);
+        string[] pools = await this.ResolveDocumentQueuePoolsAsync(routes);
         if (pools.Length == 0)
         {
             return;
@@ -121,13 +116,7 @@ internal sealed partial class DirectStepExecutionService(
             return;
         }
 
-        var graphs = this.roles.Select(role => role.GraphDigest).ToHashSet(StringComparer.Ordinal);
-        var customLaunchers = rootServices.GetService<IsolatedWorkerLaunchers>();
-        bool recoveryEnabled = rootServices.GetService<RecoveryRuntimeSession>() is not null;
-        var activations = rootServices.GetService<WorkflowActivationCatalog>();
-        bool customEffectReconciler = await DurableDispatchRoutes.HasCustomWorkerEffectReconcilerAsync(rootServices);
-        bool kernelTimedRetries = DurableDispatchRoutes.IsKernelTimedRetriesEnabled(rootServices);
-        string[] pools = routes.DirectPoolsFor(graphs, customLaunchers, recoveryEnabled, activations, customEffectReconciler, kernelTimedRetries);
+        string[] pools = await this.ResolveDocumentQueuePoolsAsync(routes);
         if (pools.Length == 0)
         {
             return;
@@ -174,6 +163,66 @@ internal sealed partial class DirectStepExecutionService(
         }
 
         await Task.WhenAll(tasks);
+    }
+
+    private async Task<string[]> ResolveDocumentQueuePoolsAsync(DurableDispatchRoutes routes)
+    {
+        var graphs = this.roles.Select(static role => role.GraphDigest).ToHashSet(StringComparer.Ordinal);
+        var customLaunchers = rootServices.GetService<IsolatedWorkerLaunchers>();
+        bool recoveryEnabled = rootServices.GetService<RecoveryRuntimeSession>() is not null;
+        var activations = rootServices.GetService<WorkflowActivationCatalog>();
+        bool customEffectReconciler = await DurableDispatchRoutes.HasCustomWorkerEffectReconcilerAsync(rootServices);
+        bool kernelTimedRetries = DurableDispatchRoutes.IsKernelTimedRetriesEnabled(rootServices);
+        bool kernelEnabled = rootServices.GetService<EmbeddedWorkflowKernelService>() is not null
+            && rootServices.GetService<VisitAndResultStore>() is { Options: not null, TestOverride: null };
+        bool hasStandaloneJobs = rootServices.GetService<DurableProducerCatalog>() is not null;
+        var owners = routes.ResolvePoolOwners(
+            graphs,
+            customLaunchers,
+            recoveryEnabled,
+            activations,
+            customEffectReconciler,
+            kernelTimedRetries,
+            kernelEnabled,
+            hasStandaloneJobs);
+        var legacyPools = new List<string>(owners.Count);
+        foreach (var (pool, owner) in owners)
+        {
+            bool isLegacy = owner.Match(
+                static () => false,
+                static () => false,
+                static () => false,
+                static () => true);
+            if (isLegacy)
+            {
+                legacyPools.Add(pool);
+            }
+        }
+
+        return legacyPools.ToArray();
+    }
+
+    private async ValueTask<(bool Executed, StepExecutionOutcome? Outcome)> ExecuteScopedStepAsync(
+        IStepExecutor stepExecutor,
+        StepExecutionRequest request,
+        Guid runKey,
+        int attempt,
+        CancellationToken cancellationToken)
+    {
+        await this.grantRegistry.WaitForSupersededActiveAsync(runKey, revision: 0, attempt, request.LeaseId, cancellationToken);
+        using var dispatchToken = this.grantRegistry.TryActivate(runKey, revision: 0, attempt, request.LeaseId);
+        if (!dispatchToken.IsValid)
+        {
+            return (false, null);
+        }
+
+        var outcome = await this.grantRegistry.ExecuteAsync(stepExecutor, request, in dispatchToken, cancellationToken);
+        if (outcome.YieldRecheckAt is not null)
+        {
+            dispatchToken.MarkYielded();
+        }
+
+        return (true, outcome);
     }
 
     /// <remarks>
@@ -578,7 +627,18 @@ internal sealed partial class DirectStepExecutionService(
                 return;
             }
 
-            stepOutcome = await stepExecutor.ExecuteAsync(request, active.Token);
+            var (executed, scopedOutcome) = await this.ExecuteScopedStepAsync(
+                stepExecutor,
+                request,
+                PoolGrantRegistry.DeriveRunId(claim.Address),
+                currentAttempt,
+                active.Token);
+            if (!executed || scopedOutcome is null)
+            {
+                return;
+            }
+
+            stepOutcome = scopedOutcome;
             if (stepOutcome.YieldRecheckAt is not null)
             {
                 break;

@@ -39,10 +39,10 @@ public sealed partial class BifrostServerTests
     ];
 
     private static readonly System.Text.RegularExpressions.Regex ServerWaitCall =
-        new(@"bifrost_server\.(read_workflow_snapshots|register_wait|apply_wait_inputs)_v1\(", System.Text.RegularExpressions.RegexOptions.Compiled);
+        new(@"bifrost_server\.(read_workflow_snapshots|register_waits_batch|deliver_signals_batch|apply_wait_inputs)_v1\(", System.Text.RegularExpressions.RegexOptions.Compiled);
 
     private static readonly System.Text.RegularExpressions.Regex ServerNewProtocolCall = new(
-        @"bifrost_server\.(read_workflow_snapshots|register_wait|start_children|apply_wait_inputs|renew_leases|hand_off_cross_pool|migrate_run|abandon_run|claim_emission_relays|settle_emission_relays|publish_program|activate_program|claim_workflow_names|retire_program|publish_adapter|read_program_catalog)_v1\(",
+        @"bifrost_server\.(read_workflow_snapshots|register_waits_batch|start_children_batch|deliver_signals_batch|apply_wait_inputs|renew_leases|hand_off_cross_pool|migrate_run|abandon_run|claim_emission_relays|settle_emission_relays|publish_program|activate_program|claim_workflow_names|retire_program|publish_adapter|read_program_catalog)_v1\(",
         System.Text.RegularExpressions.RegexOptions.Compiled);
 
     /// <summary>

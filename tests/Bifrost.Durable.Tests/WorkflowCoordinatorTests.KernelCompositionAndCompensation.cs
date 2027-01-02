@@ -1759,7 +1759,7 @@ public sealed partial class WorkflowCoordinatorTests
         var conn = connScope.Connection;
         await using var cmd = new NpgsqlCommand(
             """
-            SELECT COALESCE(wr.staged_dispatch->>'i', cp.staged_dispatch->>'i'), wr.active_work_id
+            SELECT COALESCE(NULLIF(wr.staged_dispatch, '')::jsonb->>'i', NULLIF(cp.staged_dispatch, '')::jsonb->>'i'), wr.active_work_id
             FROM bifrost_server.workflow_run AS wr
             LEFT JOIN LATERAL (
                 SELECT wc.staged_dispatch

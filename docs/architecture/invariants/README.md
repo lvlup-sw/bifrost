@@ -29,6 +29,8 @@ collects the mechanical grep and structural patterns per invariant.
 | [U-19](U-19-state-determines-available-operations.md) | — | State determines available operations | blocking |
 | [U-20](U-20-benchmark-parity.md) | — | Benchmark parity and durability barrier enforcement | blocking |
 | [U-21](U-21-canonical-substrate-and-zero-arrow.md) | — | Each class of plumbing has one canonical owner, and every callable keeps its control flow within two levels | blocking |
+| [U-22](U-22-representation-conservation-and-amortized-execution.md) | — | Hot-path payloads conserve one canonical UTF-8 or typed representation, topology and digests are precomputed once, and PostgreSQL OLTP writes amortize shared contention rows under generic plans | blocking |
+| [U-23](U-23-single-path-cutover-live-wiring-and-optimal-defaults.md) | — | Changes cut over to one clean path with zero legacy shims, every new code path and SQL function is wired in production across hosts, and optimizations are active in out-of-the-box defaults | blocking |
 
 ## Two representations, one catalog
 
@@ -38,7 +40,7 @@ collects the mechanical grep and structural patterns per invariant.
   design and review time through [`.remit.yml`](../../../.remit.yml). Its
   `references` point back here.
 
-U-10 to U-19 take their text from Part I of [the portable workflows design](../../designs/2026-12-17-portable-workflows-dotnet-runtime.md). U-21 comes from the plumbing audit of December 2026 and adds `BFI019`–`BFI026`, `BFT000` and `BFT005`–`BFT008`. All analyzer rules (`BFI000`–`BFI026`, `BFT000`–`BFT008`) and SQL gates (`PG001`–`PG008`) are active across Rings 1–3, and [`eng/conventions/exceptions.json`](../../../eng/conventions/exceptions.json) is permanently locked empty (`allowNew: false`).
+U-10 to U-19 take their text from Part I of [the portable workflows design](../../designs/2026-12-17-portable-workflows-dotnet-runtime.md). U-21 comes from the plumbing audit of December 2026 and adds `BFI019`–`BFI026`, `BFT000` and `BFT005`–`BFT008`. U-22 comes from the v4.2.0-rc2 runtime and PostgreSQL kernel profiling campaign and adds `BFI029`–`BFI031` and `PG014`–`PG016` alongside tightened `BFI005`, `BFI021`, `BFI022`, `BFI028`, and rewired `PG006`. U-23 comes from the January 2027 single-path cutover, live-wiring, and default-parity audit and adds `BFI032`–`BFI034`, `BFT009`, and `PG017`–`PG018`. All active analyzer rules (`BFI000`–`BFI032`, `BFT000`–`BFT009`) and SQL gates (`PG001`–`PG016`, `PG018`) run as errors across Rings 1–3, and [`eng/conventions/exceptions.json`](../../../eng/conventions/exceptions.json) is permanently locked empty (`allowNew: false`).
 
 Change them together. `tests/Bifrost.Architecture.Tests` asserts that every
 `U-N` in the catalog has exactly one `U-N-*.md` here and vice versa, and that

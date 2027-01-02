@@ -34,9 +34,13 @@ public sealed class WorkflowStoreUpgradeTests
         const string heap = "SELECT pg_relation_filenode('bifrost_server.workflow_run')::bigint";
         var before = await ScalarAsync<long>(source, heap);
 
-        await ApplyCurrentAsync(source, "workflow");
+        await ApplyToAsync(source, "workflow", "20261226000012_OnDemandWakePlan");
 
         await Assert.That(await ScalarAsync<long>(source, heap)).IsEqualTo(before);
+        await ApplyToAsync(source, "workflow", "20261231000024_AmortizedUtf8KernelAndGenericPlans");
+        long afterUtf8Cutover = await ScalarAsync<long>(source, heap);
+        await ApplyCurrentAsync(source, "workflow");
+        await Assert.That(await ScalarAsync<long>(source, heap)).IsEqualTo(afterUtf8Cutover);
         await Assert.That(await ScalarAsync<long>(source, "SELECT count(*) FROM bifrost_server.workflow_run")).IsEqualTo(2L);
     }
 
@@ -52,6 +56,12 @@ public sealed class WorkflowStoreUpgradeTests
         await Assert.That(released.State).IsEqualTo("pending");
         await Assert.That(await ScalarAsync<long>(source, "SELECT count(*) FROM bifrost_workflow_history.history")).IsEqualTo(3L);
         await ExecuteAsync(source, Seed);
+        await ExecuteAsync(source, """
+            UPDATE bifrost_server.workflow_run
+            SET staged_dispatch = '{"jobName":"take","jobVersion":2,"operationKey":"op","requestSchemaId":"in","deadlineUtc":"2031-01-01T00:00:00Z","request":{"keep":null},"pool":"p","fairnessKey":"f"}'
+            WHERE scope = 'scope-run';
+            UPDATE bifrost_server.workflow_checkpoint SET staged_dispatch = '{"j":"pay","k":"paid","q":null}';
+            """);
 
         var refused = await Assert.ThrowsAsync<InvalidOperationException>(async () => await ServerWorkflowRuntime.InitializeStorageAsync(source));
         await Assert.That(refused).IsNotNull();
@@ -62,7 +72,7 @@ public sealed class WorkflowStoreUpgradeTests
 
         var current = await PlanAsync(source);
         await Assert.That(current.State).IsEqualTo("current");
-        await Assert.That(await ScalarAsync<long>(source, "SELECT count(*) FROM bifrost_workflow_history.history")).IsEqualTo(16L);
+        await Assert.That(await ScalarAsync<long>(source, "SELECT count(*) FROM bifrost_workflow_history.history")).IsEqualTo(25L);
         await Assert.That(await ScalarAsync<bool>(
             source,
             """
@@ -85,11 +95,19 @@ public sealed class WorkflowStoreUpgradeTests
             """
             SELECT count(*) = 2
                 AND count(*) FILTER (WHERE deduplication_id = 'sig-1' AND signal_name = 'paid' AND NOT consumed
-                    AND payload = '{"amount":12}'::jsonb) = 1
+                    AND payload::jsonb = '{"amount":12}'::jsonb) = 1
                 AND count(*) FILTER (WHERE deduplication_id = 'sig-2' AND consumed) = 1
             FROM bifrost_server.workflow_signal
             """)).IsTrue();
-        await Assert.That(await ScalarAsync<long>(source, "SELECT count(*) FROM bifrost_server.workflow_checkpoint WHERE state_envelope = '{\"order\":7}'::jsonb AND revision = 4")).IsEqualTo(1L);
+        await Assert.That(await ScalarAsync<bool>(source, """
+            SELECT staged_dispatch::jsonb = '{"j":"take","v":2,"k":"op","s":"in","u":"2031-01-01T00:00:00Z","q":{"keep":null},"o":"p","f":"f"}'::jsonb
+            FROM bifrost_server.workflow_run WHERE scope = 'scope-run'
+            """)).IsTrue();
+        await Assert.That(await ScalarAsync<bool>(source, """
+            SELECT staged_dispatch::jsonb = '{"j":"pay","k":"paid","q":null}'::jsonb
+            FROM bifrost_server.workflow_checkpoint WHERE revision = 4
+            """)).IsTrue();
+        await Assert.That(await ScalarAsync<long>(source, "SELECT count(*) FROM bifrost_server.workflow_checkpoint WHERE state_envelope::jsonb = '{\"order\":7}'::jsonb AND revision = 4")).IsEqualTo(1L);
         await Assert.That(await ScalarAsync<long>(source, "SELECT count(*) FROM bifrost_server.workflow_operator_event")).IsEqualTo(1L);
         await Assert.That(await ScalarAsync<long>(source, "SELECT count(*) FROM bifrost_server.workflow_slot")).IsEqualTo(1L);
         await Assert.That(await ScalarAsync<long>(source, "SELECT count(*) FROM bifrost_server.deployment WHERE deployment_id = 'dep-1'")).IsEqualTo(1L);
@@ -196,12 +214,15 @@ public sealed class WorkflowStoreUpgradeTests
         await FencedCommit.CommitOnceAsync(workflowTx);
     }
 
-    private static async Task ApplyCurrentAsync(NpgsqlDataSource dataSource, string store)
+    private static Task ApplyCurrentAsync(NpgsqlDataSource dataSource, string store) =>
+        ApplyToAsync(dataSource, store, SchemaMigrator.CurrentTarget(store));
+
+    private static async Task ApplyToAsync(NpgsqlDataSource dataSource, string store, string target)
     {
         await using var connectionScope = await WorkflowConnectionScope.OpenAsync(dataSource);
         var connection = connectionScope.Connection;
         await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted);
-        await SchemaMigrator.ApplyAsync(store, SchemaMigrator.CurrentTarget(store), transaction);
+        await SchemaMigrator.ApplyAsync(store, target, transaction);
         await FencedCommit.CommitOnceAsync(transaction);
     }
 

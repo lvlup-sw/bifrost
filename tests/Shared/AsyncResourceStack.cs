@@ -124,6 +124,38 @@ internal sealed partial class AsyncResourceStack : IAsyncDisposable
         return process;
     }
 
+    /// <summary>
+    /// Starts a background test loop with a linked cancellation token and registers unconditional
+    /// cancel-and-await teardown on the LIFO stack so it always exits before earlier host or database cleanup.
+    /// </summary>
+    /// <param name="loop">The background loop delegate.</param>
+    /// <param name="parentToken">The test cancellation token.</param>
+    /// <returns>The running background task.</returns>
+    public Task StartBackgroundTask(Func<CancellationToken, Task> loop, CancellationToken parentToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(loop);
+        var linked = CancellationTokenSource.CreateLinkedTokenSource(parentToken);
+        Task background = loop(linked.Token);
+        this.Push(async () =>
+        {
+            try
+            {
+                await linked.CancelAsync();
+#pragma warning disable VSTHRD003
+                await background;
+#pragma warning restore VSTHRD003
+            }
+            catch (OperationCanceledException) when (linked.IsCancellationRequested)
+            {
+            }
+            finally
+            {
+                linked.Dispose();
+            }
+        });
+        return background;
+    }
+
     /// <inheritdoc/>
     public async ValueTask DisposeAsync()
     {

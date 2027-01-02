@@ -160,7 +160,7 @@ public partial class WorkflowExecutionBenchmarks
 
     private sealed class BenchContinuationBindings : IContinuationBindings
     {
-        public JsonElement Invoke(BindingReference binding, ImmutableArray<JsonElement> arguments)
+        public JsonElement Invoke(BindingReference binding, ReadOnlySpan<JsonElement> arguments)
         {
             var state = arguments[0].Deserialize(ExecutionBenchJsonContext.Default.BenchmarkWorkflowState)!;
             var updated = binding.Id switch

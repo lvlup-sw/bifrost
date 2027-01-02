@@ -104,16 +104,6 @@ internal static class AuthenticatedRouteBuilders
         string pattern,
         Delegate handler) => endpoints.MapGet(pattern, handler).WithMetadata(OperatorMetadata);
 
-    /// <summary>Maps a tenant/operator-authenticated PUT route.</summary>
-    /// <param name="endpoints">The endpoint route builder.</param>
-    /// <param name="pattern">The route pattern.</param>
-    /// <param name="handler">The request handler delegate.</param>
-    /// <returns>The configured endpoint convention builder.</returns>
-    public static RouteHandlerBuilder MapOperatorPutRoute(
-        this IEndpointRouteBuilder endpoints,
-        string pattern,
-        Delegate handler) => endpoints.MapPut(pattern, handler).WithMetadata(OperatorMetadata);
-
     /// <summary>Maps an explicitly unauthenticated liveness or readiness health endpoint.</summary>
     /// <param name="endpoints">The endpoint route builder.</param>
     /// <param name="pattern">The health route pattern.</param>
@@ -366,19 +356,6 @@ internal static class BoundedIngress
 /// <summary>Single outbound HTTP/2 client factory chokepoint for <c>Bifrost.Server</c> (DR-29, BFI012).</summary>
 internal static class Http2RelayClient
 {
-    /// <summary>Creates an HTTP/2-exact request message.</summary>
-    /// <param name="method">The HTTP method.</param>
-    /// <param name="requestUri">The target URI.</param>
-    /// <param name="content">Optional request content.</param>
-    /// <returns>An <see cref="HttpRequestMessage"/> pinned to HTTP/2 exact.</returns>
-    public static HttpRequestMessage CreateRequest(HttpMethod method, string requestUri, HttpContent? content = null) =>
-        new(method, requestUri)
-        {
-            Version = HttpVersion.Version20,
-            VersionPolicy = HttpVersionPolicy.RequestVersionExact,
-            Content = content,
-        };
-
     /// <summary>Creates an HTTP/2-exact request message.</summary>
     /// <param name="method">The HTTP method.</param>
     /// <param name="requestUri">The target URI.</param>

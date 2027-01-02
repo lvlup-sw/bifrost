@@ -10,13 +10,11 @@ import type { ActionGuaranteeV1 } from "./ActionGuaranteeV1.js";
 import type { ActionReferenceV1 } from "./ActionReferenceV1.js";
 import type { AuthorityRequirementV1 } from "./AuthorityRequirementV1.js";
 import type { StepConfigurationDefinition } from "./StepConfigurationDefinition.js";
-import type { StepRuntime } from "./StepRuntime.js";
 import type { TypedContractRefV1 } from "./TypedContractRefV1.js";
 import { ActionGuaranteeV1Schema } from "./ActionGuaranteeV1.js";
 import { ActionReferenceV1Schema } from "./ActionReferenceV1.js";
 import { AuthorityRequirementV1Schema } from "./AuthorityRequirementV1.js";
 import { StepConfigurationDefinitionSchema } from "./StepConfigurationDefinition.js";
-import { StepRuntimeSchema } from "./StepRuntime.js";
 import { TypedContractRefV1Schema } from "./TypedContractRefV1.js";
 
 export interface ApprovalStep {
@@ -25,7 +23,6 @@ export interface ApprovalStep {
   "stepName": string;
   "instanceName"?: string;
   "isTerminal": boolean;
-  "runtime"?: StepRuntime;
   "configuration"?: StepConfigurationDefinition;
   "action"?: ActionReferenceV1;
   "completion"?: ActionGuaranteeV1;
@@ -41,7 +38,6 @@ export const ApprovalStepSchema: z.ZodType<ApprovalStep, Record<string, unknown>
     "stepName": z.string(),
     "instanceName": z.string().optional(),
     "isTerminal": z.boolean(),
-    "runtime": StepRuntimeSchema.optional(),
     "configuration": z.lazy(() => StepConfigurationDefinitionSchema).optional(),
     "action": ActionReferenceV1Schema.optional(),
     "completion": ActionGuaranteeV1Schema.optional(),

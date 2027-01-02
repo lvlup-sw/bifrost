@@ -173,53 +173,6 @@ internal sealed class JsonValue
     /// <returns>The boolean value or <see langword="null"/>.</returns>
     public bool? AsBoolOrNull() => this.Kind == JsonKind.Boolean ? this._boolean : (bool?)null;
 
-    // An integer lexeme outside int range fails CLOSED (returns null) rather than silently
-    // wrapping via unchecked truncation (e.g. 4000000000 -> -294967296), which would corrupt a
-    // maxAttempts / maxIterations / maxForks slot into a nonsensical value.
-    //
-    // Tolerate a fractional/exponential lexeme in an integer slot (e.g. "5.0"), but still fail
-    // closed when the value is outside int range instead of wrapping.
-
-    /// <summary>Gets the value as an <see cref="int"/>, or <see langword="null"/> when this node is not a number.</summary>
-    /// <returns>The integer value or <see langword="null"/>.</returns>
-    public int? AsIntOrNull()
-    {
-        if (this.Kind != JsonKind.Number || this._text is null)
-        {
-            return null;
-        }
-
-        if (int.TryParse(this._text, NumberStyles.Integer, CultureInfo.InvariantCulture, out var i))
-        {
-            return i;
-        }
-
-        if (long.TryParse(this._text, NumberStyles.Integer, CultureInfo.InvariantCulture, out var l))
-        {
-            return l >= int.MinValue && l <= int.MaxValue ? (int)l : (int?)null;
-        }
-
-        if (double.TryParse(this._text, NumberStyles.Float, CultureInfo.InvariantCulture, out var d))
-        {
-            return d >= int.MinValue && d <= int.MaxValue ? (int)d : (int?)null;
-        }
-
-        return null;
-    }
-
-    /// <summary>Gets the value as a <see cref="double"/>, or <see langword="null"/> when this node is not a number.</summary>
-    /// <returns>The double value or <see langword="null"/>.</returns>
-    public double? AsDoubleOrNull()
-    {
-        if (this.Kind != JsonKind.Number || this._text is null)
-        {
-            return null;
-        }
-
-        return double.TryParse(this._text, NumberStyles.Float, CultureInfo.InvariantCulture, out var d)
-            ? d
-            : (double?)null;
-    }
 }
 
 /// <summary>

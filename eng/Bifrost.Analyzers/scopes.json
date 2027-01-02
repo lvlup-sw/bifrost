@@ -124,7 +124,6 @@
               "bifrost_allocation.intent",
               "bifrost_allocation.open_work",
               "bifrost_allocation.outcome",
-              "bifrost_allocation.pool_ordinary_cursor",
               "bifrost_allocation.workflow_pending",
               "bifrost_effects.review_case",
               "bifrost_recovery_control.bucket_directory",
@@ -138,41 +137,41 @@
               "bifrost_server.admit_queued_carrier_v1",
               "bifrost_server.advance_leases_v2",
               "bifrost_server.apply_wait_inputs_v1",
-              "bifrost_server.claim_due_waits_v1",
+              "bifrost_server.claim_due_waits_v2",
               "bifrost_server.claim_expired_leases_v2",
               "bifrost_server.claim_queued_leases_v2",
-              "bifrost_server.commit_lane_batch_v1",
               "bifrost_server.commit_transition_v1",
+              "bifrost_server.deliver_signals_batch_v1",
               "bifrost_server.domain_invocation_inbox",
               "bifrost_server.domain_invocation_outbox",
+              "bifrost_server.enqueue_caller_tx_run_v1",
               "bifrost_server.finish_carriers_v2",
               "bifrost_server.hand_off_cross_pool_v1",
               "bifrost_server.hand_off_lease_compact_v1",
               "bifrost_server.hand_off_lease_v2",
               "bifrost_server.hand_off_v2",
               "bifrost_server.kernel_side_records_v1",
-              "bifrost_server.lock_children_parents_v1",
               "bifrost_server.migrate_run_v1",
               "bifrost_server.park_carrier_v1",
               "bifrost_server.park_timed_wait_v1",
               "bifrost_server.read_wake_plan_v1",
               "bifrost_server.read_workflow_snapshots_v1",
               "bifrost_server.record_no_progress_fault_v1",
-              "bifrost_server.register_wait_v1",
+              "bifrost_server.register_waits_batch_v1",
               "bifrost_server.release_carriers_v1",
               "bifrost_server.release_slot_v2",
               "bifrost_server.require_recovery_epoch_v1",
               "bifrost_server.rotate_carrier_v1",
+              "bifrost_server.rotate_step_leases_batch_v1",
               "bifrost_server.settle_batch_group_v1",
               "bifrost_server.stamp_held_settlements_v1",
-              "bifrost_server.start_children_v1",
-              "bifrost_server.workflow_attempt_event",
+              "bifrost_server.start_children_batch_v1",
               "bifrost_server.workflow_checkpoint",
-              "bifrost_server.workflow_lane_state",
               "bifrost_server.workflow_operator_event",
               "bifrost_server.workflow_queue",
               "bifrost_server.workflow_rollback",
               "bifrost_server.workflow_run",
+              "bifrost_server.workflow_signal",
               "bifrost_server.workflow_slot",
               "bifrost_server.workflow_timer",
               "bifrost_server.yield_carrier_v1"
@@ -193,6 +192,7 @@
               "bifrost_allocation.supervisor_launch",
               "bifrost_allocation.workflow_pending",
               "bifrost_server.release_slot_v2",
+              "bifrost_server.renew_leases_v1",
               "bifrost_server.workflow_activation",
               "bifrost_server.workflow_approval",
               "bifrost_server.workflow_arm_outcome",
@@ -207,6 +207,7 @@
               "bifrost_server.workflow_history",
               "bifrost_server.workflow_join_barrier",
               "bifrost_server.workflow_operator_event",
+              "bifrost_server.workflow_parked_run",
               "bifrost_server.workflow_queue",
               "bifrost_server.workflow_rollback",
               "bifrost_server.workflow_run",
@@ -254,8 +255,7 @@
               "bifrost_effects.event",
               "bifrost_effects.review_case",
               "bifrost_server.materialize_carrier_v2",
-              "bifrost_server.workflow_run",
-              "bifrost_server.workflow_slot"
+              "bifrost_server.write_attempt_step_memos_batch_v1"
             ],
             "Bifrost.Server.ServerDeploymentRegistry": [
               "bifrost_allocation.intent",
@@ -306,6 +306,7 @@
               "bifrost_server.workflow_child_link",
               "bifrost_server.workflow_join_barrier",
               "bifrost_server.workflow_operator_event",
+              "bifrost_server.workflow_parked_run",
               "bifrost_server.workflow_queue",
               "bifrost_server.workflow_run",
               "bifrost_server.workflow_signal",
@@ -602,6 +603,7 @@
         }
       ]
     },
+
     "BFI004": {
       "projects": [
         "Bifrost.Durable",
@@ -640,9 +642,13 @@
         "Bifrost.Durable.Workflow.Kernel.WorkflowKernel+RecoveryEpochClaim"
       ]
     },
+
     "BFI005": {
       "projects": [
-        "Bifrost"
+        "Bifrost",
+        "Bifrost.Durable",
+        "Bifrost.Infrastructure",
+        "Bifrost.Server"
       ],
       "deterministic": [
         "Bifrost.Execution.Continuation.WorkflowPlanner",
@@ -675,6 +681,7 @@
         "System.Environment.TickCount64"
       ]
     },
+
     "BFI007": {
       "projects": [
         "Bifrost.Durable",
@@ -685,6 +692,7 @@
         "Bifrost.Durable.Workflow.WorkflowSuccessor"
       ]
     },
+
     "BFI009": {
       "projects": [
         "Bifrost.Durable",
@@ -704,9 +712,12 @@
         "Bifrost.Durable.Workflow.Kernel.WorkflowKernel+BatchSettleCode",
         "Bifrost.Durable.Workflow.Kernel.WorkflowKernel+BatchMemberResult",
         "Bifrost.Execution.Continuation.WorkflowCodeOutcome`1",
+        "Bifrost.Durable.Workflow.PoolExecutionOwner",
+        "Bifrost.Durable.Workflow.Kernel.StagedDispatchEnvelope",
         "Bifrost.Server.LeaseFenceStatus"
       ]
     },
+
     "BFI002": {
       "projects": [
         "Bifrost.Durable",
@@ -724,6 +735,7 @@
       ],
       "entryPoint": "caller-owned transaction commit boundary (DirectoryTransaction / CellTransaction)"
     },
+
     "BFI003": {
       "projects": [
         "Bifrost.Durable",
@@ -739,26 +751,44 @@
       ],
       "entryPoint": "CommittedMoveReceipt or AuthorizedEscrowCertificate post-commit witness"
     },
+
     "BFI006": {
       "projects": [
         "Bifrost.Durable",
         "Bifrost.Server"
       ],
-      "owners": [
-        "Bifrost.Durable.Allocation.PostgresWorkDispatcher",
-        "Bifrost.Durable.Workflow.Kernel.WorkflowKernel",
-        "Bifrost.Durable.Workflow.Kernel.WorkflowKernel`2",
-        "Bifrost.Durable.Workflow.EmbeddedWorkflowKernelService",
-        "Bifrost.Durable.Workflow.Kernel.DispatcherKernelWorkerPool"
-      ],
-      "symbols": [
-        "Bifrost.Durable.Allocation.PostgresWorkDispatcher.TryDispatchReservedDirectGrant"
-      ],
-      "receipts": [
-        "Bifrost.Durable.Workflow.SlotReservation"
-      ],
-      "entryPoint": "PostgresWorkDispatcher.TryDispatchReservedDirectGrant(ref SlotReservation, grant)"
+      "restrictions": [
+        {
+          "symbols": [
+            "Bifrost.Durable.Allocation.PostgresWorkDispatcher.TryDispatchReservedDirectGrant"
+          ],
+          "owners": [
+            "Bifrost.Durable.Allocation.PostgresWorkDispatcher",
+            "Bifrost.Durable.Workflow.Kernel.WorkflowKernel",
+            "Bifrost.Durable.Workflow.Kernel.WorkflowKernel`2",
+            "Bifrost.Durable.Workflow.EmbeddedWorkflowKernelService",
+            "Bifrost.Durable.Workflow.Kernel.DispatcherKernelWorkerPool"
+          ],
+          "receipts": [
+            "Bifrost.Durable.Workflow.SlotReservation"
+          ],
+          "entryPoint": "PostgresWorkDispatcher.TryDispatchReservedDirectGrant(ref SlotReservation, grant)"
+        },
+        {
+          "symbols": [
+            "Bifrost.Durable.Workflow.IStepExecutor.ExecuteAsync"
+          ],
+          "owners": [
+            "Bifrost.Durable.Workflow.PoolGrantRegistry"
+          ],
+          "receipts": [
+            "Bifrost.Durable.Workflow.StepDispatchToken"
+          ],
+          "entryPoint": "PoolGrantRegistry.ExecuteAsync(IStepExecutor, StepExecutionRequest, in StepDispatchToken, CancellationToken)"
+        }
+      ]
     },
+
     "BFI008": {
       "projects": [
         "Bifrost",
@@ -815,6 +845,7 @@
       ],
       "entryPoint": "TrackedLoopOwner.StartLoop / BatchDrainRunner.ForEachIsolatedAsync"
     },
+
     "BFI010": {
       "projects": [
         "Bifrost",
@@ -828,6 +859,7 @@
       ],
       "entryPoint": "[ProviderCapability] / [WorkflowVerb] with RequiredMember and TestBinding"
     },
+
     "BFI011": {
       "projects": [
         "Bifrost",
@@ -868,11 +900,13 @@
       ],
       "scopedResources": [
         "Bifrost.Durable.Workflow.SlotReservation",
+        "Bifrost.Durable.Workflow.StepDispatchToken",
         "Bifrost.Postgres.WorkflowConnectionScope",
         "Bifrost.Schema.Postgres.WorkflowConnectionScope"
       ],
       "entryPoint": "using var, await using var, immediate ownership transfer, or a single WorkflowConnectionScope"
     },
+
     "BFI012": {
       "projects": [
         "Bifrost.Server"
@@ -883,6 +917,7 @@
       ],
       "entryPoint": "BoundedIngress.ReadAsync or Http2RelayClient"
     },
+
     "BFI013": {
       "projects": [
         "Bifrost.Agents.AgentFramework.Npgsql.Tests",
@@ -922,8 +957,12 @@
         "Bifrost.WorkerRunner.Docker.Tests",
         "Bifrost.WorkerRunner.Testing.Tests"
       ],
+      "owners": [
+        "Bifrost.Durable.Tests.WorkflowCoordinatorTests+HostedDrainBenchmarkCounters"
+      ],
       "entryPoint": "DeterministicLatch, async/await, StrictSequenceAssert, and AsyncResourceStack"
     },
+
     "BFI014": {
       "projects": [
         "AgenticCoder",
@@ -1015,6 +1054,7 @@
       ],
       "entryPoint": "declaration XML doc rationale, null-check guard, or eliminate postfix !"
     },
+
     "BFI015": {
       "projects": [
         "Bifrost.Durable",
@@ -1022,6 +1062,7 @@
       ],
       "entryPoint": "[CanonicalTransition] primary constructor or [ClosedOutcome]"
     },
+
     "BFI016": {
       "projects": [
         "Bifrost.Durable",
@@ -1029,6 +1070,7 @@
       ],
       "entryPoint": "ContentCheckedOperation<TDecision> or IdentityOnlyOperation"
     },
+
     "BFI017": {
       "projects": [
         "Bifrost.Server"
@@ -1038,6 +1080,7 @@
       ],
       "entryPoint": "AuthenticatedRouteBuilders (MapPeer/Worker/Operator/ExplicitlyPublicHealth)"
     },
+
     "BFI018": {
       "projects": [
         "Bifrost",
@@ -1405,6 +1448,18 @@
           "Bifrost.WorkerRunner.Docker",
           "Bifrost.WorkerRunner.Hosting",
           "Bifrost.WorkerRunner.Testing"
+        ],
+        "threadScratchOwners": [
+          "Bifrost.Buffers.PooledJsonWriterScope",
+          "Bifrost.Buffers.PooledLeaseToken",
+          "Bifrost.Concurrency.ThreadHandle",
+          "Bifrost.Contracts.Buffers.PooledJsonWriterScope",
+          "Bifrost.Contracts.Buffers.PooledLeaseToken",
+          "Bifrost.Execution.Portable.PortableBudget",
+          "Bifrost.Execution.Portable.PortableFrame",
+          "Bifrost.Execution.Portable.PortableInputCheck",
+          "Bifrost.Infrastructure.Ledgers.TaskLedger",
+          "Bifrost.Schema.Buffers.PooledLeaseToken"
         ]
       },
       "entryPoint": "PooledArrayLease<T>, ValueByteBuffer, PooledByteBufferWriter, BoundedStreamReader, NdjsonPipeReader, Utf8Sha256, VectorMath, or BoundedCache"
@@ -1451,22 +1506,55 @@
       "lists": {
         "writerOwners": [
           "Bifrost.Buffers.PooledJsonWriterScope",
-          "Bifrost.Contracts.Buffers.PooledJsonWriterScope",
-          "Bifrost.Generators.Helpers.PooledJsonWriterScope"
+          "Bifrost.Contracts.Buffers.PooledJsonWriterScope"
         ],
         "sortOwners": [
           "Bifrost.Buffers.CanonicalJson"
         ],
         "detachOwners": [
           "Bifrost.Buffers.DetachedJson"
+        ],
+        "optionsOwners": [
+          "Bifrost.Buffers.BifrostJsonOptions",
+          "Bifrost.Contracts.Buffers.BifrostJsonOptions",
+          "Bifrost.Contracts.ContractsJson",
+          "Bifrost.Contracts.Codegen.AgwfCatalogEmitter"
+        ],
+        "zeroAllocTargets": [
+          "Bifrost.Buffers.CanonicalJson",
+          "Bifrost.Durable.Workflow.CanonicalJsonDigest",
+          "Bifrost.Durable.Workflow.DurableCoordinator",
+          "Bifrost.Durable.Workflow.DurableOutcomeWriter",
+          "Bifrost.Durable.Workflow.Recovery.RecoveryPostgresSnapshot",
+          "Bifrost.Execution.Continuation.ContinuationPlanner",
+          "Bifrost.Execution.Continuation.WorkflowPlanner",
+          "Bifrost.Execution.LocalWorkflowRunner",
+          "Bifrost.Execution.Portable.PortableFrame",
+          "Bifrost.Execution.Portable.PortableInputCheck"
+        ],
+        "utf16ParseOwners": [
+          "Bifrost.Contracts.Codegen.AgwfCatalogEmitter",
+          "Bifrost.Contracts.Codegen.OntologyContractEmitter",
+          "Bifrost.Contracts.Codegen.RecordEmitter",
+          "Bifrost.Contracts.SchemaDiff.JsonSchemaDiff",
+          "Bifrost.Generators.ServiceModel.Compilation.PortableCostModel",
+          "Bifrost.Generators.ServiceModel.Compilation.PortableServiceReader",
+          "Bifrost.Generators.ServiceModel.Compilation.PortableTypeChecker",
+          "Bifrost.Services.Compilation.PortableCostModel",
+          "Bifrost.Services.Compilation.PortableServiceReader",
+          "Bifrost.Services.Compilation.PortableTypeChecker",
+          "Bifrost.Services.Compilation.ServiceCompiler"
         ]
       },
       "settings": {
         "writerEntryPoint": "PooledJsonWriterScope.Rent, RentRelaxed, RentForTarget or RentForStream in a using declaration",
         "sortEntryPoint": "CanonicalJson.WriteTo or CanonicalJsonDigest.ComputeHex, ComputeCanonicalText or MatchesHex",
-        "detachEntryPoint": "DetachedJson.ParseElement or DetachedJson.TryParseElement"
+        "detachEntryPoint": "DetachedJson.ParseElement or DetachedJson.TryParseElement",
+        "optionsEntryPoint": "BifrostJsonOptions.Create, WebRelaxed, or WithRelaxedEscaping",
+        "zeroAllocEntryPoint": "JsonMarshal.GetRawUtf8Value or JsonMarshal.GetRawUtf8PropertyName",
+        "utf16ParseEntryPoint": "DetachedJson.ParseElement(ReadOnlySpan<byte>) or Utf8JsonReader over UTF-8 bytes"
       },
-      "entryPoint": "PooledJsonWriterScope.Rent, CanonicalJsonDigest, or DetachedJson.Parse"
+      "entryPoint": "PooledJsonWriterScope.Rent, CanonicalJsonDigest, DetachedJson.Parse, or BifrostJsonOptions"
     },
 
     "BFI023": {
@@ -1656,6 +1744,7 @@
       "lists": {},
       "entryPoint": "using var, a [ResourcePrimitive] readonly struct scope, or a [RetryPolicy] driver"
     },
+
     "BFI027": {
       "projects": [
         "Bifrost",
@@ -1698,15 +1787,29 @@
         {
           "symbols": [
             "Bifrost.Execution.Continuation.IContinuationBindings.Invoke",
-            "Bifrost.Execution.Continuation.IActivatedContinuationBindings.Invoke"
+            "Bifrost.Execution.Continuation.IContinuationBindings.InvokeStateStep",
+            "Bifrost.Execution.Continuation.IContinuationBindings.InvokeGuard",
+            "Bifrost.Execution.Continuation.IContinuationBindings.InvokeInstant",
+            "Bifrost.Execution.Continuation.IContinuationBindings.InvokeOperationKey",
+            "Bifrost.Execution.Continuation.IContinuationBindings.InvokeJoin",
+            "Bifrost.Execution.Continuation.IContinuationBindings.MaterializeState",
+            "Bifrost.Execution.Continuation.IActivatedContinuationBindings.Invoke",
+            "Bifrost.Execution.Continuation.IActivatedContinuationBindings.InvokeStateStep",
+            "Bifrost.Execution.Continuation.IActivatedContinuationBindings.InvokeGuard",
+            "Bifrost.Execution.Continuation.IActivatedContinuationBindings.InvokeInstant",
+            "Bifrost.Execution.Continuation.IActivatedContinuationBindings.InvokeOperationKey",
+            "Bifrost.Execution.Continuation.IActivatedContinuationBindings.InvokeJoin",
+            "Bifrost.Execution.Continuation.IActivatedContinuationBindings.MaterializeState"
           ],
           "owners": [
+            "Bifrost.Execution.Continuation.IContinuationBindings",
+            "Bifrost.Execution.Continuation.IActivatedContinuationBindings",
             "Bifrost.Execution.Continuation.WorkflowCodeGateway",
             "Bifrost.Execution.Continuation.WorkflowActivation+CapturedBindings",
             "Bifrost.Execution.Portable.PortableFunctions",
             "Bifrost.Durable.Workflow.DurableActivationExecutionCache+ThreadScopedBindings"
           ],
-          "entryPoint": "WorkflowCodeGateway.Invoke or WorkflowCodeGateway.InvokeCloned"
+          "entryPoint": "WorkflowCodeGateway.Invoke, InvokeCloned, InvokeStateStep, InvokeGuard, InvokeInstant, InvokeOperationKey, TryInvokeJoin, or MaterializeState"
         },
         {
           "symbols": [
@@ -1730,6 +1833,329 @@
         }
       ],
       "entryPoint": "WorkflowCodeGateway, WorkflowPlanner.Try*, ContinuationPlanner.Try*, ChildSelectionRules.Try*, or DurableWorkflowCodeGateway"
+    },
+
+    "BFI028": {
+      "projects": [
+        "Bifrost.Durable",
+        "Bifrost.Server"
+      ],
+      "owners": [
+        "Bifrost.Durable.Allocation.PostgresAllocator",
+        "Bifrost.Durable.Workflow.Kernel.GroupCommitLane`2",
+        "Bifrost.Durable.Workflow.Kernel.WorkflowKernel+FencedCall",
+        "Bifrost.Durable.Workflow.Recovery.ManagedRecoveryRuntimeGate",
+        "Bifrost.Durable.Workflow.Recovery.PostgresRecoveryRuntimeGate"
+      ],
+      "entryPoint": "GroupCommitLane<TIn, TOut>",
+      "lists": {
+        "hotRoots": [
+          "Bifrost.Durable.Workflow.Admission.WorkflowAdmission.TryStartProducerAsync",
+          "Bifrost.Durable.Workflow.Kernel.EmbeddedWorkflowKernelService.RunSingleGrantIterationAsync",
+          "Bifrost.Server.Execution.HttpStepExecutor.ExecuteCoreInternalAsync"
+        ]
+      }
+    },
+
+    "BFI029": {
+      "projects": [
+        "Bifrost",
+        "Bifrost.AspNetCore",
+        "Bifrost.Client",
+        "Bifrost.Contracts",
+        "Bifrost.Durable",
+        "Bifrost.Infrastructure",
+        "Bifrost.Server",
+        "Bifrost.Server.Sdk"
+      ],
+      "lists": {
+        "identifierOwners": [
+          "Bifrost.Services.PortableIdentity",
+          "Bifrost.Services.PortablePlatform"
+        ]
+      },
+      "entryPoint": "PortableIdentity, FrozenDictionary<TKey, TValue>, or EnumMap<TEnum, TValue>"
+    },
+
+    "BFI030": {
+      "projects": [
+        "Bifrost",
+        "Bifrost.Durable",
+        "Bifrost.Infrastructure",
+        "Bifrost.Server"
+      ],
+      "lists": {
+        "yieldOwners": [
+          "Bifrost.Durable.Allocation.PostgresWorkDispatcher",
+          "Bifrost.Durable.Workflow.DurableCompletionBatch",
+          "Bifrost.Durable.Workflow.Kernel.WorkflowKernel`2",
+          "Bifrost.Durable.Workflow.Supervisor.InProcessStepExecutor",
+          "Bifrost.Durable.Workflow.Supervisor.InProcessWorkerLauncher",
+          "Bifrost.Execution.LocalPool",
+          "Bifrost.Execution.LocalWorkflowEntry",
+          "Bifrost.Execution.LocalWorkflowRunner",
+          "Bifrost.Server.HttpRemoteContinuationBindings",
+          "Bifrost.Server.ServerDeploymentRegistry",
+          "Bifrost.Server.ServerWorkflowRuntime"
+        ],
+        "hotAsyncTypes": [
+          "Bifrost.Durable.Workflow.Kernel.GroupCommitLane`2",
+          "Bifrost.Server.Execution.HttpStepExecutor"
+        ]
+      },
+      "entryPoint": "ValueTask<T>, a private static sync helper, or an IsAllDataRequested guard"
+    },
+
+    "BFI031": {
+      "projects": [
+        "Bifrost",
+        "Bifrost.Durable",
+        "Bifrost.Infrastructure",
+        "Bifrost.Server"
+      ],
+      "entryPoint": "CanonicalJsonDigest.MatchesHex, Manifest.HasContractScopedDigest, or the validated identity member directly"
+    },
+
+    "BFI032": {
+      "projects": [
+        "AgenticCoder",
+        "AgenticCoder.Tests",
+        "AgentsAndHttpIngress.Benchmarks",
+        "Bifrost",
+        "Bifrost.AgentFramework",
+        "Bifrost.Agents",
+        "Bifrost.Agents.AgentFramework",
+        "Bifrost.Agents.AgentFramework.Npgsql",
+        "Bifrost.Agents.AgentFramework.Npgsql.Tests",
+        "Bifrost.Agents.AgentFramework.Tests",
+        "Bifrost.Agents.Mcp",
+        "Bifrost.Agents.Mcp.Tests",
+        "Bifrost.Agents.Tests",
+        "Bifrost.Analyzers",
+        "Bifrost.Analyzers.Tests",
+        "Bifrost.Architecture.Tests",
+        "Bifrost.AspNetCore",
+        "Bifrost.Aspire",
+        "Bifrost.Benchmarks",
+        "Bifrost.Benchmarks.Tests",
+        "Bifrost.Caching.Fusion",
+        "Bifrost.Caching.Fusion.Tests",
+        "Bifrost.Client",
+        "Bifrost.Concurrency.Tests",
+        "Bifrost.Contracts",
+        "Bifrost.Contracts.Codegen",
+        "Bifrost.Contracts.Tests",
+        "Bifrost.Coverage",
+        "Bifrost.DbsfOracle",
+        "Bifrost.DispatchBenchmarks.Tests",
+        "Bifrost.Durable",
+        "Bifrost.Durable.EntityFrameworkCore",
+        "Bifrost.Durable.RabbitMQ",
+        "Bifrost.Durable.Redis",
+        "Bifrost.Durable.Redis.Tests",
+        "Bifrost.Durable.Tests",
+        "Bifrost.Durable.Wolverine",
+        "Bifrost.Durable.Wolverine.Tests",
+        "Bifrost.EntityFrameworkCore",
+        "Bifrost.EnumJson.SourceGeneration.Tests",
+        "Bifrost.Generators",
+        "Bifrost.Generators.Tests",
+        "Bifrost.IncidentMcp",
+        "Bifrost.Infrastructure",
+        "Bifrost.Infrastructure.Tests",
+        "Bifrost.Inspector",
+        "Bifrost.Inspector.Tests",
+        "Bifrost.ManagedWork",
+        "Bifrost.Ontology",
+        "Bifrost.Ontology.Embeddings",
+        "Bifrost.Ontology.Embeddings.Tests",
+        "Bifrost.Ontology.Generators",
+        "Bifrost.Ontology.Generators.Tests",
+        "Bifrost.Ontology.MCP",
+        "Bifrost.Ontology.MCP.Hosting",
+        "Bifrost.Ontology.MCP.Hosting.Tests",
+        "Bifrost.Ontology.MCP.Tests",
+        "Bifrost.Ontology.Npgsql",
+        "Bifrost.Ontology.Npgsql.Tests",
+        "Bifrost.Ontology.Tests",
+        "Bifrost.PackageConsumers",
+        "Bifrost.Platform.Contracts",
+        "Bifrost.Platform.Contracts.Tests",
+        "Bifrost.PrAssurance",
+        "Bifrost.Quartz",
+        "Bifrost.Quartz.Tests",
+        "Bifrost.QueueMutationProof",
+        "Bifrost.Recovery.Rehearsal",
+        "Bifrost.RelaxedDispatch",
+        "Bifrost.Release",
+        "Bifrost.Release.Verification",
+        "Bifrost.RuntimeParity",
+        "Bifrost.SampleCatalogs.Tests",
+        "Bifrost.Scenarios",
+        "Bifrost.Schema",
+        "Bifrost.Schema.Tool",
+        "Bifrost.Server",
+        "Bifrost.Server.Sdk",
+        "Bifrost.Server.Sdk.Tests",
+        "Bifrost.Server.Tests",
+        "Bifrost.Services.Tests",
+        "Bifrost.SleepAndSignals",
+        "Bifrost.Templates.Tests",
+        "Bifrost.Testing",
+        "Bifrost.Testing.Tests",
+        "Bifrost.Tests",
+        "Bifrost.Transport.Tests",
+        "Bifrost.Wolverine",
+        "Bifrost.WorkerRunner.Docker",
+        "Bifrost.WorkerRunner.Docker.Tests",
+        "Bifrost.WorkerRunner.Hosting",
+        "Bifrost.WorkerRunner.Testing",
+        "Bifrost.WorkerRunner.Testing.Tests",
+        "BifrostBench",
+        "BifrostServerBench",
+        "BifrostSubsystemsBench",
+        "BifrostWolverineBench",
+        "BifrostWorkflowBench",
+        "CachePolicyBenchmarks",
+        "CancellationDrain",
+        "CombinerBench",
+        "ContentPipeline",
+        "ContentPipeline.Tests",
+        "DispatchPolicies",
+        "MultiModelRouter",
+        "MultiModelRouter.Tests",
+        "OrderExport",
+        "PrAssurance.AppHost",
+        "bifrost-recovery"
+      ],
+      "owners": [
+        "Bifrost.Schema.LegacySchemaRename",
+        "Bifrost.Schema.LegacyStoreData",
+        "Bifrost.Schema.SchemaMigrator",
+        "Bifrost.Schema.StoreDefinition",
+        "Bifrost.Schema.Tool.LegacyApprovalDrain",
+        "Bifrost.Schema.Tool.LegacyDependencyDrain"
+      ],
+      "lists": {
+        "productProjects": [
+          "Bifrost",
+          "Bifrost.Agents",
+          "Bifrost.Agents.AgentFramework",
+          "Bifrost.Agents.AgentFramework.Npgsql",
+          "Bifrost.Agents.Mcp",
+          "Bifrost.AspNetCore",
+          "Bifrost.Aspire",
+          "Bifrost.Caching.Fusion",
+          "Bifrost.Client",
+          "Bifrost.Contracts",
+          "Bifrost.Contracts.Codegen",
+          "Bifrost.Durable",
+          "Bifrost.Durable.EntityFrameworkCore",
+          "Bifrost.Durable.RabbitMQ",
+          "Bifrost.Durable.Redis",
+          "Bifrost.Durable.Wolverine",
+          "Bifrost.Generators",
+          "Bifrost.Infrastructure",
+          "Bifrost.Inspector",
+          "Bifrost.Ontology",
+          "Bifrost.Ontology.Embeddings",
+          "Bifrost.Ontology.Generators",
+          "Bifrost.Ontology.MCP",
+          "Bifrost.Ontology.MCP.Hosting",
+          "Bifrost.Ontology.Npgsql",
+          "Bifrost.Platform.Contracts",
+          "Bifrost.Quartz",
+          "Bifrost.Schema",
+          "Bifrost.Schema.Tool",
+          "Bifrost.Server",
+          "Bifrost.Server.Sdk",
+          "Bifrost.Testing",
+          "Bifrost.WorkerRunner.Docker",
+          "Bifrost.WorkerRunner.Hosting",
+          "Bifrost.WorkerRunner.Testing"
+        ]
+      },
+      "entryPoint": "a single clean-break declaration without [Obsolete], Legacy* naming, coexisting V1/V2 types, or out-discarding forwarding shims"
+    },
+    "BFI033": {
+      "projects": [
+        "Bifrost",
+        "Bifrost.Agents",
+        "Bifrost.Agents.AgentFramework",
+        "Bifrost.Agents.AgentFramework.Npgsql",
+        "Bifrost.Agents.Mcp",
+        "Bifrost.AspNetCore",
+        "Bifrost.Aspire",
+        "Bifrost.Caching.Fusion",
+        "Bifrost.Client",
+        "Bifrost.Contracts",
+        "Bifrost.Contracts.Codegen",
+        "Bifrost.Durable",
+        "Bifrost.Durable.EntityFrameworkCore",
+        "Bifrost.Durable.RabbitMQ",
+        "Bifrost.Durable.Redis",
+        "Bifrost.Durable.Wolverine",
+        "Bifrost.Generators",
+        "Bifrost.Infrastructure",
+        "Bifrost.Inspector",
+        "Bifrost.Ontology",
+        "Bifrost.Ontology.Embeddings",
+        "Bifrost.Ontology.Generators",
+        "Bifrost.Ontology.MCP",
+        "Bifrost.Ontology.MCP.Hosting",
+        "Bifrost.Ontology.Npgsql",
+        "Bifrost.Platform.Contracts",
+        "Bifrost.Quartz",
+        "Bifrost.Schema",
+        "Bifrost.Schema.Tool",
+        "Bifrost.Server",
+        "Bifrost.Server.Sdk",
+        "Bifrost.Testing",
+        "Bifrost.WorkerRunner.Docker",
+        "Bifrost.WorkerRunner.Hosting",
+        "Bifrost.WorkerRunner.Testing"
+      ],
+      "entryPoint": "a live production caller, deletion of dead code, or a read-only [TestSeam(Reason = \"...\")] inspection probe"
+    },
+    "BFI034": {
+      "projects": [
+        "Bifrost",
+        "Bifrost.Agents",
+        "Bifrost.Agents.AgentFramework",
+        "Bifrost.Agents.AgentFramework.Npgsql",
+        "Bifrost.Agents.Mcp",
+        "Bifrost.AspNetCore",
+        "Bifrost.Aspire",
+        "Bifrost.Caching.Fusion",
+        "Bifrost.Client",
+        "Bifrost.Contracts",
+        "Bifrost.Contracts.Codegen",
+        "Bifrost.Durable",
+        "Bifrost.Durable.EntityFrameworkCore",
+        "Bifrost.Durable.RabbitMQ",
+        "Bifrost.Durable.Redis",
+        "Bifrost.Durable.Wolverine",
+        "Bifrost.Generators",
+        "Bifrost.Infrastructure",
+        "Bifrost.Inspector",
+        "Bifrost.Ontology",
+        "Bifrost.Ontology.Embeddings",
+        "Bifrost.Ontology.Generators",
+        "Bifrost.Ontology.MCP",
+        "Bifrost.Ontology.MCP.Hosting",
+        "Bifrost.Ontology.Npgsql",
+        "Bifrost.Platform.Contracts",
+        "Bifrost.Quartz",
+        "Bifrost.Schema",
+        "Bifrost.Schema.Tool",
+        "Bifrost.Server",
+        "Bifrost.Server.Sdk",
+        "Bifrost.Testing",
+        "Bifrost.WorkerRunner.Docker",
+        "Bifrost.WorkerRunner.Hosting",
+        "Bifrost.WorkerRunner.Testing"
+      ],
+      "entryPoint": "unconditional optimal defaults, positive non-nullable cache limits, and batched GroupCommitLane settings"
     }
   }
 }

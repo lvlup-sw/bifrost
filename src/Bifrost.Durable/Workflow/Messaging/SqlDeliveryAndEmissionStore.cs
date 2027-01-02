@@ -283,11 +283,11 @@ internal static class SqlDeliveryAndEmissionStore
                         SELECT count(*)::int
                         FROM bifrost_server.workflow_run AS wr
                         WHERE wr.service_schema = $1
-                          AND wr.run_origin->>'d' IS NOT NULL
+                          AND NULLIF(wr.run_origin, '')::jsonb->>'d' IS NOT NULL
                           AND NOT EXISTS (
                               SELECT 1
                               FROM bifrost_server.workflow_delivery_receipt AS dr
-                              WHERE dr.service_schema = $1 AND dr.delivery_id::text = wr.run_origin->>'d'
+                              WHERE dr.service_schema = $1 AND dr.delivery_id::text = NULLIF(wr.run_origin, '')::jsonb->>'d'
                           )
                     )
                 END

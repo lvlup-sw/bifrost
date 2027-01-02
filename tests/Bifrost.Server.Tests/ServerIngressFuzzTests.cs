@@ -168,7 +168,7 @@ public sealed class ServerIngressFuzzTests
         var sockets = new SocketsHttpHandler { AllowAutoRedirect = true };
         var outer = new PassthroughHandler { InnerHandler = sockets };
         using var client = Http2RelayClient.CreateClient(outer, disposeHandler: true);
-        using var request = Http2RelayClient.CreateRequest(HttpMethod.Post, "https://peer.internal/bifrost/v1/domains/invocations");
+        using var request = Http2RelayClient.CreateRequest(HttpMethod.Post, new Uri("https://peer.internal/bifrost/v1/domains/invocations"));
 
         await Assert.That(sockets.AllowAutoRedirect).IsFalse();
         await Assert.That(client.DefaultRequestVersion).IsEqualTo(HttpVersion.Version20);

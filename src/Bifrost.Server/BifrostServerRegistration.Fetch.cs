@@ -14,6 +14,7 @@ using Bifrost.Durable.Workflow.Supervisor;
 using Bifrost.Execution.Continuation;
 using Bifrost.Services;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
 
 namespace Bifrost.Server;
@@ -45,6 +46,9 @@ public static partial class BifrostServerRegistration
         options.FetchHandler = binding;
         services.AddSingleton(options);
         var registration = new FetchRegistration(binding, options);
+        services.TryAddSingleton(static provider => new ServerMemoWriteLane(
+            DurableWorkflowRegistration.DataSource(provider),
+            provider.GetService<TimeProvider>()));
         services.AddSingleton(registration.CreateLeaseCodec);
         services.AddSingleton(registration.CreateDispatcher);
         services.AddSingleton<IStepExecutor>(static provider => provider.GetRequiredService<FetchDispatcher>());
@@ -65,7 +69,7 @@ public static partial class BifrostServerRegistration
             using var client = ResourceAcquisition.Own(CreateHandlerClient(
                 options, clock, HandlerAddressAllowlist.Create(options, isDevelopment: false)));
             return client.TransferTo(new FetchDispatcher(provider, client.Value, binding, options.HandlerUnaryTimeout,
-                new ServerStepStore(DurableWorkflowRegistration.DataSource(provider), codec, clock),
+                new ServerStepStore(DurableWorkflowRegistration.DataSource(provider), codec, clock, provider.GetRequiredService<ServerMemoWriteLane>()),
                 codec, provider.GetService<InProcessStepExecutor>(), provider.GetService<DurableWorkerDrain>(), clock));
         }
     }

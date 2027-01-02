@@ -115,7 +115,7 @@ public sealed class LocalWorkflowRunnerSubworkflowTests
 
         public IReadOnlyCollection<string> Calls => this.calls.ToArray();
 
-        public JsonElement Invoke(BindingReference binding, ImmutableArray<JsonElement> arguments)
+        public JsonElement Invoke(BindingReference binding, ReadOnlySpan<JsonElement> arguments)
         {
             this.calls.Enqueue(binding.Id);
             long state = arguments[0].GetInt64();

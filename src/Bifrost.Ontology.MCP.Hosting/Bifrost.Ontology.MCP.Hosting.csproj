@@ -27,6 +27,8 @@
     <BundleProject Include="../Bifrost.Agents.Mcp/Bifrost.Agents.Mcp.csproj" />
     <ProjectReference Include="../Bifrost.Agents/Bifrost.Agents.csproj" />
     <ProjectReference Include="../Bifrost.Ontology/Bifrost.Ontology.csproj" />
+    <ProjectReference Include="../Bifrost.Contracts/Bifrost.Contracts.csproj" />
+    <ProjectReference Include="../Bifrost.Platform.Contracts/Bifrost.Platform.Contracts.csproj" PrivateAssets="all" />
     <PackageReference Include="Microsoft.Extensions.AI" />
     <PackageReference Include="Microsoft.Extensions.AI.Abstractions" />
   </ItemGroup>

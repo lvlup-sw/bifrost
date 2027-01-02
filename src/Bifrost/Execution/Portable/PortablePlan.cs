@@ -55,8 +55,8 @@ internal sealed class PortableFunctions : IContinuationBindings
         var graph = service.Graph;
         foreach (var schema in graph.Schemas.IsDefault ? [] : graph.Schemas)
         {
-            using var shape = JsonDocument.Parse(schema.Shape);
-            this.schemas[schema.Id] = PortableShape.Read(shape.RootElement);
+            var shape = Bifrost.Buffers.DetachedJson.ParseElement(schema.Shape);
+            this.schemas[schema.Id] = PortableShape.Read(shape);
         }
 
         foreach (var pool in graph.Pools)
@@ -118,7 +118,7 @@ internal sealed class PortableFunctions : IContinuationBindings
     /// <param name="arguments">The inputs in the order of the position, each in the wire shape that the contract gives it.</param>
     /// <returns>The result as JSON. It can be a part of an input.</returns>
     /// <exception cref="PortableEvaluationException">The expression gives no value for these inputs.</exception>
-    public JsonElement Invoke(BindingReference binding, ImmutableArray<JsonElement> arguments)
+    public JsonElement Invoke(BindingReference binding, ReadOnlySpan<JsonElement> arguments)
     {
         ArgumentNullException.ThrowIfNull(binding);
         if (binding.Expression is null)
@@ -137,6 +137,109 @@ internal sealed class PortableFunctions : IContinuationBindings
         return rented.Frame.Evaluate(program);
     }
 
+    /// <inheritdoc />
+    public WorkflowStateValue InvokeStateStep(BindingReference binding, in WorkflowStateValue state)
+    {
+        ArgumentNullException.ThrowIfNull(binding);
+        if (binding.Expression is null)
+        {
+            return this.host is { } functions
+                ? functions.InvokeStateStep(binding, in state)
+                : throw new InvalidOperationException($"The function '{binding.Id}' has no expression, and the host has no function for it.");
+        }
+
+        var program = this.Program(binding);
+        this.Observer?.Invoke(binding);
+        using var rented = new RentedFrameScope(PortableFrame.Rent(this.Counters, this.MaterializeState(in state)));
+        return WorkflowStateValue.FromJson(rented.Frame.Evaluate(program));
+    }
+
+    /// <inheritdoc />
+    public bool InvokeGuard(BindingReference binding, in WorkflowStateValue state)
+    {
+        ArgumentNullException.ThrowIfNull(binding);
+        if (binding.Expression is null)
+        {
+            return this.host is { } functions
+                ? functions.InvokeGuard(binding, in state)
+                : throw new InvalidOperationException($"The function '{binding.Id}' has no expression, and the host has no function for it.");
+        }
+
+        var program = this.Program(binding);
+        this.Observer?.Invoke(binding);
+        using var rented = new RentedFrameScope(PortableFrame.Rent(this.Counters, this.MaterializeState(in state)));
+        return WorkflowCodeGateway.TestPortableGuard(rented.Frame, program, binding.Id).Match(
+            static ok => ok,
+            static failure =>
+            {
+                System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure.Exception).Throw();
+                return false;
+            });
+    }
+
+    /// <inheritdoc />
+    public DateTimeOffset InvokeInstant(BindingReference binding, in WorkflowStateValue state)
+    {
+        ArgumentNullException.ThrowIfNull(binding);
+        if (binding.Expression is null)
+        {
+            return this.host is { } functions
+                ? functions.InvokeInstant(binding, in state)
+                : throw new InvalidOperationException($"The function '{binding.Id}' has no expression, and the host has no function for it.");
+        }
+
+        var program = this.Program(binding);
+        this.Observer?.Invoke(binding);
+        using var rented = new RentedFrameScope(PortableFrame.Rent(this.Counters, this.MaterializeState(in state)));
+        return rented.Frame.Instant(program);
+    }
+
+    /// <inheritdoc />
+    public OperationKey InvokeOperationKey(BindingReference binding, in WorkflowStateValue state)
+    {
+        ArgumentNullException.ThrowIfNull(binding);
+        if (binding.Expression is null)
+        {
+            return this.host is { } functions
+                ? functions.InvokeOperationKey(binding, in state)
+                : throw new InvalidOperationException($"The function '{binding.Id}' has no expression, and the host has no function for it.");
+        }
+
+        JsonElement stateJson = this.MaterializeState(in state);
+        var value = this.Invoke(binding, MemoryMarshal.CreateReadOnlySpan(ref stateJson, 1));
+        return new OperationKey(value.GetString() ?? string.Empty);
+    }
+
+    /// <inheritdoc />
+    public WorkflowStateValue InvokeJoin(BindingReference binding, in WorkflowStateValue seed, ReadOnlySpan<JoinArmOutcome> arms)
+    {
+        ArgumentNullException.ThrowIfNull(binding);
+        if (binding.Expression is null)
+        {
+            return this.host is { } functions
+                ? functions.InvokeJoin(binding, in seed, arms)
+                : throw new InvalidOperationException($"The function '{binding.Id}' has no expression, and the host has no function for it.");
+        }
+
+        var program = this.Program(binding);
+        this.Observer?.Invoke(binding);
+        using var rented = new RentedFrameScope(PortableFrame.RentForJoin(this.Counters, this.MaterializeState(in seed), arms));
+        return WorkflowStateValue.FromJson(rented.Frame.Evaluate(program));
+    }
+
+    /// <inheritdoc />
+    public JsonElement MaterializeState(in WorkflowStateValue state)
+    {
+        if (state.HasJson)
+        {
+            return state.Json;
+        }
+
+        return this.host is { } functions
+            ? functions.MaterializeState(in state)
+            : throw new InvalidOperationException("PortableFunctions requires a JSON-backed state when no host bindings are attached.");
+    }
+
     /// <summary>Evaluates a function that gives a duration, such as the function of a sleep.</summary>
     /// <param name="function">The function.</param>
     /// <param name="state">The state.</param>
@@ -147,6 +250,15 @@ internal sealed class PortableFunctions : IContinuationBindings
         this.Observer?.Invoke(function);
         using var rented = new RentedFrameScope(PortableFrame.Rent(this.Counters, state));
         return rented.Frame.Span(program);
+    }
+
+    internal DateTimeOffset Instant(BindingReference function, JsonElement state, DateTimeOffset now)
+    {
+        var program = this.Program(function);
+        this.Observer?.Invoke(function);
+        var clockInput = PortableInputs.DatabaseClock(now);
+        using var rented = new RentedFrameScope(PortableFrame.Rent(this.Counters, state, clockInput));
+        return rented.Frame.Instant(program);
     }
 
     /// <summary>Evaluates the state function of a run migration.</summary>
@@ -220,6 +332,10 @@ internal sealed class PortableFunctions : IContinuationBindings
         ? program
         : throw new InvalidOperationException($"The function '{function.Id}' is not part of this program.");
 
+    internal bool HasCompiledProgram(string id) => this.programs.ContainsKey(id);
+
+    internal int CompiledMigrationCount => this.migrations.Count;
+
     private void CompileWorkflow(WorkflowDefinition workflow)
     {
         var state = this.Shape(workflow.StateSchema);
@@ -230,6 +346,9 @@ internal sealed class PortableFunctions : IContinuationBindings
                 case NodeKind.Join:
                     var arm = PortableShape.Object(("arm", PortableShape.PlainText), ("outcome", PortableShape.PlainText), ("state", state));
                     this.Compile(node.Function, true, [state, PortableShape.Array(arm)], "state", "arms");
+                    break;
+                case NodeKind.Sleep when node.Function?.OutputSchema == PlatformSchemas.Instant:
+                    this.Compile(node.Function, false, null, "state", "now");
                     break;
                 default:
                     this.Compile(node.Function, node.Kind == NodeKind.Step, null, "state");
@@ -278,10 +397,10 @@ internal sealed class PortableFunctions : IContinuationBindings
 
         foreach (var migration in workflow.Migrations.IsDefault ? [] : workflow.Migrations)
         {
-            using var expression = JsonDocument.Parse(migration.State);
+            var expression = Bifrost.Buffers.DetachedJson.ParseElement(migration.State);
             this.migrations[migration] = PortableProgram.Compile(
                 $"migration of {workflow.Key.Name}@{workflow.Key.Version}",
-                expression.RootElement,
+                expression,
                 StateOnly,
                 [this.ResolveMigrationSourceShape(migration)],
                 state);
@@ -312,8 +431,8 @@ internal sealed class PortableFunctions : IContinuationBindings
 
         if (PortableServiceReader.TryGetMigrationSourceShape(migration, out var recordedShapeJson) && recordedShapeJson is not null)
         {
-            using var recordedShape = JsonDocument.Parse(recordedShapeJson);
-            return PortableShape.Read(recordedShape.RootElement);
+            var recordedShape = Bifrost.Buffers.DetachedJson.ParseElement(recordedShapeJson);
+            return PortableShape.Read(recordedShape);
         }
 
         if (!(this.sourcePrograms?.Invoke(migration.SourceGraphDigest) is { } sourceProgramJson
@@ -323,8 +442,8 @@ internal sealed class PortableFunctions : IContinuationBindings
             return null;
         }
 
-        using var extractedShape = JsonDocument.Parse(extractedShapeJson);
-        return PortableShape.Read(extractedShape.RootElement);
+        var extractedShape = Bifrost.Buffers.DetachedJson.ParseElement(extractedShapeJson);
+        return PortableShape.Read(extractedShape);
     }
 
     /// <summary>Compiles the expression of one position. A position without an expression belongs to the host.</summary>
@@ -344,9 +463,9 @@ internal sealed class PortableFunctions : IContinuationBindings
             }
         }
 
-        using var expression = JsonDocument.Parse(text);
+        var expression = Bifrost.Buffers.DetachedJson.ParseElement(text);
         this.programs[function.Id] = PortableProgram.Compile(
-            function.Id, expression.RootElement, inputs, shapes, this.Shape(function.OutputSchema), state);
+            function.Id, expression, inputs, shapes, this.Shape(function.OutputSchema), state);
     }
 
     private static PortableShape Completion(PortableShape? child) => PortableShape.Object(
@@ -534,6 +653,12 @@ internal static class PortableInputs
         writer.WriteNumber("generation"u8, value.Generation);
         Instant(writer, "occursAt"u8, value.OccursAt);
     });
+
+    internal static JsonElement DatabaseClock(DateTimeOffset now)
+    {
+        long ticks = now.UtcTicks - (now.UtcTicks % TimeSpan.TicksPerMillisecond);
+        return Build(new DateTimeOffset(ticks, TimeSpan.Zero), static (writer, value) => Instant(writer, "now"u8, value));
+    }
 
     /// <summary>Makes the input <c>receipt</c>: <c>PortableReceiptV1</c>.</summary>
     /// <param name="receipt">The completion receipt.</param>

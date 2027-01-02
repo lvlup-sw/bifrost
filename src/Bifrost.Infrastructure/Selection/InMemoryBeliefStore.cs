@@ -27,8 +27,7 @@ namespace Bifrost.Infrastructure.Selection;
 /// </summary>
 /// <remarks>
 /// <para>
-/// Uses a bounded least-recently-used cache of <see cref="BoundedCache"/> by default (or an unbounded
-/// <see cref="ConcurrentDictionary{TKey, TValue}"/> when explicitly opted out) keyed by a value-tuple
+/// Uses a bounded least-recently-used cache of <see cref="BoundedCache"/> keyed by a value-tuple
 /// <c>(string AgentId, string TaskCategory)</c> with ordinal comparison to avoid
 /// composite string allocations on lookup and update hot paths.
 /// </para>
@@ -63,7 +62,7 @@ public sealed class InMemoryBeliefStore : IBeliefStore
     };
 
     private readonly ILogger<InMemoryBeliefStore> _logger;
-    private readonly IBeliefCache _beliefs;
+    private readonly BitFasterBeliefCache _beliefs;
     private readonly Lock[] _updateLocks = CreateStripeLocks();
     private readonly HybridCache? _hybridCache;
     private readonly object _storeId = new();
@@ -132,9 +131,7 @@ public sealed class InMemoryBeliefStore : IBeliefStore
         _hybridCache = hybridCache;
 
         var storeOptions = options?.Value ?? new InMemoryBeliefStoreOptions();
-        _beliefs = storeOptions.UseBoundedCache
-            ? new BitFasterBeliefCache(storeOptions.MaxCapacity, OnBeliefRemoved)
-            : new DictionaryBeliefCache();
+        _beliefs = new BitFasterBeliefCache(storeOptions.MaxCapacity, OnBeliefRemoved);
     }
 
     internal int CachedBeliefCount => _beliefs.Count;
@@ -614,48 +611,7 @@ public sealed class InMemoryBeliefStore : IBeliefStore
         }
     }
 
-    private interface IBeliefCache
-    {
-        int Count { get; }
-
-        bool TryGet((string AgentId, string TaskCategory) key, out AgentBelief belief);
-
-        bool TryUpdate((string AgentId, string TaskCategory) key, AgentBelief belief);
-
-        void AddOrUpdate((string AgentId, string TaskCategory) key, AgentBelief belief);
-    }
-
-    private sealed class DictionaryBeliefCache : IBeliefCache
-    {
-        private readonly ConcurrentDictionary<(string AgentId, string TaskCategory), AgentBelief> _cache =
-            new(Environment.ProcessorCount, 64, AgentCategoryKeyComparer.Instance);
-
-        public int Count => _cache.Count;
-
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public bool TryGet((string AgentId, string TaskCategory) key, out AgentBelief belief)
-        {
-            return _cache.TryGetValue(key, out belief!);
-        }
-
-        public bool TryUpdate((string AgentId, string TaskCategory) key, AgentBelief belief)
-        {
-            if (!_cache.ContainsKey(key))
-            {
-                return false;
-            }
-
-            _cache[key] = belief;
-            return true;
-        }
-
-        public void AddOrUpdate((string AgentId, string TaskCategory) key, AgentBelief belief)
-        {
-            _cache[key] = belief;
-        }
-    }
-
-    private sealed class BitFasterBeliefCache : IBeliefCache
+    private sealed class BitFasterBeliefCache
     {
         private readonly ICache<(string AgentId, string TaskCategory), AgentBelief> _cache;
         private readonly Action<(string AgentId, string TaskCategory)> _onRemoved;

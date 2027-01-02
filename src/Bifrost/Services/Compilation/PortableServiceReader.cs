@@ -59,6 +59,7 @@ internal static class PortableServiceReader
     private static readonly JsonDocumentOptions DocumentOptions = new() { MaxDepth = CanonicalGraphJson.MaximumDepth };
 
     /// <summary>The ECMAScript patterns of the string scalars of the contract, as the JSON Schema states them.</summary>
+#if BIFROST_ANALYZER
     private static readonly ImmutableDictionary<string, string> PatternSource = ImmutableDictionary.CreateRange(
         StringComparer.Ordinal,
         [
@@ -71,6 +72,21 @@ internal static class PortableServiceReader
                 "^(([0-9]{3}[1-9]|[0-9]{2}[1-9]0|[0-9][1-9]00|[1-9]000)-((0[13578]|1[02])-(0[1-9]|[12][0-9]|3[01])|(0[469]|11)-(0[1-9]|[12][0-9]|30)|02-(0[1-9]|1[0-9]|2[0-8]))|([0-9]{2}(0[48]|[2468][048]|[13579][26])|(0[48]|[2468][048]|[13579][26])00)-02-29)T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]\\.[0-9]{3}Z$"),
             new KeyValuePair<string, string>("PortableIntegerStringV1", "^(0|-?[1-9][0-9]*)$"),
         ]);
+#else
+    private static readonly System.Collections.Frozen.FrozenDictionary<string, string> PatternSource =
+        System.Collections.Frozen.FrozenDictionary.ToFrozenDictionary(
+            [
+                new KeyValuePair<string, string>("ServiceIdentifierV4", "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"),
+                new KeyValuePair<string, string>("ServiceDigestV4", "^[0-9a-f]{64}$"),
+                new KeyValuePair<string, string>("PortableDecimalV1", "^(0|-?[1-9][0-9]{0,17}|-?(0|[1-9][0-9]{0,17})\\.[0-9]{0,9}[1-9])$"),
+                new KeyValuePair<string, string>("PortableDurationV1", "^PT(0|[1-9][0-9]{0,10})(\\.[0-9]{0,2}[1-9])?S$"),
+                new KeyValuePair<string, string>(
+                    "PortableInstantV1",
+                    "^(([0-9]{3}[1-9]|[0-9]{2}[1-9]0|[0-9][1-9]00|[1-9]000)-((0[13578]|1[02])-(0[1-9]|[12][0-9]|3[01])|(0[469]|11)-(0[1-9]|[12][0-9]|30)|02-(0[1-9]|1[0-9]|2[0-8]))|([0-9]{2}(0[48]|[2468][048]|[13579][26])|(0[48]|[2468][048]|[13579][26])00)-02-29)T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]\\.[0-9]{3}Z$"),
+                new KeyValuePair<string, string>("PortableIntegerStringV1", "^(0|-?[1-9][0-9]*)$"),
+            ],
+            StringComparer.Ordinal);
+#endif
 
     private static readonly ContractShape Identifier = Pattern("ServiceIdentifierV4", "portable identifier");
     private static readonly ContractShape Digest = Pattern("ServiceDigestV4", "lowercase SHA-256 digest");
@@ -92,7 +108,7 @@ internal static class PortableServiceReader
 
     private static readonly ContractShape ExpressionInput = new EnumShape(
         "PortableInputV1",
-        "state", "result", "failure", "cancellation", "supersession", "review", "payload", "child", "arms", "compensation", "receipt", "input", "occurrence");
+        "state", "result", "failure", "cancellation", "supersession", "review", "payload", "child", "arms", "compensation", "receipt", "input", "occurrence", "now");
 
     private static readonly ContractShape ValueUnion = new UnionShape(
         "PortableValueV1",
@@ -307,7 +323,7 @@ internal static class PortableServiceReader
                     Required("projection", Expression),
                     Required("messageSchema", Identifier),
                     Required("messageVersion", Positive)))),
-        Step("WorkflowSleepStepV4", "Sleep", true, false, Required("duration", Expression)),
+        Step("WorkflowSleepStepV4", "Sleep", true, false, Optional("duration", Expression), Optional("until", Expression)),
         Step(
             "WorkflowSignalStepV4",
             "Signal",
@@ -558,7 +574,17 @@ internal static class PortableServiceReader
     internal static ServiceDefinition? Read(string canonical, Func<string, string?>? programs, out CompilerDiagnostic? diagnostic)
     {
         using var document = JsonDocument.Parse(canonical, DocumentOptions);
-        var root = document.RootElement;
+        return ReadDocument(document.RootElement, canonical, programs, out diagnostic);
+    }
+
+    internal static ServiceDefinition? Read(ReadOnlyMemory<byte> canonicalUtf8, string canonical, Func<string, string?>? programs, out CompilerDiagnostic? diagnostic)
+    {
+        using var document = JsonDocument.Parse(canonicalUtf8, DocumentOptions);
+        return ReadDocument(document.RootElement, canonical, programs, out diagnostic);
+    }
+
+    private static ServiceDefinition? ReadDocument(JsonElement root, string canonical, Func<string, string?>? programs, out CompilerDiagnostic? diagnostic)
+    {
         diagnostic = DefinitionShape.Check(root, string.Empty) ?? CheckFeatures(root) ?? CheckRoutes(root)
             ?? PortableTypeChecker.CheckProgram(root, programs);
         if (diagnostic is not null)
@@ -707,12 +733,7 @@ internal static class PortableServiceReader
             var steps = workflows[w].GetProperty("steps");
             for (var s = 0; s < steps.GetArrayLength(); s++)
             {
-                if (!steps[s].TryGetProperty("routes", out var routes))
-                {
-                    continue;
-                }
-
-                if (CheckStepRoutes(routes, w, s) is { } fault)
+                if (CheckStep(steps[s], w, s) is { } fault)
                 {
                     return fault;
                 }
@@ -720,6 +741,23 @@ internal static class PortableServiceReader
         }
 
         return null;
+    }
+
+    private static CompilerDiagnostic? CheckStep(JsonElement step, int workflowIndex, int stepIndex)
+    {
+        if (step.GetProperty("kind").GetString() == "Sleep"
+            && !step.TryGetProperty("duration", out _)
+            && !step.TryGetProperty("until", out _))
+        {
+            return Fault("BF001", $"/workflows/{Index(workflowIndex)}/steps/{Index(stepIndex)}", "A sleep step requires duration or until.");
+        }
+
+        if (!step.TryGetProperty("routes", out var routes))
+        {
+            return null;
+        }
+
+        return CheckStepRoutes(routes, workflowIndex, stepIndex);
     }
 
     private static CompilerDiagnostic? CheckStepRoutes(JsonElement routes, int workflowIndex, int stepIndex)
@@ -1562,10 +1600,12 @@ internal static class PortableServiceReader
                 ? Items(routes, pointer + "/routes", (state, result, payload),
                     static (route, at, context) => Edge(route, at, context.state, context.result, context.payload))
                 : [];
+            bool hasSleepUntil = kind == NodeKind.Sleep && step.TryGetProperty("until", out _);
             var function = kind switch
             {
                 NodeKind.Step => Position(step, "expression", pointer, state, state),
                 NodeKind.Join => Position(step, "merge", pointer, state, state, PlatformSchemas.JoinArms),
+                NodeKind.Sleep when hasSleepUntil => Position(step, "until", pointer, PlatformSchemas.Instant, state, PlatformSchemas.Instant),
                 NodeKind.Sleep => Position(step, "duration", pointer, PlatformSchemas.Duration, state),
                 _ => null,
             };
@@ -1592,7 +1632,7 @@ internal static class PortableServiceReader
                 step.TryGetProperty("maxIterations", out var iterations) ? iterations.GetInt32() : null,
                 Text(step, "approvalGrant"),
                 Retry(step, "retry"),
-                Span(step, "timeout"),
+                hasSleepUntil ? null : Span(step, "timeout"),
                 step.TryGetProperty("compensation", out var compensation) ? this.Compensation(compensation, pointer + "/compensation", state) : null,
                 Text(step, "context"),
                 Text(step, "diagnostic"))

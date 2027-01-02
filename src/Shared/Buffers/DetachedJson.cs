@@ -69,6 +69,38 @@ internal static class DetachedJson
         return element;
     }
 
+    /// <summary>Parses a detached <see cref="JsonElement"/> from UTF-8 JSON memory.</summary>
+    /// <param name="utf8Json">The UTF-8 JSON byte memory.</param>
+    /// <param name="options">Optional reader options; defaults <see cref="JsonDocumentOptions.MaxDepth"/> to 64 when 0.</param>
+    /// <returns>A standalone <see cref="JsonElement"/> without an intermediate <see cref="JsonDocument"/> clone.</returns>
+    public static JsonElement ParseElement(ReadOnlyMemory<byte> utf8Json, JsonDocumentOptions options = default) =>
+        ParseElement(utf8Json.Span, options);
+
+    /// <summary>Attempts to parse a detached <see cref="JsonElement"/> from UTF-8 JSON bytes.</summary>
+    /// <param name="utf8Json">The UTF-8 JSON byte span.</param>
+    /// <param name="element">Receives the parsed element on success.</param>
+    /// <param name="options">Optional document options.</param>
+    /// <returns><see langword="true"/> when <paramref name="utf8Json"/> is valid JSON; otherwise <see langword="false"/>.</returns>
+    public static bool TryParseElement(ReadOnlySpan<byte> utf8Json, out JsonElement element, JsonDocumentOptions options = default)
+    {
+        if (utf8Json.IsEmpty)
+        {
+            element = default;
+            return false;
+        }
+
+        try
+        {
+            element = ParseElement(utf8Json, options);
+            return true;
+        }
+        catch (Exception error) when (error is JsonException or ArgumentException)
+        {
+            element = default;
+            return false;
+        }
+    }
+
     /// <summary>Attempts to parse a detached <see cref="JsonElement"/> from UTF-16 JSON text.</summary>
     /// <param name="json">The JSON text.</param>
     /// <param name="element">Receives the parsed element on success.</param>

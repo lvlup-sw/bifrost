@@ -16,6 +16,7 @@ using Bifrost.Services;
 using Bifrost.Services.Compilation;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Server.Kestrel.Core;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -777,7 +778,6 @@ public sealed partial class ServerFusedStepSessionAndZeroHopStartTests
                 opts.DeploymentName = deploymentName;
                 opts.ServerBaseUri = serverBaseUri;
                 opts.AutoRegisterDeployment = false;
-                opts.EnableFusedStepSession = enableFusedSession;
                 opts.HeartbeatInterval = TimeSpan.FromSeconds(5);
                 configureSdk?.Invoke(opts);
             },
@@ -913,9 +913,43 @@ public sealed partial class ServerFusedStepSessionAndZeroHopStartTests
                         });
             });
         var app = builder.Build();
+        if (!enableFusedSession)
+        {
+            app.Use(StripFusedSessionCapabilityMiddlewareAsync);
+        }
+
         app.MapBifrostHandlerSdk();
         await Bifrost.Tests.Shared.AsyncResourceStack.StartWebApplicationAsync(app);
         return new RunningApp(app, new Uri(app.Urls.First()));
+    }
+
+    private static async Task StripFusedSessionCapabilityMiddlewareAsync(HttpContext http, RequestDelegate next)
+    {
+        if (!http.Request.Path.Equals("/bifrost/v1/discovery", StringComparison.Ordinal))
+        {
+            await next(http);
+            return;
+        }
+
+        Stream original = http.Response.Body;
+        using var buffer = new MemoryStream();
+        http.Response.Body = buffer;
+        await next(http);
+        http.Response.Body = original;
+        if (http.Response.StatusCode != StatusCodes.Status200OK)
+        {
+            buffer.Position = 0;
+            await buffer.CopyToAsync(original, http.RequestAborted);
+            return;
+        }
+
+        buffer.Position = 0;
+        var manifest = JsonSerializer.Deserialize<HandlerDiscoveryManifestV1>(buffer, WireOptions)
+            ?? throw new InvalidOperationException("Expected handler discovery manifest.");
+        var stripped = manifest with { Capabilities = null };
+        byte[] rewritten = JsonSerializer.SerializeToUtf8Bytes(stripped, WireOptions);
+        http.Response.ContentLength = rewritten.Length;
+        await original.WriteAsync(rewritten, http.RequestAborted);
     }
 
     private static string BuildPortableServiceJson() =>

@@ -98,12 +98,25 @@ internal static class OutcomeAndTransitionShapeRule
 
         foreach (var prop in type.GetMembers().OfType<IPropertySymbol>())
         {
-            if (prop.IsImplicitlyDeclared || prop.IsStatic || prop.SetMethod is null || !prop.SetMethod.IsInitOnly)
+            if (prop.IsImplicitlyDeclared || prop.IsStatic)
             {
                 continue;
             }
 
-            if (prop.IsRequired || ctorParamNames.Contains(prop.Name))
+            if (string.Equals(prop.Name, "StagedJson", StringComparison.Ordinal)
+                && prop.Type.SpecialType == SpecialType.System_String)
+            {
+                reporter.Report(
+                    context.ReportDiagnostic,
+                    BfiCatalog.OutcomeAndTransitionShape,
+                    RoslynSymbols.SourceLocationOrNone(prop),
+                    "string StagedJson",
+                    type.Name + " ([CanonicalTransition])",
+                    entryPoint);
+                continue;
+            }
+
+            if (prop.SetMethod is null || !prop.SetMethod.IsInitOnly || prop.IsRequired || ctorParamNames.Contains(prop.Name))
             {
                 continue;
             }

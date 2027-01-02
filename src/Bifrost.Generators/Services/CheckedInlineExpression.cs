@@ -7,6 +7,7 @@
 using System.Globalization;
 using System.Text.Json;
 using Bifrost.Analyzers.Shared;
+using Bifrost.Buffers;
 using Bifrost.Generators.Helpers;
 using Bifrost.Generators.ServiceModel.Compilation;
 using Microsoft.CodeAnalysis.Operations;
@@ -219,7 +220,7 @@ internal sealed partial class DeclarationInterpreter
 
             internal static string Canonical(object expression)
             {
-                using var jsonScope = PooledJsonWriterScope.Rent();
+                using var jsonScope = PooledJsonWriterScope.RentDefaultEscaping();
                 Write(jsonScope.Writer, expression);
                 return CanonicalGraphJson.TryCanonicalize(jsonScope.WrittenSpan, out var canonical, out _)
                     ? Encoding.UTF8.GetString(canonical)

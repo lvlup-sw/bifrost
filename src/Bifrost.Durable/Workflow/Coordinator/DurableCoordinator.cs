@@ -23,6 +23,26 @@ public sealed class WorkflowStartConflictException : InvalidOperationException
 }
 
 /// <summary>Owns the saved lifecycle of a compiled durable workflow on the shared workflow kernel.</summary>
+[Bifrost.Conventions.WorkflowVerb(
+    "start",
+    RequiredMember = nameof(StartAsync),
+    TestBinding = "Bifrost.Durable.Tests.WorkflowCoordinatorTests")]
+[Bifrost.Conventions.WorkflowVerb(
+    "signal",
+    RequiredMember = nameof(DeliverSignalAsync),
+    TestBinding = "Bifrost.Durable.Tests.BatchedSignalIngressAndFoldTests")]
+[Bifrost.Conventions.WorkflowVerb(
+    "approve",
+    RequiredMember = nameof(DecideApprovalAsync),
+    TestBinding = "Bifrost.Durable.Tests.WorkflowCoordinatorTests")]
+[Bifrost.Conventions.WorkflowVerb(
+    "migrate-reviewed",
+    RequiredMember = nameof(MigrateReviewedRunAsync),
+    TestBinding = "Bifrost.Durable.Tests.WorkflowCoordinatorTests")]
+[Bifrost.Conventions.WorkflowVerb(
+    "abandon-reviewed",
+    RequiredMember = nameof(AbandonReviewedRunAsync),
+    TestBinding = "Bifrost.Durable.Tests.WorkflowCoordinatorTests")]
 public sealed partial class DurableCoordinator(
     WorkflowTransactions transactions,
     PostgresAllocator allocator,
@@ -335,28 +355,33 @@ public sealed partial class DurableCoordinator(
         JsonElement seed,
         ImmutableArray<KernelForkArmOutcome> arms)
     {
-        using var json = PooledJsonWriterScope.Rent();
-        var writer = json.Writer;
-        writer.WriteStartArray();
-        foreach (var arm in arms)
+        int count = arms.Length;
+        if (count <= 16)
         {
-            writer.WriteStartObject();
-            writer.WriteString("arm"u8, arm.Label);
-            writer.WriteString(
-                "outcome"u8,
-                arm.Terminal is not null && bindings is Execution.Portable.PortableFunctions
-                    ? Execution.Portable.PortableInputs.ArmOutcome(arm.Terminal)
-                    : arm.Terminal);
-            writer.WritePropertyName("state"u8);
-            writer.WriteRawValue(JsonMarshal.GetRawUtf8Value(arm.State), skipInputValidation: true);
-            writer.WriteEndObject();
+            InlineJoinArms16 inlineArms = default;
+            Span<JoinArmOutcome> target = MemoryMarshal.CreateSpan(ref Unsafe.As<InlineJoinArms16, JoinArmOutcome>(ref inlineArms), count);
+            FillJoinArms(arms, target);
+            return WorkflowCodeGateway.TryInvokeJoin(bindings, merge, WorkflowStateValue.FromJson(seed), target, "join-merge");
         }
 
-        writer.WriteEndArray();
-        writer.Flush();
+        using var rented = PooledArrayLease<JoinArmOutcome>.Rent(count);
+        FillJoinArms(arms, rented.Span);
+        return WorkflowCodeGateway.TryInvokeJoin(bindings, merge, WorkflowStateValue.FromJson(seed), rented.Span, "join-merge");
+    }
 
-        using var valuesDoc = JsonDocument.Parse(json.WrittenMemory);
-        return WorkflowCodeGateway.InvokeCloned(bindings, merge, [seed, valuesDoc.RootElement], "join-merge");
+    private static void FillJoinArms(ImmutableArray<KernelForkArmOutcome> source, Span<JoinArmOutcome> destination)
+    {
+        for (int i = 0; i < source.Length; i++)
+        {
+            var arm = source[i];
+            destination[i] = new JoinArmOutcome(arm.Label, arm.Terminal ?? string.Empty, arm.State);
+        }
+    }
+
+    [InlineArray(16)]
+    private struct InlineJoinArms16
+    {
+        private JoinArmOutcome element0;
     }
 
     internal static string OutcomeName(EdgeKind outcome) => outcome switch

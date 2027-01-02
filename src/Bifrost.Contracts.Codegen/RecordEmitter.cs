@@ -664,12 +664,6 @@ public static class RecordEmitter
                 sb.AppendLine("    [JsonRequired]");
             }
 
-            if (doc.TypeName == "ActionPropertyReferenceV2" && prop.WireName == "enumTypeName")
-            {
-                sb.AppendLine("    public string? EnumTypeName { get; init => field = value ?? throw new global::System.Text.Json.JsonException(\"enumTypeName must be a string.\"); }");
-                continue;
-            }
-
             if (prop.Required && prop.IsAnyValue)
             {
                 sb.AppendLine("    [JsonIgnore(Condition = JsonIgnoreCondition.Never)]");
@@ -788,14 +782,6 @@ public static class RecordEmitter
                 "        global::Bifrost.Contracts.ContractJsonValidation.RequireEnumTypeName("
                 + "ScalarKind == ActionPredicateScalarKindV1.Enum, EnumTypeName, "
                 + "\"ActionPropertyReferenceV1.enumTypeName\");");
-        }
-
-        if (doc.TypeName == "ActionPropertyReferenceV2")
-        {
-            sb.AppendLine("        if ((EnumTypeName is not null) != (ScalarKind == ActionPredicateScalarKindV1.Enum))");
-            sb.AppendLine("        {");
-            sb.AppendLine("            throw new global::System.Text.Json.JsonException(\"enumTypeName is required exactly for enum properties.\");");
-            sb.AppendLine("        }");
         }
 
         sb.AppendLine("    }");

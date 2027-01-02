@@ -75,7 +75,7 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(waiting.Outcome).IsEqualTo(OutcomeKindV1.Failed);
         await Assert.That(waiting.ClosedAt.HasValue).IsTrue();
         await Assert.That(waiting.RetryAt.HasValue).IsTrue();
-        await Assert.That(((await client.FindAttemptHistoryV2ByWorkIdAsync(job, workId, cancellationToken: ct)) ?? throw new InvalidOperationException("Expected non-null value.")).Entries.Single().Kind)
+        await Assert.That(((await client.FindAttemptHistoryByWorkIdAsync(job, workId, cancellationToken: ct)) ?? throw new InvalidOperationException("Expected non-null value.")).Entries.Single().Kind)
             .IsEqualTo(JobAttemptEventKindV2.Claimed);
 
         var second = (await supervisor.AdvanceAsync(claim, ct)).LaunchId ?? throw new InvalidOperationException("Expected non-null value.");

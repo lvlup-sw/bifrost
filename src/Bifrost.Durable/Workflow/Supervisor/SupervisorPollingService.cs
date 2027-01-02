@@ -210,13 +210,13 @@ internal sealed partial class SupervisorPollingService(
         bool directActive = provider.GetService<DirectStepExecutionActive>() is not null
             && provider.GetService<IStepExecutor>() is not null;
         var pools = directActive
-            ? routes.SupervisedPoolsFor(
+            ? SelectSupervisedPools(routes.ResolvePoolOwners(
                 graphs,
                 provider.GetService<IsolatedWorkerLaunchers>(),
                 provider.GetService<RecoveryRuntimeSession>() is not null,
                 provider.GetService<Bifrost.Execution.Continuation.WorkflowActivationCatalog>(),
                 DurableDispatchRoutes.HasCustomWorkerEffectReconcilerInScope(provider),
-                DurableDispatchRoutes.IsKernelTimedRetriesEnabled(provider))
+                DurableDispatchRoutes.IsKernelTimedRetriesEnabled(provider)))
             : routes.PoolsFor(graphs);
         var supervisor = provider.GetRequiredService<AttemptSupervisor>();
         if (directActive && pools.Length == 0 && this.claims.Count == 0)
@@ -550,6 +550,25 @@ internal sealed partial class SupervisorPollingService(
     private readonly struct TickOwnershipSyncScope(SupervisorPollingService owner, DrainOwnershipHolder holder) : IDisposable
     {
         public void Dispose() => holder.SyncWithClaimCount(owner.claims.Count);
+    }
+
+    private static string[] SelectSupervisedPools(System.Collections.Frozen.FrozenDictionary<string, PoolExecutionOwner> owners)
+    {
+        var supervised = new List<string>(owners.Count);
+        foreach (var (pool, owner) in owners)
+        {
+            bool isSupervised = owner.Match(
+                static () => false,
+                static () => false,
+                static () => true,
+                static () => false);
+            if (isSupervised)
+            {
+                supervised.Add(pool);
+            }
+        }
+
+        return supervised.ToArray();
     }
 
     [LoggerMessage(EventId = 1221, Level = LogLevel.Information,

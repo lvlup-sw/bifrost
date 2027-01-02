@@ -47,8 +47,10 @@ public sealed partial class InMemoryObjectSetProvider : IObjectSetProvider, IObj
     // insertion-ordered, but the READ path (GetRelations) never exposes that
     // order — it sorts ordinal-by-TargetId so replay is deterministic (INV-7).
     private readonly ConcurrentDictionary<(string SrcDescriptor, string SrcId, string LinkName), List<StoredRelation>> _relations = new();
+    private static readonly OntologyGraph EmptyGraph = new OntologyGraphBuilder().Build();
     private readonly IEmbeddingProvider? _embeddingProvider;
-    private readonly InMemoryExpressionEvaluator? _evaluator;
+    private readonly InMemoryExpressionEvaluator _evaluator;
+    private readonly bool _hasGraph;
 
     // Descriptor index by name, populated for graph-aware instances (DR-2).
     // Used to resolve the IdAccessor for eager endpoint validation in
@@ -72,6 +74,7 @@ public sealed partial class InMemoryObjectSetProvider : IObjectSetProvider, IObj
     /// </summary>
     public InMemoryObjectSetProvider()
     {
+        _evaluator = new InMemoryExpressionEvaluator(EmptyGraph, GetRelations, _idProjector);
     }
 
     /// <summary>
@@ -85,10 +88,8 @@ public sealed partial class InMemoryObjectSetProvider : IObjectSetProvider, IObj
     public InMemoryObjectSetProvider(IEmbeddingProvider? embeddingProvider)
     {
         _embeddingProvider = embeddingProvider;
+        _evaluator = new InMemoryExpressionEvaluator(EmptyGraph, GetRelations, _idProjector);
     }
-
-    // DR-3: wire the evaluator to this provider's relate-store + id projector
-    // so TraverseLink resolves by source instance, not target type.
 
     /// <summary>
     /// Initializes a new graph-aware instance of the <see cref="InMemoryObjectSetProvider"/> class.
@@ -101,12 +102,10 @@ public sealed partial class InMemoryObjectSetProvider : IObjectSetProvider, IObj
     public InMemoryObjectSetProvider(OntologyGraph graph)
     {
         ArgumentNullException.ThrowIfNull(graph);
+        _hasGraph = true;
         _evaluator = new InMemoryExpressionEvaluator(graph, GetRelations, _idProjector);
         _descriptorIndex = BuildDescriptorIndex(graph);
     }
-
-    // DR-3: wire the evaluator to this provider's relate-store + id projector
-    // so TraverseLink resolves by source instance, not target type.
 
     /// <summary>
     /// Initializes a new graph-aware instance with an optional embedding provider.
@@ -121,6 +120,7 @@ public sealed partial class InMemoryObjectSetProvider : IObjectSetProvider, IObj
     public InMemoryObjectSetProvider(OntologyGraph graph, IEmbeddingProvider? embeddingProvider)
     {
         ArgumentNullException.ThrowIfNull(graph);
+        _hasGraph = true;
         _evaluator = new InMemoryExpressionEvaluator(graph, GetRelations, _idProjector);
         _descriptorIndex = BuildDescriptorIndex(graph);
         _embeddingProvider = embeddingProvider;
@@ -794,10 +794,7 @@ public sealed partial class InMemoryObjectSetProvider : IObjectSetProvider, IObj
     {
         ArgumentNullException.ThrowIfNull(expression);
 
-        var items = _evaluator is not null
-            ? _evaluator.EvaluateList<T>(expression, GetSeededItems)
-            : ApplyExpressionLegacy(GetSeededItems<T>(expression.RootObjectTypeName), expression);
-
+        var items = _evaluator.EvaluateList<T>(expression, GetSeededItems);
         var result = new ObjectSetResult<T>(items, items.Count, ObjectSetInclusion.Properties);
         return Task.FromResult(result);
     }
@@ -809,10 +806,7 @@ public sealed partial class InMemoryObjectSetProvider : IObjectSetProvider, IObj
     {
         ArgumentNullException.ThrowIfNull(expression);
 
-        var items = _evaluator is not null
-            ? _evaluator.EvaluateList<T>(expression, GetSeededItems)
-            : ApplyExpressionLegacy(GetSeededItems<T>(expression.RootObjectTypeName), expression);
-
+        var items = _evaluator.EvaluateList<T>(expression, GetSeededItems);
         foreach (var item in items)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -866,19 +860,12 @@ public sealed partial class InMemoryObjectSetProvider : IObjectSetProvider, IObj
 
     private void RequireKnowledgeGraph()
     {
-        if (_evaluator is null)
+        if (!_hasGraph)
         {
             throw new InvalidOperationException("Scoped Knowledge requires a graph-backed object-set provider.");
         }
     }
 
-    // Partition lookups route through the expression's declared descriptor
-    // name so queries honor the same dispatch as ExecuteAsync / StreamAsync
-    // (bug #31). The walk-to-root helper on ObjectSetExpression surfaces
-    // the name from the root even when wrapped by filters, includes, etc.
-    // Apply Source expression (filters, includes, etc.)
-    // When an embedding provider is available and non-placeholder embeddings exist, use cosine similarity
-    // Fall back to keyword scoring for the legacy similarity API.
     private async Task<ScoredObjectSetResult<T>> ExecuteSimilarityCoreAsync<T>(
         SimilarityExpression expression, bool requireVectors, CancellationToken cancellationToken)
         where T : class
@@ -898,9 +885,7 @@ public sealed partial class InMemoryObjectSetProvider : IObjectSetProvider, IObj
                 Array.Empty<T>(), 0, ObjectSetInclusion.Properties, Array.Empty<double>());
         }
 
-        items = _evaluator is not null
-            ? _evaluator.EvaluateList<T>(expression.Source, GetSeededItems)
-            : ApplyExpressionLegacy(items, expression.Source);
+        items = _evaluator.EvaluateList<T>(expression.Source, GetSeededItems);
 
         if (_embeddingProvider is not null
             && _embeddings.TryGetValue(partitionKey, out var storedEmbeddings)
@@ -1055,93 +1040,6 @@ public sealed partial class InMemoryObjectSetProvider : IObjectSetProvider, IObj
         }
 
         return content;
-    }
-
-    // Recursively apply the source expression first
-    //
-    // RootExpression or other — return all items (base case)
-    private static List<T> ApplyExpressionLegacy<T>(List<T> items, ObjectSetExpression expression) where T : class
-    {
-        if (expression is FilterExpression filter)
-        {
-            return ApplyLegacyFilter(items, filter);
-        }
-
-        if (expression is IncludeExpression include)
-        {
-            return ApplyExpressionLegacy(items, include.Source);
-        }
-
-        if (expression is PageExpression page)
-        {
-            var source = ApplyExpressionLegacy(items, page.Source);
-            if (page.Offset >= source.Count || page.Limit <= 0)
-            {
-                return [];
-            }
-
-            var count = Math.Min(page.Limit, source.Count - page.Offset);
-            return page.Offset == 0 && count == source.Count ? source : source.GetRange(page.Offset, count);
-        }
-
-        if (expression is RawFilterExpression)
-        {
-            throw new NotSupportedException(
-                "RawFilterExpression evaluation is not supported by InMemoryObjectSetProvider. " +
-                "Use ObjectSet<T>.Where() with typed predicates instead of raw filter strings.");
-        }
-
-        return items;
-    }
-
-    private static List<T> ApplyLegacyFilter<T>(List<T> items, FilterExpression filter) where T : class
-    {
-        var filtered = ApplyExpressionLegacy(items, filter.Source);
-
-        if (InMemoryExpressionEvaluator.TryExtractDirectObjectPredicate(filter.Predicate, out var directObj)
-            && directObj is not null)
-        {
-            return FilterLegacyItemsWithObject(filtered, directObj);
-        }
-
-        var entry = InMemoryExpressionEvaluator.GetOrCompilePredicate(filter.Predicate);
-        if (entry.CompiledDelegate is not Func<T, bool> func)
-        {
-            throw new InvalidOperationException(
-                $"Filter predicate type '{entry.CompiledDelegate.GetType()}' is not compatible with Func<{typeof(T).Name}, bool>.");
-        }
-
-        return FilterLegacyItemsWithTyped(filtered, func);
-    }
-
-    private static List<T> FilterLegacyItemsWithObject<T>(List<T> filtered, Func<object, bool> predicate)
-        where T : class
-    {
-        var matched = new List<T>(filtered.Count);
-        for (var i = 0; i < filtered.Count; i++)
-        {
-            if (predicate(filtered[i]))
-            {
-                matched.Add(filtered[i]);
-            }
-        }
-
-        return matched;
-    }
-
-    private static List<T> FilterLegacyItemsWithTyped<T>(List<T> filtered, Func<T, bool> predicate)
-        where T : class
-    {
-        var matched = new List<T>(filtered.Count);
-        for (var i = 0; i < filtered.Count; i++)
-        {
-            if (predicate(filtered[i]))
-            {
-                matched.Add(filtered[i]);
-            }
-        }
-
-        return matched;
     }
 
     private static double CalculateKeywordScore(string[] queryTerms, string content)

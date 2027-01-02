@@ -47,6 +47,31 @@ internal sealed class KeyedAsyncMutex<TKey> : IDisposable
         }
     }
 
+    /// <summary>Attempts to acquire exclusive access for <paramref name="key"/> without waiting.</summary>
+    /// <param name="key">The target key.</param>
+    /// <param name="lease">The acquired lease when this method returns <see langword="true"/>.</param>
+    /// <returns><see langword="true"/> when the gate was immediately acquired; otherwise <see langword="false"/>.</returns>
+    public bool TryAcquire(TKey key, out Lease lease)
+    {
+        using var guard = this.sync.EnterScope();
+        ObjectDisposedException.ThrowIf(this.disposed, this);
+        if (!this.entries.TryGetValue(key, out Entry? entry))
+        {
+            entry = new Entry();
+            this.entries.Add(key, entry);
+        }
+
+        if (!entry.Semaphore.Wait(0))
+        {
+            lease = default;
+            return false;
+        }
+
+        entry.RefCount++;
+        lease = new Lease(this, key, entry);
+        return true;
+    }
+
     /// <summary>Acquires exclusive asynchronous access for <paramref name="key"/>.</summary>
     /// <param name="key">The target key.</param>
     /// <param name="cancellationToken">The cancellation token.</param>

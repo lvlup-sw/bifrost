@@ -893,24 +893,35 @@ public sealed class BifrostHandlerSdkTests
         await Assert.That(manifest.WorkflowStarts).IsNotNull();
         await Assert.That(manifest.WorkflowStarts![0].InputJsonPointer).IsEqualTo("/payment");
 
-        await using var disabledWorker = await StartSdkWorkerAsync(
+        byte[] signingKey = System.Security.Cryptography.RandomNumberGenerator.GetBytes(32);
+        await using var signedWorker = await StartSdkWorkerAsync(
             configureOptions: opts =>
             {
-                opts.DeploymentName = "sdk-cap-disabled";
-                opts.EnableFusedStepSession = false;
+                opts.DeploymentName = "sdk-cap-signed";
+                opts.TransportSigningKey = signingKey;
             },
             configureHandlers: registry => registry.AddPortableServiceJson("""{"format":1,"service":"orders","version":1}"""),
             resolveLateServerUri: null);
 
-        using var disabledClient = CreateHttp2Client(disabledWorker.BaseUri);
-        using var disabledResp = await disabledClient.GetAsync("/bifrost/v1/discovery");
-        await Assert.That(disabledResp.StatusCode).IsEqualTo(HttpStatusCode.OK);
-        var disabledManifest = JsonSerializer.Deserialize<HandlerDiscoveryManifestV1>(await disabledResp.Content.ReadAsStringAsync(), WireOptions);
-        await Assert.That(disabledManifest).IsNotNull();
-        await Assert.That(disabledManifest!.Capabilities).IsNull();
+        using var unsignedClient = CreateHttp2Client(signedWorker.BaseUri);
+        using var unsignedSessionResp = await unsignedClient.PostAsync("/bifrost/v1/steps:session", JsonContent(new { }));
+        await Assert.That(unsignedSessionResp.StatusCode).IsEqualTo(HttpStatusCode.Unauthorized);
 
-        using var badSessionResp = await disabledClient.PostAsync("/bifrost/v1/steps:session", JsonContent(new { }));
-        await Assert.That(badSessionResp.StatusCode).IsEqualTo(HttpStatusCode.BadRequest);
+        using var signedHandler = new BifrostTransportSigningHandler(
+            new SocketsHttpHandler { AllowAutoRedirect = false, EnableMultipleHttp2Connections = true },
+            signingKey);
+        using var signedClient = new HttpClient(signedHandler, disposeHandler: true)
+        {
+            BaseAddress = signedWorker.BaseUri,
+            DefaultRequestVersion = HttpVersion.Version20,
+            DefaultVersionPolicy = HttpVersionPolicy.RequestVersionExact,
+        };
+        using var signedDiscoveryResp = await signedClient.GetAsync("/bifrost/v1/discovery");
+        await Assert.That(signedDiscoveryResp.StatusCode).IsEqualTo(HttpStatusCode.OK);
+        var signedManifest = JsonSerializer.Deserialize<HandlerDiscoveryManifestV1>(await signedDiscoveryResp.Content.ReadAsStringAsync(), WireOptions);
+        await Assert.That(signedManifest).IsNotNull();
+        await Assert.That(signedManifest!.Capabilities).IsNotNull();
+        await Assert.That(signedManifest.Capabilities!).Contains("fused-step-session.v1");
     }
 
     private static StepExecuteRequestV1 StandaloneSessionCommand(string deadlineUtc) =>

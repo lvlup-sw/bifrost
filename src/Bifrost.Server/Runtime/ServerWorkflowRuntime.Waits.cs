@@ -96,9 +96,18 @@ public sealed partial class ServerWorkflowRuntime
     /// Describes the wait at <paramref name="nodeKey"/>: a sleep when the planner or worker gave a duration, an approval or a
     /// named signal wait when the node table of the graph says so, and the unnamed signal wait in each other case.
     /// </summary>
-    private static WorkflowKernel.WaitTarget DescribeWait(RegisteredWorkflowBinding? binding, string nodeKey, TimeSpan? sleepDelay)
+    private static WorkflowKernel.WaitTarget DescribeWait(
+        RegisteredWorkflowBinding? binding,
+        string nodeKey,
+        TimeSpan? sleepDelay,
+        DateTimeOffset? sleepUntil = null)
     {
         var visit = WorkflowKernel.VisitId.From(Guid.CreateVersion7());
+        if (sleepUntil is { } until)
+        {
+            return WorkflowKernel.WaitTarget.Sleep(visit, WorkflowKernel.WaitDeadline.At(until));
+        }
+
         if (sleepDelay is { } delay)
         {
             return WorkflowKernel.WaitTarget.Sleep(visit, WorkflowKernel.WaitDeadline.After(ClampDelay(delay)));
@@ -134,11 +143,12 @@ public sealed partial class ServerWorkflowRuntime
         WorkflowKernel.Run run,
         string nodeKey,
         TimeSpan? sleepDelay,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        DateTimeOffset? sleepUntil = null)
     {
-        if (sleepDelay is not null)
+        if (sleepUntil is not null || sleepDelay is not null)
         {
-            return DescribeWait(null, nodeKey, sleepDelay);
+            return DescribeWait(null, nodeKey, sleepDelay, sleepUntil);
         }
 
         if (await this.ResolveProgramAsync(tenant, run.DeploymentId, run.GraphDigest, cancellationToken) is { } program)
@@ -175,7 +185,7 @@ public sealed partial class ServerWorkflowRuntime
             return await this.EnterCompositionAsync(tenant, run, expectedRevision, children, transition.WaitPool, claim, cancellationToken);
         }
 
-        var wait = await this.DescribeWaitAsync(tenant, run, continuation.NextNode!, transition.SleepDelay, cancellationToken);
+        var wait = await this.DescribeWaitAsync(tenant, run, continuation.NextNode!, transition.SleepDelay, cancellationToken, transition.SleepUntil);
         var result = await this.kernel.RegisterWaitAsync(
             new WorkflowKernel.WaitRegistration
             {
@@ -402,13 +412,13 @@ public sealed partial class ServerWorkflowRuntime
                     ? new WorkflowKernel.StepLeaseClaim(WorkflowKernel.WorkId.From(decided.WorkId), WorkflowKernel.LeaseId.From(decided.LeaseId))
                     : null,
                 decided.EffectScope,
-                transition.StagedJson,
+                transition.StagedDispatch.ToStoredJson(),
                 pool: ReferenceEquals(lane, this.defaultLane) ? null : lane.Name,
                 queueInKernel: decided.CanUseKernelQueue);
         }
         else if (transition.NextNode is { } waitNode)
         {
-            decided.NextWait = await this.DescribeWaitAsync(tenant, run, waitNode, transition.SleepDelay, cancellationToken);
+            decided.NextWait = await this.DescribeWaitAsync(tenant, run, waitNode, transition.SleepDelay, cancellationToken, transition.SleepUntil);
             successor = WorkflowKernel.WaitSuccessor.WaitAt(waitNode, decided.NextWait);
         }
         else
@@ -655,28 +665,28 @@ public sealed partial class ServerWorkflowRuntime
         using var attempt = new SignalAttempt(this, tenant, workflowName, workflowVersion, scope, signal, payloadText, requiredAwakeableGeneration);
         var result = await attempt.DeliverAsync(input, cancellationToken);
         bool offer = await attempt.CompleteAsync(result, cancellationToken);
-        bool stored = result.Match(
-            applied: static _ => false,
-            duplicate: static _ => false,
-            decidedNotAdvanced: static _ => false,
-            buffered: static _ => true,
-            waitingForDecision: static _ => Refuse<bool>("The signal was not stored. Send it again."),
-            stale: static _ => Refuse<bool>("The signal was not stored. Send it again."),
-            busy: static _ => Refuse<bool>("The workflow run is busy and the signal was not stored. Send it again."),
-            conflict: static _ => Refuse<bool>("The signal delivery identity already exists with a different payload or schema."),
-            forbidden: static _ => Refuse<bool>("The signal was refused."),
+        (bool stored, string? bufferedStatus) = result.Match<(bool Stored, string? Status)>(
+            applied: static _ => (false, null),
+            duplicate: static _ => (false, null),
+            decidedNotAdvanced: static _ => (false, null),
+            buffered: static facts => (true, facts.Status),
+            waitingForDecision: static _ => Refuse<(bool, string?)>("The signal was not stored. Send it again."),
+            stale: static _ => Refuse<(bool, string?)>("The signal was not stored. Send it again."),
+            busy: static _ => Refuse<(bool, string?)>("The workflow run is busy and the signal was not stored. Send it again."),
+            conflict: static _ => Refuse<(bool, string?)>("The signal delivery identity already exists with a different payload or schema."),
+            forbidden: static _ => Refuse<(bool, string?)>("The signal was refused."),
             notFound: attempt.NotFound,
             superseded: attempt.Superseded,
             terminal: attempt.Terminal,
-            expired: static _ => Refuse<bool>("The signal was not stored. Send it again."),
-            notDue: static _ => Refuse<bool>("The signal was not stored. Send it again."),
-            invalid: static invalid => Refuse<bool>(invalid.Reason));
+            expired: static _ => Refuse<(bool, string?)>("The signal was not stored. Send it again."),
+            notDue: static _ => Refuse<(bool, string?)>("The signal was not stored. Send it again."),
+            invalid: static invalid => Refuse<(bool, string?)>(invalid.Reason));
         if (stored && attempt.RefusedForGood)
         {
             _ = await this.kernel.ApplyWaitInputsAsync(
                 [WorkflowKernel.WaitInput.DiscardSignal(key, delivery)], this.WaitInputOptions(waitForLock: true), cancellationToken);
         }
-        else if (stored || offer)
+        else if (offer || attempt.NotTaken || (stored && (bufferedStatus is null || bufferedStatus == "Waiting")))
         {
             var offered = await this.OfferBufferedSignalsAsync(tenant, workflowName, workflowVersion, scope, cancellationToken);
             if (offered is not null)
@@ -703,6 +713,8 @@ public sealed partial class ServerWorkflowRuntime
         private bool notTaken;
         private string? refusedAtDelivery;
 
+        internal bool NotTaken => this.notTaken;
+
         internal bool RefusedForGood { get; private set; }
 
         internal async ValueTask<WorkflowKernel.WaitInputResult> DeliverAsync(WorkflowKernel.WaitInput input, CancellationToken cancellationToken)
@@ -726,14 +738,14 @@ public sealed partial class ServerWorkflowRuntime
         internal async ValueTask<bool> CompleteAsync(WorkflowKernel.WaitInputResult result, CancellationToken cancellationToken) =>
             this.last is { } decided && await owner.CompleteDecisionAsync(decided, AppliedOrNull(result), cancellationToken);
 
-        internal bool NotFound(WorkflowKernel.WaitInputFacts _) =>
+        internal (bool Stored, string? Status) NotFound(WorkflowKernel.WaitInputFacts _) =>
             throw new KeyNotFoundException($"Workflow run '{workflowName}@{workflowVersion}/{scope}' does not exist.");
 
-        internal bool Superseded(WorkflowKernel.WaitInputFacts facts) =>
-            Refuse<bool>($"Awakeable generation {requiredAwakeableGeneration} was superseded by generation {facts.Generation?.Value} on '{scope}'.");
+        internal (bool Stored, string? Status) Superseded(WorkflowKernel.WaitInputFacts facts) =>
+            Refuse<(bool, string?)>($"Awakeable generation {requiredAwakeableGeneration} was superseded by generation {facts.Generation?.Value} on '{scope}'.");
 
-        internal bool Terminal(WorkflowKernel.WaitInputFacts _) =>
-            Refuse<bool>($"Workflow run '{workflowName}@{workflowVersion}/{scope}' is already terminal.");
+        internal (bool Stored, string? Status) Terminal(WorkflowKernel.WaitInputFacts _) =>
+            Refuse<(bool, string?)>($"Workflow run '{workflowName}@{workflowVersion}/{scope}' is already terminal.");
 
         public void Dispose() => this.last?.ReleaseReservation();
 

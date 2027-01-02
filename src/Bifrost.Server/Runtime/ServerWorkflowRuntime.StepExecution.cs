@@ -115,6 +115,8 @@ public sealed partial class ServerWorkflowRuntime
                 return null;
             }
 
+            string? reconstructionRefusal = this.TryResolveProgramStepInput(program, ref payload);
+
             var contract = program?.JobContract(payload.JobName, payload.JobVersion);
             var (deploymentId, runServes, refusal) = await this.ResolveRouteAsync(workflowStep, program, contract);
             if (program is null && refusal is null && !string.IsNullOrWhiteSpace(deploymentId) &&
@@ -129,6 +131,7 @@ public sealed partial class ServerWorkflowRuntime
                 refusal = RouteRefusalReason(JobRouteRefusal.ContractMismatch);
             }
 
+            refusal = reconstructionRefusal ?? refusal;
             Guid effectGuid = EffectIdOf(payload, this.currentGrant.InvocationId);
             var request = new StepExecutionRequest
             {
@@ -151,6 +154,28 @@ public sealed partial class ServerWorkflowRuntime
             var continuation = program is null && runServes ? payload.ContinuationContext : null;
             bool checkSuccess = workflowStep ? this.currentGrant.KernelLease : fromDispatcherWorker;
             return new StepPlan(request, program, workflowStep, deploymentId, continuation, refusal, this.PreformattedEffectScope(effectGuid), checkSuccess);
+        }
+
+        private string? TryResolveProgramStepInput(ServerProgram? program, ref DispatchedGrantPayload payload)
+        {
+            if (!payload.NeedsProgramInputReconstruction)
+            {
+                return null;
+            }
+
+            if (program is null)
+            {
+                return "ProgramInputReconstructionFailed: ProgramUnavailable";
+            }
+
+            if (TryReconstructProgramStepInput(this.currentGrant.Tenant, program, payload, out var reconstructed, out string? error))
+            {
+                payload = reconstructed;
+                this.currentPayload = payload;
+                return null;
+            }
+
+            return "ProgramInputReconstructionFailed: " + (error ?? "UnknownError");
         }
 
         private async ValueTask<(string? Deployment, bool RunServes, string? Refusal)> ResolveRouteAsync(
@@ -380,7 +405,7 @@ public sealed partial class ServerWorkflowRuntime
                     return new AllocationOutcome(AllocationOutcomeKind.None, Reason: "RetryDelayed");
                 }
 
-                if (await this.TryRotateLeaseAsync(step.WorkflowStep, retry is null))
+                if (await this.TryRotateLeaseAsync(step.WorkflowStep))
                 {
                     return null;
                 }
@@ -421,7 +446,8 @@ public sealed partial class ServerWorkflowRuntime
         private static StepExecutionOutcome UnconfirmedEffect() =>
             new() { Outcome = new AllocationOutcome(AllocationOutcomeKind.ReviewRequired, Reason: "UnconfirmedExternalEffectPermit") };
 
-        private async ValueTask<bool> TryRotateLeaseAsync(bool workflowStep, bool defaultDelay)
+        [Bifrost.Conventions.HotExecutionPath]
+        private async ValueTask<bool> TryRotateLeaseAsync(bool workflowStep)
         {
             AllocationLease? rotated = this.currentGrant.KernelLease
                 ? await lane.Kernel.TryRotateKernelLeaseForRetryAsync(this.currentGrant, this.currentLease, DescribeRun(this.currentPayload), cancellationToken)
@@ -438,11 +464,6 @@ public sealed partial class ServerWorkflowRuntime
             this.currentLease = rotated;
             this.currentPayload = this.currentPayload with { HydratePriorMemos = true };
             this.attemptNumber++;
-            if (defaultDelay)
-            {
-                await Task.Delay(TimeSpan.FromMilliseconds(25), cancellationToken);
-            }
-
             return true;
         }
 

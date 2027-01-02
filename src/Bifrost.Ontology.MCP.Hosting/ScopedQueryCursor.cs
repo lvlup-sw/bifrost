@@ -87,7 +87,7 @@ internal sealed class ScopedQueryCursorBinding(
 {
     internal string Protect(ScopedQueryShape query, int offset)
     {
-        using var writerScope = PooledJsonWriterScope.Rent();
+        using var writerScope = PooledJsonWriterScope.RentDefaultEscaping();
         this.WriteQueryScope(writerScope.Writer, query);
         writerScope.Writer.Flush();
         return key.Protect(offset, writerScope.WrittenSpan);
@@ -95,7 +95,7 @@ internal sealed class ScopedQueryCursorBinding(
 
     internal int Unprotect(ScopedQueryShape query, string cursor)
     {
-        using var writerScope = PooledJsonWriterScope.Rent();
+        using var writerScope = PooledJsonWriterScope.RentDefaultEscaping();
         this.WriteQueryScope(writerScope.Writer, query);
         writerScope.Writer.Flush();
         return key.Unprotect(cursor, writerScope.WrittenSpan);
@@ -103,7 +103,7 @@ internal sealed class ScopedQueryCursorBinding(
 
     internal string ProtectTraversal(TraversalRequest request, int offset)
     {
-        using var writerScope = PooledJsonWriterScope.Rent();
+        using var writerScope = PooledJsonWriterScope.RentDefaultEscaping();
         this.WriteTraversalScope(writerScope.Writer, request);
         writerScope.Writer.Flush();
         return key.Protect(offset, writerScope.WrittenSpan);
@@ -111,7 +111,7 @@ internal sealed class ScopedQueryCursorBinding(
 
     internal int UnprotectTraversal(TraversalRequest request, string cursor)
     {
-        using var writerScope = PooledJsonWriterScope.Rent();
+        using var writerScope = PooledJsonWriterScope.RentDefaultEscaping();
         this.WriteTraversalScope(writerScope.Writer, request);
         writerScope.Writer.Flush();
         return key.Unprotect(cursor, writerScope.WrittenSpan);

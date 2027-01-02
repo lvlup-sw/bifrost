@@ -208,7 +208,7 @@ public sealed class WorkerBindings
         ArgumentNullException.ThrowIfNull(activation);
         ArgumentNullException.ThrowIfNull(deployed);
         var implementations = deployed.ToArray();
-        if ((activation.GraphDigest != manifest.Header.GraphDigest && !RoleArtifacts.CarriesOwnDigest(manifest)) || activation.Service != manifest.Header.ServiceKey
+        if ((activation.GraphDigest != manifest.Header.GraphDigest && !manifest.HasContractScopedDigest) || activation.Service != manifest.Header.ServiceKey
             || implementations.Length != contracts.Count
             || implementations.Select(item => item.Job).Distinct().Count() != contracts.Count
             || implementations.Any((owner: this, activation), static (state, item) => !state.owner.contracts.ContainsKey(item.Job) || item != state.activation.GetExecutable(item.Job)))

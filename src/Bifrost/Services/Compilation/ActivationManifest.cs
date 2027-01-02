@@ -5,6 +5,7 @@
 // =============================================================================
 
 using System.Buffers;
+using System.Collections.Frozen;
 using System.Collections.Immutable;
 using System.Security.Cryptography;
 using System.Text;
@@ -25,7 +26,7 @@ public sealed record ActivatedJobExecutable(
 public sealed class ActivationManifest
 {
     private const int FormatVersion = 1;
-    private readonly ImmutableDictionary<VersionedKey, ActivatedJobExecutable> workers;
+    private readonly FrozenDictionary<VersionedKey, ActivatedJobExecutable> workers;
 
     private ActivationManifest(
         string service, string graphDigest, string coordinatorArtifact, ImmutableArray<ActivationComponent> bindings,
@@ -37,9 +38,9 @@ public sealed class ActivationManifest
         CoordinatorBindings = bindings;
         CoordinatorReaders = readers;
         Workers = workerEntries;
-        workers = workerEntries.ToImmutableDictionary(entry => entry.Job);
+        workers = workerEntries.ToFrozenDictionary(entry => entry.Job);
 
-        using var json = Bifrost.Buffers.PooledJsonWriterScope.Rent();
+        using var json = Bifrost.Buffers.PooledJsonWriterScope.RentDefaultEscaping();
         var writer = json.Writer;
         writer.WriteStartObject();
         writer.WriteNumber("formatVersion", FormatVersion);
@@ -167,7 +168,7 @@ public sealed class ActivationManifest
     /// </summary>
     private static bool SameWorker(CoordinatorManifest coordinator, WorkerManifest worker)
     {
-        if (!RoleArtifacts.CarriesOwnDigest(worker))
+        if (!worker.HasContractScopedDigest)
         {
             return RoleArtifacts.CheckCompatibility(worker.Header, ServiceRole.Worker, ServiceCompiler.FormatVersion, coordinator.Header.GraphDigest) is null;
         }
@@ -230,7 +231,7 @@ public sealed class ActivationManifest
 
     private static JsonElement ParseSettledSettings(JsonElement settings)
     {
-        using var scope = Bifrost.Buffers.PooledJsonWriterScope.Rent();
+        using var scope = Bifrost.Buffers.PooledJsonWriterScope.RentDefaultEscaping();
         WriteSettledValue(scope.Writer, settings);
         scope.Writer.Flush();
         return Bifrost.Buffers.DetachedJson.ParseElement(scope.WrittenSpan);

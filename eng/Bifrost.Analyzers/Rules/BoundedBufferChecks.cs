@@ -47,6 +47,8 @@ internal sealed class BoundedBufferChecks
     private const string HttpBodyDropIn =
         "BoundedIngress.ReadAsync<T>, Http2RelayClient, BoundedStreamReader.ReadJsonAsync(content, typeInfo, maxBytes, cancellationToken), or BoundedStreamReader.ReadToPooledWriterAsync(stream, maxBytes, cancellationToken)";
 
+    private const string ThreadScratchDropIn = "BoundedCache.Lru/Lfu<TKey, TValue> or a canonical threadScratchOwner";
+
     private const string OverTextConversion = " over Encoding.GetBytes";
 
     private readonly RuleReporter reporter;
@@ -58,6 +60,7 @@ internal sealed class BoundedBufferChecks
     private readonly HashSet<string> cosineOwners;
     private readonly HashSet<string> cacheOwners;
     private readonly HashSet<string> httpBodyOwners;
+    private readonly HashSet<string> threadScratchOwners;
     private readonly bool checksHttpBody;
 
     /// <summary>Initializes a new instance of the <see cref="BoundedBufferChecks"/> class.</summary>
@@ -75,6 +78,7 @@ internal sealed class BoundedBufferChecks
         this.cosineOwners = Owners(scope, BoundedBufferAndArrayPoolRule.CosineOwners);
         this.cacheOwners = Owners(scope, BoundedBufferAndArrayPoolRule.CacheOwners);
         this.httpBodyOwners = Owners(scope, BoundedBufferAndArrayPoolRule.HttpBodyOwners);
+        this.threadScratchOwners = Owners(scope, BoundedBufferAndArrayPoolRule.ThreadScratchOwners);
         this.checksHttpBody = scope.List(BoundedBufferAndArrayPoolRule.HttpBodyProjects).Contains(project, StringComparer.Ordinal);
     }
 
@@ -231,6 +235,156 @@ internal sealed class BoundedBufferChecks
             type.Name + " : IBufferWriter<byte>",
             type.ContainingType?.Name ?? type.ContainingNamespace?.ToDisplayString() ?? type.Name,
             BufferWriterDropIn);
+    }
+
+    /// <summary>Checks one declared field for a Ring 1 <c>[ThreadStatic]</c> or <c>ThreadLocal&lt;T&gt;</c> memoization field outside <c>threadScratchOwners</c>.</summary>
+    /// <param name="context">The symbol context of an <see cref="IFieldSymbol"/>.</param>
+    public void CheckField(SymbolAnalysisContext context)
+    {
+        if (!this.checksHttpBody || this.threadScratchOwners.Count == 0)
+        {
+            return;
+        }
+
+        this.CheckThreadScratchField(context, (IFieldSymbol)context.Symbol, context.Symbol);
+    }
+
+    /// <summary>Checks auto-property backing fields for <c>[field: ThreadStatic]</c> or <c>ThreadLocal&lt;T&gt;</c>.</summary>
+    /// <param name="context">The symbol context of an <see cref="IPropertySymbol"/>.</param>
+    public void CheckProperty(SymbolAnalysisContext context)
+    {
+        if (!this.checksHttpBody || this.threadScratchOwners.Count == 0)
+        {
+            return;
+        }
+
+        var property = (IPropertySymbol)context.Symbol;
+        if (!property.IsStatic && !IsThreadLocalType(property.Type))
+        {
+            return;
+        }
+
+        foreach (var member in property.ContainingType.GetMembers())
+        {
+            if (member is not IFieldSymbol backing || !SymbolEqualityComparer.Default.Equals(backing.AssociatedSymbol, property))
+            {
+                continue;
+            }
+
+            this.CheckThreadScratchField(context, backing, property);
+            return;
+        }
+    }
+
+    private void CheckThreadScratchField(SymbolAnalysisContext context, IFieldSymbol field, ISymbol declared)
+    {
+        bool isThreadLocal = IsThreadLocalType(field.Type);
+        bool isThreadStatic = field.IsStatic && HasThreadStaticAttribute(field);
+        if (!isThreadLocal && !isThreadStatic)
+        {
+            return;
+        }
+
+        if (TypeNames.EnclosingIn(declared, this.threadScratchOwners) is not null)
+        {
+            return;
+        }
+
+        if (!isThreadLocal && !IsMemoizationType(field.Type) && IsPermittedNonMemoThreadStatic(field))
+        {
+            return;
+        }
+
+        string label = isThreadLocal
+            ? "ThreadLocal<T> field '" + declared.Name + "'"
+            : "[ThreadStatic] field '" + declared.Name + "'";
+        this.reporter.Report(
+            context.ReportDiagnostic,
+            BfiCatalog.BoundedBufferAndArrayPool,
+            RoslynSymbols.SourceLocationOrNone(declared),
+            label,
+            Place(declared),
+            ThreadScratchDropIn);
+    }
+
+    private static bool IsThreadLocalType(ITypeSymbol type) =>
+        type is INamedTypeSymbol { IsGenericType: true } named
+        && TypeNames.FullName(named.OriginalDefinition) == "System.Threading.ThreadLocal`1";
+
+    private static bool HasThreadStaticAttribute(IFieldSymbol field)
+    {
+        foreach (var attribute in field.GetAttributes())
+        {
+            if (attribute.AttributeClass is { } attrClass
+                && TypeNames.FullName(attrClass) == "System.ThreadStaticAttribute")
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool IsPermittedNonMemoThreadStatic(IFieldSymbol field)
+    {
+        if (field.Type.IsUnmanagedType)
+        {
+            return true;
+        }
+
+        for (var current = field.ContainingType; current is not null; current = current.ContainingType)
+        {
+            if (HasResourcePrimitiveAttribute(current))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool HasResourcePrimitiveAttribute(INamedTypeSymbol type)
+    {
+        foreach (var attribute in type.GetAttributes())
+        {
+            if (attribute.AttributeClass is { Name: "ResourcePrimitiveAttribute" })
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool IsMemoizationType(ITypeSymbol type)
+    {
+        if (type.IsTupleType || type.SpecialType == SpecialType.System_String)
+        {
+            return true;
+        }
+
+        if (type is not INamedTypeSymbol named)
+        {
+            return false;
+        }
+
+        string name = named.OriginalDefinition.Name;
+        if (name is "Dictionary" or "ConcurrentDictionary" or "HashSet" or "FrozenSet" or "FrozenDictionary"
+            or "ImmutableDictionary" or "ImmutableHashSet" or "ConditionalWeakTable" or "ICache"
+            or "List" or "Queue" or "Stack" or "KeyValuePair" or "ValueTuple" or "JsonElement" or "JsonDocument")
+        {
+            return true;
+        }
+
+        foreach (var argument in named.TypeArguments)
+        {
+            if (IsMemoizationType(argument))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private static HashSet<string> Owners(RuleScope scope, string list) => new(scope.List(list), StringComparer.Ordinal);

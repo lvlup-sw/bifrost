@@ -581,6 +581,97 @@
             "kind": "enum member \"strategos\" was removed",
             "version": "0.21.0",
             "reason": "The bundled schema uses the same bifrost runtime identifier as the standalone StepRuntime schema."
+        },
+        {
+            "file": "json-schema/ActionPropertyReferenceV2.json",
+            "path": "$",
+            "kind": "schema file was removed",
+            "version": "0.33.0",
+            "reason": "Remove unreferenced ActionPropertyReferenceV2 so ActionPropertyReferenceV1 is the single property-reference contract (U-23)."
+        },
+        {
+            "file": "json-schema/ApprovalStep.json",
+            "path": "$",
+            "kind": "property 'runtime' was removed",
+            "version": "0.33.0",
+            "reason": "Remove the unimplemented forward-compat StepCommon.runtime slot so step definitions carry only operational fields (U-23)."
+        },
+        {
+            "file": "json-schema/DelegateStep.json",
+            "path": "$",
+            "kind": "property 'runtime' was removed",
+            "version": "0.33.0",
+            "reason": "Remove the unimplemented forward-compat StepCommon.runtime slot so step definitions carry only operational fields (U-23)."
+        },
+        {
+            "file": "json-schema/GateStep.json",
+            "path": "$",
+            "kind": "property 'runtime' was removed",
+            "version": "0.33.0",
+            "reason": "Remove the unimplemented forward-compat StepCommon.runtime slot so step definitions carry only operational fields (U-23)."
+        },
+        {
+            "file": "json-schema/HandlerStep.json",
+            "path": "$",
+            "kind": "property 'runtime' was removed",
+            "version": "0.33.0",
+            "reason": "Remove the unimplemented forward-compat StepCommon.runtime slot so step definitions carry only operational fields (U-23)."
+        },
+        {
+            "file": "json-schema/SkillStep.json",
+            "path": "$",
+            "kind": "property 'runtime' was removed",
+            "version": "0.33.0",
+            "reason": "Remove the unimplemented forward-compat StepCommon.runtime slot so step definitions carry only operational fields (U-23)."
+        },
+        {
+            "file": "json-schema/StepRuntime.json",
+            "path": "$",
+            "kind": "schema file was removed",
+            "version": "0.33.0",
+            "reason": "Remove the unimplemented forward-compat StepRuntime enum alongside StepCommon.runtime (U-23)."
+        },
+        {
+            "file": "workflow-definition-v1.schema.json",
+            "path": "$",
+            "kind": "definition 'StepRuntime' was removed",
+            "version": "0.33.0",
+            "reason": "Bundled twin of the StepRuntime schema removal (U-23)."
+        },
+        {
+            "file": "workflow-definition-v1.schema.json",
+            "path": "$.definitions[\"ApprovalStep\"]",
+            "kind": "property 'runtime' was removed",
+            "version": "0.33.0",
+            "reason": "Bundled twin of the ApprovalStep.runtime removal (U-23)."
+        },
+        {
+            "file": "workflow-definition-v1.schema.json",
+            "path": "$.definitions[\"DelegateStep\"]",
+            "kind": "property 'runtime' was removed",
+            "version": "0.33.0",
+            "reason": "Bundled twin of the DelegateStep.runtime removal (U-23)."
+        },
+        {
+            "file": "workflow-definition-v1.schema.json",
+            "path": "$.definitions[\"GateStep\"]",
+            "kind": "property 'runtime' was removed",
+            "version": "0.33.0",
+            "reason": "Bundled twin of the GateStep.runtime removal (U-23)."
+        },
+        {
+            "file": "workflow-definition-v1.schema.json",
+            "path": "$.definitions[\"HandlerStep\"]",
+            "kind": "property 'runtime' was removed",
+            "version": "0.33.0",
+            "reason": "Bundled twin of the HandlerStep.runtime removal (U-23)."
+        },
+        {
+            "file": "workflow-definition-v1.schema.json",
+            "path": "$.definitions[\"SkillStep\"]",
+            "kind": "property 'runtime' was removed",
+            "version": "0.33.0",
+            "reason": "Bundled twin of the SkillStep.runtime removal (U-23)."
         }
     ]
 }

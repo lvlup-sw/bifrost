@@ -36,7 +36,7 @@ public sealed partial class WorkflowCoordinatorTests
 
         var review = program.PlanStepOutcome(
             run, 1, "work", state, ImmutableDictionary<string, int>.Empty, Guid.CreateVersion7(), Guid.CreateVersion7(),
-            new AllocationOutcome(AllocationOutcomeKind.Succeeded), new DurableTypedResult(Schema, Parse("6")), DateTimeOffset.UtcNow);
+            new AllocationOutcome(AllocationOutcomeKind.Succeeded), new DurableTypedResult(Schema, Parse("6")), DateTimeOffset.UtcNow, out _);
         await Assert.That(review!.Status).IsEqualTo("ReviewRequired");
         await Assert.That(review.Failure!.Reason).Contains("more than 16384 nodes");
         await Assert.That(review.StateElement.GetProperty("count").GetInt32()).IsEqualTo(3);
@@ -44,7 +44,7 @@ public sealed partial class WorkflowCoordinatorTests
 
         var failed = program.PlanStepOutcome(
             run, 1, "work", state, ImmutableDictionary<string, int>.Empty, Guid.CreateVersion7(), Guid.CreateVersion7(),
-            new AllocationOutcome(AllocationOutcomeKind.Failed, Reason: "boom"), null, DateTimeOffset.UtcNow);
+            new AllocationOutcome(AllocationOutcomeKind.Failed, Reason: "boom"), null, DateTimeOffset.UtcNow, out _);
         await Assert.That(failed!.Status).IsEqualTo("Failed");
         await Assert.That(failed.Failure).IsNull();
     }
@@ -62,7 +62,7 @@ public sealed partial class WorkflowCoordinatorTests
 
         var unfit = program.PlanStepOutcome(
             run, 1, "work", Parse("""{"count":3}"""), ImmutableDictionary<string, int>.Empty, Guid.CreateVersion7(), Guid.CreateVersion7(),
-            new AllocationOutcome(AllocationOutcomeKind.Succeeded), new DurableTypedResult(Schema, Parse("\"six\"")), DateTimeOffset.UtcNow);
+            new AllocationOutcome(AllocationOutcomeKind.Succeeded), new DurableTypedResult(Schema, Parse("\"six\"")), DateTimeOffset.UtcNow, out _);
         await Assert.That(unfit!.Status).IsEqualTo("Failed");
         await Assert.That(unfit.SideRecords!.Count).IsEqualTo(1);
     }

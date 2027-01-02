@@ -581,14 +581,16 @@ public sealed class CanonicalJsonBufferRuleTests
         var result = await AnalyzerHarness.RunAsync(source, RepositoryBlock(), sourcePath: "src/Bifrost.Durable/Workflow/Kernel/WorkflowKernel.CrossDomain.cs");
 
         await Assert.That(result.CompilerErrors).IsEmpty();
-        await Assert.That(result.Ids).IsEquivalentTo([BfiCatalog.Bfi022, BfiCatalog.Bfi022]);
+        await Assert.That(result.Ids).IsEquivalentTo([BfiCatalog.Bfi022, BfiCatalog.Bfi022, BfiCatalog.Bfi022]);
         var reported = Read(result).OrderBy(found => found.Line).ToList();
-        await Assert.That(reported[0].Line).IsEqualTo(LineOf(source, "using (var writer = new System.Text.Json.Utf8JsonWriter("));
-        await Assert.That(reported[0].Message).Contains("'new Utf8JsonWriter(...)' is raw JSON buffer plumbing in Bifrost.Durable.Workflow.Kernel.WorkflowKernel.ComputeCrossDomainFingerprint");
-        await Assert.That(reported[0].Message).Contains("PooledJsonWriterScope");
-        await Assert.That(reported[1].Line).IsEqualTo(LineOf(source, "props.Sort("));
-        await Assert.That(reported[1].Message).Contains("'Sort over JsonElement.EnumerateObject() properties' is raw JSON buffer plumbing in Bifrost.Durable.Workflow.Kernel.WorkflowKernel.WriteCanonicalJsonElement");
-        await Assert.That(reported[1].Message).Contains("CanonicalJsonDigest");
+        await Assert.That(reported[0].Line).IsEqualTo(LineOf(source, "System.Text.Json.JsonDocument.Parse(payloadJson)"));
+        await Assert.That(reported[0].Message).Contains("'JsonDocument.Parse(UTF-16)' is raw JSON buffer plumbing in Bifrost.Durable.Workflow.Kernel.WorkflowKernel.ComputeCrossDomainFingerprint");
+        await Assert.That(reported[1].Line).IsEqualTo(LineOf(source, "using (var writer = new System.Text.Json.Utf8JsonWriter("));
+        await Assert.That(reported[1].Message).Contains("'new Utf8JsonWriter(...)' is raw JSON buffer plumbing in Bifrost.Durable.Workflow.Kernel.WorkflowKernel.ComputeCrossDomainFingerprint");
+        await Assert.That(reported[1].Message).Contains("PooledJsonWriterScope");
+        await Assert.That(reported[2].Line).IsEqualTo(LineOf(source, "props.Sort("));
+        await Assert.That(reported[2].Message).Contains("'Sort over JsonElement.EnumerateObject() properties' is raw JSON buffer plumbing in Bifrost.Durable.Workflow.Kernel.WorkflowKernel.WriteCanonicalJsonElement");
+        await Assert.That(reported[2].Message).Contains("CanonicalJsonDigest");
     }
 
     /// <summary>
@@ -675,6 +677,8 @@ public sealed class CanonicalJsonBufferRuleTests
             (LineOf(source, "bufferWriter;"), "bufferWriter"),
             (LineOf(source, "jsonWriter;"), "jsonWriter"),
             (LineOf(source, "new Utf8JsonWriter(buffer)"), "new Utf8JsonWriter(buffer)"),
+            (LineOf(source, "StringComparer.Ordinal.Compare(x.Name, y.Name)"), "x.Name"),
+            (LineOf(source, "StringComparer.Ordinal.Compare(x.Name, y.Name)"), "y.Name"),
         ]);
         await Assert.That(result.Ids.Distinct().ToList()).IsEquivalentTo([BfiCatalog.Bfi022]);
     }
@@ -735,9 +739,11 @@ public sealed class CanonicalJsonBufferRuleTests
         var result = await AnalyzerHarness.RunAsync(source, RepositoryBlock(), sourcePath: "src/Bifrost.Durable/Workflow/Coordinator/DurableWorkflowDocuments.cs");
 
         await Assert.That(result.CompilerErrors).IsEmpty();
-        await Assert.That(Read(result).Select(found => (found.Line, found.Text)).OrderBy(found => found.Line).ToList()).IsEquivalentTo(
+        await Assert.That(Read(result).Select(found => (found.Line, found.Text)).OrderBy(found => found.Line).ThenBy(found => found.Text, StringComparer.Ordinal).ToList()).IsEquivalentTo(
         [
+            (LineOf(source, ": JsonDocument.Parse("), """JsonDocument.Parse("null")"""),
             (LineOf(source, ": JsonDocument.Parse("), """JsonDocument.Parse("null").RootElement.Clone()"""),
+            (LineOf(source, "using var document = JsonDocument.Parse(this.Json);"), "JsonDocument.Parse(this.Json)"),
             (LineOf(source, "return document.RootElement.Clone();"), "document.RootElement.Clone()"),
             (LineOf(source, "t_countingBuffer;"), "t_countingBuffer"),
             (LineOf(source, "t_countingWriter;"), "t_countingWriter"),
@@ -780,23 +786,12 @@ public sealed class CanonicalJsonBufferRuleTests
                 }
             }
 
-            namespace Bifrost.Generators.Helpers
-            {
-                internal struct PooledJsonWriterScope
-                {
-                    [ThreadStatic]
-                    private static Utf8JsonWriter? cachedWriter;
-
-                    public static Utf8JsonWriter Rent(MemoryStream stream) => cachedWriter ??= new Utf8JsonWriter(stream);
-                }
-            }
-
             namespace Bifrost.Buffers
             {
                 internal static class CanonicalJson
                 {
                     public static void Order(JsonProperty[] rented, int count) =>
-                        Array.Sort(rented, 0, count, Comparer<JsonProperty>.Create(static (a, b) => string.CompareOrdinal(a.Name, b.Name)));
+                        Array.Sort(rented, 0, count, Comparer<JsonProperty>.Create(static (a, b) => a.NameEquals("a"u8) == b.NameEquals("a"u8) ? 0 : 1));
                 }
             }
             """;
@@ -845,7 +840,6 @@ public sealed class CanonicalJsonBufferRuleTests
         [
             "Bifrost.Buffers.PooledJsonWriterScope",
             "Bifrost.Contracts.Buffers.PooledJsonWriterScope",
-            "Bifrost.Generators.Helpers.PooledJsonWriterScope",
         ]);
         await Assert.That(Strings(lists["sortOwners"])).IsEquivalentTo(["Bifrost.Buffers.CanonicalJson"]);
         await Assert.That(Strings(lists["detachOwners"])).IsEquivalentTo(["Bifrost.Buffers.DetachedJson"]);
@@ -853,6 +847,56 @@ public sealed class CanonicalJsonBufferRuleTests
         await Assert.That(Strings(rule["owners"])).IsEmpty();
         await Assert.That(settings.Select(pair => pair.Key).Order(StringComparer.Ordinal).ToList())
             .IsEquivalentTo(CanonicalJsonBufferRule.SettingNames.Order(StringComparer.Ordinal).ToList());
+    }
+
+    [Test]
+    public async Task RejectsRelaxedJsonWritersUsedForSha256IdentityKey()
+    {
+        const string source = """
+            using System;
+            namespace Fixture
+            {
+                public struct PooledJsonWriterScope : IDisposable
+                {
+                    public ReadOnlySpan<byte> WrittenSpan => default;
+                    public static PooledJsonWriterScope RentRelaxed() => default;
+                    public static PooledJsonWriterScope RentValidatedRelaxed() => default;
+                    public static PooledJsonWriterScope RentDefaultEscaping() => default;
+                    public void Dispose() { }
+                }
+
+                public static class Utf8Sha256
+                {
+                    public static string HexLower(ReadOnlySpan<byte> bytes) => string.Empty;
+                }
+
+                public sealed class IdentityHasher
+                {
+                    public string BadUnvalidatedRelaxedHash()
+                    {
+                        using var scope = PooledJsonWriterScope.RentRelaxed();
+                        return Utf8Sha256.HexLower(scope.WrittenSpan);
+                    }
+
+                    public string BadValidatedRelaxedHash()
+                    {
+                        using var scope = PooledJsonWriterScope.RentValidatedRelaxed();
+                        return Utf8Sha256.HexLower(scope.WrittenSpan);
+                    }
+
+                    public string GoodDefaultEscapingHash()
+                    {
+                        using var scope = PooledJsonWriterScope.RentDefaultEscaping();
+                        return Utf8Sha256.HexLower(scope.WrittenSpan);
+                    }
+                }
+            }
+            """;
+
+        var result = await AnalyzerHarness.RunAsync(source, Scope);
+
+        await Assert.That(result.CompilerErrors).IsEmpty();
+        await Assert.That(result.Ids).IsEquivalentTo([BfiCatalog.Bfi022, BfiCatalog.Bfi022]);
     }
 
     private static string WithMember(string declaration) => Usings + $$"""

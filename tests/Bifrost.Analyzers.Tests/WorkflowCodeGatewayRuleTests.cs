@@ -242,4 +242,51 @@ public sealed class WorkflowCodeGatewayRuleTests
         await Assert.That(result.CompilerErrors).IsEmpty();
         await Assert.That(result.Ids).IsEquivalentTo([BfiCatalog.Bfi000]);
     }
+
+    [Test]
+    public async Task RejectsWorkflowCodeFailureThrowInsideClosedTransitionMethod()
+    {
+        const string source = Contracts + """
+            namespace Fixture.Product
+            {
+                public static class WorkflowCodeGateway { }
+                public static class DurableWorkflowCodeGateway { }
+
+                public sealed class WorkflowCodeFailure
+                {
+                    public void Throw() { }
+                }
+
+                public sealed class EmbeddedKernelDecision { }
+                public sealed class StepPlan { }
+                public sealed class StartPlan { }
+
+                public sealed class Planner
+                {
+                    public EmbeddedKernelDecision BadTransition(WorkflowCodeFailure failure)
+                    {
+                        failure.Throw();
+                        return new EmbeddedKernelDecision();
+                    }
+
+                    public StepPlan BadStepPlan(WorkflowCodeFailure failure)
+                    {
+                        failure.Throw();
+                        return new StepPlan();
+                    }
+
+                    public StartPlan AllowedStart(WorkflowCodeFailure failure)
+                    {
+                        failure.Throw();
+                        return new StartPlan();
+                    }
+                }
+            }
+            """;
+
+        var result = await AnalyzerHarness.RunAsync(source, Scope);
+
+        await Assert.That(result.CompilerErrors).IsEmpty();
+        await Assert.That(result.Ids).IsEquivalentTo([BfiCatalog.Bfi027, BfiCatalog.Bfi027]);
+    }
 }

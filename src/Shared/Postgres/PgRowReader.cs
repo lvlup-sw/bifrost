@@ -114,11 +114,6 @@ internal readonly ref struct PgRowReader
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public DateTime DateTimeUtc(int ordinal) => this.reader.GetFieldValue<DateTimeOffset>(ordinal).UtcDateTime;
 
-    /// <summary>Reads nullable UTC <see cref="DateTime"/> column <paramref name="ordinal"/>.</summary>
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public DateTime? DateTimeUtcOrNull(int ordinal) =>
-        this.reader.IsDBNull(ordinal) ? null : this.reader.GetFieldValue<DateTimeOffset>(ordinal).UtcDateTime;
-
     /// <summary>Reads non-null <see cref="System.TimeSpan"/> column <paramref name="ordinal"/>.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public TimeSpan TimeSpan(int ordinal) => this.reader.GetFieldValue<TimeSpan>(ordinal);
@@ -132,25 +127,13 @@ internal readonly ref struct PgRowReader
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public double Double(int ordinal) => this.reader.GetDouble(ordinal);
 
-    /// <summary>Reads nullable <see cref="double"/> column <paramref name="ordinal"/>.</summary>
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public double? DoubleOrNull(int ordinal) => this.reader.IsDBNull(ordinal) ? null : this.reader.GetDouble(ordinal);
-
     /// <summary>Reads non-null <see cref="float"/> column <paramref name="ordinal"/>.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public float Float(int ordinal) => this.reader.GetFloat(ordinal);
 
-    /// <summary>Reads nullable <see cref="float"/> column <paramref name="ordinal"/>.</summary>
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public float? FloatOrNull(int ordinal) => this.reader.IsDBNull(ordinal) ? null : this.reader.GetFloat(ordinal);
-
     /// <summary>Reads non-null <see cref="decimal"/> column <paramref name="ordinal"/>.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public decimal Decimal(int ordinal) => this.reader.GetDecimal(ordinal);
-
-    /// <summary>Reads nullable <see cref="decimal"/> column <paramref name="ordinal"/>.</summary>
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public decimal? DecimalOrNull(int ordinal) => this.reader.IsDBNull(ordinal) ? null : this.reader.GetDecimal(ordinal);
 
     /// <summary>Reads non-null <c>byte[]</c> column <paramref name="ordinal"/>.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -160,6 +143,37 @@ internal readonly ref struct PgRowReader
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public byte[]? BytesOrNull(int ordinal) =>
         this.reader.IsDBNull(ordinal) ? null : this.reader.GetFieldValue<byte[]>(ordinal);
+
+    /// <summary>Reads non-null raw UTF-8 bytes from a <c>bytea</c>, <c>text</c>, or JSON column without materializing a UTF-16 string.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public byte[] Utf8Bytes(int ordinal)
+    {
+        if (this.reader.GetFieldType(ordinal) == typeof(byte[]))
+        {
+            return this.reader.GetFieldValue<byte[]>(ordinal);
+        }
+
+        using var stream = this.reader.GetStream(ordinal);
+        if (!stream.CanSeek)
+        {
+            return System.Text.Encoding.UTF8.GetBytes(this.reader.GetString(ordinal));
+        }
+
+        int length = checked((int)stream.Length);
+        if (length == 0)
+        {
+            return [];
+        }
+
+        var bytes = new byte[length];
+        stream.ReadExactly(bytes);
+        return bytes;
+    }
+
+    /// <summary>Reads nullable raw UTF-8 bytes from a <c>bytea</c>, <c>text</c>, or JSON column without materializing a UTF-16 string.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public byte[]? Utf8BytesOrNull(int ordinal) =>
+        this.reader.IsDBNull(ordinal) ? null : this.Utf8Bytes(ordinal);
 
     /// <summary>Reads non-null typed column <paramref name="ordinal"/> via <see cref="DbDataReader.GetFieldValue{T}"/>.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

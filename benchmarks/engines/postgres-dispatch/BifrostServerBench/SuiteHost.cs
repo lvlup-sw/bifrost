@@ -81,6 +81,7 @@ internal sealed class SuiteHost
             options.TenantClaimType = "bifrost:tenant";
             options.ProgramAuthorizationPolicy = SuiteClient.PublishGrant;
             options.DefaultPoolCapacity = capacity;
+            options.DefaultPoolPerTenantCapacity = settings.PerTenant;
             options.StepLeaseDuration = TimeSpan.FromSeconds(settings.LeaseS);
             options.CellId = settings.Name;
             options.DomainId = settings.Domain;
@@ -105,10 +106,6 @@ internal sealed class SuiteHost
                 options.PeerDomainEndpoints[peer.Domain] = peer.Server;
             }
         });
-        if (settings.PerTenant is { } perTenant)
-        {
-            LimitTenants(builder.Services, new AllocationLimits { Pool = capacity, PerTenant = perTenant, FirstInFirstOut = true }, TimeSpan.FromSeconds(settings.LeaseS));
-        }
 
         WebApplication app = builder.Build();
         if (settings.Peer is not null)
@@ -149,32 +146,6 @@ internal sealed class SuiteHost
         options.RequireHandlerClientCertificate = true;
         options.AllowedHandlerCertificateThumbprints.Add(trusted.Thumbprint);
     }
-
-    /// <summary>
-    /// Gives the default pool a limit for each tenant. No option of the server sets it, so the driver replaces the dispatcher
-    /// of the pool. All other settings are the ones that the server gives to it.
-    /// </summary>
-    private static void LimitTenants(IServiceCollection services, AllocationLimits limits, TimeSpan lease)
-    {
-        services.Remove(services.Single(service => service.ServiceType == typeof(PostgresWorkDispatcher) && Equals(service.ServiceKey, "default")));
-        services.AddKeyedSingleton("default", (provider, _) =>
-        {
-            ServerWorkflowRuntime? runtime = null;
-            return ServerWorkflowRuntime.CreateCommittedPoolDispatcher(
-                provider.GetRequiredService<NpgsqlDataSource>(),
-                "default",
-                limits,
-                (grant, cancellationToken) => (runtime ??= provider.GetRequiredService<ServerWorkflowRuntime>()).ExecuteDispatchedGrantAsync(grant, cancellationToken),
-                new PostgresWorkDispatcherOptions
-                {
-                    WorkerCount = limits.Pool,
-                    PrefetchPerWorker = 1,
-                    LeaseDuration = lease,
-                    WakeNotifier = provider.GetRequiredService<IPoolWakeNotifier>(),
-                    Drain = provider.GetService<DurableWorkerDrain>(),
-                });
-        });
-    }
 }
 
 /// <summary>The answer of the server to one call.</summary>
@@ -197,18 +168,9 @@ internal sealed class SuiteClient(Uri server, BenchProfile profile, SuiteClients
     /// <summary>A part of the refusal that asks the client for the same signal again.</summary>
     public const string Busy = "Send it again";
 
-    private readonly HttpClient _http = new(new SocketsHttpHandler
-    {
-        EnableMultipleHttp2Connections = true,
-        AllowAutoRedirect = false,
-        PooledConnectionIdleTimeout = Timeout.InfiniteTimeSpan,
-    })
-    {
-        BaseAddress = server,
-        Timeout = TimeSpan.FromSeconds(profile.Number("session.cell_timeout_s")),
-        DefaultRequestVersion = HttpVersion.Version20,
-        DefaultVersionPolicy = HttpVersionPolicy.RequestVersionExact,
-    };
+    private readonly HttpClient _http = Bifrost.Client.BifrostClient.CreateHttp2Client(
+        server,
+        TimeSpan.FromSeconds(profile.Number("session.cell_timeout_s")));
 
     /// <summary>Publishes the program for a tenant, makes it live, and registers the worker that serves its jobs.</summary>
     public async Task DeployAsync(string tenant, SuiteProgram program, Uri worker)

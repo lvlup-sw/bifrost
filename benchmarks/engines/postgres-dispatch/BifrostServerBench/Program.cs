@@ -51,10 +51,9 @@ internal static partial class Program
     private const int WorkflowProducers = 16;
     private const int WorkflowSteps = 3;
 
-    internal static readonly JsonSerializerOptions WireOptions = new(ContractsJson.Options)
-    {
-        WriteIndented = false,
-    };
+    internal static readonly JsonSerializerOptions WireOptions = Bifrost.Buffers.BifrostJsonOptions.WithRelaxedEscaping(
+        ContractsJson.Options,
+        static options => options.WriteIndented = false);
 
     private static readonly byte[] DrainGrantPayloadBytes = Encoding.UTF8.GetBytes(
         """{"kind":"job","deploymentId":"bench-v1","graphDigest":"0000000000000000000000000000000000000000000000000000000000000000","workflowScope":"jobs:default","jobName":"bench-job","jobVersion":1,"operationKey":"op","effectScope":"00000000000000000000000000000000","input":{"index":0}}""");
@@ -700,7 +699,6 @@ internal static partial class Program
 
         builder.WebHost.ConfigureKestrel(kestrel =>
         {
-            kestrel.Limits.Http2.MaxStreamsPerConnection = 128;
             kestrel.Listen(IPAddress.Loopback, 0, listen => listen.Protocols = HttpProtocols.Http2);
         });
         builder.Services.AddBifrostServer(connectionString, opts =>
@@ -731,7 +729,6 @@ internal static partial class Program
         builder.Logging.ClearProviders();
         builder.WebHost.ConfigureKestrel(kestrel =>
         {
-            kestrel.Limits.Http2.MaxStreamsPerConnection = 128;
             kestrel.Listen(IPAddress.Loopback, 0, listen => listen.Protocols = HttpProtocols.Http2);
         });
         builder.Services.AddBifrostHandlerSdk(

@@ -109,8 +109,6 @@ public static class SchemaMigrator
                 $"Both {legacy.Schema} (v4.0.0) and {store.Schema} exist. Remove the one that holds no data before migrating {store.Name}.");
         }
 
-        var catalog = GetOrCompileCatalog(store, connection);
-
         var recorded = await ReadHistoryAsync(tx, store, cancellationToken);
         var applied = recorded ?? [];
         var known = renaming
@@ -146,6 +144,8 @@ public static class SchemaMigrator
         {
             return plan;
         }
+
+        var catalog = GetOrCompileCatalog(store, connection);
 
         if (alone && (renaming || (known > 0 && pending.Length > 0)))
         {

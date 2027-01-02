@@ -391,7 +391,7 @@ public sealed class ContinuationTests
 
         internal int RequestProjections => this.requestProjections;
 
-        public JsonElement Invoke(BindingReference binding, ImmutableArray<JsonElement> arguments)
+        public JsonElement Invoke(BindingReference binding, ReadOnlySpan<JsonElement> arguments)
         {
             Signatures.Verify(binding, arguments.Length);
             var state = arguments[0].Deserialize<ExportState>()!;

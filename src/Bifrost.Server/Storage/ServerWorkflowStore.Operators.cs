@@ -105,7 +105,7 @@ internal sealed partial class ServerWorkflowStore
                 status = $11,
                 current_node = $12,
                 current_effect_scope = $13,
-                staged_dispatch = $14::jsonb,
+                staged_dispatch = $14,
                 active_work_id = NULL,
                 attempt = 0,
                 updated_at = clock_timestamp()
@@ -133,7 +133,7 @@ internal sealed partial class ServerWorkflowStore
             .Text(nextStatus.ToString())
             .Text(nextNode)
             .Text(string.IsNullOrWhiteSpace(nextNode) ? null : effectScope)
-            .Jsonb(stagedJson);
+            .Text(stagedJson);
         return await updateCmd.ExecuteNonQueryAsync(cancellationToken);
     }
 
@@ -177,7 +177,7 @@ internal sealed partial class ServerWorkflowStore
                 status = $10,
                 current_node = $11,
                 current_effect_scope = $12,
-                staged_dispatch = $13::jsonb,
+                staged_dispatch = $13,
                 active_work_id = NULL,
                 attempt = 0,
                 updated_at = clock_timestamp()
@@ -202,7 +202,7 @@ internal sealed partial class ServerWorkflowStore
             .Text(nextStatus.ToString())
             .Text(restoredNode)
             .Text(effectScope)
-            .Jsonb(restoredStagedJson);
+            .Text(restoredStagedJson);
         return await updateCmd.ExecuteNonQueryAsync(cancellationToken);
     }
 

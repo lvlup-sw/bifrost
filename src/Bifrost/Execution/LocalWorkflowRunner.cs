@@ -997,7 +997,7 @@ public sealed partial class LocalWorkflowRunner : IWorkflowIdentitySource
         return planner.FoldChild(sub, state, callId, outcome, childState);
     }
 
-    private async ValueTask<(PlanCursor Cursor, long ChildVisit, LocalWorkflowJsonResult? Terminal)> ExecuteDispatchBoundaryAsync(
+    private ValueTask<(PlanCursor Cursor, long ChildVisit, LocalWorkflowJsonResult? Terminal)> ExecuteDispatchBoundaryAsync(
         WorkflowPlanner planner,
         NodeDefinition definition,
         PlanCursor cursor,
@@ -1009,8 +1009,39 @@ public sealed partial class LocalWorkflowRunner : IWorkflowIdentitySource
         TransitionMeter? meter,
         CancellationToken cancellationToken)
     {
-        var dispatchOut = await this.ExecuteDispatchNodeAsync(
+        var pending = this.ExecuteDispatchNodeAsync(
             planner, cursor.Node, tenant, scope, generation, cursor.State, tracker, stopFlag: null, meter, cancellationToken);
+        if (pending.IsCompletedSuccessfully)
+        {
+            return new ValueTask<(PlanCursor, long, LocalWorkflowJsonResult?)>(
+                CompleteDispatchBoundary(planner, definition, cursor, childVisit, tracker, meter, pending.Result));
+        }
+
+        return AwaitDispatchBoundaryAsync(pending, planner, definition, cursor, childVisit, tracker, meter);
+    }
+
+    private static async ValueTask<(PlanCursor Cursor, long ChildVisit, LocalWorkflowJsonResult? Terminal)> AwaitDispatchBoundaryAsync(
+        ValueTask<(EdgeKind Outcome, JsonElement State, int NextNodeIndex, bool HasNextNode, bool UnhandledFailure)> pending,
+        WorkflowPlanner planner,
+        NodeDefinition definition,
+        PlanCursor cursor,
+        long childVisit,
+        VisitTracker tracker,
+        TransitionMeter? meter)
+    {
+        var dispatchOut = await pending;
+        return CompleteDispatchBoundary(planner, definition, cursor, childVisit, tracker, meter, dispatchOut);
+    }
+
+    private static (PlanCursor Cursor, long ChildVisit, LocalWorkflowJsonResult? Terminal) CompleteDispatchBoundary(
+        WorkflowPlanner planner,
+        NodeDefinition definition,
+        PlanCursor cursor,
+        long childVisit,
+        VisitTracker tracker,
+        TransitionMeter? meter,
+        (EdgeKind Outcome, JsonElement State, int NextNodeIndex, bool HasNextNode, bool UnhandledFailure) dispatchOut)
+    {
         cursor.State = dispatchOut.State;
         if (dispatchOut.UnhandledFailure)
         {
@@ -1063,7 +1094,7 @@ public sealed partial class LocalWorkflowRunner : IWorkflowIdentitySource
         TransitionMeter? meter,
         CancellationToken cancellationToken)
     {
-        var duration = EvaluateSleepDurationMetered(planner, definition, cursor.State, meter);
+        var duration = EvaluateSleepDurationMetered(planner, definition, cursor.State, this.clock.GetUtcNow(), meter);
         await this.ExecuteSleepNodeAsync(duration, cancellationToken);
         meter?.Begin("sleep timer");
         planner.Follow(ref cursor, EdgeKind.Next);
@@ -1074,10 +1105,11 @@ public sealed partial class LocalWorkflowRunner : IWorkflowIdentitySource
         WorkflowPlanner planner,
         NodeDefinition definition,
         JsonElement state,
+        DateTimeOffset now,
         TransitionMeter? meter)
     {
         using var budgetScope = Enter(meter);
-        return planner.SleepDuration(definition.Key, definition, state);
+        return planner.SleepDuration(definition.Key, definition, state, now);
     }
 
     private async ValueTask<(PlanCursor Cursor, long ChildVisit, LocalWorkflowJsonResult? Terminal)> ExecuteSignalBoundaryAsync(
@@ -1117,7 +1149,7 @@ public sealed partial class LocalWorkflowRunner : IWorkflowIdentitySource
     /// <c>invalid-result</c>. When the visit holds a compensable effect with a recorded work id, the run instead ends in
     /// review with the result as evidence, so the effect is held for review and is not rolled back (DR-5).
     /// </remarks>
-    private async Task<(EdgeKind Outcome, JsonElement State, int NextNodeIndex, bool HasNextNode, bool UnhandledFailure)> ExecuteDispatchNodeAsync(
+    private ValueTask<(EdgeKind Outcome, JsonElement State, int NextNodeIndex, bool HasNextNode, bool UnhandledFailure)> ExecuteDispatchNodeAsync(
         WorkflowPlanner planner,
         int nodeIndex,
         string tenant,
@@ -1139,23 +1171,172 @@ public sealed partial class LocalWorkflowRunner : IWorkflowIdentitySource
         }
 
         var prepared = this.PrepareDispatchMetered(planner, dispatch, node, state, meter);
-        Guid invocationId = prepared.InvocationId;
         bool expired = meter is not null && prepared.Deadline <= this.clock.GetUtcNow();
+        if (definition.Compensation is not null)
+        {
+            return this.ExecuteCompensableDispatchNodeAsync(
+                planner,
+                nodeIndex,
+                definition,
+                adapter,
+                prepared,
+                tenant,
+                scope,
+                generation,
+                state,
+                tracker,
+                stopFlag,
+                meter,
+                expired,
+                cancellationToken);
+        }
 
-        var effect = definition.Compensation is null ? null : this.Lifetime;
-        var (outcome, succeeded) = await this.DispatchWithEffectScopeAsync(
-            adapter,
-            table.Key,
-            node,
-            definition,
-            prepared,
+        var pending = adapter.DispatchAsync(
+            this.dispatcher,
             tenant,
             scope,
             generation,
-            tracker,
-            effect,
-            cancellationToken);
+            tracker.WorkClass,
+            prepared.InvocationId,
+            OperationKey.FromValidated(prepared.Operation),
+            prepared.Deadline,
+            definition.Timeout,
+            definition.Retry,
+            prepared.Request,
+            this.clock,
+            cancellationToken,
+            recordSuccess: null,
+            this.ReplayIdentity?.Invoke(table.Key, node, ReplayId.Effect),
+            this.failureObserver);
+        if (pending.IsCompletedSuccessfully)
+        {
+            return new ValueTask<(EdgeKind, JsonElement, int, bool, bool)>(this.CompleteDispatchNode(
+                planner,
+                nodeIndex,
+                node,
+                adapter,
+                generation,
+                state,
+                stopFlag,
+                meter,
+                expired,
+                pending.Result,
+                succeeded: false,
+                cancellationToken));
+        }
 
+        return this.AwaitDispatchNodeAsync(
+            pending,
+            planner,
+            nodeIndex,
+            node,
+            adapter,
+            generation,
+            state,
+            stopFlag,
+            meter,
+            expired,
+            cancellationToken);
+    }
+
+    private async ValueTask<(EdgeKind Outcome, JsonElement State, int NextNodeIndex, bool HasNextNode, bool UnhandledFailure)> AwaitDispatchNodeAsync(
+        ValueTask<(EdgeKind Kind, Guid WorkId, JsonElement Result, string? Detail)> pending,
+        WorkflowPlanner planner,
+        int nodeIndex,
+        string node,
+        LocalWorkflowJobs.IJobAdapter adapter,
+        long generation,
+        JsonElement state,
+        QuiescenceFlag? stopFlag,
+        TransitionMeter? meter,
+        bool expired,
+        CancellationToken cancellationToken)
+    {
+        var outcome = await pending;
+        return this.CompleteDispatchNode(
+            planner,
+            nodeIndex,
+            node,
+            adapter,
+            generation,
+            state,
+            stopFlag,
+            meter,
+            expired,
+            outcome,
+            succeeded: false,
+            cancellationToken);
+    }
+
+    private async ValueTask<(EdgeKind Outcome, JsonElement State, int NextNodeIndex, bool HasNextNode, bool UnhandledFailure)> ExecuteCompensableDispatchNodeAsync(
+        WorkflowPlanner planner,
+        int nodeIndex,
+        NodeDefinition definition,
+        LocalWorkflowJobs.IJobAdapter adapter,
+        PreparedDispatch prepared,
+        string tenant,
+        string scope,
+        long generation,
+        JsonElement state,
+        VisitTracker tracker,
+        QuiescenceFlag? stopFlag,
+        TransitionMeter? meter,
+        bool expired,
+        CancellationToken cancellationToken)
+    {
+        string node = definition.Key;
+        using var effectScope = CompensableEffectScope.Start(this.Lifetime, tracker, node, prepared.InvocationId);
+        var outcome = await adapter.DispatchAsync(
+            this.dispatcher,
+            tenant,
+            scope,
+            generation,
+            tracker.WorkClass,
+            prepared.InvocationId,
+            OperationKey.FromValidated(prepared.Operation),
+            prepared.Deadline,
+            definition.Timeout,
+            definition.Retry,
+            prepared.Request,
+            this.clock,
+            cancellationToken,
+            effectScope.Callback,
+            this.ReplayIdentity?.Invoke(planner.Table.Key, node, ReplayId.Effect),
+            this.failureObserver);
+        if (!effectScope.Succeeded && outcome.Kind == EdgeKind.Success)
+        {
+            effectScope.RecordFallback(tracker, node, prepared.InvocationId, outcome.WorkId);
+        }
+
+        return this.CompleteDispatchNode(
+            planner,
+            nodeIndex,
+            node,
+            adapter,
+            generation,
+            state,
+            stopFlag,
+            meter,
+            expired,
+            outcome,
+            effectScope.Succeeded,
+            cancellationToken);
+    }
+
+    private (EdgeKind Outcome, JsonElement State, int NextNodeIndex, bool HasNextNode, bool UnhandledFailure) CompleteDispatchNode(
+        WorkflowPlanner planner,
+        int nodeIndex,
+        string node,
+        LocalWorkflowJobs.IJobAdapter adapter,
+        long generation,
+        JsonElement state,
+        QuiescenceFlag? stopFlag,
+        TransitionMeter? meter,
+        bool expired,
+        (EdgeKind Kind, Guid WorkId, JsonElement Result, string? Detail) outcome,
+        bool succeeded,
+        CancellationToken cancellationToken)
+    {
         var (kind, workId, resultJson, detail) = outcome;
         string? failureCode = null;
         if (kind != EdgeKind.Success && this.Lifetime is not null)
@@ -1179,6 +1360,7 @@ public sealed partial class LocalWorkflowRunner : IWorkflowIdentitySource
             resultJson = default;
         }
 
+        var table = planner.Table;
         var edge = planner.Edge(in table.SlotAt(nodeIndex), kind, out int targetIndex)
             ?? throw new InvalidOperationException($"Dispatch node '{node}' has no compiled '{kind}' edge.");
         bool unhandledFailure = kind == EdgeKind.Failure && edge.Target is null;
@@ -1187,18 +1369,7 @@ public sealed partial class LocalWorkflowRunner : IWorkflowIdentitySource
             stopFlag.Trip();
         }
 
-        if (meter is not null)
-        {
-            string input = kind + " outcome of work " + workId.ToString("N");
-            if (expired && kind == EdgeKind.Failure)
-            {
-                meter.Fold(((PortableFunctions)planner.Functions).CostOf(table).Hop(node, EdgeKind.Failure), this.FoldIgnoresBudget, input);
-            }
-            else
-            {
-                meter.Begin(input);
-            }
-        }
+        MeterDispatchTransition(planner, table, node, kind, workId, expired, this.FoldIgnoresBudget, meter);
 
         var nextState = ReduceDispatchOutcomeMetered(
             planner,
@@ -1212,6 +1383,31 @@ public sealed partial class LocalWorkflowRunner : IWorkflowIdentitySource
         }
 
         return (kind, nextState, planner.Target(edge, targetIndex), true, unhandledFailure);
+    }
+
+    private static void MeterDispatchTransition(
+        WorkflowPlanner planner,
+        WorkflowTransitionTable table,
+        string node,
+        EdgeKind kind,
+        Guid workId,
+        bool expired,
+        bool foldIgnoresBudget,
+        TransitionMeter? meter)
+    {
+        if (meter is null)
+        {
+            return;
+        }
+
+        string input = kind + " outcome of work " + workId.ToString("N");
+        if (expired && kind == EdgeKind.Failure)
+        {
+            meter.Fold(((PortableFunctions)planner.Functions).CostOf(table).Hop(node, EdgeKind.Failure), foldIgnoresBudget, input);
+            return;
+        }
+
+        meter.Begin(input);
     }
 
     private PreparedDispatch PrepareDispatchMetered(
@@ -1234,45 +1430,6 @@ public sealed partial class LocalWorkflowRunner : IWorkflowIdentitySource
     {
         using var budgetScope = Enter(meter);
         return planner.Reduce(edge, state, outcome);
-    }
-
-    private async Task<((EdgeKind Kind, Guid WorkId, JsonElement Result, string? Detail) Outcome, bool Succeeded)> DispatchWithEffectScopeAsync(
-        LocalWorkflowJobs.IJobAdapter adapter,
-        VersionedKey workflowKey,
-        string node,
-        NodeDefinition definition,
-        PreparedDispatch prepared,
-        string tenant,
-        string scope,
-        long generation,
-        VisitTracker tracker,
-        LocalWorkflowLifetime? effect,
-        CancellationToken cancellationToken)
-    {
-        using var effectScope = CompensableEffectScope.Start(effect, tracker, node, prepared.InvocationId);
-        var outcome = await adapter.DispatchAsync(
-            this.dispatcher,
-            tenant,
-            scope,
-            generation,
-            tracker.WorkClass,
-            prepared.InvocationId,
-            new OperationKey(prepared.Operation),
-            prepared.Deadline,
-            definition.Timeout,
-            definition.Retry,
-            prepared.Request.Clone(),
-            this.clock,
-            cancellationToken,
-            effectScope.Callback,
-            this.ReplayIdentity?.Invoke(workflowKey, node, ReplayId.Effect),
-            this.failureObserver);
-        if (!effectScope.Succeeded && outcome.Kind == EdgeKind.Success && definition.Compensation is not null)
-        {
-            effectScope.RecordFallback(tracker, node, prepared.InvocationId, outcome.WorkId);
-        }
-
-        return (outcome, effectScope.Succeeded);
     }
 
     private async Task<(JsonElement State, int NextNodeIndex, bool UnhandledFailure)> ExecuteForkAsync(
@@ -1740,23 +1897,35 @@ public sealed partial class LocalWorkflowRunner : IWorkflowIdentitySource
         TransitionMeter? meter)
     {
         using var budgetScope = Enter(meter);
-        using var writerScope = PooledJsonWriterScope.Rent();
-        var writer = writerScope.Writer;
-        writer.WriteStartArray();
-        foreach (var arm in arms)
+        int count = arms.Length;
+        if (count <= 16)
         {
-            writer.WriteStartObject();
-            writer.WriteString("arm"u8, arm.Label);
-            writer.WriteString("outcome"u8, planner.ArmOutcome(arm.Outcome));
-            writer.WritePropertyName("state"u8);
-            writer.WriteRawValue(JsonMarshal.GetRawUtf8Value(arm.State), skipInputValidation: true);
-            writer.WriteEndObject();
+            InlineJoinArms16 inlineArms = default;
+            Span<JoinArmOutcome> target = MemoryMarshal.CreateSpan(ref Unsafe.As<InlineJoinArms16, JoinArmOutcome>(ref inlineArms), count);
+            FillJoinArms(arms, target);
+            return planner.Join(merge, seed, target);
         }
 
-        writer.WriteEndArray();
-        writer.Flush();
-        using var doc = JsonDocument.Parse(writerScope.WrittenMemory);
-        return planner.Evaluate(merge, seed, doc.RootElement);
+        using var rented = PooledArrayLease<JoinArmOutcome>.Rent(count);
+        FillJoinArms(arms, rented.Span);
+        return planner.Join(merge, seed, rented.Span);
+    }
+
+    private static void FillJoinArms(
+        (string Label, string Outcome, JsonElement State, bool UnhandledFailure)[] source,
+        Span<JoinArmOutcome> destination)
+    {
+        for (int i = 0; i < source.Length; i++)
+        {
+            var arm = source[i];
+            destination[i] = new JoinArmOutcome(arm.Label, arm.Outcome, arm.State);
+        }
+    }
+
+    [InlineArray(16)]
+    private struct InlineJoinArms16
+    {
+        private JoinArmOutcome element0;
     }
 
     private static string OutcomeName(EdgeKind outcome) => outcome switch

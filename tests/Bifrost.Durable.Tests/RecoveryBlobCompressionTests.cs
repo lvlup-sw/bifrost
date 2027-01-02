@@ -41,7 +41,7 @@ public sealed class RecoveryBlobCompressionTests
     }
 
     [Test]
-    public async Task PostgresRecoveryCatalog_WithCompressionDisabled_PreservesRawUntaggedJson()
+    public async Task PostgresRecoveryCatalog_WithCompressionDisabled_EmitsRaw0x00TaggedEnvelope()
     {
         await using var dataSource = BifrostNpgsqlDataSourceDefaults.CreatePooled("Host=localhost;Database=unused");
         var catalog = new PostgresRecoveryCatalog(dataSource, new RecoveryInventoryVerifier(new StubArtifactReader()));
@@ -51,8 +51,8 @@ public sealed class RecoveryBlobCompressionTests
             reference, DurableDefaultJsonContext.Default.RecoveryReference);
 
         byte[] encoded = catalog.EncodeCatalogBlob(rawJson);
-        await Assert.That(encoded[0]).IsEqualTo((byte)'{');
-        await Assert.That(encoded.AsSpan().SequenceEqual(rawJson)).IsTrue();
+        await Assert.That(encoded[0]).IsEqualTo((byte)BlobCompressionCodecKind.Raw);
+        await Assert.That(encoded.Length).IsEqualTo(1 + rawJson.Length);
         await Assert.That(catalog.DecodeCatalogBlob(encoded).AsSpan().SequenceEqual(rawJson)).IsTrue();
     }
 
@@ -104,22 +104,22 @@ public sealed class RecoveryBlobCompressionTests
     }
 
     [Test]
-    public async Task PostgresRecoveryCatalog_DecodeCatalogBlob_ReadsLegacyUntaggedJson_AndRejectsCorrupt0x00Sentinel()
+    public async Task PostgresRecoveryCatalog_DecodeCatalogBlob_RejectsUntaggedBytes_AndDecodesEmpty0x00Sentinel()
     {
         await using var dataSource = BifrostNpgsqlDataSourceDefaults.CreatePooled("Host=localhost;Database=unused");
         var compressedCatalog = CreateCompressedCatalog(dataSource, BlobCompressionCodecKind.Brotli);
         var defaultCatalog = new PostgresRecoveryCatalog(dataSource, new RecoveryInventoryVerifier(new StubArtifactReader()));
 
         var reference = CreateReference(2);
-        byte[] legacyJson = JsonSerializer.SerializeToUtf8Bytes(
+        byte[] untaggedJson = JsonSerializer.SerializeToUtf8Bytes(
             reference, DurableDefaultJsonContext.Default.RecoveryReference);
 
-        await Assert.That(compressedCatalog.DecodeCatalogBlob(legacyJson).AsSpan().SequenceEqual(legacyJson)).IsTrue();
-        await Assert.That(defaultCatalog.DecodeCatalogBlob(legacyJson).AsSpan().SequenceEqual(legacyJson)).IsTrue();
+        await Assert.ThrowsAsync<NotSupportedException>(() => Task.FromResult(compressedCatalog.DecodeCatalogBlob(untaggedJson)));
+        await Assert.ThrowsAsync<NotSupportedException>(() => Task.FromResult(defaultCatalog.DecodeCatalogBlob(untaggedJson)));
 
         byte[] decodedSentinel = compressedCatalog.DecodeCatalogBlob([0x00]);
         await Assert.That(decodedSentinel.Length).IsEqualTo(0);
-        await Assert.That(decodedSentinel.AsSpan().SequenceEqual(legacyJson)).IsFalse();
+        await Assert.That(decodedSentinel.AsSpan().SequenceEqual(untaggedJson)).IsFalse();
     }
 
     [Test]

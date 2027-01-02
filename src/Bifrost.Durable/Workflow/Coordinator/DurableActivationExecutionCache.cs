@@ -3,11 +3,13 @@ using System.Collections.Immutable;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
 
+using Bifrost.Caching;
 using Bifrost.Durable.Workflow.Registry;
 using Bifrost.Execution.Continuation;
 using Bifrost.Execution.Portable;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
+using BitFaster.Caching;
 
 namespace Bifrost.Durable.Workflow;
 
@@ -20,9 +22,6 @@ namespace Bifrost.Durable.Workflow;
 internal static class DurableActivationExecutionCache
 {
     private static readonly ConditionalWeakTable<WorkflowActivationCatalog, CatalogCache> Catalogs = new();
-
-    [ThreadStatic]
-    private static MruBindingEntry mruBinding;
 
     internal static CoordinatorPlan ResolveCurrent(
         WorkflowActivationCatalog catalog,
@@ -178,6 +177,7 @@ internal static class DurableActivationExecutionCache
         }
     }
 
+    [Bifrost.Conventions.ResourcePrimitive]
     private sealed class ThreadScopedBindings : IContinuationBindings
     {
         [ThreadStatic]
@@ -200,18 +200,41 @@ internal static class DurableActivationExecutionCache
             public void Dispose() => current = prior;
         }
 
-        public JsonElement Invoke(BindingReference reference, ImmutableArray<JsonElement> arguments)
-        {
-            var active = current ?? throw new InvalidOperationException("No active continuation bindings are in scope.");
-            return active.Invoke(reference, arguments);
-        }
+        public JsonElement Invoke(BindingReference reference, ReadOnlySpan<JsonElement> arguments) =>
+            RequireActive().Invoke(reference, arguments);
+
+        public WorkflowStateValue InvokeStateStep(BindingReference binding, in WorkflowStateValue state) =>
+            RequireActive().InvokeStateStep(binding, in state);
+
+        public bool InvokeGuard(BindingReference binding, in WorkflowStateValue state) =>
+            RequireActive().InvokeGuard(binding, in state);
+
+        public DateTimeOffset InvokeInstant(BindingReference binding, in WorkflowStateValue state) =>
+            RequireActive().InvokeInstant(binding, in state);
+
+        public OperationKey InvokeOperationKey(BindingReference binding, in WorkflowStateValue state) =>
+            RequireActive().InvokeOperationKey(binding, in state);
+
+        public WorkflowStateValue InvokeJoin(BindingReference binding, in WorkflowStateValue seed, ReadOnlySpan<JoinArmOutcome> arms) =>
+            RequireActive().InvokeJoin(binding, in seed, arms);
+
+        public JsonElement MaterializeState(in WorkflowStateValue state) =>
+            RequireActive().MaterializeState(in state);
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static IContinuationBindings RequireActive() =>
+            current ?? throw new InvalidOperationException("No active continuation bindings are in scope.");
     }
 
     private sealed class CatalogCache
     {
+        private const int BindingsCacheCapacity = 256;
+
         private readonly FrozenDictionary<string, ActivationEntry> byActivationId;
         private readonly FrozenDictionary<(string ActivationId, VersionedKey Workflow), WorkflowEntry> byWorkflow;
         private readonly WorkflowProgramResolver resolver;
+        private readonly ICache<ActivationBindingKey, IContinuationBindings> bindingsCache =
+            BoundedCache.Lru<ActivationBindingKey, IContinuationBindings>(capacity: BindingsCacheCapacity);
 
         public CatalogCache(WorkflowActivationCatalog catalog)
         {
@@ -254,7 +277,7 @@ internal static class DurableActivationExecutionCache
             if (this.byWorkflow.TryGetValue((activationId, run.Workflow), out var entry) &&
                 ReferenceEquals(entry.Activation, activation))
             {
-                var bound = (IContinuationBindings?)entry.Functions ?? this.ResolveBindings(activation, activationId, inputs, recordedAt);
+                var bound = (IContinuationBindings?)entry.Functions ?? this.ResolveBindings(activation, inputs, recordedAt);
                 return new CoordinatorPlan(entry.Table, new BoundContinuationPlanner(entry.Planner, bound, inputs.ExecutionDeadline), bound, activation, inputs, ingressActor);
             }
 
@@ -262,7 +285,7 @@ internal static class DurableActivationExecutionCache
                 ?? throw new InvalidOperationException("The activated workflow is unavailable.");
             var fallbackFunctions = this.resolver.FunctionsOf(activation);
             var fallbackPlanner = new ScopedContinuationPlanner(fallbackTable, activation, fallbackFunctions);
-            var fallbackBindings = (IContinuationBindings?)fallbackFunctions ?? this.ResolveBindings(activation, activationId, inputs, recordedAt);
+            var fallbackBindings = (IContinuationBindings?)fallbackFunctions ?? this.ResolveBindings(activation, inputs, recordedAt);
             return new CoordinatorPlan(fallbackTable, new BoundContinuationPlanner(fallbackPlanner, fallbackBindings, inputs.ExecutionDeadline), fallbackBindings, activation, inputs, ingressActor);
         }
 
@@ -280,7 +303,7 @@ internal static class DurableActivationExecutionCache
                 throw new InvalidOperationException("The activated workflow is unavailable.");
             }
 
-            var bound = (IContinuationBindings?)wfEntry.Functions ?? this.ResolveBindings(wfEntry.Activation, activationId, run.Inputs, recordedAt);
+            var bound = (IContinuationBindings?)wfEntry.Functions ?? this.ResolveBindings(wfEntry.Activation, run.Inputs, recordedAt);
             return new CoordinatorPlan(wfEntry.Table, new BoundContinuationPlanner(wfEntry.Planner, bound, run.Inputs.ExecutionDeadline), bound, wfEntry.Activation, run.Inputs, run.IngressActor);
         }
 
@@ -295,29 +318,25 @@ internal static class DurableActivationExecutionCache
             return string.Equals(expectedCanonical, actualManifest, StringComparison.Ordinal);
         }
 
-        /// <remarks>Each activation and outcome captures its own time. Rebind on a miss to avoid locking every cache bucket.</remarks>
+        /// <remarks>Each activation and outcome captures its own time. Bound bindings are cached in a bounded LRU cache across concurrent runs.</remarks>
         private IContinuationBindings ResolveBindings(
             WorkflowActivation activation,
-            string activationId,
             WorkflowActivationInputs inputs,
             DateTimeOffset? recordedAt)
         {
             ArgumentNullException.ThrowIfNull(inputs);
-            long capturedUtcTicks = inputs.CapturedAt.UtcTicks;
-            long recordedUtcTicks = recordedAt?.UtcTicks ?? long.MinValue;
-
-            var mru = mruBinding;
-            if (ReferenceEquals(mru.Activation, activation) &&
-                mru.CapturedUtcTicks == capturedUtcTicks &&
-                mru.RecordedUtcTicks == recordedUtcTicks &&
-                string.Equals(mru.FactsJson, inputs.FactsJson, StringComparison.Ordinal) &&
-                mru.Bound is not null)
+            var key = new ActivationBindingKey(
+                activation,
+                inputs.CapturedAt.UtcTicks,
+                recordedAt?.UtcTicks ?? long.MinValue,
+                inputs.FactsJson);
+            if (this.bindingsCache.TryGet(key, out var cached))
             {
-                return mru.Bound;
+                return cached;
             }
 
             var created = activation.Bind(inputs, recordedAt);
-            mruBinding = new MruBindingEntry(activation, capturedUtcTicks, recordedUtcTicks, inputs.FactsJson, created);
+            this.bindingsCache.AddOrUpdate(key, created);
             return created;
         }
     }
@@ -337,10 +356,9 @@ internal static class DurableActivationExecutionCache
         string CanonicalJson,
         PortableFunctions? Functions);
 
-    private readonly record struct MruBindingEntry(
-        WorkflowActivation? Activation,
+    private readonly record struct ActivationBindingKey(
+        WorkflowActivation Activation,
         long CapturedUtcTicks,
         long RecordedUtcTicks,
-        string? FactsJson,
-        IContinuationBindings? Bound);
+        string? FactsJson);
 }

@@ -140,7 +140,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
             slot.StateJsons[i] = entry.Continuation.StateJson;
             slot.LoopsJsons[i] = entry.Continuation.LoopsJson;
             slot.NextEffectScopes[i] = nextEffectScope;
-            slot.StagedJsons[i] = entry.Continuation.StagedJson;
+            slot.StagedJsons[i] = entry.Continuation.StagedDispatch.ToStoredJson();
             slot.NextLeaseIds[i] = Guid.CreateVersion7();
             slot.NextPayloads[i] = entry.Continuation.CreatePayload(entry.Run, expectedRev + 1, carrierInvId, nextEffectId, nextEffectScope);
         }
@@ -620,11 +620,12 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
             state.StateJsons[i] = entry.Continuation.StateJson;
             state.LoopsJsons[i] = entry.Continuation.LoopsJson;
             state.NextEffectScopes[i] = nextEffectScope;
-            state.StagedJsons[i] = entry.Continuation.StagedJson;
+            state.StagedJsons[i] = entry.Continuation.StagedDispatch.ToStoredJson();
             state.NextLeaseIds[i] = Guid.CreateVersion7();
+            int nextRevStep = KernelSideRecord.HasFoldedWaitCheckpoint(entry.Continuation.SideRecords) ? 2 : 1;
             state.NextPayloadObjects[i] = entry.Continuation.CreatePayload(
                 entry.Run,
-                expectedRev + 1,
+                expectedRev + nextRevStep,
                 carrierInvId,
                 nextEffectId,
                 nextEffectScope);
@@ -1263,7 +1264,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
             state.LoopsJsons[i] = entry.Continuation.LoopsJson;
             state.NextEffectIds[i] = Guid.CreateVersion7();
             state.NextEffectScopes[i] = state.NextEffectIds[i].ToString("N");
-            state.StagedJsons[i] = entry.Continuation.StagedJson;
+            state.StagedJsons[i] = entry.Continuation.StagedDispatch.ToStoredJson();
             state.SourcePools[i] = this.DefaultPool;
             state.TargetPools[i] = entry.Target.Pool;
             state.Reserved[i] = entry.Target.Reserved;
@@ -1378,9 +1379,10 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
             DateTimeOffset committedAt = row.DateTimeOffset(3);
             this.ObserveDatabaseTime(committedAt);
             DateTimeOffset expiresAt = row.DateTimeOffset(4);
+            int nextRevStep = KernelSideRecord.HasFoldedWaitCheckpoint(entry.Continuation.SideRecords) ? 2 : 1;
             var nextPayload = entry.Continuation.CreatePayload(
                 entry.Run,
-                state.ExpectedRevs[ord] + 1,
+                state.ExpectedRevs[ord] + nextRevStep,
                 state.NextInvocationIds[ord],
                 state.NextEffectIds[ord],
                 state.NextEffectScopes[ord]);

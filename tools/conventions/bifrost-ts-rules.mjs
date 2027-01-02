@@ -1,10 +1,11 @@
 /**
- * Bifrost TypeScript convention rules, BFT000 to BFT008. Bifrost owns this tool; the snapshot in
+ * Bifrost TypeScript convention rules, BFT000 to BFT009. Bifrost owns this tool; the snapshot in
  * `tools/conventions/typescript/` belongs to the shared CI maintainers.
  *
  * The typed projects of `tools/conventions/enrollment.json` are checked with a compiler program, so BFT001
- * to BFT004 and BFT006 to BFT008 read the static type of a value. BFT000 and BFT005 read the tree only and
- * also apply to each script of `tools/conventions/script-enrollment.json`. No rule has a setting, a baseline
+ * to BFT004 and BFT006 to BFT008 read the static type of a value, and BFT009 checks clean-break declarations
+ * across each typed package. BFT000, BFT005, and BFT009 (`@deprecated` JSDoc tags) read the tree and also
+ * apply to each script of `tools/conventions/script-enrollment.json`. No rule has a setting, a baseline
  * or an inline exemption.
  *
  * Usage, from any directory:
@@ -20,6 +21,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { checkCleanBreakProgram, checkDeprecatedTags } from "./bifrost-ts-rules/clean-break.mjs";
 import { classify, loadEnrollment, trackedSources } from "./bifrost-ts-rules/enrollment.mjs";
 import { loadTypeScript, projectProgram, repoRoot, virtualProgram } from "./bifrost-ts-rules/program.mjs";
 import { checkSuppressions } from "./bifrost-ts-rules/suppressions.mjs";
@@ -42,6 +44,7 @@ export const ruleIds = Object.freeze([
   "BFT006",
   "BFT007",
   "BFT008",
+  "BFT009",
 ]);
 
 /** The project whose settings a source text outside a project is checked with. */
@@ -70,7 +73,7 @@ function scriptKind(ts, file) {
   return kinds.get(extension) ?? ts.ScriptKind.JS;
 }
 
-/** Collects the findings of the rules that read the tree only: BFT000 and BFT005. */
+/** Collects the findings of the rules that read the tree only: BFT000, BFT005, and BFT009 `@deprecated`. */
 function checkTree(ts, file, sourceFile, findings) {
   const report = reporter(file, sourceFile, findings);
   for (const diagnostic of sourceFile.parseDiagnostics) {
@@ -80,11 +83,12 @@ function checkTree(ts, file, sourceFile, findings) {
   }
   if (sourceFile.parseDiagnostics.length) return;
   checkSuppressions(ts, sourceFile, report);
+  checkDeprecatedTags(ts, sourceFile, report);
   checkZeroArrow(ts, sourceFile, report);
 }
 
 /**
- * Checks one script text with the rules that read the tree only, BFT000 and BFT005.
+ * Checks one script text with the rules that read the tree only, BFT000, BFT005, and BFT009 `@deprecated`.
  *
  * @param {string} file Repository-relative path; its extension selects the syntax.
  * @param {string} text Source text.
@@ -102,6 +106,7 @@ export function checkScript(file, text, ts = loadTypeScript()) {
 function checkProgram(ts, root, program, files) {
   const facts = createTypeFacts(ts, program, root);
   const findings = [];
+  const cleanBreakEntries = [];
   for (const file of files) {
     const sourceFile = program.getSourceFile(path.resolve(root, file));
     if (sourceFile === undefined) {
@@ -109,8 +114,11 @@ function checkProgram(ts, root, program, files) {
     }
     checkTree(ts, file, sourceFile, findings);
     if (sourceFile.parseDiagnostics.length) continue;
-    checkTyped({ ts, facts, file, report: reporter(file, sourceFile, findings) }, sourceFile);
+    const report = reporter(file, sourceFile, findings);
+    checkTyped({ ts, facts, file, report }, sourceFile);
+    cleanBreakEntries.push({ file, sourceFile, report });
   }
+  checkCleanBreakProgram(ts, cleanBreakEntries);
   return findings.sort(byPosition);
 }
 

@@ -89,11 +89,7 @@ internal static class PortableServiceWriter
     /// <exception cref="InvalidOperationException">A function has no expression, or a schema has no shape.</exception>
     internal static string Write(ServiceDefinition graph, IReadOnlyDictionary<string, string> expressions, IReadOnlyDictionary<string, string> shapes)
     {
-#if !BIFROST_ANALYZER
-        using var scope = Bifrost.Buffers.PooledJsonWriterScope.Rent();
-#else
-        using var scope = Bifrost.Generators.Helpers.PooledJsonWriterScope.Rent();
-#endif
+        using var scope = Bifrost.Buffers.PooledJsonWriterScope.RentDefaultEscaping();
         new Document(scope.Writer, expressions).Write(graph, shapes);
         scope.Writer.Flush();
         return CanonicalGraphJson.TryCanonicalize(scope.WrittenSpan, out var canonical, out _)
@@ -439,15 +435,11 @@ internal static class PortableServiceWriter
                 case NodeKind.Sleep:
                     if (node.Function is null && node.Timeout is { } fixedSleep)
                     {
-                        json.WritePropertyName("duration");
-                        json.WriteStartObject();
-                        json.WriteString("kind", "literal");
-                        json.WritePropertyName("value");
-                        json.WriteStartObject();
-                        json.WriteString("type", "duration");
-                        json.WriteString("value", Duration(fixedSleep));
-                        json.WriteEndObject();
-                        json.WriteEndObject();
+                        WriteDurationLiteral(json, fixedSleep);
+                    }
+                    else if (node.Function?.OutputSchema == PlatformSchemas.Instant)
+                    {
+                        this.Expression("until", node.Function);
                     }
                     else
                     {
@@ -563,6 +555,19 @@ internal static class PortableServiceWriter
             }
 
             this.Action("inverseAction", compensation.InverseAction);
+            json.WriteEndObject();
+        }
+
+        private static void WriteDurationLiteral(Utf8JsonWriter json, TimeSpan duration)
+        {
+            json.WritePropertyName("duration");
+            json.WriteStartObject();
+            json.WriteString("kind", "literal");
+            json.WritePropertyName("value");
+            json.WriteStartObject();
+            json.WriteString("type", "duration");
+            json.WriteString("value", Duration(duration));
+            json.WriteEndObject();
             json.WriteEndObject();
         }
     }

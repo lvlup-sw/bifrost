@@ -135,53 +135,9 @@ internal static partial class EmbeddedWorkflowKernelStore
           AND NOT EXISTS (SELECT 1 FROM upserted)
         """;
 
-    private const string LockKernelLeasesForRenewalSql = """
-        WITH input AS (
-            SELECT DISTINCT tenant COLLATE "C" AS tenant, wf_name COLLATE "C" AS wf_name, wf_ver, scope COLLATE "C" AS scope, work_id, lease_id
-            FROM unnest($1::text[], $2::text[], $3::int[], $4::text[], $5::uuid[], $6::uuid[])
-                AS u(tenant, wf_name, wf_ver, scope, work_id, lease_id)
-            ORDER BY 1, 2, 3, 4
-        )
-        SELECT 1
-        FROM input AS inp
-        CROSS JOIN LATERAL (
-            SELECT 1
-            FROM bifrost_server.workflow_run AS wr
-            WHERE wr.tenant = inp.tenant
-              AND wr.workflow_name = inp.wf_name
-              AND wr.workflow_version = inp.wf_ver
-              AND wr.scope = inp.scope
-              AND wr.status = 'Running'
-              AND wr.active_work_id = inp.work_id
-              AND wr.lease_id = inp.lease_id
-            FOR NO KEY UPDATE
-        ) AS locked
-        """;
-
     private const string RenewKernelLeasesSql = """
-        WITH input AS (
-            SELECT tenant, wf_name, wf_ver, scope, work_id, lease_id
-            FROM unnest($1::text[], $2::text[], $3::int[], $4::text[], $5::uuid[], $6::uuid[])
-                AS u(tenant, wf_name, wf_ver, scope, work_id, lease_id)
-        )
-        UPDATE bifrost_server.workflow_run AS wr
-        SET lease_expires_at = clock_timestamp() + $7
-        FROM input AS inp
-        WHERE wr.tenant = inp.tenant
-          AND wr.workflow_name = inp.wf_name
-          AND wr.workflow_version = inp.wf_ver
-          AND wr.scope = inp.scope
-          AND wr.status = 'Running'
-          AND wr.active_work_id = inp.work_id
-          AND wr.lease_id = inp.lease_id
-          AND wr.lease_expires_at > clock_timestamp()
-          AND EXISTS (
-              SELECT 1
-              FROM bifrost_allocation.generation AS g
-              WHERE g.tenant = wr.tenant
-                AND g.scope = wr.scope
-                AND g.generation = wr.generation)
-        RETURNING wr.active_work_id
+        SELECT o_ord, o_code = 1 AS renewed
+        FROM bifrost_server.renew_leases_v1($1, $2, $3, $4, $5, $6, $7, true, true)
         """;
 
     private const string ExpireOwnedKernelLeasesSql = """
@@ -247,7 +203,7 @@ internal static partial class EmbeddedWorkflowKernelStore
              LIMIT 1),
             '{}'),
         COALESCE(
-            (wr.run_origin->'initial')::text,
+            (NULLIF(wr.run_origin, '')::jsonb->'initial')::text,
             (SELECT wc.state_envelope::text
              FROM bifrost_server.workflow_checkpoint AS wc
              WHERE wc.run_id = wr.run_id
@@ -305,8 +261,8 @@ internal static partial class EmbeddedWorkflowKernelStore
         """;
 
     /// <summary>
-    /// Reads the run of a delivery id through <c>workflow_run_delivery_idx</c>. The subquery holds only the delivery id,
-    /// and <c>OFFSET 0</c> keeps the other conditions out of it. Without the fence, a store without statistics gives
+    /// Reads the run of a delivery id through <c>workflow_run_delivery_idx</c>. The partial index requires a non-null origin,
+    /// and <c>OFFSET 0</c> keeps owner conditions out of the subquery. Without the fence, a store without statistics gives
     /// <c>workflow_run_by_workflow_idx</c> the same estimated cost, and the read then visits each run of the workflow.
     /// </summary>
     internal const string ReadKernelRunByDeliveryIdSql =
@@ -314,7 +270,8 @@ internal static partial class EmbeddedWorkflowKernelStore
          FROM (
             SELECT delivered.*
             FROM bifrost_server.workflow_run AS delivered
-            WHERE (delivered.run_origin->>'d') COLLATE "C" = $5
+            WHERE delivered.run_origin IS NOT NULL
+              AND (NULLIF(delivered.run_origin, '')::jsonb->>'d') COLLATE "C" = $5
             OFFSET 0) AS wr
         WHERE wr.service_schema = $1
           AND wr.tenant = $2
@@ -395,30 +352,90 @@ internal static partial class EmbeddedWorkflowKernelStore
                 LIMIT 1) THEN 4 ELSE 0 END)
         """;
 
-    private const string ReadOpenInspectedKernelRunsSql =
+    private const string ReadOpenInspectedKernelRunsByTenantSql =
         "SELECT " + KernelRunProjectionColumns + """
-         FROM bifrost_server.workflow_run AS wr
-        WHERE wr.service_schema = $1
-          AND wr.workflow_name = $2
-          AND wr.workflow_version = $3
-          AND ($4::text IS NULL OR wr.tenant = $4)
-          AND POSITION(E'\x1ffork:' IN wr.scope) = 0
-          AND wr.status IN ('Running', 'Waiting', 'Paused')
+         FROM (
+            (
+                SELECT wr.*
+                FROM (
+                    SELECT pr.tenant, pr.workflow_name, pr.workflow_version, pr.scope, pr.started_at
+                    FROM bifrost_server.workflow_parked_run AS pr
+                    WHERE pr.tenant COLLATE "C" >= $4
+                      AND pr.tenant COLLATE "C" <= $4
+                      AND pr.workflow_name COLLATE "C" = $2
+                      AND pr.workflow_version = $3
+                      AND pr.scope NOT LIKE E'%\x1ffork:%'
+                    ORDER BY pr.tenant COLLATE "C", pr.workflow_name COLLATE "C", pr.workflow_version, pr.started_at DESC
+                ) AS pr
+                JOIN bifrost_server.workflow_run AS wr
+                  ON wr.tenant = pr.tenant
+                 AND wr.workflow_name = pr.workflow_name
+                 AND wr.workflow_version = pr.workflow_version
+                 AND wr.scope >= pr.scope
+                 AND wr.scope <= pr.scope
+                WHERE wr.service_schema = $1
+                  AND wr.status IN ('Waiting', 'Paused')
+                ORDER BY pr.started_at DESC
+                LIMIT $5
+            )
+            UNION ALL
+            (
+                SELECT wr.*
+                FROM bifrost_server.workflow_run AS wr
+                WHERE wr.tenant COLLATE "C" >= $4
+                  AND wr.tenant COLLATE "C" <= $4
+                  AND wr.workflow_name COLLATE "C" = $2
+                  AND wr.workflow_version = $3
+                  AND wr.service_schema = $1
+                  AND wr.scope NOT LIKE E'%\x1ffork:%'
+                  AND wr.status = 'Running'
+                  AND (EXISTS (SELECT 1 FROM bifrost_server.workflow_slot AS ws WHERE ws.tenant = $4 LIMIT 1)
+                       OR EXISTS (SELECT 1 FROM bifrost_server.workflow_queue AS wq WHERE wq.tenant = $4 AND wq.workflow_name = $2 AND wq.workflow_version = $3 LIMIT 1)
+                       OR EXISTS (SELECT 1 FROM bifrost_allocation.open_work AS ow WHERE ow.tenant = $4 LIMIT 1))
+                ORDER BY wr.tenant COLLATE "C" DESC, wr.workflow_name COLLATE "C" DESC, wr.workflow_version DESC, wr.started_at DESC
+                LIMIT $5
+            )
+        ) AS wr
         ORDER BY wr.started_at DESC
         LIMIT $5
         """;
 
-    private const string ReadClosedInspectedKernelRunsSql =
+    private const string ReadOpenInspectedKernelRunsAllTenantsSql =
         "SELECT " + KernelRunProjectionColumns + """
          FROM bifrost_server.workflow_run AS wr
-        WHERE wr.service_schema = $1
-          AND wr.workflow_name = $2
+        WHERE wr.workflow_name = $2
           AND wr.workflow_version = $3
-          AND ($4::text IS NULL OR wr.tenant = $4)
-          AND POSITION(E'\x1ffork:' IN wr.scope) = 0
+          AND wr.service_schema = $1
+          AND wr.scope NOT LIKE E'%\x1ffork:%'
+          AND wr.status IN ('Running', 'Waiting', 'Paused')
+        ORDER BY wr.started_at DESC
+        LIMIT $4
+        """;
+
+    private const string ReadClosedInspectedKernelRunsByTenantSql =
+        "SELECT " + KernelRunProjectionColumns + """
+         FROM bifrost_server.workflow_run AS wr
+        WHERE wr.tenant COLLATE "C" >= $4
+          AND wr.tenant COLLATE "C" <= $4
+          AND wr.workflow_name COLLATE "C" = $2
+          AND wr.workflow_version = $3
+          AND wr.service_schema = $1
+          AND wr.scope NOT LIKE E'%\x1ffork:%'
+          AND wr.status NOT IN ('Running', 'Waiting', 'Paused')
+        ORDER BY wr.tenant COLLATE "C" DESC, wr.workflow_name COLLATE "C" DESC, wr.workflow_version DESC, wr.started_at DESC
+        LIMIT $5
+        """;
+
+    private const string ReadClosedInspectedKernelRunsAllTenantsSql =
+        "SELECT " + KernelRunProjectionColumns + """
+         FROM bifrost_server.workflow_run AS wr
+        WHERE wr.workflow_name = $2
+          AND wr.workflow_version = $3
+          AND wr.service_schema = $1
+          AND wr.scope NOT LIKE E'%\x1ffork:%'
           AND wr.status NOT IN ('Running', 'Waiting', 'Paused')
         ORDER BY wr.started_at DESC
-        LIMIT $5
+        LIMIT $4
         """;
 
     private const string ReadUnfinishedKernelRunsForCensusSql = """
@@ -467,7 +484,7 @@ internal static partial class EmbeddedWorkflowKernelStore
           AND wr.service_schema = $2
           AND wr.status = 'Running'
           AND wr.active_work_id = s.work_id
-          AND ((wr.staged_dispatch IS NOT NULL AND wr.staged_dispatch->>'i' = $4)
+          AND ((wr.staged_dispatch IS NOT NULL AND NULLIF(wr.staged_dispatch, '')::jsonb->>'i' = $4)
                OR (wr.staged_dispatch IS NULL AND s.invocation_id = $3))
         LIMIT 1
         """;
@@ -504,14 +521,14 @@ internal static partial class EmbeddedWorkflowKernelStore
           AND wr.lease_id IS NULL
           AND ((wq.queue_kind IN (0, 3) AND wr.status = 'Running' AND wr.active_work_id IS NULL)
                OR (wq.queue_kind = 1 AND wr.status = 'Waiting' AND wr.active_work_id IS NOT NULL))
-          AND (wq.invocation_id = $3 OR wr.staged_dispatch->>'i' = $4)
+          AND (wq.invocation_id = $3 OR NULLIF(wr.staged_dispatch, '')::jsonb->>'i' = $4)
         LIMIT 1
         """;
 
     private const string ReadCheckpointKernelWorkByInvocationIdSql =
         "SELECT wc.revision, wc.node_key, wc.state_envelope::text, wc.staged_dispatch::text, wc.recorded_at, " +
         "(SELECT later_cp.node_key FROM bifrost_server.workflow_checkpoint AS later_cp WHERE later_cp.run_id = wr.run_id AND later_cp.revision > wc.revision AND later_cp.node_key IS NOT NULL ORDER BY later_cp.revision ASC LIMIT 1) AS next_step_node, " +
-        "(SELECT (next_cp.staged_dispatch->>'po')::int FROM bifrost_server.workflow_checkpoint AS next_cp WHERE next_cp.run_id = wr.run_id AND next_cp.revision = wc.revision + 1) AS recorded_prev_outcome, " +
+        "(SELECT (NULLIF(next_cp.staged_dispatch, '')::jsonb->>'po')::int FROM bifrost_server.workflow_checkpoint AS next_cp WHERE next_cp.run_id = wr.run_id AND next_cp.revision = wc.revision + 1) AS recorded_prev_outcome, " +
         "stop_ev.actor, stop_ev.reason, stop_ev.recorded_at, stop_ev.target_deployment_id, " +
         KernelRunProjectionColumns + """
          FROM bifrost_server.workflow_checkpoint AS wc
@@ -534,7 +551,7 @@ internal static partial class EmbeddedWorkflowKernelStore
         WHERE wr.tenant = $1
           AND wr.service_schema = $2
           AND wc.node_key IS NOT NULL
-          AND wc.staged_dispatch->>'i' = $3
+          AND NULLIF(wc.staged_dispatch, '')::jsonb->>'i' = $3
         LIMIT 1
         """;
 
@@ -942,8 +959,8 @@ internal static partial class EmbeddedWorkflowKernelStore
                        $8,
                        NULL,
                        NULL,
-                       COALESCE(prev.state_envelope, '{}'::jsonb),
-                       COALESCE(prev.loop_iterations, '{}'::jsonb),
+                       COALESCE(prev.state_envelope, '{}'),
+                       COALESCE(prev.loop_iterations, '{}'),
                        NULL,
                        c.updated_at
                 FROM closed AS c
@@ -1116,20 +1133,6 @@ internal static partial class EmbeddedWorkflowKernelStore
         return await hasDocCmd.ExecuteScalarAsync(cancellationToken) is true;
     }
 
-    private static bool IsSafeSqlIdentifier(string identifier)
-    {
-        for (int i = 0; i < identifier.Length; i++)
-        {
-            char c = identifier[i];
-            if (!char.IsLetterOrDigit(c) && c != '_')
-            {
-                return false;
-            }
-        }
-
-        return identifier.Length > 0 && !char.IsDigit(identifier[0]);
-    }
-
     internal static async Task<IReadOnlyList<StoredKernelCheckpointRow>> ReadKernelCheckpointsAsync(
         NpgsqlConnection connection,
         NpgsqlTransaction? transaction,
@@ -1206,7 +1209,7 @@ internal static partial class EmbeddedWorkflowKernelStore
         var open = await ReadInspectedKernelRunPageAsync(
             conn,
             tx.Transaction,
-            ReadOpenInspectedKernelRunsSql,
+            tenant is not null ? ReadOpenInspectedKernelRunsByTenantSql : ReadOpenInspectedKernelRunsAllTenantsSql,
             serviceSchema,
             workflow,
             tenant,
@@ -1216,7 +1219,7 @@ internal static partial class EmbeddedWorkflowKernelStore
             ? await ReadInspectedKernelRunPageAsync(
                 conn,
                 tx.Transaction,
-                ReadClosedInspectedKernelRunsSql,
+                tenant is not null ? ReadClosedInspectedKernelRunsByTenantSql : ReadClosedInspectedKernelRunsAllTenantsSql,
                 serviceSchema,
                 workflow,
                 tenant,
@@ -1240,12 +1243,16 @@ internal static partial class EmbeddedWorkflowKernelStore
     {
         var page = new List<WorkflowInspectedRun>();
         await using var cmd = new NpgsqlCommand(sql, conn, tx);
-        PgParamBuilder.For(cmd.Parameters)
+        var parameters = PgParamBuilder.For(cmd.Parameters)
             .Text(serviceSchema)
             .Text(workflow.Name)
-            .Int(workflow.Version)
-            .Text(tenant)
-            .Int(limit);
+            .Int(workflow.Version);
+        if (tenant is not null)
+        {
+            parameters.Text(tenant);
+        }
+
+        parameters.Int(limit);
 
         await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
@@ -2196,7 +2203,8 @@ internal static partial class EmbeddedWorkflowKernelStore
             records = [.. records, projected.Record];
         }
 
-        bool keepStaged = dispatch || (node is null && !string.IsNullOrEmpty(transition?.StagedJson));
+        string? transitionStagedJson = transition?.StagedDispatch.ToStoredJson();
+        bool keepStaged = dispatch || (node is null && !string.IsNullOrEmpty(transitionStagedJson));
         var command = new WorkflowKernel.TransitionCommit
         {
             Run = KeyOf(tenant, run),
@@ -2207,7 +2215,7 @@ internal static partial class EmbeddedWorkflowKernelStore
             EffectScope = node is null ? null : invocation.ToString("N"),
             StateJson = transition?.StateJson ?? snapshot.StateJson,
             LoopsJson = transition?.LoopsJson ?? snapshot.LoopsJson,
-            StagedJson = keepStaged ? transition?.StagedJson : null,
+            StagedJson = keepStaged ? transitionStagedJson : null,
             Pool = node is null ? null : targetPool,
             Invocation = node is null ? null : WorkflowKernel.InvocationId.From(invocation),
             SideRecords = records,
@@ -2239,23 +2247,15 @@ internal static partial class EmbeddedWorkflowKernelStore
             return (transition, projectedMsg);
         }
 
-        var review = DurableCoordinator.ReviewEmbeddedKernelDecision(
+        var review = transition.ToReviewDecision(
             expectedRevision,
-            transition.RunIdentity,
             runOriginJson,
-            transition.StateElement,
-            transition.LoopIterations,
             WorkflowKernel.DecisionFailure.Of(
                 projectionFailure.Exception,
                 WorkflowKernel.DecisionInputKind.Job,
                 transition.TerminalEndNode ?? string.Empty,
                 invocationId.ToString("D")),
             nowUtc);
-        if (transition.CarriedRecords is { Count: > 0 } carried)
-        {
-            review.Carry(carried);
-        }
-
         return (review, null);
     }
 
@@ -2914,26 +2914,18 @@ internal static partial class EmbeddedWorkflowKernelStore
         using var columns = LeaseArrayColumns.Wrap(tenants, workflowNames, workflowVersions, scopes, workIds, leaseIds);
         await using var call = await EnterFenceAsync(dataSource, cancellationToken);
         await using var connScope = await WorkflowConnectionScope.OpenAsync(dataSource, cancellationToken);
-        var conn = connScope.Connection;
-        await using var tx = await conn.BeginTransactionAsync(cancellationToken);
-        await call.StageAsync(tx, cancellationToken);
-        await using (var lockCmd = new NpgsqlCommand(LockKernelLeasesForRenewalSql, conn, tx))
+        await using var cmd = new NpgsqlCommand(RenewKernelLeasesSql, connScope.Connection);
+        _ = columns.BindTo(cmd.Parameters).Interval(leaseDuration);
+        await using var fenced = await call.ReadFunctionAsync(cmd, cancellationToken);
+        while (await fenced.Reader.ReadAsync(cancellationToken))
         {
-            _ = columns.BindTo(lockCmd.Parameters);
-            _ = await call.ScalarInTransactionAsync(lockCmd, cancellationToken);
-        }
-
-        await using (var cmd = new NpgsqlCommand(RenewKernelLeasesSql, conn, tx))
-        {
-            _ = columns.BindTo(cmd.Parameters).Interval(leaseDuration);
-            await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
-            while (await reader.ReadAsync(cancellationToken))
+            var row = PgRowReader.Over(fenced.Reader);
+            if (row.Boolean(1))
             {
-                renewed.Add(PgRowReader.Over(reader).Guid(0));
+                renewed.Add(workIds[row.Int32(0) - 1]);
             }
         }
 
-        await call.CommitAsync(tx, cancellationToken);
         return renewed;
     }
 

@@ -40,14 +40,14 @@ internal sealed class ScopeFile
             [BfiCatalog.Bfi003] = ImmutableArray.Create("projects", "stagingTypes", "receipts", "symbols", "entryPoint"),
             [BfiCatalog.Bfi004] = ImmutableArray.Create("projects", "boundaries", "identityTypes", "checkDurationNarrowing", "entryPoint"),
             [BfiCatalog.Bfi005] = ImmutableArray.Create("projects", "deterministic", "symbols", "entryPoint"),
-            [BfiCatalog.Bfi006] = ImmutableArray.Create("projects", "owners", "receipts", "symbols", "entryPoint"),
+            [BfiCatalog.Bfi006] = ImmutableArray.Create("projects", "owners", "receipts", "symbols", "restrictions", "entryPoint"),
             [BfiCatalog.Bfi007] = ImmutableArray.Create("projects", "catalogs"),
             [BfiCatalog.Bfi008] = ImmutableArray.Create("projects", "owners", "entryPoint"),
             [BfiCatalog.Bfi009] = ImmutableArray.Create("projects", "closedOutcomes", "entryPoint"),
             [BfiCatalog.Bfi010] = ImmutableArray.Create("projects", "entryPoint"),
             [BfiCatalog.Bfi011] = ImmutableArray.Create("projects", "scopedResources", "entryPoint"),
             [BfiCatalog.Bfi012] = ImmutableArray.Create("projects", "owners", "entryPoint"),
-            [BfiCatalog.Bfi013] = ImmutableArray.Create("projects", "entryPoint"),
+            [BfiCatalog.Bfi013] = ImmutableArray.Create("projects", "owners", "entryPoint"),
             [BfiCatalog.Bfi014] = ImmutableArray.Create("projects", "entryPoint"),
             [BfiCatalog.Bfi015] = ImmutableArray.Create("projects", "closedOutcomes", "entryPoint"),
             [BfiCatalog.Bfi016] = ImmutableArray.Create("projects", "boundaries", "entryPoint"),
@@ -62,10 +62,17 @@ internal sealed class ScopeFile
             [BfiCatalog.Bfi025] = SubstrateKeys,
             [BfiCatalog.Bfi026] = SubstrateKeys,
             [BfiCatalog.Bfi027] = ImmutableArray.Create("projects", "restrictions", "entryPoint"),
+            [BfiCatalog.Bfi028] = SubstrateKeys,
+            [BfiCatalog.Bfi029] = SubstrateKeys,
+            [BfiCatalog.Bfi030] = SubstrateKeys,
+            [BfiCatalog.Bfi031] = SubstrateKeys,
+            [BfiCatalog.Bfi032] = SubstrateKeys,
+            [BfiCatalog.Bfi033] = SubstrateKeys,
+            [BfiCatalog.Bfi034] = SubstrateKeys,
         }.ToImmutableDictionary(StringComparer.Ordinal);
 
     /// <summary>
-    /// The names that <c>lists</c> and <c>settings</c> may carry for each rule of BFI019 to BFI026. Each rule declares
+    /// The names that <c>lists</c> and <c>settings</c> may carry for each rule of BFI019 to BFI034. Each rule declares
     /// its names beside its code, in <c>ListNames</c> and <c>SettingNames</c>, and the parser rejects every other name.
     /// So a misspelled name fails the file; it cannot leave a list silently empty.
     /// </summary>
@@ -80,9 +87,16 @@ internal sealed class ScopeFile
             [BfiCatalog.Bfi024] = new DeclaredNames(BitsetAndGraphWalkRule.ListNames, BitsetAndGraphWalkRule.SettingNames),
             [BfiCatalog.Bfi025] = new DeclaredNames(RoslynHelperHygieneRule.ListNames, RoslynHelperHygieneRule.SettingNames),
             [BfiCatalog.Bfi026] = new DeclaredNames(UniversalLifecycleAndRetryCeremonyRule.ListNames, UniversalLifecycleAndRetryCeremonyRule.SettingNames),
+            [BfiCatalog.Bfi028] = new DeclaredNames(UnbatchedHotPathPersistenceRule.ListNames, UnbatchedHotPathPersistenceRule.SettingNames),
+            [BfiCatalog.Bfi029] = new DeclaredNames(LookupAndIdentifierSubstrateRule.ListNames, LookupAndIdentifierSubstrateRule.SettingNames),
+            [BfiCatalog.Bfi030] = new DeclaredNames(HotPathAsyncAndTelemetryRule.ListNames, HotPathAsyncAndTelemetryRule.SettingNames),
+            [BfiCatalog.Bfi031] = new DeclaredNames(DigestMatchAndValidatedIdentityRule.ListNames, DigestMatchAndValidatedIdentityRule.SettingNames),
+            [BfiCatalog.Bfi032] = new DeclaredNames(CleanBreakRule.ListNames, CleanBreakRule.SettingNames),
+            [BfiCatalog.Bfi033] = new DeclaredNames(LiveProductionWiringRule.ListNames, LiveProductionWiringRule.SettingNames),
+            [BfiCatalog.Bfi034] = new DeclaredNames(OptimalDefaultsRule.ListNames, OptimalDefaultsRule.SettingNames),
         }.ToImmutableDictionary(StringComparer.Ordinal);
 
-    private static readonly ImmutableArray<string> RestrictionKeys = ImmutableArray.Create("symbols", "owners", "tables", "entryPoint");
+    private static readonly ImmutableArray<string> RestrictionKeys = ImmutableArray.Create("symbols", "owners", "receipts", "tables", "entryPoint");
 
     private ScopeFile(ImmutableDictionary<string, RuleScope> rules)
     {
@@ -357,11 +371,13 @@ internal sealed class ScopeFile
         }
 
         var owners = Strings(body, "owners", id, problems, required: true);
+        var receipts = Strings(body, "receipts", id, problems, required: false);
         CheckTables(id, body, owners, problems);
         return new Restriction(
             symbols,
             owners,
-            Text(body, "entryPoint", id, problems) ?? rule.EntryPoint);
+            Text(body, "entryPoint", id, problems) ?? rule.EntryPoint,
+            receipts);
     }
 
     /// <summary>

@@ -212,6 +212,24 @@ internal static partial class EmbeddedWorkflowKernelStore
             return (NotApplied, []);
         }
 
+        var fast = await TryStageCallerTxFastPathAsync(
+            transactions,
+            tx,
+            serviceSchema,
+            poolName,
+            tenant,
+            run,
+            runId,
+            operationKey,
+            transition,
+            initialStateJson,
+            planned,
+            cancellationToken);
+        if (fast is { } fastOutcome)
+        {
+            return fastOutcome;
+        }
+
         bool seeded = await SeedZeroRevisionKernelRunInTxAsync(
             conn,
             tx,
@@ -235,6 +253,102 @@ internal static partial class EmbeddedWorkflowKernelStore
             plannedComposition: planned.Composition,
             carriers: transactions.EmbeddedKernel);
         return (applied, applied.Applied ? planned.Wakes : []);
+    }
+
+    private static async Task<(KernelAppliedTransitionOutcome Outcome, IReadOnlyList<IOutboxFlushHandle> Wakes)?> TryStageCallerTxFastPathAsync(
+        WorkflowTransactions transactions,
+        NpgsqlTransaction tx,
+        string serviceSchema,
+        string poolName,
+        string tenant,
+        WorkflowKernel.Run run,
+        Guid runId,
+        string? operationKey,
+        DurableCoordinator.EmbeddedKernelTransition current,
+        string initialStateJson,
+        KernelStartPlan planned,
+        CancellationToken cancellationToken)
+    {
+        if (!CanUseLockFreeCallerTxFastPath(transactions, poolName, run, current, planned, out string targetPool, out WorkflowKernel.KernelSideRecord? emission))
+        {
+            return null;
+        }
+
+        string? node = current.NextNode;
+        Guid invocation = current.PreparedInvocationId ?? Guid.CreateVersion7();
+        string? staged = ResolveCallerTxStagedJson(current, node);
+        var request = new WorkflowKernel.CallerTxRunRequest(
+            targetPool,
+            KeyOf(tenant, run),
+            runId,
+            run.DeploymentId,
+            run.GraphDigest,
+            Format: 0,
+            current.Status,
+            node,
+            operationKey,
+            node is null ? null : invocation.ToString("N"),
+            current.StateJson,
+            current.LoopsJson,
+            staged,
+            current.RunOriginJson,
+            invocation,
+            emission,
+            initialStateJson);
+        var result = await ControlKernelFor(null, serviceSchema, targetPool).EnqueueCallerTxRunAsync(tx, request, cancellationToken);
+        if (!result.Admitted)
+        {
+            return (NotApplied, []);
+        }
+
+        var applied = new KernelAppliedTransitionOutcome(true, current.NextIntent, targetPool, null, node is not null);
+        return (applied, planned.Wakes);
+    }
+
+    private static bool CanUseLockFreeCallerTxFastPath(
+        WorkflowTransactions transactions,
+        string poolName,
+        WorkflowKernel.Run run,
+        DurableCoordinator.EmbeddedKernelTransition current,
+        KernelStartPlan planned,
+        out string targetPool,
+        out WorkflowKernel.KernelSideRecord? emission)
+    {
+        targetPool = current.TargetPool ?? poolName;
+        emission = null;
+        if (run.Generation != 1
+            || planned.Composition is not null
+            || current.WaitKind != KernelWaitKind.None
+            || current.TerminalDispatch is not null
+            || (current.NextNode is not null && !current.HasDispatch)
+            || current.SideRecords is { Count: > 0 }
+            || IsCascadingChildOrForkArmScope(run.Scope)
+            || (transactions.EmbeddedKernel is { } embedded && embedded.TryGetPoolKernel(targetPool, out var targetKernel) && targetKernel.NeedsCarrier))
+        {
+            return false;
+        }
+
+        if (planned.Records.Count == 0)
+        {
+            return true;
+        }
+
+        if (planned.Records.Count != 1 || planned.Records[0].Kind != 4)
+        {
+            return false;
+        }
+
+        emission = planned.Records[0];
+        return true;
+    }
+
+    private static string? ResolveCallerTxStagedJson(DurableCoordinator.EmbeddedKernelTransition current, string? node)
+    {
+        string currentStagedJson = current.StagedDispatch.ToStoredJson();
+        return !string.IsNullOrEmpty(currentStagedJson)
+            && (node is not null || currentStagedJson.Contains("\"rb\"", StringComparison.Ordinal))
+                ? currentStagedJson
+                : null;
     }
 
     /// <summary>
@@ -349,7 +463,7 @@ internal static partial class EmbeddedWorkflowKernelStore
                      staged_dispatch, service_schema, run_origin, started_at, updated_at)
                 SELECT $1, $2, $3, $4, $5, $6, $7,
                        $8, 0, 'Running', NULL, $9, NULL,
-                       NULL, $10, NULLIF($11, '')::jsonb, t.now, t.now
+                       NULL, $10, NULLIF($11, ''), t.now, t.now
                 FROM timing AS t
                 ON CONFLICT (tenant, workflow_name, workflow_version, scope) DO NOTHING
                 RETURNING run_id, started_at
@@ -357,8 +471,8 @@ internal static partial class EmbeddedWorkflowKernelStore
             cp AS (
                 INSERT INTO bifrost_server.workflow_checkpoint
                     (run_id, revision, generation, node_key, effect_scope, state_envelope, loop_iterations, staged_dispatch, recorded_at)
-                SELECT ins.run_id, 0, $8, NULL, NULL, $12::jsonb,
-                       CASE WHEN $13 = '{}' THEN '{}'::jsonb ELSE $13::jsonb END,
+                SELECT ins.run_id, 0, $8, NULL, NULL, $12,
+                       CASE WHEN $13 = '{}' THEN '{}' ELSE $13 END,
                        NULL, ins.started_at
                 FROM ins
             )
@@ -1906,7 +2020,7 @@ internal static partial class EmbeddedWorkflowKernelStore
             )
             INSERT INTO bifrost_server.workflow_checkpoint
                 (run_id, revision, generation, node_key, effect_scope, state_envelope, loop_iterations, staged_dispatch, recorded_at)
-            SELECT upd.run_id, $2 + 1, $5, NULL, NULL, $3::jsonb, $6::jsonb, '{"c":"00000000-0000-0000-0000-000000000000","ts":"Cancelled"}'::jsonb, $4
+            SELECT upd.run_id, $2 + 1, $5, NULL, NULL, $3, $6, '{"c":"00000000-0000-0000-0000-000000000000","ts":"Cancelled"}', $4
             FROM upd
             """,
             conn,
@@ -2818,14 +2932,14 @@ internal static partial class EmbeddedWorkflowKernelStore
                     status = 'Running',
                     current_node = $2,
                     current_effect_scope = $3,
-                    staged_dispatch = $4::jsonb,
+                    staged_dispatch = $4,
                     updated_at = $5
                 WHERE run_id = $1
                 RETURNING run_id
             )
             INSERT INTO bifrost_server.workflow_checkpoint
                 (run_id, revision, generation, node_key, effect_scope, state_envelope, loop_iterations, staged_dispatch, recorded_at)
-            SELECT upd.run_id, 1, 1, $2, $3, $6::jsonb, $7::jsonb, $4::jsonb, $5
+            SELECT upd.run_id, 1, 1, $2, $3, $6, $7, $4, $5
             FROM upd
             """,
             conn,
@@ -2860,7 +2974,7 @@ internal static partial class EmbeddedWorkflowKernelStore
                     status = 'Running',
                     current_node = $3,
                     current_effect_scope = $4,
-                    staged_dispatch = $5::jsonb,
+                    staged_dispatch = $5,
                     active_work_id = NULL,
                     lease_id = NULL,
                     lease_expires_at = NULL,
@@ -2873,7 +2987,7 @@ internal static partial class EmbeddedWorkflowKernelStore
             )
             INSERT INTO bifrost_server.workflow_checkpoint
                 (run_id, revision, generation, node_key, effect_scope, state_envelope, loop_iterations, staged_dispatch, recorded_at)
-            SELECT upd.run_id, $2 + 1, $9, $3, $4, $7::jsonb, $8::jsonb, $5::jsonb, $6
+            SELECT upd.run_id, $2 + 1, $9, $3, $4, $7, $8, $5, $6
             FROM upd
             RETURNING run_id
             """,

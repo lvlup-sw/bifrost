@@ -556,7 +556,7 @@ public sealed class ProgramRegistryTests
         public ImmutableArray<ActivationComponent> Readers { get; } =
             [.. RoleArtifacts.Requirements(coordinator).SchemaIds.Select(s => new ActivationComponent(s, Hash(s)))];
 
-        public JsonElement Invoke(BindingReference binding, ImmutableArray<JsonElement> arguments, WorkflowActivationContext context) =>
+        public JsonElement Invoke(BindingReference binding, ReadOnlySpan<JsonElement> arguments, WorkflowActivationContext context) =>
             throw new InvalidOperationException($"The binding '{binding.Id}' ran for a run of an unknown program.");
     }
 

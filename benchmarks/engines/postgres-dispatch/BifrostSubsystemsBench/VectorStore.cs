@@ -74,7 +74,6 @@ internal sealed class VectorStore : IAsyncDisposable
         services.AddOntology(options => options.AddDomain<DocumentOntology>().UsePgVector(connection));
         services.Configure<PgVectorOptions>(options =>
         {
-            options.IndexType = PgVectorIndexType.Hnsw;
             options.IterativeScan = settings.Options;
         });
         _services = services.BuildServiceProvider();

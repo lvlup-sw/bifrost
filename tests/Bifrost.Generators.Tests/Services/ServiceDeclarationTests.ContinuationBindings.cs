@@ -63,6 +63,42 @@ public sealed partial class ServiceDeclarationTests
         }
         """;
 
+    /// <summary>Binding id order must not put a base pattern before a derived state in the materializer.</summary>
+    [Test]
+    public async Task TypedMaterializerSelectsTheMostSpecificState()
+    {
+        var catalog = BoundCatalog
+            .Replace("sealed record Parcel", "record Parcel", StringComparison.Ordinal)
+            .Replace("[Service(", "[IncludesWorkflow(typeof(ExpressFlow))] [Service(", StringComparison.Ordinal) + """
+
+            public sealed record Express(string Id, int Weight, string? Tracking, string Label) : Parcel(Id, Weight, Tracking);
+
+            [Workflow("express", 1, "express")]
+            internal sealed class ExpressFlow : R.WorkflowDefinition<Express>
+            {
+                public override void Define(WorkflowRoute<Express> flow) => flow.StartWith(Priority).FinishWith(Done);
+
+                [Node("priority")] public Step<Express> Priority { get; } = new() { Run = Keep };
+                [Node("done")] public End<Express> Done { get; } = new();
+
+                [Binding("ship.rush")] private static Express Keep(Express shipment) => shipment;
+            }
+            """;
+        var run = GenerateWithOutput(new RoleOptions("Coordinator"), [("Shipping.cs", catalog)], out var output);
+        await Assert.That(run.Diagnostics.ExceptReviewReducers()).IsEmpty();
+        using var stream = new MemoryStream();
+        var emitted = output.Emit(stream);
+        await Assert.That(emitted.Success).IsTrue().Because(string.Join("\n", emitted.Diagnostics));
+        var assembly = System.Reflection.Assembly.Load(stream.ToArray());
+        var generated = assembly.GetType("ShippingContinuationBindings", throwOnError: true)!;
+        var bindings = (IContinuationBindings)Activator.CreateInstance(generated, JsonSerializerOptions.Web)!;
+        var reference = new BindingReference("ship.rush", ["express"], "express");
+        var state = WorkflowStateValue.FromJson(JsonSerializer.SerializeToElement(new { id = "p1", weight = 1, label = "rush" }));
+        var next = bindings.InvokeStateStep(reference, in state);
+        await Assert.That(next.HasJson).IsFalse();
+        await Assert.That(bindings.MaterializeState(in next).GetProperty("label").GetString()).IsEqualTo("rush");
+    }
+
     /// <summary>The generated adapter invokes every declared coordinator binding and satisfies the activation manifest.</summary>
     /// <returns>A task that completes after invoking the generated bindings.</returns>
     [Test]
@@ -125,13 +161,13 @@ public sealed partial class ServiceDeclarationTests
     public async Task PartialAdapterImplementsOnlyTheUncallableBindings()
     {
         const string Completion = """
-            using System.Collections.Immutable;
+            using System;
             using System.Text.Json;
             using Bifrost.Services;
 
             public sealed partial class ShippingContinuationBindings
             {
-                private partial JsonElement InvokeShipHeavy(BindingReference binding, ImmutableArray<JsonElement> arguments) =>
+                private partial JsonElement InvokeShipHeavy(BindingReference binding, ReadOnlySpan<JsonElement> arguments) =>
                     JsonSerializer.SerializeToElement(arguments[0].GetProperty("weight").GetInt32() > 5);
             }
             """;
@@ -278,10 +314,10 @@ public sealed partial class ServiceDeclarationTests
 
         var parcelHeavy = JsonSerializer.SerializeToElement(new { id = "p1", weight = 8, note = (string?)null });
         var parcelLight = JsonSerializer.SerializeToElement(new { id = "p2", weight = 2, note = "fragile" });
-        ImmutableArray<JsonElement> heavyArgs = [parcelHeavy];
-        ImmutableArray<JsonElement> lightArgs = [parcelLight];
-        ImmutableArray<JsonElement> scalarTrueArgs = [JsonSerializer.SerializeToElement(8)];
-        ImmutableArray<JsonElement> scalarFalseArgs = [JsonSerializer.SerializeToElement(2)];
+        JsonElement[] heavyArgs = [parcelHeavy];
+        JsonElement[] lightArgs = [parcelLight];
+        JsonElement[] scalarTrueArgs = [JsonSerializer.SerializeToElement(8)];
+        JsonElement[] scalarFalseArgs = [JsonSerializer.SerializeToElement(2)];
 
         await Assert.That(bindings.Invoke(heavyRef, heavyArgs).GetBoolean()).IsTrue();
         await Assert.That(bindings.Invoke(heavyRef, lightArgs).GetBoolean()).IsFalse();

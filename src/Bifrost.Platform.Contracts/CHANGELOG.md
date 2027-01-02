@@ -15,6 +15,18 @@ every breaking change must also be named in
 [`schemas/breaking-changes.allowlist.json`](schemas/breaking-changes.allowlist.json)
 and carry a line here.
 
+## [0.33.0]
+
+### Changed
+
+- `ServiceDefinitionV4.json` (`WorkflowSleepStepV4`): `duration` is now optional so `Sleep` steps with `until` omit dummy `duration` expressions.
+
+### Removed
+
+- `ActionPropertyReferenceV2.json`: removed the unreferenced second property-reference schema so `ActionPropertyReferenceV1` is the single property-reference contract (`U-23`).
+- `StepRuntime.json` and the `runtime` property on `ApprovalStep`, `DelegateStep`, `GateStep`, `HandlerStep`, and `SkillStep` (and their `workflow-definition-v1.schema.json` definitions): removed the unimplemented forward-compatibility slot (`U-23`).
+- Wire contracts `LegacyWorkState`, `LegacyWorkStatusV2`, `LegacyWorkStopState`, `LegacyWorkStopAction`, `LegacyWorkStopReceipt`, `LegacyWorkStopAudit`, `LegacyWorkRerunAction`, `LegacyWorkRerunReceipt`, `LegacyWorkRerunAudit`, `JobAttemptEventKindV1`, `JobAttemptEventV1`, and `JobAttemptHistoryV1`: removed orphaned legacy and superseded V1 wire contracts (`U-23`).
+
 ## [0.32.1]
 
 ### Changed

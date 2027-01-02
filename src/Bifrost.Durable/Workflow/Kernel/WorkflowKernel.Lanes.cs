@@ -112,7 +112,7 @@ internal sealed class CarrierIntent
         int stripeCount = topology?.StripeCount ?? 0;
         int firstStripe = ResolveFirstStripe(limits, stripeCount);
 
-        using var writerScope = PooledJsonWriterScope.Rent();
+        using var writerScope = PooledJsonWriterScope.RentValidatedRelaxed();
         var writer = writerScope.Writer;
         writer.WriteStartObject();
         writer.WriteString("s", request.Scope);
@@ -201,7 +201,7 @@ internal sealed class CarrierIntent
     internal static string KernelPayload(WorkflowKernel.Run run, PinnedSelection selection)
     {
         ArgumentNullException.ThrowIfNull(selection);
-        using var writerScope = PooledJsonWriterScope.Rent();
+        using var writerScope = PooledJsonWriterScope.RentDefaultEscaping();
         var writer = writerScope.Writer;
         writer.WriteStartObject();
         writer.WriteStartObject("bifrost.kernel.run");
@@ -231,13 +231,12 @@ internal sealed class CarrierIntent
     internal static bool TryReadKernelSelection(string? payload, out PinnedSelection selection)
     {
         selection = PinnedSelection.None;
-        if (payload is null || !TryReadKernelPayload(payload, out _, out _, out _))
+        if (!TryParseKernelRoot(payload, out var root, out _, out _, out _))
         {
             return false;
         }
 
-        using var document = System.Text.Json.JsonDocument.Parse(payload);
-        if (!document.RootElement.TryGetProperty(PinnedSelection.PropertyName, out var pinned))
+        if (!root.TryGetProperty(PinnedSelection.PropertyName, out var pinned))
         {
             return true;
         }
@@ -260,38 +259,40 @@ internal sealed class CarrierIntent
     /// <param name="workflowVersion">The workflow version of the run.</param>
     /// <param name="scope">The scope of the run.</param>
     /// <returns>True when the intent carries a step of a kernel run.</returns>
-    internal static bool TryReadKernelPayload(string? payload, out string workflowName, out int workflowVersion, out string scope)
+    internal static bool TryReadKernelPayload(string? payload, out string workflowName, out int workflowVersion, out string scope) =>
+        TryParseKernelRoot(payload, out _, out workflowName, out workflowVersion, out scope);
+
+    private static bool TryParseKernelRoot(
+        string? payload,
+        out System.Text.Json.JsonElement root,
+        out string workflowName,
+        out int workflowVersion,
+        out string scope)
     {
+        root = default;
         workflowName = string.Empty;
         workflowVersion = 0;
         scope = string.Empty;
-        if (payload is null || !payload.StartsWith(KernelPayloadPrefix, StringComparison.Ordinal))
+        if (payload is null
+            || !payload.StartsWith(KernelPayloadPrefix, StringComparison.Ordinal)
+            || !Bifrost.Buffers.DetachedJson.TryParseElement(payload, out root))
         {
             return false;
         }
 
-        try
-        {
-            using var document = System.Text.Json.JsonDocument.Parse(payload);
-            if (!document.RootElement.TryGetProperty("bifrost.kernel.run", out var key) ||
-                key.ValueKind != System.Text.Json.JsonValueKind.Object ||
-                !key.TryGetProperty("w", out var name) || name.ValueKind != System.Text.Json.JsonValueKind.String ||
-                !key.TryGetProperty("v", out var version) || version.ValueKind != System.Text.Json.JsonValueKind.Number || !version.TryGetInt32(out workflowVersion) ||
-                !key.TryGetProperty("s", out var runScope) || runScope.ValueKind != System.Text.Json.JsonValueKind.String)
-            {
-                workflowVersion = 0;
-                return false;
-            }
-
-            workflowName = name.GetString() ?? string.Empty;
-            scope = runScope.GetString() ?? string.Empty;
-            return workflowName.Length > 0 && scope.Length > 0;
-        }
-        catch (System.Text.Json.JsonException)
+        if (!root.TryGetProperty("bifrost.kernel.run", out var key)
+            || key.ValueKind != System.Text.Json.JsonValueKind.Object
+            || !key.TryGetProperty("w", out var name) || name.ValueKind != System.Text.Json.JsonValueKind.String
+            || !key.TryGetProperty("v", out var version) || version.ValueKind != System.Text.Json.JsonValueKind.Number || !version.TryGetInt32(out workflowVersion)
+            || !key.TryGetProperty("s", out var runScope) || runScope.ValueKind != System.Text.Json.JsonValueKind.String)
         {
             workflowVersion = 0;
             return false;
         }
+
+        workflowName = name.GetString() ?? string.Empty;
+        scope = runScope.GetString() ?? string.Empty;
+        return workflowName.Length > 0 && scope.Length > 0;
     }
 }
 
@@ -366,7 +367,7 @@ internal sealed record PinnedSelection
     /// <returns>The JSON text.</returns>
     internal string Describe()
     {
-        using var writerScope = PooledJsonWriterScope.Rent();
+        using var writerScope = PooledJsonWriterScope.RentDefaultEscaping();
         var writer = writerScope.Writer;
         this.Write(writer);
         writer.Flush();
@@ -656,7 +657,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
 
         internal abstract string VisitedJson { get; }
 
-        internal abstract string StagedJson { get; }
+        internal abstract StagedDispatchEnvelope StagedDispatch { get; }
 
         internal virtual Guid? DeterministicRunId => null;
 
@@ -755,7 +756,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                 status = inp.status,
                 current_node = NULLIF(inp.next_node, ''),
                 current_effect_scope = CASE WHEN inp.next_node <> '' THEN inp.effect_scope END,
-                staged_dispatch = NULLIF(inp.staged_json, '')::jsonb,
+                staged_dispatch = NULLIF(inp.staged_json, ''),
                 active_work_id = CASE WHEN inp.next_node = '' THEN NULL ELSE wr.active_work_id END,
                 lease_id = NULL,
                 lease_expires_at = NULL,
@@ -792,7 +793,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
             SELECT upd.run_id, inp.next_rev, inp.expected_gen,
                    NULLIF(inp.next_node, ''),
                    CASE WHEN inp.next_node <> '' THEN inp.effect_scope END,
-                   inp.state_json::jsonb, inp.loops_json::jsonb, NULLIF(inp.staged_json, '')::jsonb, clock_timestamp()
+                   inp.state_json, inp.loops_json, NULLIF(inp.staged_json, ''), clock_timestamp()
             FROM input AS inp
             JOIN updated AS upd ON upd.ord = inp.ord
             ON CONFLICT (run_id, revision) DO UPDATE
@@ -839,7 +840,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
         BatchUpdateContinuationsUnnestSql.Replace(" SKIP LOCKED", string.Empty, StringComparison.Ordinal);
 
     private readonly Lock workflowPoolSlotGate = new();
-    private readonly Queue<PendingWorkflowStart> workflowStartQueue = new();
+    private readonly TenantRoundRobinStartQueue workflowStartQueue = new();
     private readonly Queue<PendingFusedTerminalStep> ordinaryTerminalQueue = new();
     private readonly Queue<PendingFusedTerminalStep> recoveryTerminalQueue = new();
     private readonly CompactHandoffBuffers compactHandoffBuffers = new();

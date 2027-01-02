@@ -471,7 +471,7 @@ public sealed partial class WorkflowCoordinatorTests
                 "SELECT count(*) FROM bifrost_server.workflow_queue WHERE tenant = $1 AND pool = $2 AND queue_kind = 6", this.Tenant, this.Aside))! == parents.Count
                 ? Guid.NewGuid()
                 : null);
-            var ready = await this.Kernel().ClaimDueWaitsAsync(this.Aside, 64, CancellationToken.None);
+            var ready = (await this.Kernel().ClaimDueWaitsWithHorizonAsync(this.Aside, 64, [], [], CancellationToken.None)).Items;
             await Assert.That(ready.Count).IsEqualTo(parents.Count);
             await this.MoveParentWakesAsync(this.Host.PhysicalPool);
             return ready;

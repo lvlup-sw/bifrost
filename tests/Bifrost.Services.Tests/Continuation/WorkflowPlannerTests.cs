@@ -50,11 +50,11 @@ public sealed class WorkflowPlannerTests
     }
 
     /// <summary>
-    /// A guard and the step after it read the same state, so they get the same argument array.
-    /// The branch has two cases and the loop runs three times: eight calls, but only three states and three arrays.
+    /// A guard and the step after it read the same state through a stack <see cref="ReadOnlySpan{T}"/> without allocating argument arrays.
+    /// The branch has two cases and the loop runs three times: eight calls reading three distinct states.
     /// </summary>
     [Test]
-    public async Task WalkGivesOneArgumentArrayToEachFunctionThatReadsTheSameState()
+    public async Task WalkPassesZeroAllocArgumentSpansAcrossGuardsAndSteps()
     {
         var bindings = new Bindings();
         var planner = Planner("shared", bindings);
@@ -66,9 +66,9 @@ public sealed class WorkflowPlannerTests
 
         await Assert.That(string.Join(",", bindings.Calls.Select(call => call.Id)))
             .IsEqualTo("p.false,p.true,p.guard,p.inc,p.guard,p.inc,p.guard,p.inc");
-        await Assert.That(bindings.Calls.Select(call => call.Arguments).Distinct(ReferenceEqualityComparer.Instance).Count()).IsEqualTo(3);
-        await Assert.That(ReferenceEquals(bindings.Calls[0].Arguments, bindings.Calls[3].Arguments)).IsTrue();
-        await Assert.That(ReferenceEquals(bindings.Calls[3].Arguments, bindings.Calls[4].Arguments)).IsFalse();
+        await Assert.That(bindings.Calls.Select(call => call.Arguments[0].GetInt64()).Distinct().Count()).IsEqualTo(3);
+        await Assert.That(bindings.Calls[0].Arguments[0].GetInt64()).IsEqualTo(bindings.Calls[3].Arguments[0].GetInt64());
+        await Assert.That(bindings.Calls[3].Arguments[0].GetInt64()).IsNotEqualTo(bindings.Calls[4].Arguments[0].GetInt64());
         await Assert.That(cursor.State.GetInt64()).IsEqualTo(3);
     }
 
@@ -366,9 +366,9 @@ public sealed class WorkflowPlannerTests
 
         public Action<int>? OnIncrement { get; init; }
 
-        public JsonElement Invoke(BindingReference binding, ImmutableArray<JsonElement> arguments)
+        public JsonElement Invoke(BindingReference binding, ReadOnlySpan<JsonElement> arguments)
         {
-            this.Calls.Add((binding.Id, ImmutableCollectionsMarshal.AsArray(arguments)!));
+            this.Calls.Add((binding.Id, arguments.ToArray()));
             long state = arguments[0].GetInt64();
             switch (binding.Id)
             {

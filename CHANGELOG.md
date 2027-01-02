@@ -9,6 +9,38 @@ Each release candidate has its own section. `[Unreleased]` holds the changes on 
 
 ## [Unreleased]
 
+### Breaking changes
+
+- **Bifrost.Durable** removes `WorkflowResultDocument.Json` and the constructor that accepts a JSON string.
+  Pass a `JsonElement` as the final constructor argument and read it from the non-nullable `Payload` property.
+  Use `RootElement.Clone()` if the result outlives the source `JsonDocument`.
+- **Bifrost** changes `IContinuationBindings.Invoke` and `IActivatedContinuationBindings.Invoke` on both target frameworks.
+  Replace the `ImmutableArray<JsonElement>` argument with `ReadOnlySpan<JsonElement>` and pass existing arrays with `AsSpan()`.
+  Copy the span if you need its contents after the call.
+- **Workflow migration 24** converts pending server dispatches to the compact format during the storage rewrite.
+  Apply the migration before starting the new server. Its runtime reads only compact dispatches.
+- **Allocator migration 56** rewrites visit and result payloads as UTF-8 bytes and moves stored result text into `Payload`.
+  Restore older snapshots with the matching release's tools and apply the store migrations before running the new recovery reader.
+- **Bifrost.Client** now exposes one attempt history method on both `BifrostClient` and `IBifrostInspection`.
+  Replace `FindAttemptHistoryV2ByWorkIdAsync` with `FindAttemptHistoryByWorkIdAsync` on either type.
+  The latter now returns `Task<JobAttemptHistoryV2?>` in place of `Task<JobAttemptHistoryV1?>`.
+- **Bifrost.Contracts 0.33.0** removes `JobAttemptHistoryV1`, `JobAttemptEventV1` and `JobAttemptEventKindV1`.
+  In `Bifrost.Execution`, replace `IRemoteJobAttemptHistoryV2.FindAttemptHistoryV2Async` with
+  `IRemoteJobAttemptHistory.FindAttemptHistoryAsync`, which now returns `ValueTask<JobAttemptHistoryV2?>`.
+  The legacy work contracts and their three readers, `IRemoteLegacyWorkStatus`, `IRemoteLegacyWorkRerunAudit`
+  and `IRemoteLegacyWorkStopAudit`, have been removed without replacements.
+- **Bifrost.Ontology.MCP** removes its local action requirements, guarantees, predicates, literals, resources and related enums.
+  Import their counterparts from `Bifrost.Contracts.Generated` and use object initializers in place of positional record constructors.
+  `ActionSemanticSummary.Requires` and `ActionSemanticSummary.Ensures` now contain the generated
+  `ActionRequirementV1` and `ActionGuaranteeV1` records, respectively.
+- **Bifrost.Agents** removes `RagConfiguration`. Configure vector search through `IObjectSetProvider`.
+- **Bifrost.Durable** removes `EnableEagerAdmission`, `EnableEagerOutcomeResume`, and `FuseContinuationInOutcomeTransaction`
+  from `DurableWorkflowOptions`. Remove these settings. Eligible workflows use those paths automatically.
+- **Bifrost.Server.Sdk** removes `BifrostHandlerSdkOptions.EnableFusedStepSession`.
+  The SDK advertises fused step sessions during discovery.
+- **Bifrost.Caching.Fusion** changes `BifrostFusionCacheOptions.MemoryCacheSizeLimit` from `long?` to `long`.
+  Set a positive limit or omit it to use the default of 10,000 entries.
+
 ## [4.2.0-rc.1] - 2026-12-29
 
 ### Breaking changes

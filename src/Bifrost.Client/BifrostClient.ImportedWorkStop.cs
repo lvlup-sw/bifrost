@@ -20,7 +20,7 @@ public sealed partial class BifrostClient
             decision == Guid.Empty || !WorkActionAuditHttpProtocol.IsValidStopReason(reason))
             throw new ArgumentException("A source-addressed stop requires both observed revisions, a decision ID and a bounded reason.");
         var path = resource + FormattableString.Invariant($"/actions/{decision:D}/stop/{sourceRevision}/{nativeRevision}?tenant={Uri.EscapeDataString(tenant)}&pool={Uri.EscapeDataString(work.Pool)}");
-        using var bytes = PooledJsonWriterScope.Rent();
+        using var bytes = PooledJsonWriterScope.RentValidatedRelaxed();
         bytes.Writer.WriteStringValue(reason);
         bytes.Writer.Flush();
         using var content = new ReadOnlyMemoryContent(bytes.WrittenMemory);

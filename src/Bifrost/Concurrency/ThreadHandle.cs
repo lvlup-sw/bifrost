@@ -329,17 +329,6 @@ internal sealed class ThreadHandle
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal int GetTopologicalRankHint()
-    {
-        if ((_ops++ & 63) == 0)
-        {
-            RefreshProcessorId();
-        }
-
-        return _topoRank;
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal int GetClusterIndexHint(out int opCounter)
     {
         int op = _windowOps++;
@@ -912,15 +901,6 @@ internal sealed class ThreadHandle
     /// <summary>Ends the current dequeue sticky period immediately so the next call draws a fresh pair.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal void ResetStickyDequeue() => _stuckDeqRemaining = 0;
-
-    internal void ResetAdaptiveStateForTest()
-    {
-        _stuckEnqRemaining = 0;
-        _stuckDeqRemaining = 0;
-        _hotClusterBase = -1;
-        _stealBudget = 0;
-        _adaptive = default;
-    }
 
     private static TopologyTable DiscoverHardwareTopology()
     {

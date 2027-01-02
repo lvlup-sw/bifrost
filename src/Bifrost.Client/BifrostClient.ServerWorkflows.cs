@@ -105,7 +105,7 @@ public sealed class AwakeableTokenCodec
     public string Mint(AwakeableClaims claims)
     {
         ArgumentNullException.ThrowIfNull(claims);
-        byte[] jsonBytes = JsonSerializer.SerializeToUtf8Bytes(claims);
+        byte[] jsonBytes = JsonSerializer.SerializeToUtf8Bytes(claims, ClientServerWireJsonContext.Default.AwakeableClaims);
         string encodedClaims = Base64Url.EncodeToString(jsonBytes);
         byte[] mac = HMACSHA256.HashData(this.key, Encoding.ASCII.GetBytes(encodedClaims));
         string encodedSig = Base64Url.EncodeToString(mac);
@@ -154,7 +154,7 @@ public sealed class AwakeableTokenCodec
 
         try
         {
-            claims = JsonSerializer.Deserialize<AwakeableClaims>(payloadBytes);
+            claims = JsonSerializer.Deserialize(payloadBytes, ClientServerWireJsonContext.Default.AwakeableClaims);
             return claims is not null;
         }
         catch (JsonException)
@@ -383,15 +383,7 @@ public sealed partial class BifrostClient
         ArgumentException.ThrowIfNullOrWhiteSpace(request.DeduplicationId);
         return this.PostServerWorkflowVerbAsync(
             this.BuildServerPath("workflows:signal"),
-            new
-            {
-                workflowName,
-                workflowVersion,
-                scope,
-                signalName = request.SignalName,
-                deduplicationId = request.DeduplicationId,
-                payload = request.Payload,
-            },
+            new SignalVerbWireBody(workflowName, workflowVersion, scope, request.SignalName, request.DeduplicationId, request.Payload),
             cancellationToken);
     }
 
@@ -445,9 +437,10 @@ public sealed partial class BifrostClient
         CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(awakeableId);
+        JsonElement payloadElement = JsonSerializer.SerializeToElement(payload, ServerWireDefaults.Options);
         return this.PostServerWorkflowVerbAsync(
             this.BuildServerPath("awakeables:resolve"),
-            new { awakeableId, payload },
+            new AwakeableResolveWireBody(awakeableId, payloadElement),
             cancellationToken);
     }
 
@@ -468,7 +461,7 @@ public sealed partial class BifrostClient
         ArgumentException.ThrowIfNullOrWhiteSpace(reason);
         return this.PostServerWorkflowVerbAsync(
             this.BuildServerPath("awakeables:reject"),
-            new { awakeableId, errorCode, reason },
+            new AwakeableRejectWireBody(awakeableId, errorCode, reason),
             cancellationToken);
     }
 
@@ -491,15 +484,7 @@ public sealed partial class BifrostClient
         var effective = request ?? new ClientWorkflowPauseRequest();
         return this.PostServerWorkflowVerbAsync(
             this.BuildServerPath("workflows:pause"),
-            new
-            {
-                workflowName,
-                workflowVersion,
-                scope,
-                expectedGeneration = effective.ExpectedGeneration,
-                reason = effective.Reason,
-                actor = effective.Actor,
-            },
+            new PauseVerbWireBody(workflowName, workflowVersion, scope, effective.ExpectedGeneration, effective.Reason, effective.Actor),
             cancellationToken);
     }
 
@@ -522,16 +507,7 @@ public sealed partial class BifrostClient
         var effective = request ?? new ClientWorkflowResumeRequest();
         return this.PostServerWorkflowVerbAsync(
             this.BuildServerPath("workflows:resume"),
-            new
-            {
-                workflowName,
-                workflowVersion,
-                scope,
-                expectedGeneration = effective.ExpectedGeneration,
-                targetDeploymentId = effective.TargetDeploymentId,
-                reason = effective.Reason,
-                actor = effective.Actor,
-            },
+            new ResumeVerbWireBody(workflowName, workflowVersion, scope, effective.ExpectedGeneration, effective.TargetDeploymentId, effective.Reason, effective.Actor),
             cancellationToken);
     }
 
@@ -554,18 +530,7 @@ public sealed partial class BifrostClient
         ArgumentNullException.ThrowIfNull(request);
         return this.PostServerWorkflowVerbAsync(
             this.BuildServerPath("workflows:restart"),
-            new
-            {
-                workflowName,
-                workflowVersion,
-                scope,
-                fromNode = request.FromNode,
-                clearMemos = request.ClearMemos,
-                expectedGeneration = request.ExpectedGeneration,
-                targetDeploymentId = request.TargetDeploymentId,
-                reason = request.Reason,
-                actor = request.Actor,
-            },
+            new RestartVerbWireBody(workflowName, workflowVersion, scope, request.FromNode, request.ClearMemos, request.ExpectedGeneration, request.TargetDeploymentId, request.Reason, request.Actor),
             cancellationToken);
     }
 
@@ -689,7 +654,7 @@ public sealed partial class BifrostClient
 
         resp.EnsureSuccessStatusCode();
         await using var stream = await BoundedStreamReader.OpenContentAsync(resp.Content, cancellationToken);
-        return await JsonSerializer.DeserializeAsync<ClientWorkflowSnapshot>(stream, ServerWireDefaults.Options, cancellationToken)
+        return await JsonSerializer.DeserializeAsync(stream, ClientServerWireJsonContext.Default.ClientWorkflowSnapshot, cancellationToken)
             ?? throw new HttpRequestException("Server returned an empty workflow snapshot response.");
     }
 
@@ -709,15 +674,80 @@ public sealed partial class BifrostClient
         using var resp = await BoundedStreamReader.SendBufferedAsync(this.httpClient, req, cancellationToken);
         resp.EnsureSuccessStatusCode();
         await using var stream = await BoundedStreamReader.OpenContentAsync(resp.Content, cancellationToken);
-        return await JsonSerializer.DeserializeAsync<ClientWorkflowSnapshot>(stream, ServerWireDefaults.Options, cancellationToken)
+        return await JsonSerializer.DeserializeAsync(stream, ClientServerWireJsonContext.Default.ClientWorkflowSnapshot, cancellationToken)
             ?? throw new HttpRequestException("Server returned an empty workflow snapshot response.");
     }
 
-    private static class ServerWireDefaults
+    internal static class ServerWireDefaults
     {
-        public static readonly JsonSerializerOptions Options = new(ContractsJson.Options)
-        {
-            WriteIndented = false,
-        };
+        public static readonly JsonSerializerOptions Options = Bifrost.Buffers.BifrostJsonOptions.WithRelaxedEscaping(
+            ContractsJson.Options,
+            static options =>
+            {
+                options.WriteIndented = false;
+                options.TypeInfoResolverChain.Insert(0, ClientServerWireJsonContext.Default);
+                options.TypeInfoResolverChain.Add(new System.Text.Json.Serialization.Metadata.DefaultJsonTypeInfoResolver());
+            });
     }
 }
+
+internal sealed record SignalVerbWireBody(
+    [property: JsonPropertyName("workflowName")] string WorkflowName,
+    [property: JsonPropertyName("workflowVersion")] int WorkflowVersion,
+    [property: JsonPropertyName("scope")] string Scope,
+    [property: JsonPropertyName("signalName")] string SignalName,
+    [property: JsonPropertyName("deduplicationId")] string DeduplicationId,
+    [property: JsonPropertyName("payload")] object? Payload);
+
+internal sealed record AwakeableResolveWireBody(
+    [property: JsonPropertyName("awakeableId")] string AwakeableId,
+    [property: JsonPropertyName("payload")] JsonElement Payload);
+
+internal sealed record AwakeableRejectWireBody(
+    [property: JsonPropertyName("awakeableId")] string AwakeableId,
+    [property: JsonPropertyName("errorCode")] string ErrorCode,
+    [property: JsonPropertyName("reason")] string Reason);
+
+internal sealed record PauseVerbWireBody(
+    [property: JsonPropertyName("workflowName")] string WorkflowName,
+    [property: JsonPropertyName("workflowVersion")] int WorkflowVersion,
+    [property: JsonPropertyName("scope")] string Scope,
+    [property: JsonPropertyName("expectedGeneration")] long? ExpectedGeneration,
+    [property: JsonPropertyName("reason")] string? Reason,
+    [property: JsonPropertyName("actor")] string? Actor);
+
+internal sealed record ResumeVerbWireBody(
+    [property: JsonPropertyName("workflowName")] string WorkflowName,
+    [property: JsonPropertyName("workflowVersion")] int WorkflowVersion,
+    [property: JsonPropertyName("scope")] string Scope,
+    [property: JsonPropertyName("expectedGeneration")] long? ExpectedGeneration,
+    [property: JsonPropertyName("targetDeploymentId")] string? TargetDeploymentId,
+    [property: JsonPropertyName("reason")] string? Reason,
+    [property: JsonPropertyName("actor")] string? Actor);
+
+internal sealed record RestartVerbWireBody(
+    [property: JsonPropertyName("workflowName")] string WorkflowName,
+    [property: JsonPropertyName("workflowVersion")] int WorkflowVersion,
+    [property: JsonPropertyName("scope")] string Scope,
+    [property: JsonPropertyName("fromNode")] string FromNode,
+    [property: JsonPropertyName("clearMemos")] bool ClearMemos,
+    [property: JsonPropertyName("expectedGeneration")] long? ExpectedGeneration,
+    [property: JsonPropertyName("targetDeploymentId")] string? TargetDeploymentId,
+    [property: JsonPropertyName("reason")] string? Reason,
+    [property: JsonPropertyName("actor")] string? Actor);
+
+[JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]
+[JsonSerializable(typeof(AwakeableClaims))]
+[JsonSerializable(typeof(ClientSignalWithStartRequest))]
+[JsonSerializable(typeof(ClientWorkflowPauseRequest))]
+[JsonSerializable(typeof(ClientWorkflowResumeRequest))]
+[JsonSerializable(typeof(ClientWorkflowRestartRequest))]
+[JsonSerializable(typeof(ClientWorkflowSnapshot))]
+[JsonSerializable(typeof(ClientWorkflowSignalRequest))]
+[JsonSerializable(typeof(SignalVerbWireBody))]
+[JsonSerializable(typeof(AwakeableResolveWireBody))]
+[JsonSerializable(typeof(AwakeableRejectWireBody))]
+[JsonSerializable(typeof(PauseVerbWireBody))]
+[JsonSerializable(typeof(ResumeVerbWireBody))]
+[JsonSerializable(typeof(RestartVerbWireBody))]
+internal sealed partial class ClientServerWireJsonContext : JsonSerializerContext;

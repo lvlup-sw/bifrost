@@ -641,3 +641,76 @@ Expected: exit 0. A new project, script or source file that is not enrolled fail
 `eng/Bifrost.Analyzers` is a Ring 4 project, because the analyzer does not load into its own build. The self-host test in `tests/Bifrost.Analyzers.Tests` compiles the source files of `eng/Bifrost.Analyzers` and runs `BFI019` and `BFI025` over them.
 
 Expected: zero diagnostics. The test fails when it finds no source file, so a moved directory cannot pass as an empty run.
+
+## U-22: Representation conservation and amortized execution
+
+The runtime, compilation, and PostgreSQL kernel invariants of U-22 are enforced by Roslyn rules (`BFI005`, `BFI021`, `BFI022`, `BFI028`–`BFI031`), SQL protocol gates (`PG006`, `PG014`–`PG016`), and the mechanical repository checks below.
+
+### Check 22.1: Single-representation `WorkflowResultDocument`
+
+`WorkflowResultDocument` carries `JsonElement Payload` directly without a parallel double-encoded `string Json` property or `JsonbPreserves` fallback shim.
+
+Expected: zero matches in `src/` for `WorkflowResultDocument` carrying `string Json` or `JsonbPreserves`.
+
+### Check 22.2: Compile-time manifest digests without runtime re-hashing flags
+
+`RoleArtifacts` and `RoleArtifactSpec` emit contract-scoped manifest digests at compile time; `CarriesOwnDigest` does not exist in `src/Bifrost/` or `src/Bifrost.Generators/`.
+
+Expected: zero matches for `CarriesOwnDigest` in `src/Bifrost/` and `src/Bifrost.Generators/`.
+
+### Check 22.3: Precomputed compilation/continuation lookups and `EnumMap` budgets
+
+`WorkflowBudget` stores resource usage in `EnumMap<ResourceKind, ...>` rather than cloning `Dictionary<ResourceKind, ...>` in `With*` methods, and compilation/continuation types under `src/Bifrost/Services/Compilation/` and `src/Bifrost/Execution/Continuation/` do not declare `ImmutableDictionary<,>` fields.
+
+Expected: `WorkflowBudget.cs` references `EnumMap` with zero `new Dictionary<` calls, and zero `ImmutableDictionary<` field declarations appear in compilation/continuation sources.
+
+### Check 22.4: Pooled-connection safety in active SQL kernel functions
+
+Active `bifrost_server` functions in `src/Bifrost.Schema/Workflow/Migrations/` execute under `NoResetOnClose=true` pooled connections and never issue `CREATE TEMP TABLE`.
+
+Expected: zero `CREATE TEMP TABLE` statements in active `bifrost_server` kernel functions.
+
+### Check 22.5: `BFI029`–`BFI031` and `PG006`/`PG014`–`PG016` enrollment
+
+`BfiCatalog.cs` registers `BFI029`–`BFI031` bound to `U-22`, `eng/Bifrost.Analyzers/scopes.json` activates all three, `PlPgSqlProtocolChecksTests.cs` enforces `PG006` and `PG014`–`PG016`, and `eng/conventions/exceptions.json` remains empty.
+
+```bash
+dotnet run --project tests/Bifrost.Analyzers.Tests/Bifrost.Analyzers.Tests.csproj -- --treenode-filter "/*/*/CatalogTests/*"
+dotnet run --project tests/Bifrost.Architecture.Tests/Bifrost.Architecture.Tests.csproj -- --treenode-filter "/*/*/PlPgSqlProtocolChecksTests/*"
+```
+
+Expected: exit 0 with zero convention findings and zero exceptions.
+
+## U-23: Single-path cutover, live production wiring, and optimal defaults
+
+The clean-break, live-wiring, and default-parity invariants of U-23 are enforced by Roslyn rules (`BFI032`–`BFI034`), TypeScript AST rule `BFT009`, SQL protocol gates (`PG017`–`PG018`), and the mechanical repository checks below.
+
+### Check 23.1: Zero `[Obsolete]` or `@deprecated` shims across C#, TypeSpec, and TypeScript
+
+No tracked C# source uses `[Obsolete]` or `ObsoleteAttribute`, and no TypeSpec or TypeScript source uses `@deprecated`.
+
+Expected: zero matches across `src/`, `tests/`, `samples/`, `benchmarks/`, `contracts/`, and `tools/`.
+
+### Check 23.2: Single SQL function generation per callable stem (`PG018`)
+
+Replaying `Up()` across `src/Bifrost.Schema/` (with `Down()` stripped and `DROP FUNCTION` honored) yields at most one active `_v<N>` callable function per stem, `eng/Bifrost.Analyzers/scopes.json` (`BFI001`) carries no retired or duplicate `_v<N>` entries, and `PlPgSqlProtocolChecksTests` carries zero retired function-name skips.
+
+Expected: exit 0 from `PlPgSqlProtocolChecksTests`.
+
+### Check 23.3: `BFI032` and `BFT009` enrollment
+
+`BfiCatalog.cs` registers `BFI032` bound to `U-23`, `eng/Bifrost.Analyzers/scopes.json` activates `BFI032` across Rings 1–3, `tools/conventions/bifrost-ts-rules/` enforces `BFT009`, and `eng/conventions/exceptions.json` remains empty.
+
+Expected: exit 0 with zero convention findings and zero exceptions.
+
+### Check 23.4: Live production wiring enrollment and shared helper reachability (`BFI033`, `PG017`)
+
+`BfiCatalog.cs` registers `BFI033` bound to `U-23`, `eng/Bifrost.Analyzers/scopes.json` activates `BFI033` across every Ring 1 product assembly, `PlPgSqlProtocolChecksTests.ConservationGates.cs` enforces `PG017` across all active schema stores, `WorkflowCapabilityMatrixTests` enforces dual-host `[WorkflowVerb]` parity, and every `internal` method in `src/Shared/` has at least one caller in `src/` (or a read-only `[TestSeam(Reason = "...")]`).
+
+Expected: exit 0 with zero unwired Ring 1 methods, zero unreachable SQL functions, and symmetric dual-host workflow verbs.
+
+### Check 23.5: Optimal defaults and benchmark configuration parity (`BFI034`)
+
+`BfiCatalog.cs` registers `BFI034` bound to `U-23`, `eng/Bifrost.Analyzers/scopes.json` activates `BFI034` across every Ring 1 product assembly, and `DefaultConfigurationParityTests` verifies bounded caches, batched durable dispatcher/route defaults, HNSW + `StrictOrder` iterative pgvector defaults, Kestrel HTTP/2 stream limits (`>= 1024`), `BifrostClient.CreateHttp2Client`, and zero opt-out toggle assignments or sub-1024 HTTP/2 caps in `benchmarks/`.
+
+Expected: exit 0 from `Bifrost.Analyzers.Tests` and `Bifrost.Architecture.Tests`.

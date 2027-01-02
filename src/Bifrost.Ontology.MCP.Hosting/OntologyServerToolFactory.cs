@@ -432,7 +432,7 @@ public static class OntologyServerToolFactory
         if (descriptor.ActionSemantics.Count > 0)
         {
             meta[ActionSemanticsMetaKey] =
-                JsonSerializer.SerializeToNode(descriptor.ActionSemantics);
+                JsonSerializer.SerializeToNode(descriptor.ActionSemantics, Bifrost.Contracts.ContractsJson.Options);
         }
 
         return meta;

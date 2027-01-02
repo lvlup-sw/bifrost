@@ -189,8 +189,9 @@ internal static partial class EmbeddedWorkflowKernelStore
             ? carriers.CarrierFor(targetKernel, tenant, run, current, continuation: expectedRevision != 0, firstGrantDelay: retryDelay)
             : null;
         Guid invocation = carrier?.Request.InvocationId ?? current.PreparedInvocationId ?? Guid.CreateVersion7();
-        string? staged = !string.IsNullOrEmpty(current.StagedJson) && (node is not null || current.StagedJson.Contains("\"rb\"", StringComparison.Ordinal))
-            ? current.StagedJson
+        string currentStagedJson = current.StagedDispatch.ToStoredJson();
+        string? staged = !string.IsNullOrEmpty(currentStagedJson) && (node is not null || currentStagedJson.Contains("\"rb\"", StringComparison.Ordinal))
+            ? currentStagedJson
             : null;
         if (staged is null && node is null && current.TerminalDispatch is { } dispatch)
         {
@@ -503,19 +504,11 @@ internal static partial class EmbeddedWorkflowKernelStore
         }
         catch (Exception error) when (error is not OperationCanceledException)
         {
-            var review = DurableCoordinator.ReviewEmbeddedKernelDecision(
+            var review = transition.ToReviewDecision(
                 expectedRevision,
-                transition.RunIdentity,
                 runOriginJson,
-                transition.StateElement,
-                transition.LoopIterations,
                 WorkflowKernel.DecisionFailure.Of(error, inputKind, transition.TerminalEndNode ?? string.Empty, inputIdentity),
                 now);
-            if (transition.CarriedRecords is { Count: > 0 } carried)
-            {
-                review.Carry(carried);
-            }
-
             return (review, null);
         }
     }
@@ -841,7 +834,7 @@ internal static partial class EmbeddedWorkflowKernelStore
             WHERE wr.tenant = $1
               AND wr.service_schema = $2
               AND wc.node_key IS NOT NULL
-              AND wc.staged_dispatch->>'i' = $3
+              AND NULLIF(wc.staged_dispatch, '')::jsonb->>'i' = $3
             LIMIT 1
             """,
             conn,

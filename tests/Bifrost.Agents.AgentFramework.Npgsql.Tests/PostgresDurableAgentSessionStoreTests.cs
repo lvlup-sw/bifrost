@@ -111,6 +111,32 @@ public sealed class PostgresDurableAgentSessionStoreTests
 
     [Test]
     [SkipIfNoPostgres]
+    public async Task CommitRejectsEmptyContainersBeyondReadableDepth()
+    {
+        await using var testDb = await DisposableDatabase.CreateAsync();
+        await using var dataSource = BifrostNpgsqlDataSourceDefaults.CreatePooled(testDb.ConnectionString);
+        await using var store = new PostgresDurableAgentSessionStore(dataSource);
+        await MigrateAllocatorAndSessionsAsync(testDb.ConnectionString, store);
+        var session = new AgentSessionIdentity { Tenant = "contoso", SessionId = "depth" };
+        var lease = await store.CheckOutAsync(session);
+        string prefix = new('[', 64);
+        string suffix = new(']', 64);
+        foreach (string child in new[] { "[]", "{}" })
+        {
+            using var invalid = JsonDocument.Parse(prefix + child + suffix, new JsonDocumentOptions { MaxDepth = 65 });
+            await Assert.ThrowsAsync<ArgumentException>(async () => await store.CommitAsync(lease, invalid.RootElement));
+        }
+
+        using var valid = JsonDocument.Parse(prefix + "1" + suffix);
+        await store.CommitAsync(lease, valid.RootElement);
+        await store.ReleaseAsync(lease);
+        var (version, saved) = await store.ReadSnapshotAsync(session);
+        await Assert.That(version).IsEqualTo(1L);
+        await Assert.That(saved?.GetRawText()).IsEqualTo(valid.RootElement.GetRawText());
+    }
+
+    [Test]
+    [SkipIfNoPostgres]
     public async Task StaleWriterFailsRevisionCheckAndLeavesNewerCommittedSessionIntact()
     {
         await using var testDb = await DisposableDatabase.CreateAsync();

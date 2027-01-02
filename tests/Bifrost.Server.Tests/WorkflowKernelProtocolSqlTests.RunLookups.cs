@@ -48,11 +48,12 @@ public sealed partial class WorkflowKernelProtocolSqlTests
 
     private const string StartParent = """
         SELECT kt.start('x', 100, interval '1 hour');
-        SELECT o_code FROM bifrost_server.start_children_v1('', 't', 'flow', 1, 'x', 1, 1, kt.u(102), kt.u(103),
-            7::smallint, kt.u(120), 'call', '{"s":2}', '{}', '', 'p1', NULL, NULL,
-            ARRAY[kt.u(120)], ARRAY[0], ARRAY[NULL::text], ARRAY['child'], ARRAY[1], ARRAY['x/child'], ARRAY[kt.u(130)],
+        SELECT o_code FROM bifrost_server.start_children_batch_v1('', ARRAY[0], ARRAY['t'], ARRAY['flow'], ARRAY[1], ARRAY['x'], ARRAY[1]::bigint[], ARRAY[1], ARRAY[kt.u(102)], ARRAY[kt.u(103)],
+            ARRAY[7::smallint], ARRAY[kt.u(120)], ARRAY['call'], ARRAY['{"s":2}'], ARRAY['{}'], ARRAY[''], ARRAY['p1'], ARRAY[NULL::text], ARRAY[NULL::uuid], ARRAY[NULL::text], ARRAY[NULL::uuid],
+            NULL::integer[], NULL::uuid[],
+            ARRAY[0], ARRAY[kt.u(120)], ARRAY[0], ARRAY[NULL::text], ARRAY['child'], ARRAY[1], ARRAY['x/child'], ARRAY[kt.u(130)],
             ARRAY['dep'], ARRAY['digest'], ARRAY[0::smallint], ARRAY['first'], ARRAY['e'], ARRAY['{}'], ARRAY[''], ARRAY[''],
-            ARRAY[kt.u(131)], ARRAY['p1'], ARRAY['']);
+            ARRAY[kt.u(131)], ARRAY['p1'], ARRAY[''], ARRAY['{}'], ARRAY[NULL::jsonb], p_wait => true);
         """;
 
     private static readonly RunLookup[] RunLookups =
@@ -120,11 +121,6 @@ public sealed partial class WorkflowKernelProtocolSqlTests
             """,
             "done"),
         new(
-            "lock_children_parents_v1",
-            StartRunForAnHour,
-            "SELECT bifrost_server.lock_children_parents_v1(ARRAY[0], ARRAY['t'], ARRAY['flow'], ARRAY[1], ARRAY['x'], ARRAY[kt.u(102)]) || ':' || current_setting('bifrost.children_locked', true)",
-            "1:,0,"),
-        new(
             "materialize_carrier_v2",
             StartRunForAnHour,
             "SELECT bifrost_server.materialize_carrier_v2('t', kt.u(101), 1, kt.u(102), kt.u(103))::text",
@@ -187,14 +183,15 @@ public sealed partial class WorkflowKernelProtocolSqlTests
             """,
             "1"),
         new(
-            "start_children_v1",
+            "start_children_batch_v1",
             StartRunForAnHour,
             """
-            SELECT o_code || ':' || o_started FROM bifrost_server.start_children_v1('', 't', 'flow', 1, 'x', 1, 1, kt.u(102), kt.u(103),
-                7::smallint, kt.u(120), 'call', '{"s":2}', '{}', '', 'p1', NULL, NULL,
-                ARRAY[kt.u(120)], ARRAY[0], ARRAY[NULL::text], ARRAY['flow'], ARRAY[1], ARRAY['x/child'], ARRAY[kt.u(130)],
+            SELECT o_code || ':' || o_started FROM bifrost_server.start_children_batch_v1('', ARRAY[0], ARRAY['t'], ARRAY['flow'], ARRAY[1], ARRAY['x'], ARRAY[1]::bigint[], ARRAY[1], ARRAY[kt.u(102)], ARRAY[kt.u(103)],
+                ARRAY[7::smallint], ARRAY[kt.u(120)], ARRAY['call'], ARRAY['{"s":2}'], ARRAY['{}'], ARRAY[''], ARRAY['p1'], ARRAY[NULL::text], ARRAY[NULL::uuid], ARRAY[NULL::text], ARRAY[NULL::uuid],
+                NULL::integer[], NULL::uuid[],
+                ARRAY[0], ARRAY[kt.u(120)], ARRAY[0], ARRAY[NULL::text], ARRAY['flow'], ARRAY[1], ARRAY['x/child'], ARRAY[kt.u(130)],
                 ARRAY['dep'], ARRAY['digest'], ARRAY[0::smallint], ARRAY['first'], ARRAY['e'], ARRAY['{}'], ARRAY[''], ARRAY[''],
-                ARRAY[kt.u(131)], ARRAY['p1'], ARRAY[''])
+                ARRAY[kt.u(131)], ARRAY['p1'], ARRAY[''], ARRAY['{}'], ARRAY[NULL::jsonb], p_wait => true)
             """,
             "1:1"),
         new(

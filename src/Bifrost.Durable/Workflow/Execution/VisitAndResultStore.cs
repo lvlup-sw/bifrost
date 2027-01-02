@@ -8,6 +8,7 @@ using System.Data;
 using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
+using Bifrost.Buffers;
 using Bifrost.Concurrency;
 using Bifrost.Execution.Continuation;
 using Bifrost.Postgres;
@@ -93,7 +94,7 @@ public sealed class VisitAndResultStore
     internal static async Task PrepareHotStatementsAsync(NpgsqlConnection connection, CancellationToken cancellationToken)
     {
         await using (var visitCmd = new NpgsqlCommand(
-            "SELECT payload::text FROM bifrost_allocation.visit_record WHERE service_schema = $1 AND invocation_id = $2",
+            "SELECT payload FROM bifrost_allocation.visit_record WHERE service_schema = $1 AND invocation_id = $2",
             connection))
         {
             PgParamBuilder.For(visitCmd.Parameters).Text(null).Uuid(null);
@@ -101,7 +102,7 @@ public sealed class VisitAndResultStore
         }
 
         await using (var resultCmd = new NpgsqlCommand(
-            "SELECT payload::text FROM bifrost_allocation.work_result WHERE service_schema = $1 AND result_id = $2",
+            "SELECT payload FROM bifrost_allocation.work_result WHERE service_schema = $1 AND result_id = $2",
             connection))
         {
             PgParamBuilder.For(resultCmd.Parameters).Text(null).Text(null);
@@ -117,15 +118,13 @@ public sealed class VisitAndResultStore
         CancellationToken cancellationToken)
     {
         await using var cmd = new NpgsqlCommand(
-            "SELECT payload::text FROM bifrost_allocation.visit_record WHERE service_schema = $1 AND invocation_id = $2",
+            "SELECT payload FROM bifrost_allocation.visit_record WHERE service_schema = $1 AND invocation_id = $2",
             conn,
             tx);
         PgParamBuilder.For(cmd.Parameters)
             .Text(schema)
             .Uuid(invocationId);
-        return await cmd.ExecuteScalarAsync(cancellationToken) is string json
-            ? DeserializeRecord<WorkflowVisitDocument>(json)
-            : null;
+        return await ReadSingleRecordAsync<WorkflowVisitDocument>(cmd, cancellationToken);
     }
 
     internal static async Task<WorkflowResultDocument?> LoadResultAsync(
@@ -136,15 +135,13 @@ public sealed class VisitAndResultStore
         CancellationToken cancellationToken)
     {
         await using var cmd = new NpgsqlCommand(
-            "SELECT payload::text FROM bifrost_allocation.work_result WHERE service_schema = $1 AND result_id = $2",
+            "SELECT payload FROM bifrost_allocation.work_result WHERE service_schema = $1 AND result_id = $2",
             conn,
             tx);
         PgParamBuilder.For(cmd.Parameters)
             .Text(schema)
             .Text(resultId);
-        return await cmd.ExecuteScalarAsync(cancellationToken) is string json
-            ? DeserializeRecord<WorkflowResultDocument>(json)
-            : null;
+        return await ReadSingleRecordAsync<WorkflowResultDocument>(cmd, cancellationToken);
     }
 
     internal static async Task<List<WorkflowVisitDocument>> LoadVisitsBatchAsync(
@@ -155,7 +152,7 @@ public sealed class VisitAndResultStore
         CancellationToken cancellationToken)
     {
         await using var cmd = new NpgsqlCommand(
-            "SELECT payload::text FROM bifrost_allocation.visit_record WHERE service_schema = $1 AND invocation_id = ANY($2::uuid[])",
+            "SELECT payload FROM bifrost_allocation.visit_record WHERE service_schema = $1 AND invocation_id = ANY($2::uuid[])",
             conn,
             tx);
         using var ids = PooledUnnestColumn<Guid>.CopyFrom(invocationIds);
@@ -166,7 +163,7 @@ public sealed class VisitAndResultStore
         await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
         {
-            results.Add(DeserializeRecord<WorkflowVisitDocument>(reader.GetString(0)));
+            results.Add(DeserializeRecord<WorkflowVisitDocument>(PgRowReader.Over(reader).Utf8Bytes(0)));
         }
 
         return results;
@@ -180,7 +177,7 @@ public sealed class VisitAndResultStore
         CancellationToken cancellationToken)
     {
         await using var cmd = new NpgsqlCommand(
-            "SELECT payload::text FROM bifrost_allocation.work_result WHERE service_schema = $1 AND result_id = ANY($2::text[])",
+            "SELECT payload FROM bifrost_allocation.work_result WHERE service_schema = $1 AND result_id = ANY($2::text[])",
             conn,
             tx);
         using var ids = PooledUnnestColumn<string>.CopyFrom(resultIds);
@@ -191,7 +188,7 @@ public sealed class VisitAndResultStore
         await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
         {
-            results.Add(DeserializeRecord<WorkflowResultDocument>(reader.GetString(0)));
+            results.Add(DeserializeRecord<WorkflowResultDocument>(PgRowReader.Over(reader).Utf8Bytes(0)));
         }
 
         return results;
@@ -204,9 +201,9 @@ public sealed class VisitAndResultStore
         CancellationToken cancellationToken) where T : class
     {
         string sql = typeof(T) == typeof(WorkflowVisitDocument)
-            ? "SELECT payload::text FROM bifrost_allocation.visit_record WHERE service_schema = $1 ORDER BY invocation_id"
+            ? "SELECT payload FROM bifrost_allocation.visit_record WHERE service_schema = $1 ORDER BY invocation_id"
             : typeof(T) == typeof(WorkflowResultDocument)
-                ? "SELECT payload::text FROM bifrost_allocation.work_result WHERE service_schema = $1 ORDER BY result_id"
+                ? "SELECT payload FROM bifrost_allocation.work_result WHERE service_schema = $1 ORDER BY result_id"
                 : throw UnsupportedType(typeof(T));
         await using var cmd = new NpgsqlCommand(sql, conn, tx);
         PgParamBuilder.For(cmd.Parameters).Text(schema);
@@ -214,7 +211,7 @@ public sealed class VisitAndResultStore
         await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
         {
-            list.Add(DeserializeRecord<T>(reader.GetString(0)));
+            list.Add(DeserializeRecord<T>(PgRowReader.Over(reader).Utf8Bytes(0)));
         }
 
         return list;
@@ -244,15 +241,13 @@ public sealed class VisitAndResultStore
         CancellationToken cancellationToken)
     {
         await using var cmd = new NpgsqlCommand(
-            "SELECT payload::text FROM bifrost_allocation.visit_record WHERE service_schema = $1 AND work_id = $2 ORDER BY updated_at DESC LIMIT 1",
+            "SELECT payload FROM bifrost_allocation.visit_record WHERE service_schema = $1 AND work_id = $2 ORDER BY updated_at DESC LIMIT 1",
             conn,
             tx);
         PgParamBuilder.For(cmd.Parameters)
             .Text(schema)
             .Uuid(workId);
-        return await cmd.ExecuteScalarAsync(cancellationToken) is string json
-            ? DeserializeRecord<WorkflowVisitDocument>(json)
-            : null;
+        return await ReadSingleRecordAsync<WorkflowVisitDocument>(cmd, cancellationToken);
     }
 
     internal static async Task<WorkflowVisitDocument?> FindVisitByScopeOperationAsync(
@@ -266,7 +261,7 @@ public sealed class VisitAndResultStore
     {
         await using var cmd = new NpgsqlCommand(
             """
-            SELECT payload::text
+            SELECT payload
             FROM bifrost_allocation.visit_record
             WHERE service_schema = $1 AND tenant = $2 AND scope = $3 AND operation_key = $4
             ORDER BY generation DESC, updated_at DESC
@@ -279,9 +274,7 @@ public sealed class VisitAndResultStore
             .Text(tenant)
             .Text(scope)
             .Text(operationKey);
-        return await cmd.ExecuteScalarAsync(cancellationToken) is string json
-            ? DeserializeRecord<WorkflowVisitDocument>(json)
-            : null;
+        return await ReadSingleRecordAsync<WorkflowVisitDocument>(cmd, cancellationToken);
     }
 
     internal static async Task<WorkflowVisitDocument?> FindVisitByRerunDecisionIdAsync(
@@ -292,15 +285,13 @@ public sealed class VisitAndResultStore
         CancellationToken cancellationToken)
     {
         await using var cmd = new NpgsqlCommand(
-            "SELECT payload::text FROM bifrost_allocation.visit_record WHERE service_schema = $1 AND delivery_id = $2 LIMIT 1",
+            "SELECT payload FROM bifrost_allocation.visit_record WHERE service_schema = $1 AND delivery_id = $2 LIMIT 1",
             conn,
             tx);
         PgParamBuilder.For(cmd.Parameters)
             .Text(schema)
             .Uuid(decisionId);
-        return await cmd.ExecuteScalarAsync(cancellationToken) is string json
-            ? DeserializeRecord<WorkflowVisitDocument>(json)
-            : null;
+        return await ReadSingleRecordAsync<WorkflowVisitDocument>(cmd, cancellationToken);
     }
 
     internal static async Task FlushVisitAsync(
@@ -326,17 +317,19 @@ public sealed class VisitAndResultStore
             return;
         }
 
-        string json = JsonSerializer.Serialize(visit!, DurableDefaultJsonContext.Default.WorkflowVisitDocument);
+        using var payloadScope = PooledJsonWriterScope.RentDefaultEscaping();
+        JsonSerializer.Serialize(payloadScope.Writer, visit!, DurableDefaultJsonContext.Default.WorkflowVisitDocument);
+        payloadScope.Writer.Flush();
         string sql = insertOnly
             ? """
               INSERT INTO bifrost_allocation.visit_record
                   (service_schema, invocation_id, tenant, scope, generation, work_id, operation_key, delivery_id, phase, pool, payload, updated_at)
-              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::jsonb, clock_timestamp())
+              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, clock_timestamp())
               """
             : """
               INSERT INTO bifrost_allocation.visit_record
                   (service_schema, invocation_id, tenant, scope, generation, work_id, operation_key, delivery_id, phase, pool, payload, updated_at)
-              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::jsonb, clock_timestamp())
+              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, clock_timestamp())
               ON CONFLICT (service_schema, invocation_id) DO UPDATE
               SET tenant = EXCLUDED.tenant,
                   scope = EXCLUDED.scope,
@@ -361,7 +354,7 @@ public sealed class VisitAndResultStore
             .Uuid(visit.RerunDecisionId)
             .Int((int)visit.Visit.Phase)
             .Text(visit.Route.Pool)
-            .Text(json);
+            .Bytea(payloadScope.WrittenMemory);
         await cmd.ExecuteNonQueryAsync(cancellationToken);
     }
 
@@ -389,17 +382,19 @@ public sealed class VisitAndResultStore
         }
 
         (Guid? workId, long revision) = ParseResultKey(result!.Id);
-        string json = JsonSerializer.Serialize(result, DurableDefaultJsonContext.Default.WorkflowResultDocument);
+        using var payloadScope = PooledJsonWriterScope.RentDefaultEscaping();
+        JsonSerializer.Serialize(payloadScope.Writer, result, DurableDefaultJsonContext.Default.WorkflowResultDocument);
+        payloadScope.Writer.Flush();
         string sql = insertOnly
             ? """
               INSERT INTO bifrost_allocation.work_result
                   (service_schema, result_id, work_id, revision, payload, recorded_at)
-              VALUES ($1, $2, $3, $4, $5::jsonb, clock_timestamp())
+              VALUES ($1, $2, $3, $4, $5, clock_timestamp())
               """
             : """
               INSERT INTO bifrost_allocation.work_result
                   (service_schema, result_id, work_id, revision, payload, recorded_at)
-              VALUES ($1, $2, $3, $4, $5::jsonb, clock_timestamp())
+              VALUES ($1, $2, $3, $4, $5, clock_timestamp())
               ON CONFLICT (service_schema, result_id) DO UPDATE
               SET work_id = EXCLUDED.work_id,
                   revision = EXCLUDED.revision,
@@ -412,12 +407,23 @@ public sealed class VisitAndResultStore
             .Text(result.Id)
             .Uuid(workId)
             .BigInt(revision)
-            .Text(json);
+            .Bytea(payloadScope.WrittenMemory);
         await cmd.ExecuteNonQueryAsync(cancellationToken);
     }
 
-    internal static T DeserializeRecord<T>(string json) where T : class =>
-        JsonSerializer.Deserialize(json, ResolveTypeInfo<T>())
+    private static async Task<T?> ReadSingleRecordAsync<T>(NpgsqlCommand cmd, CancellationToken cancellationToken) where T : class
+    {
+        await using var reader = await cmd.ExecuteReaderAsync(CommandBehavior.SingleRow, cancellationToken);
+        if (!await reader.ReadAsync(cancellationToken))
+        {
+            return null;
+        }
+
+        return DeserializeRecord<T>(PgRowReader.Over(reader).Utf8Bytes(0));
+    }
+
+    internal static T DeserializeRecord<T>(ReadOnlySpan<byte> utf8Json) where T : class =>
+        JsonSerializer.Deserialize(utf8Json, ResolveTypeInfo<T>())
         ?? throw new InvalidDataException($"Deserialized null record for '{typeof(T).Name}'.");
 
     internal static NotSupportedException UnsupportedType(Type type) =>

@@ -88,6 +88,7 @@ public static class SupervisorRegistration
         if (services.Any(service => service.ServiceType == typeof(IStepExecutor) || service.ServiceType == typeof(InProcessWorkerHosting)))
         {
             services.TryAddSingleton<DirectStepExecutionActive>();
+            services.TryAddSingleton<PoolGrantRegistry>();
             services.TryAddEnumerable(ServiceDescriptor.Singleton<IHostedService, DirectStepExecutionService>());
         }
 

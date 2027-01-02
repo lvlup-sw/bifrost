@@ -43,7 +43,7 @@ public static class RecoveryEffectDestination
             return Utf8Sha256.HexLower(ascii[..pos]);
         }
 
-        using var json = PooledJsonWriterScope.Rent();
+        using var json = PooledJsonWriterScope.RentDefaultEscaping();
         json.Writer.WriteStartArray();
         json.Writer.WriteStringValue(destination);
         json.Writer.WriteStringValue(account);

@@ -441,6 +441,7 @@ internal static class SqlGenerator
     /// table is scoped to a single link, so the endpoint pair is the triple's
     /// natural key.
     /// </remarks>
+    [Bifrost.Conventions.TestSeam(Reason = "Pure SQL text projection verified directly by ontology SQL specification tests.")]
     internal static string BuildJunctionTableDdl(
         string schema,
         string sourceTableName,
@@ -687,6 +688,7 @@ internal static class SqlGenerator
     /// are bound via the <c>@srcId</c> / <c>@tgtId</c> parameters, never
     /// interpolated, so the statement is injection-safe.
     /// </remarks>
+    [Bifrost.Conventions.TestSeam(Reason = "Pure SQL text projection verified directly by ontology SQL specification tests.")]
     internal static string BuildRelateInsertSql(
         string schema,
         string junctionTableName,
@@ -911,6 +913,7 @@ internal static class SqlGenerator
     /// an empty set, never every object of the link's target type.
     /// </para>
     /// </remarks>
+    [Bifrost.Conventions.TestSeam(Reason = "Pure SQL text projection verified directly by ontology SQL specification tests.")]
     internal static string BuildInstanceAnchoredTraversalSql(
         string schema,
         string sourceTableName,
@@ -960,6 +963,7 @@ internal static class SqlGenerator
     /// <see cref="BuildInstanceAnchoredTraversalSql"/>, so the monomorphic lowering
     /// is unchanged. The source id binds via <c>@srcId</c>, never interpolated.
     /// </remarks>
+    [Bifrost.Conventions.TestSeam(Reason = "Pure SQL text projection verified directly by ontology SQL specification tests.")]
     internal static string BuildPolymorphicTraversalSql(
         string schema,
         IReadOnlyList<PgVectorObjectSetProvider.TraversalHop> hops)
@@ -1426,6 +1430,7 @@ internal static class SqlGenerator
     /// a deterministic point-in-time read (passing the SAME <c>@asOfTx</c> always
     /// reconstructs the SAME set).
     /// </remarks>
+    [Bifrost.Conventions.TestSeam(Reason = "Pure SQL text projection verified directly by ontology SQL specification tests.")]
     internal static string BuildAsOfTransactionTimeSql(
         string schema,
         string associationTableName)
@@ -1490,6 +1495,7 @@ internal static class SqlGenerator
     /// self-association (both endpoints the same object table) still routes each
     /// surrogate id to its own column.
     /// </remarks>
+    [Bifrost.Conventions.TestSeam(Reason = "Pure SQL text projection verified directly by ontology SQL specification tests.")]
     internal static string BuildAssociationRelateInsertSql(
         string schema,
         string associationTableName,

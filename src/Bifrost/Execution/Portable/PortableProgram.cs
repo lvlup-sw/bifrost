@@ -118,6 +118,21 @@ internal sealed class PortableShape
     /// <summary>Gets the largest value of an integer, or null.</summary>
     public long? Maximum { get; init; }
 
+    /// <summary>Gets the precomputed property names of a closed object shape with at most 64 members.</summary>
+    public string[]? MemberNames { get; init; }
+
+    /// <summary>Gets the precomputed UTF-8 property names aligned with <see cref="MemberNames"/>.</summary>
+    public byte[][]? MemberUtf8Names { get; init; }
+
+    /// <summary>Gets the precomputed member shapes aligned with <see cref="MemberNames"/>.</summary>
+    public PortableShape[]? MemberShapes { get; init; }
+
+    /// <summary>Gets the bitmask of required members aligned with <see cref="MemberNames"/>.</summary>
+    public ulong RequiredMask { get; init; }
+
+    /// <summary>Gets a value indicating whether closed-object bitmask validation is precomputed for this shape.</summary>
+    public bool SupportsClosedBitmask { get; init; }
+
     /// <summary>Reads a shape of the closed schema profile.</summary>
     /// <param name="shape">The shape as JSON.</param>
     /// <returns>The shape.</returns>
@@ -175,13 +190,61 @@ internal sealed class PortableShape
             }
         }
 
+        bool isClosed = shape.TryGetProperty("closed", out var closed) && closed.ValueKind == JsonValueKind.True;
+        return BuildObjectShape(properties, required, nullable, isClosed);
+    }
+
+    private static PortableShape BuildObjectShape(
+        Dictionary<string, PortableShape> properties,
+        HashSet<string> required,
+        bool nullable,
+        bool isClosed)
+    {
+        if (!isClosed || properties.Count > 64)
+        {
+            return new PortableShape
+            {
+                Type = PortableShapeType.Object,
+                Properties = properties,
+                Required = required,
+                Nullable = nullable,
+                Closed = isClosed,
+            };
+        }
+
+        var memberNames = new string[properties.Count];
+        var memberUtf8Names = new byte[properties.Count][];
+        var memberShapes = new PortableShape[properties.Count];
+        ulong requiredMask = 0;
+        bool hasNulName = false;
+        int index = 0;
+        foreach (var pair in properties)
+        {
+            memberNames[index] = pair.Key;
+            memberUtf8Names[index] = Encoding.UTF8.GetBytes(pair.Key);
+            memberShapes[index] = pair.Value;
+            if (required.Contains(pair.Key))
+            {
+                requiredMask |= 1UL << index;
+            }
+
+            hasNulName |= pair.Key.Contains('\0', StringComparison.Ordinal);
+            index++;
+        }
+
+        bool supportsBitmask = !hasNulName && System.Numerics.BitOperations.PopCount(requiredMask) == required.Count;
         return new PortableShape
         {
             Type = PortableShapeType.Object,
             Properties = properties,
             Required = required,
             Nullable = nullable,
-            Closed = shape.TryGetProperty("closed", out var closed) && closed.ValueKind == JsonValueKind.True,
+            Closed = isClosed,
+            MemberNames = supportsBitmask ? memberNames : null,
+            MemberUtf8Names = supportsBitmask ? memberUtf8Names : null,
+            MemberShapes = supportsBitmask ? memberShapes : null,
+            RequiredMask = supportsBitmask ? requiredMask : 0,
+            SupportsClosedBitmask = supportsBitmask,
         };
     }
 

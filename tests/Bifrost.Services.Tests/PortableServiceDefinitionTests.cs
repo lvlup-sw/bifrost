@@ -10,6 +10,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 
+using Bifrost.Execution.Portable;
 using Bifrost.Services.Compilation;
 
 namespace Bifrost.Services.Tests;
@@ -69,6 +70,258 @@ public sealed class PortableServiceDefinitionTests
     }
 
     /// <summary>
+    /// Every <c>PortableExpressionV1</c> property declared in <c>ServiceDefinitionV4.json</c> must have both a valid
+    /// fixture and a <c>BF105</c> type-error fixture in <c>cases.json</c>, and every valid service-definition expression
+    /// fixture must bind its <see cref="PortableServiceReader.ExpressionId"/> in the compiled service graph so no
+    /// contract expression field can ever be silently dropped by the reader or type-checker.
+    /// </summary>
+    /// <returns>A task that completes after the assertions.</returns>
+    [Test]
+    public async Task EveryPortableExpressionV1PropertyInSchemaHasValidAndTypeErrorFixturesAndBindsInReader()
+    {
+        var schemas = LoadSchemaDefinitions();
+        var fixtures = PortableDeclarationFixtures.Load();
+        var missing = UncoveredPortableExpressionProperties(schemas, fixtures);
+        await Assert.That(missing).IsEmpty();
+
+        var brokenSchemas = schemas.ToDictionary(entry => entry.Key, entry => entry.Value.DeepClone());
+        brokenSchemas["WorkflowSleepStepV4"]!["properties"]!["expression"] =
+            JsonNode.Parse("""{"$ref":"PortableExpressionV1.json#/$defs/PortableExpressionV1"}""");
+        var brokenMissing = UncoveredPortableExpressionProperties(brokenSchemas, fixtures);
+        await Assert.That(brokenMissing).Contains("WorkflowSleepStepV4.expression (missing valid fixture)");
+        await Assert.That(brokenMissing).Contains("WorkflowSleepStepV4.expression (missing BF105 fixture)");
+
+        var validServiceFixtures = fixtures
+            .Where(static fixture => fixture.Valid
+                && fixture.Root == PortableServiceReader.DefinitionRoot
+                && fixture.FirstFeature is null
+                && fixture.Pointer.Length != 0)
+            .ToArray();
+        foreach (var fixture in validServiceFixtures)
+        {
+            var document = CanonicalGraphJsonConformance.FixtureDocument(fixture.Name);
+            if (!HasExpressionAtPointer(document, fixture.Pointer))
+            {
+                continue;
+            }
+
+            var service = Compile(document);
+            var functions = new PortableFunctions(service);
+            string expectedId = PortableServiceReader.ExpressionId(fixture.Pointer);
+            await Assert.That(HasCompiledExpressionId(functions, fixture.Pointer, expectedId)).IsTrue()
+                .Because($"PortableServiceReader/PortableFunctions dropped expression '{expectedId}' for fixture '{fixture.Name}'.");
+
+            var expressions = CollectGraphExpressions(service.Graph);
+            var shapes = service.Graph.Schemas.ToDictionary(static s => s.Id, static s => s.Shape, StringComparer.Ordinal);
+            string rewritten = PortableServiceWriter.Write(service.Graph, expressions, shapes);
+            var roundTripped = ServiceCompiler.CompileJson(rewritten);
+            await Assert.That(roundTripped.Diagnostics).IsEmpty()
+                .Because($"PortableServiceWriter -> PortableServiceReader round-trip failed for fixture '{fixture.Name}'.");
+            var roundTrippedFunctions = new PortableFunctions(roundTripped.Service!);
+            await Assert.That(HasCompiledExpressionId(roundTrippedFunctions, fixture.Pointer, expectedId)).IsTrue()
+                .Because($"PortableServiceWriter round-trip dropped expression '{expectedId}' for fixture '{fixture.Name}'.");
+        }
+    }
+
+    private static bool HasExpressionAtPointer(JsonObject document, string pointer)
+    {
+        JsonNode? current = document;
+        foreach (string segment in pointer.Split('/', StringSplitOptions.RemoveEmptyEntries))
+        {
+            current = StepJsonPointer(current, segment);
+            if (current is null)
+            {
+                return false;
+            }
+        }
+
+        return current is JsonObject;
+    }
+
+    private static JsonNode? StepJsonPointer(JsonNode? current, string segment) => current switch
+    {
+        JsonObject obj => obj[segment],
+        JsonArray arr when int.TryParse(segment, out int index) && index >= 0 && index < arr.Count => arr[index],
+        _ => null,
+    };
+
+    private static List<string> UncoveredPortableExpressionProperties(
+        IReadOnlyDictionary<string, JsonNode> schemas,
+        IReadOnlyList<PortableDeclarationFixture> fixtures)
+    {
+        var validPairs = new HashSet<(string Model, string Property)>();
+        var bf105Pairs = new HashSet<(string Model, string Property)>();
+        foreach (var fixture in fixtures)
+        {
+            if (fixture.Pointer.Length == 0
+                || ResolveFixtureModelProperty(schemas, fixture) is not { } pair)
+            {
+                continue;
+            }
+
+            if (fixture.Valid)
+            {
+                validPairs.Add(pair);
+            }
+            else if (fixture.ErrorId == "BF105")
+            {
+                bf105Pairs.Add(pair);
+            }
+        }
+
+        var missing = new List<string>();
+        foreach (var (modelName, schema) in schemas.OrderBy(static entry => entry.Key, StringComparer.Ordinal))
+        {
+            CollectUncoveredModelExpressions(modelName, schema, validPairs, bf105Pairs, missing);
+        }
+
+        return missing;
+    }
+
+    private static (string Model, string Property)? ResolveFixtureModelProperty(
+        IReadOnlyDictionary<string, JsonNode> schemas,
+        PortableDeclarationFixture fixture)
+    {
+        if (!schemas.TryGetValue(fixture.Root, out var schemaNode))
+        {
+            return null;
+        }
+
+        string[] segments = fixture.Pointer.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        if (segments.Length == 0)
+        {
+            return null;
+        }
+
+        string modelName = fixture.Root;
+        JsonNode? docNode = CanonicalGraphJsonConformance.FixtureDocument(fixture.Name);
+        for (int i = 0; i < segments.Length - 1; i++)
+        {
+            if (!TryStepSchemaModel(schemas, segments[i], ref modelName, ref schemaNode, ref docNode))
+            {
+                return null;
+            }
+        }
+
+        return (modelName, segments[^1]);
+    }
+
+    private static bool TryStepSchemaModel(
+        IReadOnlyDictionary<string, JsonNode> schemas,
+        string segment,
+        ref string modelName,
+        ref JsonNode schemaNode,
+        ref JsonNode? docNode)
+    {
+        docNode = StepJsonPointer(docNode, segment);
+        JsonNode? nextSchema = int.TryParse(segment, out _)
+            ? schemaNode["items"]
+            : schemaNode["properties"]?[segment];
+        if (nextSchema is null)
+        {
+            return false;
+        }
+
+        (modelName, schemaNode) = DereferenceSchema(schemas, modelName, nextSchema);
+        if (schemaNode["anyOf"] is JsonArray arms && docNode is JsonObject obj && (string?)obj["kind"] is { } kind)
+        {
+            (modelName, schemaNode) = MatchAnyOfByKind(schemas, modelName, schemaNode, arms, kind);
+        }
+
+        return true;
+    }
+
+    private static (string Model, JsonNode Schema) DereferenceSchema(
+        IReadOnlyDictionary<string, JsonNode> schemas,
+        string fallbackModel,
+        JsonNode node)
+    {
+        if ((string?)node["$ref"] is not { } reference)
+        {
+            return (fallbackModel, node);
+        }
+
+        string target = reference[(reference.LastIndexOf('/') + 1)..];
+        return schemas.TryGetValue(target, out var resolved) ? (target, resolved) : (fallbackModel, node);
+    }
+
+    private static (string Model, JsonNode Schema) MatchAnyOfByKind(
+        IReadOnlyDictionary<string, JsonNode> schemas,
+        string fallbackModel,
+        JsonNode fallbackSchema,
+        JsonArray arms,
+        string kind)
+    {
+        foreach (var arm in arms)
+        {
+            if (arm is null)
+            {
+                continue;
+            }
+
+            var (armModel, armSchema) = DereferenceSchema(schemas, fallbackModel, arm);
+            if (MatchesSchemaKind(armSchema["properties"]?["kind"], kind))
+            {
+                return (armModel, armSchema);
+            }
+        }
+
+        return (fallbackModel, fallbackSchema);
+    }
+
+    private static bool MatchesSchemaKind(JsonNode? kindSchema, string kind)
+    {
+        if (kindSchema is null)
+        {
+            return false;
+        }
+
+        if ((string?)kindSchema["const"] == kind)
+        {
+            return true;
+        }
+
+        return kindSchema["enum"] is JsonArray values
+            && values.Any(v => (string?)v == kind);
+    }
+
+    private static void CollectUncoveredModelExpressions(
+        string modelName,
+        JsonNode schema,
+        HashSet<(string Model, string Property)> validPairs,
+        HashSet<(string Model, string Property)> bf105Pairs,
+        List<string> missing)
+    {
+        if (modelName.StartsWith("Portable", StringComparison.Ordinal) || schema["properties"] is not JsonObject props)
+        {
+            return;
+        }
+
+        foreach (var property in props.OrderBy(static p => p.Key, StringComparer.Ordinal))
+        {
+            string? reference = (string?)property.Value?["$ref"];
+            if (reference is null || !reference.EndsWith("/PortableExpressionV1", StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            if (!validPairs.Contains((modelName, property.Key)))
+            {
+                missing.Add($"{modelName}.{property.Key} (missing valid fixture)");
+            }
+
+            if (!bf105Pairs.Contains((modelName, property.Key)))
+            {
+                missing.Add($"{modelName}.{property.Key} (missing BF105 fixture)");
+            }
+        }
+    }
+
+    private static bool HasCompiledExpressionId(PortableFunctions functions, string pointer, string expectedId) =>
+        functions.HasCompiledProgram(expectedId)
+        || (pointer.Contains("/migrations/", StringComparison.Ordinal) && functions.CompiledMigrationCount > 0);
+
+    /// <summary>
     /// Each valid service fixture compiles once the two base members that the graph validator refuses are removed.
     /// Its digest is the SHA-256 of its canonical bytes.
     /// </summary>
@@ -86,6 +339,57 @@ public sealed class PortableServiceDefinitionTests
         await Assert.That(compilation.Service!.Digest).IsEqualTo(Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(canonical))));
         await Assert.That(compilation.Service.PortableJson).IsEqualTo(canonical);
         await Assert.That(compilation.Service.Graph.FormatVersion).IsEqualTo(4);
+    }
+
+    /// <summary>
+    /// Every valid <c>ServiceDefinitionV4</c> fixture in <c>cases.json</c> round-trips through
+    /// <see cref="PortableServiceWriter.Write"/> and <see cref="ServiceCompiler.CompileJson"/> with zero diagnostics,
+    /// identical compiled expression bindings, and identical canonical digest (Class E).
+    /// </summary>
+    /// <param name="name">The fixture name.</param>
+    /// <returns>A task that completes after the assertions.</returns>
+    [Test]
+    [MethodDataSource(nameof(ValidServiceFixtureNames))]
+    public async Task EveryValidFixtureRoundTripsThroughPortableServiceWriterWithIdenticalBindingsAndDigest(string name)
+    {
+        var document = CanonicalGraphJsonConformance.FixtureDocument(name);
+        var original = Compile(document);
+        var originalExpressions = CollectGraphExpressions(original.Graph);
+        var shapes = original.Graph.Schemas.ToDictionary(static s => s.Id, static s => s.Shape, StringComparer.Ordinal);
+        string rewritten = PortableServiceWriter.Write(original.Graph, originalExpressions, shapes);
+
+        var roundTripped = ServiceCompiler.CompileJson(rewritten);
+        await Assert.That(roundTripped.Diagnostics.Select(static d => $"{d.Code} {d.Path} {d.Message}")).IsEmpty()
+            .Because($"PortableServiceWriter -> ServiceCompiler.CompileJson failed for fixture '{name}'.");
+
+        var roundTrippedExpressions = CollectGraphExpressions(roundTripped.Service!.Graph);
+        await Assert.That(roundTrippedExpressions.Count).IsEqualTo(originalExpressions.Count);
+        foreach (var (bindingId, expression) in originalExpressions)
+        {
+            await Assert.That(roundTrippedExpressions.TryGetValue(bindingId, out var actual)).IsTrue()
+                .Because($"Fixture '{name}' lost binding '{bindingId}' during PortableServiceWriter round-trip.");
+            await Assert.That(actual).IsEqualTo(expression);
+        }
+
+        string rewrittenAgain = PortableServiceWriter.Write(roundTripped.Service.Graph, roundTrippedExpressions, shapes);
+        var secondPass = ServiceCompiler.CompileJson(rewrittenAgain);
+        await Assert.That(secondPass.Diagnostics).IsEmpty();
+        await Assert.That(secondPass.Service!.Digest).IsEqualTo(roundTripped.Service.Digest);
+
+        var normalizedInput = (JsonObject)document.DeepClone();
+        var requiredSchemas = PortableServiceWriter.RequiredSchemas(original.Graph);
+        var schemasById = normalizedInput["schemas"]!.AsArray()
+            .ToDictionary(static node => (string)node!["id"]!, static node => node!.DeepClone(), StringComparer.Ordinal);
+        var orderedSchemas = new JsonArray();
+        foreach (string id in requiredSchemas)
+        {
+            orderedSchemas.Add(schemasById[id]);
+        }
+
+        normalizedInput["schemas"] = orderedSchemas;
+        var expected = Compile(normalizedInput);
+        await Assert.That(roundTripped.Service.Digest).IsEqualTo(expected.Digest)
+            .Because($"Canonical digest drifted on PortableServiceWriter round-trip for fixture '{name}'.");
     }
 
     /// <summary>
@@ -448,5 +752,109 @@ public sealed class PortableServiceDefinitionTests
         return document.ToJsonString().Replace(Marker, edit[(separator + 1)..], StringComparison.Ordinal) is var edited && edited != text
             ? edited
             : throw new InvalidOperationException("The edit changed nothing.");
+    }
+
+    /// <summary>
+    /// Verifies that writing a compiled <c>Sleep.until</c> service graph via <see cref="PortableServiceWriter"/>
+    /// emits <c>until</c> without a dummy <c>duration</c> literal and round-trips cleanly.
+    /// </summary>
+    [Test]
+    public async Task SleepUntilRoundTripsThroughPortableServiceWriterAndReader()
+    {
+        var original = Compile(CanonicalGraphJsonConformance.FixtureDocument("sleep-until/valid"));
+        var expressions = CollectGraphExpressions(original.Graph);
+        var shapes = original.Graph.Schemas.ToDictionary(static s => s.Id, static s => s.Shape, StringComparer.Ordinal);
+        string rewritten = PortableServiceWriter.Write(original.Graph, expressions, shapes);
+
+        var sleepStepJson = JsonNode.Parse(rewritten)!["workflows"]![1]!["steps"]!.AsArray()
+            .Single(static s => (string)s!["kind"]! == "Sleep")!.AsObject();
+        await Assert.That(sleepStepJson.ContainsKey("duration")).IsFalse();
+        await Assert.That(sleepStepJson.ContainsKey("until")).IsTrue();
+
+        var roundTripped = ServiceCompiler.CompileJson(rewritten);
+        await Assert.That(roundTripped.Diagnostics).IsEmpty();
+        string secondRewrite = PortableServiceWriter.Write(roundTripped.Service!.Graph, expressions, shapes);
+        var secondPass = ServiceCompiler.CompileJson(secondRewrite);
+        await Assert.That(secondPass.Diagnostics).IsEmpty();
+        await Assert.That(secondPass.Service!.Digest).IsEqualTo(roundTripped.Service.Digest);
+        var sleepNode = roundTripped.Service.Graph.Workflows[1].Nodes.Single(static n => n.Kind == NodeKind.Sleep);
+        await Assert.That(sleepNode.Function).IsNotNull();
+        await Assert.That(sleepNode.Function!.OutputSchema).IsEqualTo(PlatformSchemas.Instant);
+        await Assert.That(sleepNode.Function.Expression).IsNotNull();
+    }
+
+    private static Dictionary<string, string> CollectGraphExpressions(ServiceDefinition graph)
+    {
+        var map = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var pool in graph.Pools)
+        {
+            AddBindingExpression(map, pool.Tenant);
+            AddBindingExpression(map, pool.FairnessKey);
+        }
+
+        foreach (var schedule in graph.Schedules)
+        {
+            AddBindingExpression(map, schedule.Input);
+        }
+
+        foreach (var workflow in graph.Workflows)
+        {
+            CollectWorkflowExpressions(map, workflow);
+        }
+
+        return map;
+    }
+
+    private static void CollectWorkflowExpressions(Dictionary<string, string> map, WorkflowDefinition workflow)
+    {
+        foreach (var node in workflow.Nodes)
+        {
+            AddBindingExpression(map, node.Function);
+            AddBindingExpression(map, node.Dispatch?.Request);
+            AddBindingExpression(map, node.Dispatch?.Operation);
+            AddBindingExpression(map, node.Dispatch?.Deadline);
+            AddBindingExpression(map, node.Subworkflow?.Input);
+            AddBindingExpression(map, node.Subworkflow?.Completion);
+            AddBindingExpression(map, node.Compensation?.Function);
+            AddBindingExpression(map, node.Compensation?.Dispatch?.Request);
+            AddBindingExpression(map, node.Compensation?.Dispatch?.Operation);
+            AddBindingExpression(map, node.Compensation?.Dispatch?.Deadline);
+            AddBindingExpression(map, node.Compensation?.Dispatch?.OnSuccess);
+            AddBindingExpression(map, node.Emit?.Projection);
+            foreach (var edge in node.Edges)
+            {
+                AddBindingExpression(map, edge.Function);
+            }
+        }
+    }
+
+    private static void AddBindingExpression(Dictionary<string, string> map, BindingReference? binding)
+    {
+        if (binding?.Expression is { } expr)
+        {
+            map[binding.Id] = expr;
+        }
+    }
+
+    /// <summary>
+    /// Verifies that a hand-built non-portable <c>NodeKind.Sleep</c> node with an Instant-output named binding
+    /// (without an inline <c>Expression</c>) is rejected during graph validation rather than failing at runtime.
+    /// </summary>
+    [Test]
+    public async Task NamedInstantSleepBindingWithoutExpressionIsRejected()
+    {
+        var original = Compile(CanonicalGraphJsonConformance.FixtureDocument("sleep-until/valid"));
+        var graph = original.Graph;
+        var workflow = graph.Workflows[1];
+        var updatedNodes = workflow.Nodes.Select(static node =>
+            node.Kind == NodeKind.Sleep && node.Function is not null
+                ? node with { Function = node.Function with { Expression = null } }
+                : node).ToImmutableArray();
+        var updatedWorkflows = graph.Workflows.SetItem(1, workflow with { Nodes = updatedNodes });
+        var brokenGraph = graph with { Workflows = updatedWorkflows };
+
+        var compilation = ServiceCompiler.Compile(brokenGraph);
+        await Assert.That(compilation.Service).IsNull();
+        await Assert.That(compilation.Diagnostics).IsNotEmpty();
     }
 }

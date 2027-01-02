@@ -343,7 +343,7 @@ public sealed partial class WorkflowCoordinatorTests
         runner.Fail(original.LaunchId ?? throw new InvalidOperationException("Expected non-null value."));
         await Assert.That((await supervisor.AdvanceAsync(claim)).Disposition).IsEqualTo(SupervisorDisposition.Waiting);
         await Assert.That(await fixture.FindOutcomeAsync(claim.Address.Tenant, claim.WorkId, 1)).IsNull();
-        var retryPending = (await fixture.RemoteAttemptHistoryV2.FindAttemptHistoryV2Async(principal, job, claim.WorkId, 0, 25)) ?? throw new InvalidOperationException("Expected non-null value.");
+        var retryPending = (await fixture.RemoteAttemptHistory.FindAttemptHistoryAsync(principal, job, claim.WorkId, 0, 25)) ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That(retryPending.Entries.Single().Kind).IsEqualTo(JobAttemptEventKindV2.Claimed);
         var next = await supervisor.AdvanceAsync(claim);
         await Assert.That(next.LaunchId).IsNotEqualTo(original.LaunchId);
@@ -355,7 +355,7 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(runner.StartCount).IsEqualTo(2);
         var failed = TestValue.Required(await fixture.FindOutcomeAsync(claim.Address.Tenant, claim.WorkId, 1));
         await Assert.That(failed.Outcome.Kind).IsEqualTo(AllocationOutcomeKind.Failed);
-        var history = (await fixture.RemoteAttemptHistoryV2.FindAttemptHistoryV2Async(principal, job, claim.WorkId, 0, 25)) ?? throw new InvalidOperationException("Expected non-null value.");
+        var history = (await fixture.RemoteAttemptHistory.FindAttemptHistoryAsync(principal, job, claim.WorkId, 0, 25)) ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That(history.Entries.Length).IsEqualTo(2);
         await Assert.That(history.Entries[^1]).IsEqualTo(new JobAttemptEventV2(
             2, 1, JobAttemptEventKindV2.Finished, failed.RecordedAt, failed.Revision));

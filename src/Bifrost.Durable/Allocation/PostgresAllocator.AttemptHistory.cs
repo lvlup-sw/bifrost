@@ -14,7 +14,7 @@ public sealed partial class PostgresAllocator
     // Read the retained receipt and its bounded projection in one database snapshot.
     internal static async Task<AllocationAttemptHistory?> FindAttemptHistoryAsync(
         NpgsqlTransaction transaction, DispatchIntent intent, string pool, Guid workId, long after, int limit,
-        bool includeFinished, CancellationToken cancellationToken)
+        CancellationToken cancellationToken)
     {
         await using var command = Command(transaction, """
             SELECT i.invocation_id, i.work_id, i.admitted_at, o.sequence, o.attempt, o.kind, o.recorded_at, o.outcome_revision
@@ -22,7 +22,7 @@ public sealed partial class PostgresAllocator
             LEFT JOIN LATERAL (
                 SELECT j.sequence, j.attempt, j.kind, j.recorded_at, j.outcome_revision
                 FROM bifrost_allocation.read_attempt_journal(i.tenant, i.work_id) AS j
-                WHERE j.sequence > $8 AND ($10 OR j.kind <> 3)
+                WHERE j.sequence > $8
                 ORDER BY j.sequence
                 LIMIT ($9 + 1)
             ) o ON true
@@ -30,7 +30,7 @@ public sealed partial class PostgresAllocator
                 AND i.pool = $5 AND i.operation_key = $6 AND i.work_id = $7 AND i.pruned_at IS NULL
             ORDER BY o.sequence
             """, intent.Run.Tenant, intent.Run.Scope, intent.Run.Generation, intent.InvocationId, pool, intent.OperationKey,
-            workId, after, limit, includeFinished);
+            workId, after, limit);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         if (!await reader.ReadAsync(cancellationToken))
         {

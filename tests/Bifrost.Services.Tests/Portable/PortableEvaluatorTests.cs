@@ -37,6 +37,7 @@ public sealed class PortableEvaluatorTests
         ["branch-case"] = (None, "true"),
         ["loop-guard"] = (None, "false"),
         ["sleep-duration"] = (None, "\"PT1S\""),
+        ["sleep-until"] = (() => PortableInputs.DatabaseClock(new DateTimeOffset(2026, 12, 17, 0, 0, 0, TimeSpan.Zero)), "\"2026-12-17T00:00:05.000Z\""),
         ["dispatch-request"] = (None, Order),
         ["dispatch-operation"] = (None, "\"charge-1\""),
         ["dispatch-deadline"] = (None, "\"2026-12-17T00:01:00.000Z\""),
@@ -117,7 +118,7 @@ public sealed class PortableEvaluatorTests
 
         await Assert.That(cases.Except(Positions.Keys).Except(elsewhere)).IsEmpty();
         await Assert.That(Positions.Keys.Except(cases)).IsEmpty();
-        await Assert.That(Positions.Count).IsEqualTo(31);
+        await Assert.That(Positions.Count).IsEqualTo(32);
     }
 
     /// <summary>
@@ -432,7 +433,8 @@ public sealed class PortableEvaluatorTests
         await Assert.That(walk[2]).IsEqualTo(walk[0]);
         await Assert.That(run[1]).IsEqualTo(run[0]);
         await Assert.That(run[2]).IsEqualTo(run[0]);
-        await Assert.That(identity[2]).IsGreaterThan(identity[0]);
+        await Assert.That(identity[1]).IsEqualTo(identity[0]);
+        await Assert.That(identity[2]).IsEqualTo(identity[0]);
         await Assert.That(typed[2]).IsGreaterThan(run[2]);
     }
 
@@ -883,13 +885,13 @@ public sealed class PortableEvaluatorTests
     /// <summary>A legacy function that does no work: it returns the state that it reads.</summary>
     private sealed class IdentityBindings : IContinuationBindings
     {
-        public JsonElement Invoke(BindingReference binding, ImmutableArray<JsonElement> arguments) => arguments[0];
+        public JsonElement Invoke(BindingReference binding, ReadOnlySpan<JsonElement> arguments) => arguments[0];
     }
 
     /// <summary>A legacy function as generated C# does it: it reads the state into a record, applies the function and writes the record.</summary>
     private sealed class TypedBindings : IContinuationBindings
     {
-        public JsonElement Invoke(BindingReference binding, ImmutableArray<JsonElement> arguments) =>
+        public JsonElement Invoke(BindingReference binding, ReadOnlySpan<JsonElement> arguments) =>
             JsonSerializer.SerializeToElement(
                 Increment(arguments[0].Deserialize<CounterState>(JsonSerializerOptions.Web) ?? throw new InvalidOperationException("Expected non-null CounterState.")),
                 JsonSerializerOptions.Web);

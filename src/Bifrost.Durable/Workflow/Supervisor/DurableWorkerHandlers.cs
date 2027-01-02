@@ -71,7 +71,7 @@ public sealed partial class DurableWorkerHandlerBuilder
     {
         this.Services = services;
         this.activations.Add(new(role, activation, deployed.ToArray()));
-        this.serializers = serializers;
+        this.serializers = Bifrost.Buffers.BifrostJsonOptions.EnsureRelaxedEscaping(serializers);
     }
 
     /// <summary>Gets the worker host's service collection.</summary>

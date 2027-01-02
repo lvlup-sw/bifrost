@@ -76,7 +76,71 @@ public sealed record DispatcherManifest(
     ImmutableArray<PoolDefinition> Pools,
     ImmutableArray<DispatchJobContract> Jobs,
     ImmutableArray<ScheduleDefinition> Schedules,
-    ImmutableArray<BindingReference> Bindings);
+    ImmutableArray<BindingReference> Bindings)
+{
+    private int contractDigestState;
+
+    private DispatcherManifest(DispatcherManifest original)
+    {
+        this.Header = original.Header;
+        this.Pools = original.Pools;
+        this.Jobs = original.Jobs;
+        this.Schedules = original.Schedules;
+        this.Bindings = original.Bindings;
+        this.contractDigestState = 0;
+    }
+
+    /// <summary>
+    /// Gets a value indicating whether the digest in <see cref="Header"/> is the contract-scoped digest
+    /// of this manifest itself (format 4), memoized after first verification or pre-populated at emission.
+    /// </summary>
+    [JsonIgnore]
+    internal bool HasContractScopedDigest
+    {
+        get
+        {
+            var state = System.Threading.Volatile.Read(ref this.contractDigestState);
+            if (state != 0)
+            {
+                return state == 2;
+            }
+
+            var matches = RoleArtifacts.VerifyContractScopedDigest(this);
+            System.Threading.Volatile.Write(ref this.contractDigestState, matches ? 2 : 1);
+            return matches;
+        }
+    }
+
+    internal DispatcherManifest WithKnownContractDigest(bool hasContractScopedDigest)
+    {
+        System.Threading.Volatile.Write(ref this.contractDigestState, hasContractScopedDigest ? 2 : 1);
+        return this;
+    }
+
+    /// <inheritdoc />
+    public bool Equals(DispatcherManifest? other) =>
+        other is not null
+        && EqualityComparer<RoleManifestHeader>.Default.Equals(this.Header, other.Header)
+        && EqualityComparer<ImmutableArray<PoolDefinition>>.Default.Equals(this.Pools, other.Pools)
+        && EqualityComparer<ImmutableArray<DispatchJobContract>>.Default.Equals(this.Jobs, other.Jobs)
+        && EqualityComparer<ImmutableArray<ScheduleDefinition>>.Default.Equals(this.Schedules, other.Schedules)
+        && EqualityComparer<ImmutableArray<BindingReference>>.Default.Equals(this.Bindings, other.Bindings);
+
+    /// <inheritdoc />
+    public override int GetHashCode()
+    {
+        unchecked
+        {
+            var hash = 17;
+            hash = (hash * 31) + EqualityComparer<RoleManifestHeader>.Default.GetHashCode(this.Header);
+            hash = (hash * 31) + EqualityComparer<ImmutableArray<PoolDefinition>>.Default.GetHashCode(this.Pools);
+            hash = (hash * 31) + EqualityComparer<ImmutableArray<DispatchJobContract>>.Default.GetHashCode(this.Jobs);
+            hash = (hash * 31) + EqualityComparer<ImmutableArray<ScheduleDefinition>>.Default.GetHashCode(this.Schedules);
+            hash = (hash * 31) + EqualityComparer<ImmutableArray<BindingReference>>.Default.GetHashCode(this.Bindings);
+            return hash;
+        }
+    }
+}
 
 /// <summary>Portable dispatch policy and job routing, with limits supplied by deployment.</summary>
 public sealed record DispatchJobContract(
@@ -107,7 +171,62 @@ public sealed record DispatchJobContract(
 /// <summary>Worker requirements. Does not carry workflow or scheduler bindings.</summary>
 public sealed record WorkerManifest(
     RoleManifestHeader Header,
-    ImmutableArray<WorkerJobContract> Jobs);
+    ImmutableArray<WorkerJobContract> Jobs)
+{
+    private int contractDigestState;
+
+    private WorkerManifest(WorkerManifest original)
+    {
+        this.Header = original.Header;
+        this.Jobs = original.Jobs;
+        this.contractDigestState = 0;
+    }
+
+    /// <summary>
+    /// Gets a value indicating whether the digest in <see cref="Header"/> is the contract-scoped digest
+    /// of this manifest itself (format 4), memoized after first verification or pre-populated at emission.
+    /// </summary>
+    [JsonIgnore]
+    internal bool HasContractScopedDigest
+    {
+        get
+        {
+            var state = System.Threading.Volatile.Read(ref this.contractDigestState);
+            if (state != 0)
+            {
+                return state == 2;
+            }
+
+            var matches = RoleArtifacts.VerifyContractScopedDigest(this);
+            System.Threading.Volatile.Write(ref this.contractDigestState, matches ? 2 : 1);
+            return matches;
+        }
+    }
+
+    internal WorkerManifest WithKnownContractDigest(bool hasContractScopedDigest)
+    {
+        System.Threading.Volatile.Write(ref this.contractDigestState, hasContractScopedDigest ? 2 : 1);
+        return this;
+    }
+
+    /// <inheritdoc />
+    public bool Equals(WorkerManifest? other) =>
+        other is not null
+        && EqualityComparer<RoleManifestHeader>.Default.Equals(this.Header, other.Header)
+        && EqualityComparer<ImmutableArray<WorkerJobContract>>.Default.Equals(this.Jobs, other.Jobs);
+
+    /// <inheritdoc />
+    public override int GetHashCode()
+    {
+        unchecked
+        {
+            var hash = 17;
+            hash = (hash * 31) + EqualityComparer<RoleManifestHeader>.Default.GetHashCode(this.Header);
+            hash = (hash * 31) + EqualityComparer<ImmutableArray<WorkerJobContract>>.Default.GetHashCode(this.Jobs);
+            return hash;
+        }
+    }
+}
 
 /// <summary>The complete schema contract and named handler for one job version.</summary>
 public sealed record WorkerJobContract(VersionedKey Key, string InputSchema, string ResultSchema, BindingReference Handler)

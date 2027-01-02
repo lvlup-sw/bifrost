@@ -34,7 +34,7 @@ Use `FindStatusByWorkIdAsync(job, workId)` when an application retains the alloc
 
 Use `FindOutcomeHistoryByWorkIdAsync(job, workId, after, limit)` to read a page of committed outcomes for retained work. Start with `after = 0`. If the response has `NextAfter`, pass it as the exclusive cursor for the next page. The default page size is 50 and the maximum is 200. Each entry contains the revision, outcome kind, and committed timestamp.
 
-Use `FindAttemptHistoryByWorkIdAsync(job, workId, after, limit)` to read tracked claim activity for retained work. Attempt history has its own exclusive cursor, starting at zero. An expiration is recorded when a later successful claim observes that a tracked lease expired. Use outcome history for committed results.
+Use `FindAttemptHistoryByWorkIdAsync(job, workId, after, limit)` to read tracked lease activity and completion correlations for authorized retained work. Attempt history has its own exclusive event-sequence cursor, starting at zero. An expiration is recorded when a later successful claim observes that a tracked lease expired, and `outcomeRevision` on a finished entry identifies the matching committed revision from `FindOutcomeHistoryByWorkIdAsync`.
 
 Use `SearchScopeAsync(query)` to discover retained work in one exact workflow scope and generation on an opted-in host. Pass the same versioned job, tenant, scope, generation, admission window, limit and optional state for the next page, along with the returned cursor. Use the same authenticated actor on each request. A host uses its current scope and visit policies on every page.
 
@@ -43,8 +43,6 @@ Use `SearchPoolAsync(query)` on a host that opted into physical pool discovery. 
 Use `SearchPoolByClassAsync(query, workClass)` to select visits whose original durable route
 declared that class. The caller must retain the same class across pages. Older unclassified
 visits are available through the ordinary pool search.
-
-Use `FindAttemptHistoryV2ByWorkIdAsync` to include completion correlations for authorized retained work. The `outcomeRevision` on a finished entry identifies the matching committed revision from `FindOutcomeHistoryByWorkIdAsync`. Attempt history pagination uses the event sequence.
 
 Use `BifrostWorkActionAuditClient.GetActionAuditAsync` with the application's operator credentials to read one exact committed decision on a retained work item. Supply a `WorkDecisionTarget` with the job key, allocated work ID, and original decision ID. Hosts must opt in to the audit route.
 

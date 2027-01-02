@@ -31,6 +31,46 @@ public sealed partial class BifrostClient
     public BifrostClient(HttpClient httpClient) =>
         this.httpClient = httpClient ?? throw new ArgumentNullException(nameof(httpClient));
 
+    /// <summary>
+    /// Creates a caller-owned multiplexed HTTP/2 <see cref="HttpClient"/> configured for high-throughput
+    /// <c>Bifrost.Server</c> and job ingress (<c>EnableMultipleHttp2Connections = true</c>,
+    /// <c>MaxConnectionsPerServer = 256</c>, exact HTTP/2, redirects disabled).
+    /// </summary>
+    /// <param name="baseAddress">The absolute base URI of the Bifrost server.</param>
+    /// <param name="timeout">Optional per-request timeout; defaults to 100 seconds when omitted.</param>
+    /// <returns>A caller-owned <see cref="HttpClient"/> ready for <see cref="BifrostClient"/>.</returns>
+    public static HttpClient CreateHttp2Client(Uri baseAddress, TimeSpan? timeout = null)
+    {
+        ArgumentNullException.ThrowIfNull(baseAddress);
+        if (!baseAddress.IsAbsoluteUri)
+        {
+            throw new ArgumentException("Base address must be an absolute URI.", nameof(baseAddress));
+        }
+
+        if (timeout is { } configuredTimeout && configuredTimeout <= TimeSpan.Zero && configuredTimeout != Timeout.InfiniteTimeSpan)
+        {
+            throw new ArgumentOutOfRangeException(nameof(timeout), "Timeout must be positive or Timeout.InfiniteTimeSpan.");
+        }
+
+        using var sockets = ResourceAcquisition.Own(new SocketsHttpHandler
+        {
+            AllowAutoRedirect = false,
+            EnableMultipleHttp2Connections = true,
+            MaxConnectionsPerServer = 256,
+            PooledConnectionIdleTimeout = TimeSpan.FromMinutes(5),
+            KeepAlivePingDelay = TimeSpan.FromSeconds(30),
+            KeepAlivePingTimeout = TimeSpan.FromSeconds(15),
+            KeepAlivePingPolicy = HttpKeepAlivePingPolicy.WithActiveRequests,
+        });
+        return sockets.TransferTo(new HttpClient(sockets.Value, disposeHandler: true)
+        {
+            BaseAddress = baseAddress,
+            Timeout = timeout ?? TimeSpan.FromSeconds(100),
+            DefaultRequestVersion = HttpVersion.Version20,
+            DefaultVersionPolicy = HttpVersionPolicy.RequestVersionExact,
+        });
+    }
+
     /// <summary>Issues or replays a replacement under the original external effect identity and reviewed case revision.</summary>
     public Task<RemoteJobEffectFreeRerun> IssueExternalRerunAsync(EffectReviewTarget target, long caseRevision,
         JobEffectFreeRerunRequestV1 request, CancellationToken cancellationToken = default)
@@ -153,8 +193,8 @@ public sealed partial class BifrostClient
             : throw new HttpRequestException("The server returned outcomes for a different or invalid admission.");
     }
 
-    /// <summary>Reads tracked lease activity after the exclusive attempt-event sequence for retained, authorized work.</summary>
-    public async Task<JobAttemptHistoryV1?> FindAttemptHistoryByWorkIdAsync(JobKeyV1 job, Guid workId,
+    /// <summary>Reads tracked lease activity and committed outcome correlations after the exclusive event sequence for retained, authorized work.</summary>
+    public async Task<JobAttemptHistoryV2?> FindAttemptHistoryByWorkIdAsync(JobKeyV1 job, Guid workId,
         long after = 0, int limit = JobOutcomeHistoryPaging.DefaultLimit, CancellationToken cancellationToken = default)
     {
         ValidateWorkId(job, workId);
@@ -165,25 +205,6 @@ public sealed partial class BifrostClient
 
         using var request = new HttpRequestMessage(HttpMethod.Get,
             JobHttpProtocol.Prefix.TrimStart('/') + JobHttpProtocol.AttemptHistoryPath(job, workId, after, limit));
-        using var response = await this.httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
-        var page = await ReadJobResponseAsync<JobAttemptHistoryV1>(response, MaxHistoryBytes, cancellationToken);
-        return page is null || JobHttpProtocol.Matches(job, workId, after, limit, page)
-            ? page
-            : throw new HttpRequestException("The server returned attempt history for a different or invalid admission.");
-    }
-
-    /// <summary>Reads tracked lease activity and committed outcome correlations after the exclusive event sequence for retained, authorized work.</summary>
-    public async Task<JobAttemptHistoryV2?> FindAttemptHistoryV2ByWorkIdAsync(JobKeyV1 job, Guid workId,
-        long after = 0, int limit = JobOutcomeHistoryPaging.DefaultLimit, CancellationToken cancellationToken = default)
-    {
-        ValidateWorkId(job, workId);
-        if (!JobOutcomeHistoryPaging.IsValid(after, limit))
-        {
-            throw new ArgumentOutOfRangeException(nameof(limit), "Attempt history requires a bounded page and sequence cursor.");
-        }
-
-        using var request = new HttpRequestMessage(HttpMethod.Get,
-            JobHttpProtocol.Prefix.TrimStart('/') + JobHttpProtocol.AttemptHistoryPath(job, workId, after, limit, includeFinished: true));
         using var response = await this.httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
         var page = await ReadJobResponseAsync<JobAttemptHistoryV2>(response, MaxHistoryBytes, cancellationToken);
         return page is null || JobHttpProtocol.Matches(job, workId, after, limit, page)

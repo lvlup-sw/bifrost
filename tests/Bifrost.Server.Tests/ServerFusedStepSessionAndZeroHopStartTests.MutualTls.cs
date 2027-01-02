@@ -40,20 +40,29 @@ public sealed partial class ServerFusedStepSessionAndZeroHopStartTests
 
         using var workerTlsCertificate = CreateLoopbackCertificate("CN=localhost");
         using var serverClientCertificate = CreateLoopbackCertificate("CN=bifrost-server-client");
+        byte[] hmacKey = RandomNumberGenerator.GetBytes(32);
 
         var plain = await RunThreeStepsAsync(baseConn, "plain", workerTlsCertificate: null, serverClientCertificate, factoryTls: false);
         var mutual = await RunThreeStepsAsync(baseConn, "mtls", workerTlsCertificate, serverClientCertificate, factoryTls: false);
-        var brokenControl = await RunThreeStepsAsync(baseConn, "mtls-factory", workerTlsCertificate, serverClientCertificate, factoryTls: true);
+        var factoryMutual = await RunThreeStepsAsync(baseConn, "mtls-factory", workerTlsCertificate, serverClientCertificate, factoryTls: true);
+        var hmacSigned = await RunThreeStepsAsync(baseConn, "hmac", workerTlsCertificate: null, serverClientCertificate, factoryTls: false, transportSigningKey: hmacKey);
+        var unaryControl = await RunThreeStepsAsync(baseConn, "unary-control", workerTlsCertificate: null, serverClientCertificate, factoryTls: false, advertiseSessionCapability: false);
 
         await Assert.That(plain.CompletedSteps).IsEqualTo(3);
         await Assert.That(mutual.CompletedSteps).IsEqualTo(3);
+        await Assert.That(factoryMutual.CompletedSteps).IsEqualTo(3);
+        await Assert.That(hmacSigned.CompletedSteps).IsEqualTo(3);
         await Assert.That(plain.OpenedSessions).IsEqualTo(1);
         await Assert.That(mutual.OpenedSessions).IsEqualTo(plain.OpenedSessions);
         await Assert.That(mutual.ContinuedSessionSteps).IsEqualTo(plain.ContinuedSessionSteps);
         await Assert.That(mutual.ServerCertificatesSeen).IsGreaterThan(0);
+        await Assert.That(factoryMutual.OpenedSessions).IsEqualTo(plain.OpenedSessions);
+        await Assert.That(factoryMutual.ContinuedSessionSteps).IsEqualTo(plain.ContinuedSessionSteps);
+        await Assert.That(hmacSigned.OpenedSessions).IsEqualTo(plain.OpenedSessions);
+        await Assert.That(hmacSigned.ContinuedSessionSteps).IsEqualTo(plain.ContinuedSessionSteps);
 
-        await Assert.That(brokenControl.CompletedSteps).IsEqualTo(3);
-        await Assert.That(brokenControl.OpenedSessions).IsNotEqualTo(plain.OpenedSessions);
+        await Assert.That(unaryControl.CompletedSteps).IsEqualTo(3);
+        await Assert.That(unaryControl.OpenedSessions).IsEqualTo(0);
     }
 
     private static async Task<StreamCounts> RunThreeStepsAsync(
@@ -61,7 +70,9 @@ public sealed partial class ServerFusedStepSessionAndZeroHopStartTests
         string arm,
         X509Certificate2? workerTlsCertificate,
         X509Certificate2 serverClientCertificate,
-        bool factoryTls)
+        bool factoryTls,
+        byte[]? transportSigningKey = null,
+        bool advertiseSessionCapability = true)
     {
         await using var db = await PrivateDatabase.CreateAsync(baseConn);
         int serverCertificatesSeen = 0;
@@ -71,6 +82,11 @@ public sealed partial class ServerFusedStepSessionAndZeroHopStartTests
         await using var server = await StartServerAfterWorkerAsync(db.ConnectionString, opts =>
         {
             opts.AllowedHandlerAddresses.Add(workerOrigin!.GetLeftPart(UriPartial.Authority));
+            if (transportSigningKey is not null)
+            {
+                opts.HandlerTransportSigningKey = transportSigningKey;
+            }
+
             if (workerTlsCertificate is null)
             {
                 return;
@@ -93,7 +109,7 @@ public sealed partial class ServerFusedStepSessionAndZeroHopStartTests
             var started = await StartThreeStepWorkerAsync(
                 $"{arm}-worker",
                 serverBaseUri,
-                enableFusedSession: true,
+                enableFusedSession: advertiseSessionCapability,
                 registerStartDescriptor: true,
                 configureListen: workerTlsCertificate is null
                     ? null
@@ -107,13 +123,21 @@ public sealed partial class ServerFusedStepSessionAndZeroHopStartTests
                             return string.Equals(certificate.Thumbprint, serverThumbprint, StringComparison.OrdinalIgnoreCase);
                         },
                     }),
-                configureSdk: workerTlsCertificate is null
-                    ? null
-                    : sdk =>
+                configureSdk: sdk =>
+                {
+                    if (transportSigningKey is not null)
                     {
-                        sdk.RequireClientCertificate = true;
-                        sdk.AllowedClientCertificateThumbprints.Add(serverThumbprint);
-                    });
+                        sdk.TransportSigningKey = transportSigningKey;
+                    }
+
+                    if (workerTlsCertificate is null)
+                    {
+                        return;
+                    }
+
+                    sdk.RequireClientCertificate = true;
+                    sdk.AllowedClientCertificateThumbprints.Add(serverThumbprint);
+                });
             workerOrigin = started.BaseUri;
             return started;
         });

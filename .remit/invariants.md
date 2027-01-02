@@ -775,4 +775,101 @@ invariants:
         staircase if or a tail-wrapping if, add a suppression or an exemption by
         name, or leave a new project or file out of enrollment? Cite the
         offending file + line.
+
+  - id: U-22
+    dimension: representation-conservation-and-amortized-execution
+    axis: substrate
+    cost-of-load: always-load
+    integrity-class: user
+    applies-to:
+      - src/Bifrost/**
+      - src/Bifrost.Durable/**
+      - src/Bifrost.Server/**
+      - src/Bifrost.Infrastructure/**
+      - src/Bifrost.Generators/**
+      - src/Bifrost.Schema/**
+      - src/Shared/**
+      - eng/Bifrost.Analyzers/**
+    summary: >
+      Owner: Runtime, schema and analyzer owners across src/Bifrost,
+      src/Bifrost.Durable, src/Bifrost.Server, src/Bifrost.Schema and
+      eng/Bifrost.Analyzers. Hot-path payloads stay in one canonical UTF-8 or
+      typed representation across execution and storage boundaries without
+      redundant parses or double encoding; topology, closed-enum maps and
+      digests are precomputed once; and PostgreSQL OLTP mutations amortize
+      shared contention rows in UNNEST batches under force_generic_plan with
+      guarded update triggers and zero hot-write jsonb conversions. Enforced by
+      BFI005, BFI021, BFI022, BFI028 to BFI031, PG006 and PG014 to PG016 with
+      eng/conventions/exceptions.json kept empty.
+    references:
+      - docs/architecture/invariants/U-22-representation-conservation-and-amortized-execution.md
+      - docs/architecture/invariants/deterministic-checks.md
+      - eng/Bifrost.Analyzers/BfiCatalog.cs
+      - eng/Bifrost.Analyzers/scopes.json
+      - src/Shared/Collections/EnumMap.cs
+      - src/Bifrost/Services/PortableIdentity.cs
+      - src/Bifrost/Execution/Portable/PortableFrame.cs
+      - src/Bifrost.Durable/Workflow/Execution/CanonicalJsonDigest.cs
+      - src/Bifrost.Durable/Workflow/Kernel/GroupCommitLane.cs
+      - src/Bifrost.Schema/Workflow/Migrations/20261231000024_AmortizedUtf8KernelAndGenericPlans.cs
+      - tests/Bifrost.Architecture.Tests/PlPgSqlProtocolChecksTests.cs
+    severity:
+      default: blocking
+    enforcement:
+      mode: audit
+      audit-prompt: >
+        Does the diff re-parse or double-encode JSON on a hot path, use UTF-16
+        JsonDocument.Parse outside authoring loaders, allocate ThreadStatic
+        memoization caches, compare computed hex digest strings instead of
+        MatchesHex, clone enum dictionaries in record With* transitions, add
+        unconditional yields or unguarded Activity.SetTag boxing, add an
+        unbatched hot-path SQL write or an unguarded FOR EACH ROW UPDATE
+        trigger, or introduce ::jsonb/jsonb_agg/force_custom_plan on hot OLTP
+        kernel functions? Cite the offending file + line.
+
+  - id: U-23
+    dimension: single-path-cutover-live-wiring-and-optimal-defaults
+    axis: substrate
+    cost-of-load: always-load
+    integrity-class: user
+    applies-to:
+      - src/**
+      - tests/**
+      - benchmarks/**
+      - contracts/**
+      - eng/Bifrost.Analyzers/**
+      - tools/conventions/**
+    summary: >
+      Owner: Contract, schema, runtime, options, and analyzer owners across
+      src/, contracts/, benchmarks/, eng/Bifrost.Analyzers, and
+      tools/conventions. Every change cuts over cleanly to a single live code
+      path and SQL function generation with zero [Obsolete] attributes,
+      @deprecated tags, unowned Legacy* types, coexisting V1/V2 stacks, or
+      internal out-discarding forwarding shims; every new runtime path and SQL
+      function is wired into live production execution across hosts; and every
+      optimization runs by default in src/ without fast-path disable toggles or
+      benchmark-only overrides. Enforced by BFI032 to BFI034, BFT009, PG017, and
+      PG018 alongside DefaultConfigurationParityTests, with
+      eng/conventions/exceptions.json kept empty.
+    references:
+      - docs/architecture/invariants/U-23-single-path-cutover-live-wiring-and-optimal-defaults.md
+      - docs/architecture/invariants/deterministic-checks.md
+      - eng/Bifrost.Analyzers/BfiCatalog.cs
+      - eng/Bifrost.Analyzers/scopes.json
+      - tools/conventions/bifrost-ts-rules.mjs
+      - tests/Bifrost.Architecture.Tests/PlPgSqlProtocolChecksTests.ConservationGates.cs
+      - tests/Bifrost.Architecture.Tests/WorkflowCapabilityMatrixTests.cs
+      - tests/Bifrost.Architecture.Tests/DefaultConfigurationParityTests.cs
+      - tests/Bifrost.Architecture.Tests/DeterministicChecksTests.cs
+    severity:
+      default: blocking
+    enforcement:
+      mode: audit
+      audit-prompt: >
+        Does the diff add [Obsolete], @deprecated, an unowned Legacy*/Backcompat*
+        symbol, coexisting *V1/*V2 contracts or SQL functions, an internal
+        out-discarding forwarding shim, an unwired internal runtime path or SQL
+        function with zero production callers, or an opt-in/opt-out boolean flag
+        or benchmark-only override that leaves src/ defaults suboptimal? Cite
+        the offending file + line.
 ---

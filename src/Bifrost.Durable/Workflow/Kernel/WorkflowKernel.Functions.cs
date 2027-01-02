@@ -234,6 +234,21 @@ internal abstract partial class WorkflowKernel
     /// </summary>
     internal const string AdvanceLeasesWithSideRecordsCallSql = AdvanceLeasesCallHead + ", NULL" + SideFrom44 + ")";
 
+    /// <summary>Builds the <c>advance_leases_v2</c> call with optional side records and explicit initial sleep wake times (<c>p_wake_at</c>).</summary>
+    internal static string AdvanceLeasesCallSqlFor(bool sideRecords, bool hasWakeAt)
+    {
+        if (!hasWakeAt)
+        {
+            return sideRecords ? AdvanceLeasesWithSideRecordsCallSql : AdvanceLeasesCallSql;
+        }
+
+        int wakePosition = sideRecords ? 44 + KernelSideArrays.ArrayCount : 44;
+        string suffix = ", p_wake_at => $" + wakePosition.ToString(System.Globalization.CultureInfo.InvariantCulture) + ")";
+        return sideRecords
+            ? AdvanceLeasesCallHead + ", NULL" + SideFrom44 + suffix
+            : AdvanceLeasesCallHead + suffix;
+    }
+
     private const string HandOffCrossPoolCallHead =
         "SELECT o_ord, o_code, o_admitted, o_committed_at, o_lease_expires_at, o_carried FROM bifrost_server.hand_off_cross_pool_v1(" +
         "$1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, false";
@@ -289,11 +304,19 @@ internal abstract partial class WorkflowKernel
         "SELECT o_ord, o_parked_at FROM bifrost_server.park_timed_wait_v1(" +
         "$1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)";
 
-    /// <summary>Leases due sleep, signal-timeout, and approval-timeout cursors in-place on <c>bifrost_server.workflow_queue</c>.</summary>
-    internal const string ClaimDueWaitsCallSql =
-        "SELECT o_queue_kind, o_tenant, o_wf_name, o_wf_ver, o_scope, o_invocation_id, o_deployment_id, o_graph_digest, " +
-        "o_generation, o_revision, o_current_node, o_effect_scope, o_state_json, o_loops_json, o_staged_json, o_origin_json " +
-        "FROM bifrost_server.claim_due_waits_v1($1, $2, $3, $4, $5)";
+    /// <summary>Leases up to 256 due wait cursors and returns the remaining exact pool wake horizon in one SQL round-trip.</summary>
+    internal const string ClaimDueWaitsWithHorizonCallSql =
+        "SELECT o_is_horizon, o_queue_kind, o_tenant, o_wf_name, o_wf_ver, o_scope, o_invocation_id, o_deployment_id, " +
+        "o_graph_digest, o_generation, o_revision, o_current_node, o_effect_scope, o_state_json, o_loops_json, " +
+        "o_staged_json, o_origin_json, o_next_due_at, o_earliest_lease_expires_at " +
+        "FROM bifrost_server.claim_due_waits_v2($1, $2, $3, $4, $5, $6, $7)";
+
+    /// <summary>Lock-free append-only caller-transaction run admission taking zero shared pool-row locks (PG010).</summary>
+    internal const string EnqueueCallerTxRunCallSql =
+        "SELECT o_admitted, o_run_id, o_started_at " +
+        "FROM bifrost_server.enqueue_caller_tx_run_v1(" +
+        "$1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, " +
+        "$21, $22, $23, $24, $25, $26, $27, $28)";
 
     /// <summary>
     /// Reads the snapshots of up to 128 runs, the programs the host does not hold, and the settled children, arms and
@@ -328,28 +351,19 @@ internal abstract partial class WorkflowKernel
     internal const short SnapshotKindLedger = 5;
 
     /// <summary>
-    /// Commits a wait, its visit and its timer in one exchange, and releases the pool place. The 39 arguments are those
-    /// of <c>register_wait_v1</c> in order: the service schema, the run key, the expected generation and revision, the
-    /// expected claim, the wait kind and visit id, the node and the new checkpoint, the pool, the delay or the deadline,
-    /// the wake token, the signal name and schema, the grant and the prompt, the generation check, the wait mode, the
-    /// twelve side arrays and the recovery epoch.
+    /// Commits a batch of waits, their visits and timers in one exchange, and lowers freed pool counts once per batch.
     /// </summary>
-    /// <remarks>The result is one row: the code, the new revision, the clock sample, the deadline and the oldest eligible buffered signal.</remarks>
-    internal const string RegisterWaitCallSql =
-        "SELECT o_code, o_revision, o_now, o_deadline, o_signal_id, o_signal_delivery_id, o_signal_payload, o_signal_actor, o_signal_at " +
-        "FROM bifrost_server.register_wait_v1(" + Arguments40 + ")";
+    /// <remarks>The result is one row per item: the ordinal, code, new revision, clock sample, deadline and oldest eligible buffered signal.</remarks>
+    internal const string RegisterWaitsBatchCallSql =
+        "SELECT o_ord, o_code, o_revision, o_now, o_deadline, o_signal_id, o_signal_delivery_id, o_signal_payload, o_signal_actor, o_signal_at " +
+        "FROM bifrost_server.register_waits_batch_v1(" + Arguments41 + ")";
 
     /// <summary>
-    /// Starts the children of a subworkflow node or the arms of a fork in one exchange. The 57 arguments are those of
-    /// <c>start_children_v1</c> in order: the service schema, the parent key, the expected generation and revision, the
-    /// expected claim, the wait kind and wait id, the node and the new checkpoint, the pool, the join node, the eligible
-    /// calls, the eighteen child arrays, the generation check, the wait mode, the twelve side arrays, the recovery epoch,
-    /// the loop counters of the children, the consumed call, the member list, the carrier intents of the children and an
-    /// optional lapsed carrier invocation of the parent.
+    /// Starts the children or fork arms of a batch of parents in one exchange, lowering freed pool counts once per batch.
     /// </summary>
-    /// <remarks>The result is one row: the code, the new revision of the parent, the clock sample and the number of new runs.</remarks>
-    internal const string StartChildrenCallSql =
-        "SELECT o_code, o_revision, o_now, o_started FROM bifrost_server.start_children_v1(" + Arguments57 + ")";
+    /// <remarks>The result is one row per parent: the ordinal, code, new revision, clock sample and number of started child runs.</remarks>
+    internal const string StartChildrenBatchCallSql =
+        "SELECT o_ord, o_code, o_revision, o_now, o_started FROM bifrost_server.start_children_batch_v1(" + Arguments60 + ")";
 
     internal const string AdmitQueuedCarrierCallSql =
         "SELECT bifrost_server.admit_queued_carrier_v1(" + Arguments12 + ")";
@@ -382,7 +396,7 @@ internal abstract partial class WorkflowKernel
     /// <summary>The queue kind of a run-ready row: an input waits for the run, and the row is due at once.</summary>
     internal const short QueueKindRunReady = 6;
 
-    /// <summary>The wait kind of a sleep in <see cref="RegisterWaitCallSql"/> and <see cref="ApplyWaitInputsCallSql"/>.</summary>
+    /// <summary>The wait kind of a sleep in <see cref="RegisterWaitsBatchCallSql"/> and <see cref="ApplyWaitInputsCallSql"/>.</summary>
     internal const short WaitKindSleep = 2;
 
     /// <summary>The wait kind of a signal wait.</summary>
@@ -394,7 +408,7 @@ internal abstract partial class WorkflowKernel
     /// <summary>The wait kind of a run that continues to wait for its children.</summary>
     internal const short WaitKindChildren = 7;
 
-    /// <summary>The wait kind of a run that goes to review. Only <see cref="RegisterWaitCallSql"/> takes it.</summary>
+    /// <summary>The wait kind of a run that goes to review. Only <see cref="RegisterWaitsBatchCallSql"/> takes it.</summary>
     internal const short WaitKindReview = 9;
 
     /// <summary>The input kind of an approval decision in <see cref="ApplyWaitInputsCallSql"/>.</summary>
@@ -415,11 +429,16 @@ internal abstract partial class WorkflowKernel
     /// <summary>Fixed-arity calls use positional parameters throughout, including the recovery fence.</summary>
     private const string Arguments12 = "$1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12";
     private const string Arguments14 = Arguments12 + ", $13, $14";
-    private const string Arguments21 = Arguments14 + ", $15, $16, $17, $18, $19, $20, $21";
-    private const string Arguments40 = Arguments21 + ", $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, $38, $39, $40";
-    private const string Arguments52 = Arguments40 + ", $41, $42, $43, $44, $45, $46, $47, $48, $49, $50, $51, $52";
+    private const string Arguments20 = Arguments14 + ", $15, $16, $17, $18, $19, $20";
+    private const string Arguments21 = Arguments20 + ", $21";
+    private const string Arguments28 = Arguments21 + ", $22, $23, $24, $25, $26, $27, $28";
+    private const string Arguments31 = Arguments28 + ", $29, $30, $31";
+    private const string Arguments40 = Arguments31 + ", $32, $33, $34, $35, $36, $37, $38, $39, $40";
+    private const string Arguments41 = Arguments40 + ", $41";
+    private const string Arguments52 = Arguments41 + ", $42, $43, $44, $45, $46, $47, $48, $49, $50, $51, $52";
     private const string Arguments57 = Arguments52 + ", $53, $54, $55, $56, $57";
-    private const string Arguments68 = Arguments57 + ", $58, $59, $60, $61, $62, $63, $64, $65, $66, $67, $68";
+    private const string Arguments60 = Arguments57 + ", $58, $59, $60";
+    private const string Arguments68 = Arguments60 + ", $61, $62, $63, $64, $65, $66, $67, $68";
 
     /// <summary>The result kind of a finished run in <see cref="AdvanceLeasesCallSql"/>.</summary>
     internal const short SlotResultFinish = 1;

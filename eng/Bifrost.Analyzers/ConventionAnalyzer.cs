@@ -235,6 +235,48 @@ public sealed class ConventionAnalyzer : DiagnosticAnalyzer
                 WorkflowCodeGatewayRule.Register(start, workflowGateway, reporter, ruleProblems);
             }
 
+            if (configuration.ActiveFor(BfiCatalog.Bfi028, project) is { } hotPersistence)
+            {
+                active = true;
+                UnbatchedHotPathPersistenceRule.Register(start, hotPersistence, reporter, ruleProblems);
+            }
+
+            if (configuration.ActiveFor(BfiCatalog.Bfi029, project) is { } lookupSubstrate)
+            {
+                active = true;
+                LookupAndIdentifierSubstrateRule.Register(start, lookupSubstrate, reporter, ruleProblems);
+            }
+
+            if (configuration.ActiveFor(BfiCatalog.Bfi030, project) is { } hotAsync)
+            {
+                active = true;
+                HotPathAsyncAndTelemetryRule.Register(start, hotAsync, reporter, ruleProblems);
+            }
+
+            if (configuration.ActiveFor(BfiCatalog.Bfi031, project) is { } digestIdentity)
+            {
+                active = true;
+                DigestMatchAndValidatedIdentityRule.Register(start, digestIdentity, reporter, ruleProblems);
+            }
+
+            if (configuration.ActiveFor(BfiCatalog.Bfi032, project) is { } cleanBreak)
+            {
+                active = true;
+                CleanBreakRule.Register(start, cleanBreak, reporter, ruleProblems);
+            }
+
+            if (configuration.ActiveFor(BfiCatalog.Bfi033, project) is { } liveWiring)
+            {
+                active = true;
+                LiveProductionWiringRule.Register(start, liveWiring, configuration, reporter, ruleProblems);
+            }
+
+            if (configuration.ActiveFor(BfiCatalog.Bfi034, project) is { } optimalDefaults)
+            {
+                active = true;
+                OptimalDefaultsRule.Register(start, optimalDefaults, reporter, ruleProblems);
+            }
+
             foreach (var problem in ruleProblems)
             {
                 problems.Add((ScopeFile.RelativePath, problem));

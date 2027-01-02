@@ -27,6 +27,10 @@ internal sealed class CanonicalJsonBufferTypes
     private readonly ImmutableArray<INamedTypeSymbol> bufferWriter;
     private readonly ImmutableArray<INamedTypeSymbol> threadStatic;
     private readonly ImmutableArray<INamedTypeSymbol> threadLocal;
+    private readonly ImmutableArray<INamedTypeSymbol> serializerOptions;
+    private readonly ImmutableArray<INamedTypeSymbol> serializerContext;
+    private readonly ImmutableArray<INamedTypeSymbol> reader;
+    private readonly ImmutableArray<INamedTypeSymbol> jsonMarshal;
 
     /// <summary>Initializes a new instance of the <see cref="CanonicalJsonBufferTypes"/> class.</summary>
     /// <param name="symbols">The shared symbol cache of the compilation.</param>
@@ -40,15 +44,50 @@ internal sealed class CanonicalJsonBufferTypes
         this.bufferWriter = symbols.GetTypesByMetadataName("System.Buffers.IBufferWriter`1");
         this.threadStatic = symbols.GetTypesByMetadataName("System.ThreadStaticAttribute");
         this.threadLocal = symbols.GetTypesByMetadataName("System.Threading.ThreadLocal`1");
+        this.serializerOptions = symbols.GetTypesByMetadataName("System.Text.Json.JsonSerializerOptions");
+        this.serializerContext = symbols.GetTypesByMetadataName("System.Text.Json.Serialization.JsonSerializerContext");
+        this.reader = symbols.GetTypesByMetadataName("System.Text.Json.Utf8JsonReader");
+        this.jsonMarshal = symbols.GetTypesByMetadataName("System.Runtime.InteropServices.JsonMarshal");
     }
 
     /// <summary>Gets a value indicating whether the compilation can see <c>System.Text.Json</c> at all.</summary>
-    public bool HasJson => !this.writer.IsEmpty || !this.element.IsEmpty;
+    public bool HasJson => !this.writer.IsEmpty || !this.element.IsEmpty || !this.serializerOptions.IsEmpty;
 
     /// <summary>Tells whether a type is <c>Utf8JsonWriter</c>.</summary>
     /// <param name="type">The type.</param>
     /// <returns><see langword="true"/> when it is.</returns>
     public bool IsWriter(ITypeSymbol? type) => Is(this.writer, type);
+
+    /// <summary>Tells whether a type is <c>Utf8JsonReader</c>.</summary>
+    /// <param name="type">The type.</param>
+    /// <returns><see langword="true"/> when it is.</returns>
+    public bool IsReader(ITypeSymbol? type) => Is(this.reader, type);
+
+    /// <summary>Tells whether a type is <c>JsonMarshal</c>.</summary>
+    /// <param name="type">The type.</param>
+    /// <returns><see langword="true"/> when it is.</returns>
+    public bool IsJsonMarshal(ITypeSymbol? type) => Is(this.jsonMarshal, type);
+
+    /// <summary>Tells whether a type is <c>JsonSerializerOptions</c>.</summary>
+    /// <param name="type">The type.</param>
+    /// <returns><see langword="true"/> when it is.</returns>
+    public bool IsSerializerOptions(ITypeSymbol? type) => Is(this.serializerOptions, type);
+
+    /// <summary>Tells whether a type derives from <c>System.Text.Json.Serialization.JsonSerializerContext</c>.</summary>
+    /// <param name="type">The type.</param>
+    /// <returns><see langword="true"/> when it does.</returns>
+    public bool IsSerializerContext(INamedTypeSymbol? type)
+    {
+        for (var current = type?.BaseType; current is not null; current = current.BaseType)
+        {
+            if (Is(this.serializerContext, current))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
 
     /// <summary>Tells whether a type is <c>JsonElement</c>.</summary>
     /// <param name="type">The type.</param>

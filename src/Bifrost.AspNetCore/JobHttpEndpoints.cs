@@ -109,13 +109,6 @@ public static partial class JobHttpEndpoints
                     ReadAttemptHistoryAsync(context, new(service, job, version), workId));
         }
 
-        if (registered?.IsService(typeof(IRemoteJobAttemptHistoryV2)) == true)
-        {
-            group.MapGet(JobHttpProtocol.AttemptHistoryV2Pattern,
-                (HttpContext context, string service, string job, long version, Guid workId) =>
-                    ReadAttemptHistoryV2Async(context, new(service, job, version), workId));
-        }
-
         if (registered?.IsService(typeof(IStandaloneJobCapabilities)) == true)
         {
             group.MapGet(JobHttpProtocol.StandaloneCapabilitiesPattern,
@@ -441,35 +434,6 @@ public static partial class JobHttpEndpoints
 
         var reader = context.RequestServices.GetRequiredService<IRemoteJobAttemptHistory>();
         var page = await reader.FindAttemptHistoryAsync(new() { TenantId = principal.TenantId, ActorId = principal.ActorId }, job, workId, after, limit, context.RequestAborted);
-        if (page is null)
-        {
-            context.Response.StatusCode = StatusCodes.Status404NotFound;
-            return;
-        }
-
-        if (!JobHttpProtocol.Matches(job, workId, after, limit, page) || page.Receipt.TenantId != principal.TenantId)
-        {
-            throw new InvalidOperationException("The job store returned attempt history outside the requested admission scope.");
-        }
-
-        await WriteJsonAsync(context.Response, StatusCodes.Status200OK, WireJson.Serialize(page), context.RequestAborted);
-    }
-
-    private static async Task ReadAttemptHistoryV2Async(HttpContext context, JobKeyV1 job, Guid workId)
-    {
-        if (AuthorizeWorkRead(context, job, workId) is not { } principal)
-        {
-            return;
-        }
-
-        if (!TryReadHistoryPage(context.Request, out long after, out int limit))
-        {
-            context.Response.StatusCode = StatusCodes.Status400BadRequest;
-            return;
-        }
-
-        var reader = context.RequestServices.GetRequiredService<IRemoteJobAttemptHistoryV2>();
-        var page = await reader.FindAttemptHistoryV2Async(new() { TenantId = principal.TenantId, ActorId = principal.ActorId }, job, workId, after, limit, context.RequestAborted);
         if (page is null)
         {
             context.Response.StatusCode = StatusCodes.Status404NotFound;

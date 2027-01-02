@@ -287,6 +287,90 @@ internal sealed partial class ServerWorkflowStore
             OperationKey: PgRowReader.Over(reader).StringOrNull(10));
     }
 
+    internal static async ValueTask ReadRunRowsBatchAsync(
+        NpgsqlDataSource dataSource,
+        ReadOnlyMemory<WorkflowKernel.RunKey> keys,
+        Memory<WorkflowRunReadRow?> outputs,
+        CancellationToken cancellationToken)
+    {
+        outputs.Span.Clear();
+        int count = keys.Length;
+        if (count == 0)
+        {
+            return;
+        }
+
+        using var columns = PooledUnnestBatch.Open();
+        using var ords = columns.Rent<int>(count);
+        using var tenants = columns.Rent<string>(count);
+        using var wfNames = columns.Rent<string>(count);
+        using var wfVers = columns.Rent<int>(count);
+        using var scopes = columns.Rent<string>(count);
+        for (int i = 0; i < count; i++)
+        {
+            var key = keys.Span[i];
+            ords[i] = i;
+            tenants[i] = key.Tenant;
+            wfNames[i] = key.WorkflowName;
+            wfVers[i] = key.WorkflowVersion;
+            scopes[i] = key.Scope;
+        }
+
+        await using var connScope = await WorkflowConnectionScope.OpenAsync(dataSource, cancellationToken);
+        await using var cmd = new NpgsqlCommand(
+            """
+            SELECT u.ord, wr.run_id, wr.deployment_id, wr.graph_digest, wr.generation, wr.revision, wr.status, wr.current_node,
+                   COALESCE(cp.state_envelope::text, '{}'), wr.started_at, wr.updated_at, wr.operation_key
+            FROM unnest($1::integer[], $2::text[], $3::text[], $4::integer[], $5::text[])
+                 AS u(ord, tenant, wf_name, wf_ver, scope)
+            JOIN LATERAL (
+                SELECT k.run_id, k.deployment_id, k.graph_digest, k.generation, k.revision, k.status, k.current_node,
+                       k.started_at, k.updated_at, k.operation_key
+                FROM bifrost_server.workflow_run AS k
+                WHERE k.tenant = u.tenant
+                  AND k.workflow_name = u.wf_name
+                  AND k.workflow_version = u.wf_ver
+                  AND k.scope >= u.scope
+                  AND k.scope <= u.scope
+                ORDER BY k.tenant COLLATE "C", k.workflow_name COLLATE "C", k.workflow_version, k.scope COLLATE "C"
+                LIMIT 1
+            ) AS wr ON TRUE
+            LEFT JOIN LATERAL (
+                SELECT wc.state_envelope
+                FROM bifrost_server.workflow_checkpoint AS wc
+                WHERE wc.run_id = wr.run_id
+                ORDER BY wc.revision DESC
+                LIMIT 1
+            ) AS cp ON TRUE
+            """,
+            connScope.Connection);
+        PgParamBuilder.For(cmd.Parameters)
+            .Array(NpgsqlDbType.Integer, ords)
+            .Array(NpgsqlDbType.Text, tenants)
+            .Array(NpgsqlDbType.Text, wfNames)
+            .Array(NpgsqlDbType.Integer, wfVers)
+            .Array(NpgsqlDbType.Text, scopes);
+
+        await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            var row = PgRowReader.Over(reader);
+            int ord = row.Int32(0);
+            outputs.Span[ord] = new WorkflowRunReadRow(
+                RunId: row.Guid(1),
+                DeploymentId: row.String(2),
+                GraphDigest: row.String(3),
+                Generation: row.Int64(4),
+                Revision: row.Int32(5),
+                Status: Enum.Parse<ServerWorkflowRunStatus>(row.String(6), ignoreCase: true),
+                CurrentNode: row.StringOrNull(7),
+                StateJson: row.String(8),
+                StartedAt: row.DateTimeOffset(9),
+                UpdatedAt: row.DateTimeOffset(10),
+                OperationKey: row.StringOrNull(11));
+        }
+    }
+
     internal static async ValueTask<CrossDomainForwardedRunRow?> ReadCrossDomainForwardedRunRowAsync(
         NpgsqlConnection connection,
         Guid sourceRunId,
@@ -353,6 +437,8 @@ internal sealed partial class ServerWorkflowStore
     /// The retry gets an invocation and a work id of its own, as after an operator restart, and its next permit makes a new
     /// intent with the operation key that this one gives up. The run row keeps the effect scope, which is the identity of the
     /// effects and the memos of the step, so a confirmed effect does not run again.
+    /// The second command in the batch sees permits committed while the first command waited for the intent lock.
+    /// An unconfirmed effect rolls the transaction back before another worker can observe the queued retry.
     /// </remarks>
     /// <returns>
     /// The instant at which the retry is due, or null when nothing changed, because the claim is not current or an effect of
@@ -374,63 +460,33 @@ internal sealed partial class ServerWorkflowStore
         await using var connScope = await WorkflowConnectionScope.OpenAsync(dataSource, cancellationToken);
         var conn = connScope.Connection;
         await using var tx = await conn.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
-        await using (var lockRun = new NpgsqlCommand(
+        await using var batch = new NpgsqlBatch(conn, tx);
+        var park = new NpgsqlBatchCommand(
             """
-            SELECT 1
-            FROM (
-                SELECT k.*
-                FROM bifrost_server.workflow_run AS k
-                WHERE k.tenant = $1 AND k.workflow_name = $2 AND k.workflow_version = $3
-                  AND k.scope >= $4 AND k.scope <= $4
-                ORDER BY k.tenant COLLATE "C", k.workflow_name COLLATE "C", k.workflow_version, k.scope COLLATE "C"
-                LIMIT 1
-            ) AS wr
-            WHERE wr.generation = $5 AND wr.revision = $6 AND wr.status = 'Running' AND wr.lease_id IS NULL
-              AND (wr.active_work_id IS NULL OR wr.active_work_id = $7)
-            FOR NO KEY UPDATE
-            """,
-            conn,
-            tx))
-        {
-            PgParamBuilder.For(lockRun.Parameters)
-                .Text(tenant)
-                .Text(run.WorkflowName)
-                .Int(run.WorkflowVersion)
-                .Text(run.Scope)
-                .BigInt(run.Generation)
-                .Int(revision)
-                .Uuid(workId);
-            if (await lockRun.ExecuteScalarAsync(cancellationToken) is null)
-            {
-                return null;
-            }
-        }
-
-        await using (var lockIntent = new NpgsqlCommand(
-            """
-            SELECT 1
-            FROM bifrost_allocation.intent
-            WHERE tenant = $1 AND work_id = $2 AND lease_id = $3 AND outcome_kind IS NULL
-            FOR UPDATE
-            """,
-            conn,
-            tx))
-        {
-            PgParamBuilder.For(lockIntent.Parameters)
-                .Text(tenant)
-                .Uuid(workId)
-                .Uuid(leaseId);
-            if (await lockIntent.ExecuteScalarAsync(cancellationToken) is null ||
-                await ServerStepStore.HasUnconfirmedExternalEffectsInTransactionAsync(tx, tenant, invocationId, workId, cancellationToken))
-            {
-                return null;
-            }
-        }
-
-        await using var park = new NpgsqlCommand(
-            """
-            WITH sample AS MATERIALIZED (
+            WITH locked_run AS MATERIALIZED (
+                SELECT wr.run_tid
+                FROM (
+                    SELECT k.ctid AS run_tid, k.generation, k.revision, k.status, k.lease_id, k.active_work_id
+                    FROM bifrost_server.workflow_run AS k
+                    WHERE k.tenant = $1 AND k.workflow_name = $2 AND k.workflow_version = $3
+                      AND k.scope >= $4 AND k.scope <= $4
+                    ORDER BY k.tenant COLLATE "C", k.workflow_name COLLATE "C", k.workflow_version, k.scope COLLATE "C"
+                    LIMIT 1
+                ) AS wr
+                WHERE wr.generation = $13 AND wr.revision = $14 AND wr.status = 'Running' AND wr.lease_id IS NULL
+                  AND (wr.active_work_id IS NULL OR wr.active_work_id = $7)
+                FOR NO KEY UPDATE
+            ),
+            locked_intent AS MATERIALIZED (
+                SELECT i.tenant, i.work_id
+                FROM locked_run
+                JOIN bifrost_allocation.intent AS i
+                  ON i.tenant = $1 AND i.invocation_id = $6 AND i.work_id = $7 AND i.lease_id = $8 AND i.outcome_kind IS NULL
+                FOR UPDATE OF i
+            ),
+            sample AS MATERIALIZED (
                 SELECT clock_timestamp() AS now
+                FROM locked_intent
             ),
             ended AS (
                 UPDATE bifrost_allocation.intent AS i
@@ -458,14 +514,8 @@ internal sealed partial class ServerWorkflowStore
                     attempt = $9,
                     updated_at = e.now
                 FROM ended AS e
-                WHERE wr.ctid = (
-                    SELECT k.ctid
-                    FROM bifrost_server.workflow_run AS k
-                    WHERE k.tenant = $1 AND k.workflow_name = $2 AND k.workflow_version = $3
-                      AND k.scope >= $4 AND k.scope <= $4
-                    ORDER BY k.tenant COLLATE "C", k.workflow_name COLLATE "C", k.workflow_version, k.scope COLLATE "C"
-                    LIMIT 1
-                )
+                CROSS JOIN locked_run AS lr
+                WHERE wr.ctid = lr.run_tid
                 RETURNING e.admitted_at, e.now
             )
             INSERT INTO bifrost_server.workflow_queue
@@ -479,9 +529,7 @@ internal sealed partial class ServerWorkflowStore
                 not_before = EXCLUDED.not_before,
                 queue_kind = EXCLUDED.queue_kind
             RETURNING not_before
-            """,
-            conn,
-            tx);
+            """);
         PgParamBuilder.For(park.Parameters)
             .Text(tenant)
             .Text(run.WorkflowName)
@@ -494,9 +542,16 @@ internal sealed partial class ServerWorkflowStore
             .Int(attempts)
             .Interval(delay)
             .Uuid(Guid.CreateVersion7())
-            .Uuid(Guid.CreateVersion7());
+            .Uuid(Guid.CreateVersion7())
+            .BigInt(run.Generation)
+            .Int(revision);
+        batch.BatchCommands.Add(park);
+        var unconfirmed = new NpgsqlBatchCommand(ServerStepStore.HasUnconfirmedEffectSql);
+        PgParamBuilder.For(unconfirmed.Parameters).Text(tenant).Uuid(invocationId).Uuid(workId);
+        batch.BatchCommands.Add(unconfirmed);
+
         DateTimeOffset due;
-        await using (var reader = await park.ExecuteReaderAsync(cancellationToken))
+        await using (var reader = await batch.ExecuteReaderAsync(cancellationToken))
         {
             if (!await reader.ReadAsync(cancellationToken))
             {
@@ -504,6 +559,10 @@ internal sealed partial class ServerWorkflowStore
             }
 
             due = await reader.GetFieldValueAsync<DateTimeOffset>(0, cancellationToken);
+            if (!await reader.NextResultAsync(cancellationToken) || !await reader.ReadAsync(cancellationToken) || reader.GetBoolean(0))
+            {
+                return null;
+            }
         }
 
         await FencedCommit.CommitOnceAsync(tx, cancellationToken);
@@ -553,48 +612,115 @@ internal sealed partial class ServerWorkflowStore
         var runs = new List<InspectedServerRunRow>();
         await using var connectionScope = await WorkflowConnectionScope.OpenAsync(dataSource, cancellationToken);
         var connection = connectionScope.Connection;
-        await using var cmd = new NpgsqlCommand(
-            """
+        const string tenantSql = """
             WITH open_runs AS (
                 SELECT wr.run_id, wr.tenant, wr.scope, wr.generation, wr.status, wr.current_node,
-                       COALESCE((SELECT jsonb_agg(cp.node_key ORDER BY cp.revision ASC)::text
-                                 FROM bifrost_server.workflow_checkpoint AS cp
-                                 WHERE cp.run_id = wr.run_id AND cp.node_key IS NOT NULL), '[]') AS visited_json,
-                       wr.started_at, wr.updated_at
-                FROM bifrost_server.workflow_run AS wr
-                WHERE wr.workflow_name = $1 AND wr.workflow_version = $2
-                  AND ($4::text IS NULL OR wr.tenant = $4::text)
-                  AND wr.status IN ('Running', 'Waiting', 'Paused', 'ReviewRequired')
+                       wr.started_at, wr.updated_at, true AS is_open
+                FROM (
+                    (
+                        SELECT wr.*
+                        FROM (
+                            SELECT pr.tenant, pr.workflow_name, pr.workflow_version, pr.scope, pr.started_at
+                            FROM bifrost_server.workflow_parked_run AS pr
+                            WHERE pr.tenant COLLATE "C" >= $4::text AND pr.tenant COLLATE "C" <= $4::text
+                              AND pr.workflow_name COLLATE "C" = $1 AND pr.workflow_version = $2
+                            ORDER BY pr.tenant COLLATE "C", pr.workflow_name COLLATE "C", pr.workflow_version, pr.started_at DESC
+                        ) AS pr
+                        JOIN bifrost_server.workflow_run AS wr
+                          ON wr.tenant = pr.tenant
+                         AND wr.workflow_name = pr.workflow_name
+                         AND wr.workflow_version = pr.workflow_version
+                         AND wr.scope >= pr.scope
+                         AND wr.scope <= pr.scope
+                        WHERE wr.status IN ('Waiting', 'Paused', 'ReviewRequired')
+                        ORDER BY pr.started_at DESC
+                        LIMIT $3
+                    )
+                    UNION ALL
+                    (
+                        SELECT wr.*
+                        FROM bifrost_server.workflow_run AS wr
+                        WHERE wr.tenant COLLATE "C" >= $4::text AND wr.tenant COLLATE "C" <= $4::text
+                          AND wr.workflow_name COLLATE "C" = $1 AND wr.workflow_version = $2
+                          AND wr.status = 'Running'
+                          AND (EXISTS (SELECT 1 FROM bifrost_server.workflow_slot AS ws WHERE ws.tenant = $4::text LIMIT 1)
+                               OR EXISTS (SELECT 1 FROM bifrost_server.workflow_queue AS wq WHERE wq.tenant = $4::text AND wq.workflow_name = $1 AND wq.workflow_version = $2 LIMIT 1)
+                               OR EXISTS (SELECT 1 FROM bifrost_allocation.open_work AS ow WHERE ow.tenant = $4::text LIMIT 1))
+                        ORDER BY wr.tenant COLLATE "C" DESC, wr.workflow_name COLLATE "C" DESC, wr.workflow_version DESC, wr.started_at DESC
+                        LIMIT $3
+                    )
+                ) AS wr
+                ORDER BY wr.started_at DESC
+                LIMIT $3
             ),
             closed_runs AS (
                 SELECT wr.run_id, wr.tenant, wr.scope, wr.generation, wr.status, wr.current_node,
-                       COALESCE((SELECT jsonb_agg(cp.node_key ORDER BY cp.revision ASC)::text
-                                 FROM bifrost_server.workflow_checkpoint AS cp
-                                 WHERE cp.run_id = wr.run_id AND cp.node_key IS NOT NULL), '[]') AS visited_json,
-                       wr.started_at, wr.updated_at
+                       wr.started_at, wr.updated_at, false AS is_open
                 FROM bifrost_server.workflow_run AS wr
-                WHERE wr.workflow_name = $1 AND wr.workflow_version = $2
-                  AND ($4::text IS NULL OR wr.tenant = $4::text)
+                WHERE wr.tenant COLLATE "C" >= $4::text AND wr.tenant COLLATE "C" <= $4::text
+                  AND wr.workflow_name COLLATE "C" = $1 AND wr.workflow_version = $2
                   AND wr.status NOT IN ('Running', 'Waiting', 'Paused', 'ReviewRequired')
-                ORDER BY wr.updated_at DESC
+                ORDER BY wr.tenant COLLATE "C" DESC, wr.workflow_name COLLATE "C" DESC, wr.workflow_version DESC, wr.started_at DESC
                 LIMIT GREATEST(0, $3 - (SELECT count(*)::integer FROM open_runs))
-            )
-            SELECT run_id, tenant, scope, generation, status, current_node, visited_json, started_at, updated_at
-            FROM (
-                SELECT run_id, tenant, scope, generation, status, current_node, visited_json, started_at, updated_at
+            ),
+            combined AS (
+                SELECT run_id, tenant, scope, generation, status, current_node, started_at, updated_at, is_open
                 FROM open_runs
                 UNION ALL
-                SELECT run_id, tenant, scope, generation, status, current_node, visited_json, started_at, updated_at
+                SELECT run_id, tenant, scope, generation, status, current_node, started_at, updated_at, is_open
                 FROM closed_runs
-            ) AS combined
-            ORDER BY (combined.status IN ('Running', 'Waiting', 'Paused', 'ReviewRequired')) DESC, combined.updated_at DESC
-            """,
-            connection);
-        PgParamBuilder.For(cmd.Parameters)
+            )
+            SELECT c.run_id, c.tenant, c.scope, c.generation, c.status, c.current_node,
+                   COALESCE((SELECT jsonb_agg(cp.node_key ORDER BY cp.revision ASC)::text
+                             FROM bifrost_server.workflow_checkpoint AS cp
+                             WHERE cp.run_id = c.run_id AND cp.node_key IS NOT NULL), '[]') AS visited_json,
+                   c.started_at, c.updated_at
+            FROM combined AS c
+            ORDER BY c.is_open DESC, c.started_at DESC
+            """;
+        const string allTenantsSql = """
+            WITH open_runs AS (
+                SELECT wr.run_id, wr.tenant, wr.scope, wr.generation, wr.status, wr.current_node,
+                       wr.started_at, wr.updated_at, true AS is_open
+                FROM bifrost_server.workflow_run AS wr
+                WHERE wr.workflow_name COLLATE "C" = $1 AND wr.workflow_version = $2
+                  AND wr.status IN ('Running', 'Waiting', 'Paused', 'ReviewRequired')
+                ORDER BY wr.started_at DESC
+                LIMIT $3
+            ),
+            closed_runs AS (
+                SELECT wr.run_id, wr.tenant, wr.scope, wr.generation, wr.status, wr.current_node,
+                       wr.started_at, wr.updated_at, false AS is_open
+                FROM bifrost_server.workflow_run AS wr
+                WHERE wr.workflow_name = $1 AND wr.workflow_version = $2
+                  AND wr.status NOT IN ('Running', 'Waiting', 'Paused', 'ReviewRequired')
+                ORDER BY wr.started_at DESC
+                LIMIT GREATEST(0, $3 - (SELECT count(*)::integer FROM open_runs))
+            ),
+            combined AS (
+                SELECT run_id, tenant, scope, generation, status, current_node, started_at, updated_at, is_open
+                FROM open_runs
+                UNION ALL
+                SELECT run_id, tenant, scope, generation, status, current_node, started_at, updated_at, is_open
+                FROM closed_runs
+            )
+            SELECT c.run_id, c.tenant, c.scope, c.generation, c.status, c.current_node,
+                   COALESCE((SELECT jsonb_agg(cp.node_key ORDER BY cp.revision ASC)::text
+                             FROM bifrost_server.workflow_checkpoint AS cp
+                             WHERE cp.run_id = c.run_id AND cp.node_key IS NOT NULL), '[]') AS visited_json,
+                   c.started_at, c.updated_at
+            FROM combined AS c
+            ORDER BY c.is_open DESC, c.started_at DESC
+            """;
+        await using var cmd = new NpgsqlCommand(tenant is not null ? tenantSql : allTenantsSql, connection);
+        var builder = PgParamBuilder.For(cmd.Parameters)
             .Text(workflow.Name)
             .Int(workflow.Version)
-            .Int(maxRuns)
-            .Text(tenant);
+            .Int(maxRuns);
+        if (tenant is not null)
+        {
+            builder.Text(tenant);
+        }
 
         await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
@@ -657,6 +783,19 @@ internal sealed partial class ServerWorkflowStore
         await genCmd.ExecuteNonQueryAsync(cancellationToken);
     }
 
+    internal static async Task VerifyAdmissionDeadlineBeforeCommitAsync(
+        NpgsqlTransaction tx,
+        DateTimeOffset admissionDeadline,
+        CancellationToken cancellationToken)
+    {
+        await using var check = new NpgsqlCommand("SELECT clock_timestamp() < $1", tx.Connection, tx);
+        PgParamBuilder.For(check.Parameters).TimestampTz(admissionDeadline);
+        if (await check.ExecuteScalarAsync(cancellationToken) is not true)
+        {
+            throw new TimeoutException("Workflow admission deadline elapsed before commit.");
+        }
+    }
+
     internal static async Task<bool> InsertNewWorkflowRunInTransactionAsync(
         NpgsqlTransaction tx,
         string tenant,
@@ -717,10 +856,11 @@ internal sealed partial class ServerWorkflowStore
             """
             INSERT INTO bifrost_server.workflow_signal AS saved
                 (tenant, workflow_name, workflow_version, scope, deduplication_id, signal_name, payload, consumed, payload_sha256)
-            VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, false, $8)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, false, $8)
             ON CONFLICT (tenant, workflow_name, workflow_version, scope, deduplication_id) DO UPDATE
             SET payload = saved.payload
-            WHERE saved.payload = EXCLUDED.payload AND saved.signal_name = EXCLUDED.signal_name
+            WHERE saved.signal_name = EXCLUDED.signal_name
+              AND (saved.payload = EXCLUDED.payload OR saved.payload::jsonb = EXCLUDED.payload::jsonb)
             """,
             tx.Connection,
             tx);
@@ -879,7 +1019,7 @@ internal sealed partial class ServerWorkflowStore
             WITH upserted AS (
                 INSERT INTO bifrost_server.workflow_checkpoint
                     (run_id, revision, generation, node_key, effect_scope, state_envelope, loop_iterations, staged_dispatch)
-                VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7::jsonb, $8::jsonb)
+                VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
                 ON CONFLICT (run_id, revision) DO UPDATE
                 SET generation = EXCLUDED.generation,
                     node_key = EXCLUDED.node_key,
@@ -902,7 +1042,7 @@ internal sealed partial class ServerWorkflowStore
             .Text(effectScope)
             .Text(stateJson)
             .Text(loopsJson)
-            .Jsonb(stagedJson);
+            .Text(stagedJson);
         await cmd.ExecuteNonQueryAsync(cancellationToken);
     }
 

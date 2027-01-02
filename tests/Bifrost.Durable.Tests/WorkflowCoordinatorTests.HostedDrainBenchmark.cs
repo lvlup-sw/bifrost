@@ -98,7 +98,7 @@ public sealed partial class WorkflowCoordinatorTests
                 configureProducer: services =>
                 {
                     services.AddSingleton(new DurableCompletionBatchOptions { MaxBatchSize = batch });
-                    services.AddSingleton(new DurableWorkflowOptions { BatchDispatch = mode != "visit", EnableEagerAdmission = mode == "visit" });
+                    services.AddSingleton(new DurableWorkflowOptions { BatchDispatch = mode != "visit" });
                 });
             var role = Fixture.Check(RoleArtifacts.Requirements(service.Dispatcher));
             var executor = new DrainExecutor(fixture, mode, role, workers, batch, slots, Ints("BIFROST_DURABLE_DRAIN_GRANT", "128")[0]);
@@ -113,9 +113,9 @@ public sealed partial class WorkflowCoordinatorTests
             }
 
             await ResetStatementsAsync(admin);
-            var (commitsBefore, walBefore) = await ReadCountersAsync(fixture.Database, database);
+            var (commitsBefore, walBefore) = await HostedDrainBenchmarkCounters.ReadAsync(fixture.Database, database);
             var elapsed = await executor.DrainAsync(runs * DrainStepsPerRun, TimeSpan.FromMinutes(30));
-            var (commitsAfter, walAfter) = await ReadCountersAsync(fixture.Database, database);
+            var (commitsAfter, walAfter) = await HostedDrainBenchmarkCounters.ReadAsync(fixture.Database, database);
             await DumpStatementsAsync(admin, database, $"{mode}-{runs}");
             return new(elapsed, runs * DrainStepsPerRun, commitsAfter - commitsBefore, walAfter - walBefore, executor.IdlePolls);
         }
@@ -181,21 +181,24 @@ public sealed partial class WorkflowCoordinatorTests
         }));
     }
 
-    private static async Task<(long Commits, long Wal)> ReadCountersAsync(NpgsqlDataSource source, string database)
+    private static class HostedDrainBenchmarkCounters
     {
-        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(source);
-        var connection = connectionScope.Connection;
-        await using (var flush = new NpgsqlCommand("SELECT pg_stat_force_next_flush()", connection))
+        public static async Task<(long Commits, long Wal)> ReadAsync(NpgsqlDataSource source, string database)
         {
-            await flush.ExecuteNonQueryAsync();
-        }
+            await using var connectionScope = await WorkflowConnectionScope.OpenAsync(source);
+            var connection = connectionScope.Connection;
+            await using (var flush = new NpgsqlCommand("SELECT pg_stat_force_next_flush()", connection))
+            {
+                await flush.ExecuteNonQueryAsync();
+            }
 
-        await using var read = new NpgsqlCommand(
-            "SELECT xact_commit, pg_wal_lsn_diff(pg_current_wal_lsn(), '0/0')::bigint FROM pg_stat_database WHERE datname = $1", connection);
-        PgParamBuilder.For(read.Parameters).Text(database);
-        await using var row = await read.ExecuteReaderAsync();
-        await row.ReadAsync();
-        return (row.GetInt64(0), row.GetInt64(1));
+            await using var read = new NpgsqlCommand(
+                "SELECT xact_commit, pg_wal_lsn_diff(pg_current_wal_lsn(), '0/0')::bigint FROM pg_stat_database WHERE datname = $1", connection);
+            PgParamBuilder.For(read.Parameters).Text(database);
+            await using var row = await read.ExecuteReaderAsync();
+            await row.ReadAsync();
+            return (row.GetInt64(0), row.GetInt64(1));
+        }
     }
 
     private static int[] Ints(string variable, string fallback) =>

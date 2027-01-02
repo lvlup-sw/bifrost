@@ -482,7 +482,7 @@ public sealed class ContinuationOptimizationParityTests
 
     private sealed class BorrowedBindings(JsonDocument document) : IContinuationBindings
     {
-        public JsonElement Invoke(BindingReference binding, ImmutableArray<JsonElement> arguments) => document.RootElement;
+        public JsonElement Invoke(BindingReference binding, ReadOnlySpan<JsonElement> arguments) => document.RootElement;
     }
 
     private static CompiledService CompileFixture()
@@ -575,7 +575,7 @@ public sealed class ContinuationOptimizationParityTests
 
         public ImmutableArray<ActivationComponent> Readers { get; }
 
-        public JsonElement Invoke(BindingReference binding, ImmutableArray<JsonElement> arguments, WorkflowActivationContext context)
+        public JsonElement Invoke(BindingReference binding, ReadOnlySpan<JsonElement> arguments, WorkflowActivationContext context)
         {
             if (binding.Id == "parity.deadline")
             {
@@ -605,7 +605,7 @@ public sealed class ContinuationOptimizationParityTests
     {
         private static readonly JsonElement TrueJson = ParseCloned("true");
 
-        public JsonElement Invoke(BindingReference binding, ImmutableArray<JsonElement> arguments)
+        public JsonElement Invoke(BindingReference binding, ReadOnlySpan<JsonElement> arguments)
         {
             var s = arguments[0];
             int outer = s.GetProperty("outer").GetInt32();
@@ -647,7 +647,7 @@ public sealed class ContinuationOptimizationParityTests
 
     private sealed class SimpleAddBindings : IContinuationBindings
     {
-        public JsonElement Invoke(BindingReference binding, ImmutableArray<JsonElement> arguments) =>
+        public JsonElement Invoke(BindingReference binding, ReadOnlySpan<JsonElement> arguments) =>
             binding.Id == "sig.add"
                 ? JsonSerializer.SerializeToElement(arguments[0].GetInt32() + arguments[1].GetInt32())
                 : throw new InvalidOperationException(binding.Id);
@@ -716,7 +716,7 @@ public sealed class ContinuationOptimizationParityTests
 
     private sealed class ThrowingContinuationBindings : IContinuationBindings
     {
-        public JsonElement Invoke(BindingReference binding, ImmutableArray<JsonElement> arguments) =>
+        public JsonElement Invoke(BindingReference binding, ReadOnlySpan<JsonElement> arguments) =>
             throw new NotSupportedException($"Portable workflow should not invoke C# binding '{binding.Id}'.");
     }
 
@@ -726,7 +726,7 @@ public sealed class ContinuationOptimizationParityTests
         private static readonly JsonElement FalseJson = ParseCloned("false");
         private static readonly JsonElement FixedDeadline = ParseCloned("\"9000-01-01T00:00:00.000Z\"");
 
-        public JsonElement Invoke(BindingReference binding, ImmutableArray<JsonElement> arguments)
+        public JsonElement Invoke(BindingReference binding, ReadOnlySpan<JsonElement> arguments)
         {
             if (binding.Id == "fn.deadline")
             {

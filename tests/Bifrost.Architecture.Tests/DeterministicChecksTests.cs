@@ -987,6 +987,364 @@ public class DeterministicChecksTests
             hits);
     }
 
+    /// <summary>
+    /// Check 22.1 (U-22): <c>WorkflowResultDocument</c> holds <c>JsonElement Payload</c>
+    /// directly with no parallel double-encoded <c>string Json</c> property or <c>JsonbPreserves</c> shim.
+    /// </summary>
+    [Test]
+    public async Task Check22_1_WorkflowResultDocumentHasNoDoubleEncodedJsonShim()
+    {
+        var shim = new Regex(@"\bJsonbPreserves\b|\brecord\s+(?:(?:class|struct)\s+)?WorkflowResultDocument\s*\([^)]*\bstring\s+Json\b", RegexOptions.CultureInvariant);
+        await Assert.That(shim.IsMatch("record WorkflowResultDocument(\n    string Json,\n    int Version);")).IsTrue();
+
+        var hits = new List<Hit>();
+        foreach (var file in RepoTree.Files("src", "*.cs"))
+        {
+            var source = File.ReadAllText(file);
+            if (!source.Contains("WorkflowResultDocument", StringComparison.Ordinal) && !source.Contains("JsonbPreserves", StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            var code = SourceText.StripCSharpCommentsAndStrings(source);
+            foreach (Match match in shim.Matches(code))
+            {
+                var line = code.AsSpan(0, match.Index).Count('\n') + 1;
+                hits.Add(new Hit(RepoTree.Relative(file), line, match.Value.Trim()));
+            }
+        }
+
+        await AssertNoHits(
+            "22.1",
+            "WorkflowResultDocument must carry JsonElement Payload directly without string Json or JsonbPreserves",
+            hits);
+    }
+
+    /// <summary>
+    /// Check 22.2 (U-22): compile-time manifest digests remove runtime <c>CarriesOwnDigest</c>
+    /// verification fallback flags across <c>Bifrost</c> and <c>Bifrost.Generators</c>.
+    /// </summary>
+    [Test]
+    public async Task Check22_2_NoCarriesOwnDigestRuntimeRehashFallback()
+    {
+        var files = RepoTree.Files(["src/Bifrost", "src/Bifrost.Generators"], "*.cs");
+        var hits = RepoTree.Grep(files, new Regex(@"\bCarriesOwnDigest\b", RegexOptions.CultureInvariant))
+            .Where(hit => !IsCommentLine(hit.Text))
+            .ToList();
+
+        await AssertNoHits(
+            "22.2",
+            "Manifest digests are baked at compile time; do not reintroduce CarriesOwnDigest",
+            hits);
+    }
+
+    /// <summary>
+    /// Check 22.3 (U-22): <c>WorkflowBudget</c> uses <c>EnumMap</c> rather than cloning
+    /// <c>Dictionary&lt;TEnum, TValue&gt;</c> during budget transitions.
+    /// </summary>
+    [Test]
+    public async Task Check22_3_WorkflowBudgetUsesEnumMapWithoutDictionaryCloning()
+    {
+        var budgetPath = RepoTree.RequireFile("src/Bifrost.Infrastructure/Budget/WorkflowBudget.cs");
+        var content = File.ReadAllText(budgetPath);
+
+        await Assert.That(content.Contains("EnumMap<", StringComparison.Ordinal)).IsTrue()
+            .Because("Check 22.3: WorkflowBudget must store resource usage in EnumMap<,>");
+
+        var hits = RepoTree.Grep([budgetPath], new Regex(@"\bnew\s+Dictionary<", RegexOptions.CultureInvariant))
+            .Where(hit => !IsCommentLine(hit.Text))
+            .ToList();
+
+        await AssertNoHits(
+            "22.3",
+            "WorkflowBudget must not clone Dictionary<,> instances; use EnumMap<,>",
+            hits);
+    }
+
+    /// <summary>
+    /// Check 22.4 (U-22): active PostgreSQL workflow kernel functions run on pooled
+    /// <c>NoResetOnClose=true</c> connections and must never issue <c>CREATE TEMP TABLE</c>.
+    /// </summary>
+    [Test]
+    public async Task Check22_4_NoTempTablesInWorkflowSchemaMigrations()
+    {
+        var files = RepoTree.Files("src/Bifrost.Schema/Workflow/Migrations", "*.cs");
+        await Assert.That(files).IsNotEmpty()
+            .Because("Check 22.4: workflow schema migrations directory must exist");
+
+        var hits = RepoTree.Grep(files, new Regex(@"\bCREATE\s+(?:TEMP|TEMPORARY)\s+TABLE\b", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase))
+            .ToList();
+
+        await AssertNoHits(
+            "22.4",
+            "Workflow kernel SQL functions must not create session temp tables under NoResetOnClose=true",
+            hits);
+    }
+
+    /// <summary>
+    /// Check 22.5 (U-22): <c>BFI029</c>–<c>BFI031</c> are registered in <c>BfiCatalog.cs</c>
+    /// bound to <c>U-22</c>, activated in <c>scopes.json</c>, and <c>exceptions.json</c> is empty.
+    /// </summary>
+    [Test]
+    public async Task Check22_5_U22AnalyzersAreRegisteredAndExceptionsRemainEmpty()
+    {
+        var catalogText = File.ReadAllText(RepoTree.RequireFile("eng/Bifrost.Analyzers/BfiCatalog.cs"));
+        var scopesText = File.ReadAllText(RepoTree.RequireFile("eng/Bifrost.Analyzers/scopes.json"));
+        var exceptionsText = File.ReadAllText(RepoTree.RequireFile("eng/conventions/exceptions.json"));
+
+        foreach (var id in new[] { "BFI029", "BFI030", "BFI031" })
+        {
+            await Assert.That(catalogText.Contains($"\"{id}\"", StringComparison.Ordinal)).IsTrue()
+                .Because($"Check 22.5: BfiCatalog.cs must define {id}");
+            await Assert.That(scopesText.Contains($"\"{id}\"", StringComparison.Ordinal)).IsTrue()
+                .Because($"Check 22.5: scopes.json must activate {id}");
+        }
+
+        await Assert.That(catalogText.Contains("\"U-22\"", StringComparison.Ordinal)).IsTrue()
+            .Because("Check 22.5: BfiCatalog.cs must bind U-22 rules to U-22");
+        await Assert.That(exceptionsText.Contains("\"exceptions\": []", StringComparison.Ordinal)).IsTrue()
+            .Because("Check 22.5: eng/conventions/exceptions.json must remain empty");
+    }
+
+    /// <summary>
+    /// Check 23.1 (U-23): <c>BFI032</c> and <c>BFT009</c> are registered against <c>U-23</c>,
+    /// activated across Rings 1–3, and no <c>[Obsolete]</c> or <c>@deprecated</c> symbol exists.
+    /// </summary>
+    [Test]
+    public async Task Check23_1_CleanBreakAnalyzersRegisteredAndZeroObsoleteOrDeprecated()
+    {
+        var catalogText = File.ReadAllText(RepoTree.RequireFile("eng/Bifrost.Analyzers/BfiCatalog.cs"));
+        var scopesText = File.ReadAllText(RepoTree.RequireFile("eng/Bifrost.Analyzers/scopes.json"));
+        var tsRulesText = File.ReadAllText(RepoTree.RequireFile("tools/conventions/bifrost-ts-rules.mjs"));
+        var exceptionsText = File.ReadAllText(RepoTree.RequireFile("eng/conventions/exceptions.json"));
+
+        await Assert.That(catalogText.Contains("\"BFI032\"", StringComparison.Ordinal)).IsTrue()
+            .Because("Check 23.1: BfiCatalog.cs must define BFI032");
+        await Assert.That(catalogText.Contains("\"U-23\"", StringComparison.Ordinal)).IsTrue()
+            .Because("Check 23.1: BfiCatalog.cs must bind U-23 rules to U-23");
+        await Assert.That(scopesText.Contains("\"BFI032\"", StringComparison.Ordinal)).IsTrue()
+            .Because("Check 23.1: scopes.json must activate BFI032");
+        await Assert.That(tsRulesText.Contains("\"BFT009\"", StringComparison.Ordinal)).IsTrue()
+            .Because("Check 23.1: bifrost-ts-rules.mjs must register BFT009");
+        await Assert.That(exceptionsText.Contains("\"exceptions\": []", StringComparison.Ordinal)).IsTrue()
+            .Because("Check 23.1: eng/conventions/exceptions.json must remain empty");
+
+        var csFiles = RepoTree.Files(["src", "tests", "eng"], "*.cs");
+        var obsoleteHits = RepoTree.Grep(csFiles, new Regex(@"^\s*\[(?:System\.)?Obsolete(?:Attribute)?\b", RegexOptions.CultureInvariant))
+            .Where(hit => !hit.Path.Equals("tests/Bifrost.Analyzers.Tests/CleanBreakRuleTests.cs", StringComparison.Ordinal))
+            .ToList();
+        await AssertNoHits("23.1", "no C# declaration may carry [Obsolete]; delete superseded APIs as clean breaks", obsoleteHits);
+    }
+
+    /// <summary>
+    /// Check 23.2 (U-23): wire and platform contracts do not retain orphaned <c>LegacyWork*</c>,
+    /// superseded <c>JobAttemptHistoryV1</c>, <c>ActionPropertyReferenceV2</c>, or <c>StepRuntime</c>.
+    /// </summary>
+    [Test]
+    public async Task Check23_2_SingleGenerationWireAndPlatformContracts()
+    {
+        var tspFiles = RepoTree.Files(["contracts", "src/Bifrost.Platform.Contracts"], "*.tsp");
+        await Assert.That(tspFiles).IsNotEmpty()
+            .Because("Check 23.2: TypeSpec contract sources must exist");
+
+        var hits = RepoTree.Grep(
+                tspFiles,
+                new Regex(@"\b(?:LegacyWork\w+|JobAttemptHistoryV1|JobAttemptEventV1|JobAttemptEventKindV1|ActionPropertyReferenceV2|StepRuntime)\b", RegexOptions.CultureInvariant))
+            .Where(hit => !IsCommentLine(hit.Text))
+            .ToList();
+
+        await AssertNoHits(
+            "23.2",
+            "TypeSpec contracts must keep one live generation per contract stem without orphaned LegacyWork* or forward-compat StepRuntime slots",
+            hits);
+    }
+
+    /// <summary>
+    /// Check 23.3 (U-23): binary envelopes, expression evaluation, and sleep serialization contain
+    /// no legacy JSON sniffing (<c>IsLegacyJsonStart</c>), duplicate expression fallbacks (<c>ApplyExpressionLegacy</c>),
+    /// or dummy <c>TimeSpan.Zero</c> sleep duration emissions.
+    /// </summary>
+    [Test]
+    public async Task Check23_3_NoLegacyCodecOrSleepUntilDummyFallbacks()
+    {
+        var codecFile = RepoTree.RequireFile("src/Shared/Compression/VersionedBlobCodec.cs");
+        var objectSetFile = RepoTree.RequireFile("src/Bifrost.Ontology/ObjectSets/InMemoryObjectSetProvider.cs");
+        var writerFile = RepoTree.RequireFile("src/Bifrost/Services/Compilation/PortableServiceWriter.cs");
+
+        var hits = RepoTree.Grep(
+                [codecFile, objectSetFile, writerFile],
+                new Regex(@"\b(?:IsLegacyJsonStart|ApplyExpressionLegacy)\b|WriteDurationLiteral\(json,\s*TimeSpan\.Zero\)", RegexOptions.CultureInvariant))
+            .Where(hit => !IsCommentLine(hit.Text))
+            .ToList();
+
+        await AssertNoHits(
+            "23.3",
+            "Remove legacy JSON format sniffing, duplicate legacy expression evaluators, and dummy TimeSpan.Zero sleep durations",
+            hits);
+    }
+
+    /// <summary>
+    /// Check 23.4 (U-23): <c>BFI033</c> is registered against <c>U-23</c> and enrolled across all Ring 1
+    /// product assemblies, <c>PG017</c> enforces SQL function reachability, and every <c>internal</c>
+    /// method in <c>src/Shared/</c> has at least one caller in <c>src/</c> (or <c>[TestSeam]</c>).
+    /// </summary>
+    [Test]
+    public async Task Check23_4_LiveProductionWiringEnrolledAndSharedHelpersWired()
+    {
+        var catalogText = File.ReadAllText(RepoTree.RequireFile("eng/Bifrost.Analyzers/BfiCatalog.cs"));
+        var scopesText = File.ReadAllText(RepoTree.RequireFile("eng/Bifrost.Analyzers/scopes.json"));
+        var pgGatesText = File.ReadAllText(RepoTree.RequireFile("tests/Bifrost.Architecture.Tests/PlPgSqlProtocolChecksTests.ConservationGates.cs"));
+
+        await Assert.That(catalogText.Contains("\"BFI033\"", StringComparison.Ordinal)).IsTrue()
+            .Because("Check 23.4: BfiCatalog.cs must define BFI033");
+        await Assert.That(scopesText.Contains("\"BFI033\"", StringComparison.Ordinal)).IsTrue()
+            .Because("Check 23.4: scopes.json must activate BFI033 across Ring 1");
+        await Assert.That(pgGatesText.Contains("Pg017_AllActiveSchemaFunctions_AreReachableFromProductionCodeOrTriggers_WithBrokenControl", StringComparison.Ordinal)).IsTrue()
+            .Because("Check 23.4: PlPgSqlProtocolChecksTests must enforce PG017");
+
+        var wordCounts = CountIdentifiersAcrossSrc();
+        var unwiredShared = FindUnwiredSharedInternalMethods(RepoTree.Files("src/Shared", "*.cs"), wordCounts);
+        await Assert.That(unwiredShared).IsEmpty()
+            .Because("Check 23.4: every internal method in src/Shared/ must have a live caller in src/ or a read-only [TestSeam]:\n" + string.Join("\n", unwiredShared));
+    }
+
+    /// <summary>
+    /// Check 23.5 (U-23): <c>BFI034</c> is registered against <c>U-23</c> and enrolled across all Ring 1
+    /// product assemblies, and <c>DefaultConfigurationParityTests</c> enforces out-of-the-box runtime
+    /// defaults and benchmark configuration parity.
+    /// </summary>
+    [Test]
+    public async Task Check23_5_OptimalDefaultsAndBenchmarkParityEnrolled()
+    {
+        var catalogText = File.ReadAllText(RepoTree.RequireFile("eng/Bifrost.Analyzers/BfiCatalog.cs"));
+        var scopesText = File.ReadAllText(RepoTree.RequireFile("eng/Bifrost.Analyzers/scopes.json"));
+        var parityTestsText = File.ReadAllText(RepoTree.RequireFile("tests/Bifrost.Architecture.Tests/DefaultConfigurationParityTests.cs"));
+
+        await Assert.That(catalogText.Contains("\"BFI034\"", StringComparison.Ordinal)).IsTrue()
+            .Because("Check 23.5: BfiCatalog.cs must define BFI034");
+        await Assert.That(scopesText.Contains("\"BFI034\"", StringComparison.Ordinal)).IsTrue()
+            .Because("Check 23.5: scopes.json must activate BFI034 across Ring 1");
+        await Assert.That(parityTestsText.Contains("DefaultConstructedOptions_SatisfyOptimalRuntimeInvariants", StringComparison.Ordinal)).IsTrue()
+            .Because("Check 23.5: DefaultConfigurationParityTests must verify zero-config runtime option defaults");
+    }
+
+    private static readonly Regex CSharpWordPattern = new(@"\b[A-Za-z_][A-Za-z0-9_]*\b", RegexOptions.CultureInvariant);
+
+    private static readonly Regex SharedInternalMethodPattern = new(
+        @"^[ \t]*internal\s+(?:static\s+|async\s+|sealed\s+|override\s+|virtual\s+|unsafe\s+|readonly\s+|new\s+|partial\s+)*(?:[A-Za-z0-9_<>,.?\[\]() ]+?)\s+(?<name>[A-Za-z_][A-Za-z0-9_]*)\s*(?:<[A-Za-z0-9_,\s]+>)?\s*\(",
+        RegexOptions.CultureInvariant | RegexOptions.Multiline);
+
+    private static readonly Regex SharedTypeDeclPattern = new(
+        @"\b(?:class|record|struct|interface|delegate|enum)\s+(?<name>[A-Za-z_][A-Za-z0-9_]*)",
+        RegexOptions.CultureInvariant);
+
+    private static readonly HashSet<string> SkippedSharedMethodNames = new(StringComparer.Ordinal)
+    {
+        "if",
+        "for",
+        "foreach",
+        "while",
+        "switch",
+        "catch",
+        "using",
+        "lock",
+        "return",
+        "new",
+        "nameof",
+        "typeof",
+        "sizeof",
+        "Dispose",
+        "DisposeAsync",
+        "GetEnumerator",
+        "MoveNext",
+        "MoveNextAsync",
+        "Deconstruct",
+        "ToString",
+        "Equals",
+        "GetHashCode",
+    };
+
+    private static Dictionary<string, int> CountIdentifiersAcrossSrc()
+    {
+        var counts = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (var file in RepoTree.Files("src", "*.cs"))
+        {
+            AddIdentifierCounts(File.ReadAllText(file), counts);
+        }
+
+        return counts;
+    }
+
+    private static void AddIdentifierCounts(string text, Dictionary<string, int> counts)
+    {
+        foreach (Match match in CSharpWordPattern.Matches(text))
+        {
+            string word = match.Value;
+            counts[word] = counts.GetValueOrDefault(word) + 1;
+        }
+    }
+
+    private static List<string> FindUnwiredSharedInternalMethods(
+        IEnumerable<string> sharedFiles,
+        Dictionary<string, int> wordCounts)
+    {
+        var unwired = new List<string>();
+        foreach (var file in sharedFiles)
+        {
+            CollectUnwiredSharedMethodsInFile(file, wordCounts, unwired);
+        }
+
+        return unwired;
+    }
+
+    private static void CollectUnwiredSharedMethodsInFile(
+        string file,
+        Dictionary<string, int> wordCounts,
+        List<string> unwired)
+    {
+        string text = File.ReadAllText(file);
+        var declaredTypes = CollectDeclaredTypeNames(text);
+        foreach (Match match in SharedInternalMethodPattern.Matches(text))
+        {
+            if (IsUnwiredSharedMethodMatch(text, match, declaredTypes, wordCounts, out string name))
+            {
+                unwired.Add($"{RepoTree.Relative(file)}: internal method '{name}' has zero callers in src/.");
+            }
+        }
+    }
+
+    private static HashSet<string> CollectDeclaredTypeNames(string text)
+    {
+        var set = new HashSet<string>(StringComparer.Ordinal);
+        foreach (Match match in SharedTypeDeclPattern.Matches(text))
+        {
+            set.Add(match.Groups["name"].Value);
+        }
+
+        return set;
+    }
+
+    private static bool IsUnwiredSharedMethodMatch(
+        string text,
+        Match match,
+        HashSet<string> declaredTypes,
+        Dictionary<string, int> wordCounts,
+        out string name)
+    {
+        name = match.Groups["name"].Value;
+        if (SkippedSharedMethodNames.Contains(name)
+            || declaredTypes.Contains(name)
+            || SharedTypeDeclPattern.IsMatch(match.Value))
+        {
+            return false;
+        }
+
+        int prefixStart = Math.Max(0, match.Index - 240);
+        string prefix = text.Substring(prefixStart, match.Index - prefixStart);
+        return !prefix.Contains("TestSeam", StringComparison.Ordinal)
+            && wordCounts.GetValueOrDefault(name) <= 1;
+    }
+
     private static bool IsCommentLine(string line)
     {
         var trimmed = line.TrimStart();

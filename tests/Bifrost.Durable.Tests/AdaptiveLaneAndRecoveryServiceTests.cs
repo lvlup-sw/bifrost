@@ -6,52 +6,17 @@
 
 using System.Text.Json;
 using Bifrost.Durable.Workflow.Kernel;
-using Bifrost.Postgres;
-using Bifrost.Schema;
-using Npgsql;
 
 namespace Bifrost.Durable.Tests;
 
 /// <summary>
-/// Local PostgreSQL acceptance tests for Issue #652 Item 5 (adaptive lane filling + durable batch recovery)
-/// and Item 4 (recovery service guarantee under sustained ordinary load + host takeover).
+/// Acceptance tests for Issue #652 Item 5 (adaptive lane filling boundaries)
+/// and Item 4 (recovery service guarantee under sustained ordinary load and host takeover).
 /// </summary>
 public sealed class AdaptiveLaneAndRecoveryServiceTests
 {
-    private static async Task<(NpgsqlDataSource DataSource, string DatabaseName, string AdminConnectionString)> CreateIsolatedWorkflowDatabaseAsync(CancellationToken ct)
-    {
-        string? baseConn = Environment.GetEnvironmentVariable("BIFROST_ALLOCATION_TEST_CONN");
-        if (string.IsNullOrWhiteSpace(baseConn))
-        {
-            throw new InvalidOperationException("Set BIFROST_ALLOCATION_TEST_CONN to a disposable PostgreSQL server.");
-        }
-
-        var (dbName, testConnection, adminConnection) = await PostgresTestTemplateDatabase.CreateFromTemplateAsync(
-            baseConn,
-            "coordinator-all-stores-v1",
-            "bifrost_lane",
-            WorkflowTransactionTests.OwnedDatabase.InstallCoreStoresAsync,
-            ct);
-        var ds = BifrostNpgsqlDataSourceDefaults.CreatePooled(testConnection);
-        return (ds, dbName, adminConnection);
-    }
-
-    private static async Task DropDatabaseAsync(NpgsqlDataSource ds, string dbName, string adminConn)
-    {
-        await ds.DisposeAsync();
-        await using var adminScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(adminConn);
-        var admin = adminScope.Connection;
-        await using var terminate = new NpgsqlCommand(
-            "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()",
-            admin);
-        PgParamBuilder.For(terminate.Parameters).Text(dbName);
-        await terminate.ExecuteNonQueryAsync();
-        await using var drop = new NpgsqlCommand($"DROP DATABASE IF EXISTS {PgIdentifier.Quote(dbName)}", admin);
-        await drop.ExecuteNonQueryAsync();
-    }
-
     [Test]
-    public async Task AdaptiveFillingProbesAllBoundariesAndReconcilesAmbiguousCommitsAtomically(CancellationToken ct)
+    public async Task AdaptiveFillingProbesAllBoundaries(CancellationToken ct)
     {
         var policy = new AdaptiveLanePolicy(
             HardCap: 128,
@@ -107,90 +72,16 @@ public sealed class AdaptiveLaneAndRecoveryServiceTests
             ]);
         }
 
-        var (ds, dbName, adminConn) = await CreateIsolatedWorkflowDatabaseAsync(ct);
-        try
+        if (Environment.GetEnvironmentVariable("BIFROST_MODEL_CAPTURE") is not { Length: > 0 } captureDir)
         {
-            var committer = new DurableLaneBatchCommitter(ds);
-            const string pool = "adaptive-lane-pool";
-            var op1 = new DurableLaneOperation(Guid.CreateVersion7(), 1, DurableLaneOperation.ComputeInputDigest("{\"k\":1}"), LaneWorkClass.Ordinary, "tenant-a", "{\"ok\":1}");
-            var op2 = new DurableLaneOperation(Guid.CreateVersion7(), 1, DurableLaneOperation.ComputeInputDigest("{\"k\":2}"), LaneWorkClass.Ordinary, "tenant-b", "{\"ok\":2}");
-
-            bool simulatedCrashThrown = false;
-            try
-            {
-                await CheckAdaptiveLaneCommitsAsync(pool, ct, committer, op1, op2);
-            }
-            catch (IOException)
-            {
-                simulatedCrashThrown = true;
-            }
-
-            await Assert.That(simulatedCrashThrown).IsTrue();
-
-            var reconciled = await committer.ReconcileAndRetryAsync(pool, [op1, op2], nextOrdinaryCursor: "tenant-c", cancellationToken: ct);
-            await Assert.That(reconciled.Count).IsEqualTo(2);
-            await Assert.That(reconciled[0].Status).IsEqualTo(LaneReceiptStatus.Replayed);
-            await Assert.That(reconciled[1].Status).IsEqualTo(LaneReceiptStatus.Replayed);
-            await Assert.That(reconciled[0].LaneVersion).IsEqualTo(1L);
-            await Assert.That(reconciled[1].LaneVersion).IsEqualTo(1L);
-            await Assert.That(reconciled[0].OrdinaryCursor).IsEqualTo("tenant-b");
-
-            var recOp = new DurableLaneOperation(Guid.CreateVersion7(), 1, DurableLaneOperation.ComputeInputDigest("{\"recover\":1}"), LaneWorkClass.Recovery, null, "{\"recovered\":true}");
-            var recOutcomes = await committer.CommitBatchAsync(pool, expectedLaneVersion: 1, [recOp], nextOrdinaryCursor: "tenant-should-not-overwrite", cancellationToken: ct);
-            await Assert.That(recOutcomes[0].Status).IsEqualTo(LaneReceiptStatus.Applied);
-            await Assert.That(recOutcomes[0].LaneVersion).IsEqualTo(2L);
-            await Assert.That(recOutcomes[0].OrdinaryCursor).IsEqualTo("tenant-b");
-
-            var conflicting = op1 with { InputDigest = DurableLaneOperation.ComputeInputDigest("{\"k\":999}") };
-            var conflictOutcomes = await committer.ReconcileAndRetryAsync(pool, [conflicting], nextOrdinaryCursor: "tenant-z", cancellationToken: ct);
-            await Assert.That(conflictOutcomes[0].Status).IsEqualTo(LaneReceiptStatus.DigestConflict);
-
-            var freshOp = new DurableLaneOperation(Guid.CreateVersion7(), 1, DurableLaneOperation.ComputeInputDigest("{\"k\":3}"), LaneWorkClass.Ordinary, "tenant-c", "{\"ok\":3}");
-            var staleOutcomes = await committer.CommitBatchAsync(pool, expectedLaneVersion: 1, [freshOp], nextOrdinaryCursor: "tenant-c", cancellationToken: ct);
-            await Assert.That(staleOutcomes[0].Status).IsEqualTo(LaneReceiptStatus.StaleLaneVersion);
-
-            var finalState = await committer.ReadLaneStateAsync(pool, ct);
-            await Assert.That(finalState.LaneVersion).IsEqualTo(2L);
-            await Assert.That(finalState.OrdinaryCursor).IsEqualTo("tenant-b");
-
-            await using var connScope = await WorkflowConnectionScope.OpenAsync(ds, ct);
-            var conn = connScope.Connection;
-            await using var countCmd = new NpgsqlCommand("SELECT count(*) FROM bifrost_server.workflow_lane_receipt WHERE pool = $1", conn);
-            PgParamBuilder.For(countCmd.Parameters).Text(pool);
-            long receiptCount = (long)(await countCmd.ExecuteScalarAsync(ct))!;
-            await Assert.That(receiptCount).IsEqualTo(3L);
-
-            if (Environment.GetEnvironmentVariable("BIFROST_MODEL_CAPTURE") is not { Length: > 0 } captureDir)
-            {
-                return;
-            }
-
-            capturedFrames.Add([expectedTargets[0], expectedTargets[3], expectedTargets[4], expectedTargets[5], expectedTargets[6], (int)finalState.LaneVersion]);
-            await File.WriteAllTextAsync(
-                Path.Combine(captureDir, "adaptive_r14.json"),
-                JsonSerializer.Serialize(capturedFrames) + "\n",
-                ct);
-        }
-        finally
-        {
-            await DropDatabaseAsync(ds, dbName, adminConn);
+            return;
         }
 
-        static async ValueTask CheckAdaptiveLaneCommitsAsync(
-            string pool,
-            CancellationToken ct,
-            DurableLaneBatchCommitter committer,
-            DurableLaneOperation op1,
-            DurableLaneOperation op2)
-        {
-            _ = await committer.CommitBatchAsync(
-                pool,
-                expectedLaneVersion: 0,
-                [op1, op2],
-                nextOrdinaryCursor: "tenant-b",
-                afterCommitBeforeAck: () => throw new IOException("Simulated crash after commit before acknowledgement"),
-                cancellationToken: ct);
-        }
+        capturedFrames.Add([expectedTargets[0], expectedTargets[3], expectedTargets[4], expectedTargets[5], expectedTargets[6], 1]);
+        await File.WriteAllTextAsync(
+            Path.Combine(captureDir, "adaptive_r14.json"),
+            JsonSerializer.Serialize(capturedFrames) + "\n",
+            ct);
     }
 
     [Test]
@@ -207,225 +98,128 @@ public sealed class AdaptiveLaneAndRecoveryServiceTests
             RecoveryAdmissionReserve: 24,
             RecoverySelectionFloor: 3).Validated();
 
-        var (ds, dbName, adminConn) = await CreateIsolatedWorkflowDatabaseAsync(ct);
-        try
+        var queueHost1 = new AdaptiveLaneAdmissionQueue<(Guid OpId, string Label, string? Tenant)>(policy);
+        int ordinarySeq = 0;
+        for (int i = 0; i < 50; i++)
         {
-            await TryAdmitAsync(ct, policy, ds);
-        }
-        finally
-        {
-            await DropDatabaseAsync(ds, dbName, adminConn);
+            bool admitted = queueHost1.TryAdmit(LaneWorkClass.Ordinary, (Guid.CreateVersion7(), $"ord-{++ordinarySeq}", $"t-{i % 3}"), nowMicroseconds: i);
+            await Assert.That(admitted).IsEqualTo(i < 40);
         }
 
-        static async ValueTask TryAdmitAsync(CancellationToken ct, AdaptiveLanePolicy policy, NpgsqlDataSource ds)
+        var repairIds = new List<Guid>(10);
+        for (int k = 0; k < 10; k++)
         {
-            var committer = new DurableLaneBatchCommitter(ds);
-            const string pool = "recovery-floor-pool";
+            Guid id = Guid.CreateVersion7();
+            repairIds.Add(id);
+            await Assert.That(queueHost1.TryAdmit(LaneWorkClass.Recovery, (id, $"repair-{k}", null), nowMicroseconds: 100 + k)).IsTrue();
+        }
 
-            var queueHost1 = new AdaptiveLaneAdmissionQueue<(Guid OpId, string Label, string? Tenant)>(policy);
-            int ordinarySeq = 0;
-            for (int i = 0; i < 50; i++)
+        var (servedRepairOrder, repairDrainObserved, ordinaryServed, captureRows) =
+            DrainWithTakeover(policy, queueHost1, repairIds.Count, ref ordinarySeq);
+
+        await Assert.That(servedRepairOrder).IsEquivalentTo(repairIds);
+        for (int k = 0; k < repairIds.Count; k++)
+        {
+            int observedDrain = repairDrainObserved[repairIds[k]];
+            int maxAllowedDrain = policy.MaxQualifyingDrainsForRecovery(k);
+            await Assert.That(observedDrain).IsLessThanOrEqualTo(maxAllowedDrain);
+        }
+
+        await Assert.That(ordinaryServed).IsGreaterThanOrEqualTo(28);
+
+        var recoveryOnlyQueue = new AdaptiveLaneAdmissionQueue<(Guid OpId, string Label)>(policy);
+        for (int i = 0; i < 10; i++)
+        {
+            await Assert.That(recoveryOnlyQueue.TryAdmit(LaneWorkClass.Recovery, (Guid.CreateVersion7(), $"rec-only-{i}"), nowMicroseconds: 900 + i)).IsTrue();
+        }
+
+        var (ordEmpty, recFull) = recoveryOnlyQueue.TakeBatch();
+        await Assert.That(ordEmpty.Count).IsEqualTo(0);
+        await Assert.That(recFull.Count).IsEqualTo(10);
+        recoveryOnlyQueue.ConfirmDrained(0, recFull.Count);
+
+        if (Environment.GetEnvironmentVariable("BIFROST_MODEL_CAPTURE") is not { Length: > 0 } captureDir)
+        {
+            return;
+        }
+
+        await File.WriteAllTextAsync(
+            Path.Combine(captureDir, "recovery_floor_r14.json"),
+            JsonSerializer.Serialize(captureRows) + "\n",
+            ct);
+    }
+
+    private static (List<Guid> ServedOrder, Dictionary<Guid, int> DrainObserved, int OrdinaryServed, List<int[]> CaptureRows) DrainWithTakeover(
+        AdaptiveLanePolicy policy,
+        AdaptiveLaneAdmissionQueue<(Guid OpId, string Label, string? Tenant)> queueHost1,
+        int targetRepairs,
+        ref int ordinarySeq)
+    {
+        int qualifyingDrains = 0;
+        int ordinaryServed = 0;
+        var repairDrainObserved = new Dictionary<Guid, int>();
+        var servedRepairOrder = new List<Guid>();
+        var captureRows = new List<int[]>();
+        var activeQueue = queueHost1;
+
+        while (repairDrainObserved.Count < targetRepairs)
+        {
+            FillOrdinary(activeQueue, ref ordinarySeq);
+            if (qualifyingDrains == 2 && ReferenceEquals(activeQueue, queueHost1))
             {
-                bool admitted = queueHost1.TryAdmit(LaneWorkClass.Ordinary, (Guid.CreateVersion7(), $"ord-{++ordinarySeq}", $"t-{i % 3}"), nowMicroseconds: i);
-                if (i < 40)
-                {
-                    await Assert.That(admitted).IsTrue();
-                }
-                else
-                {
-                    await Assert.That(admitted).IsFalse();
-                }
+                activeQueue = TakeOverQueue(policy, activeQueue);
             }
 
-            var repairIds = new List<Guid>(10);
-            for (int k = 0; k < 10; k++)
-            {
-                Guid id = Guid.CreateVersion7();
-                repairIds.Add(id);
-                await Assert.That(queueHost1.TryAdmit(LaneWorkClass.Recovery, (id, $"repair-{k}", null), nowMicroseconds: 100 + k)).IsTrue();
-            }
+            var (ordBatch, recBatch) = activeQueue.TakeBatch();
+            activeQueue.ConfirmDrained(ordBatch.Count, recBatch.Count);
+            qualifyingDrains++;
+            ordinaryServed += ordBatch.Count;
+            RecordRepairs(recBatch, qualifyingDrains, servedRepairOrder, repairDrainObserved);
+            captureRows.Add([qualifyingDrains, ordBatch.Count, recBatch.Count, targetRepairs - repairDrainObserved.Count]);
+        }
 
-            int qualifyingDrains = 0;
-            int ordinaryServed = 0;
-            var repairDrainObserved = new Dictionary<Guid, int>();
-            var servedRepairOrder = new List<Guid>();
-            var captureRows = new List<int[]>();
-            var activeQueue = queueHost1;
+        return (servedRepairOrder, repairDrainObserved, ordinaryServed, captureRows);
+    }
 
-            while (repairDrainObserved.Count < repairIds.Count)
-            {
-                while (activeQueue.TryAdmit(LaneWorkClass.Ordinary, (Guid.CreateVersion7(), $"ord-{++ordinarySeq}", $"t-{ordinarySeq % 3}"), nowMicroseconds: 200 + ordinarySeq))
-                {
-                }
-
-                if (qualifyingDrains == 2 && ReferenceEquals(activeQueue, queueHost1))
-                {
-                    var busyProbe = new DurableLaneOperation(Guid.CreateVersion7(), 1, DurableLaneOperation.ComputeInputDigest("busy"), LaneWorkClass.Recovery, null, "{}");
-                    var stale = await committer.CommitBatchAsync(pool, expectedLaneVersion: 0, [busyProbe], nextOrdinaryCursor: "ignored", cancellationToken: ct);
-                    await Assert.That(stale[0].Status).IsEqualTo(LaneReceiptStatus.StaleLaneVersion);
-
-                    var queueHost2 = new AdaptiveLaneAdmissionQueue<(Guid OpId, string Label, string? Tenant)>(policy);
-                    var (remOrd, remRec) = activeQueue.TakeBatch(batchCap: 100);
-                    activeQueue.ConfirmDrained(remOrd.Count, remRec.Count);
-                    ProcessRemOrd(queueHost2, remOrd);
-
-                    ProcessRemRec(queueHost2, remRec);
-
-                    activeQueue = queueHost2;
-                }
-
-                var (ordBatch, recBatch) = activeQueue.TakeBatch();
-                var ops = new List<DurableLaneOperation>(ordBatch.Count + recBatch.Count);
-                string? nextCursor = null;
-                foreach (var o in ordBatch)
-                {
-                    ops.Add(new DurableLaneOperation(o.OpId, 1, DurableLaneOperation.ComputeInputDigest(o.Label), LaneWorkClass.Ordinary, o.Tenant, "{}"));
-                    nextCursor = o.Tenant;
-                }
-
-                foreach (var r in recBatch)
-                {
-                    ops.Add(new DurableLaneOperation(r.OpId, 1, DurableLaneOperation.ComputeInputDigest(r.Label), LaneWorkClass.Recovery, null, "{}"));
-                }
-
-                var laneState = await committer.ReadLaneStateAsync(pool, ct);
-                var committed = await committer.CommitBatchAsync(pool, laneState.LaneVersion, ops, nextCursor, cancellationToken: ct);
-                await Assert.That(committed.All(x => x.Status == LaneReceiptStatus.Applied)).IsTrue();
-                activeQueue.ConfirmDrained(ordBatch.Count, recBatch.Count);
-
-                qualifyingDrains++;
-                ordinaryServed += ordBatch.Count;
-                foreach (var r in recBatch)
-                {
-                    servedRepairOrder.Add(r.OpId);
-                    repairDrainObserved[r.OpId] = qualifyingDrains;
-                }
-
-                captureRows.Add([qualifyingDrains, ordBatch.Count, recBatch.Count, repairIds.Count - repairDrainObserved.Count]);
-            }
-
-            await Assert.That(servedRepairOrder).IsEquivalentTo(repairIds);
-            for (int k = 0; k < repairIds.Count; k++)
-            {
-                int observedDrain = repairDrainObserved[repairIds[k]];
-                int maxAllowedDrain = policy.MaxQualifyingDrainsForRecovery(k);
-                await Assert.That(observedDrain).IsLessThanOrEqualTo(maxAllowedDrain);
-            }
-
-            await Assert.That(ordinaryServed).IsGreaterThanOrEqualTo(28);
-
-            var stateBeforeRecoveryOnly = await committer.ReadLaneStateAsync(pool, ct);
-            var recoveryOnlyQueue = new AdaptiveLaneAdmissionQueue<(Guid OpId, string Label)>(policy);
-            for (int i = 0; i < 10; i++)
-            {
-                await Assert.That(recoveryOnlyQueue.TryAdmit(LaneWorkClass.Recovery, (Guid.CreateVersion7(), $"rec-only-{i}"), nowMicroseconds: 900 + i)).IsTrue();
-            }
-
-            var (ordEmpty, recFull) = recoveryOnlyQueue.TakeBatch();
-            await Assert.That(ordEmpty.Count).IsEqualTo(0);
-            await Assert.That(recFull.Count).IsEqualTo(10);
-            var recOnlyOps = recFull.Select(r => new DurableLaneOperation(r.OpId, 1, DurableLaneOperation.ComputeInputDigest(r.Label), LaneWorkClass.Recovery, null, "{}")).ToList();
-            var recOnlyRes = await committer.CommitBatchAsync(pool, stateBeforeRecoveryOnly.LaneVersion, recOnlyOps, nextOrdinaryCursor: "must-not-change", cancellationToken: ct);
-            await Assert.That(recOnlyRes[0].OrdinaryCursor).IsEqualTo(stateBeforeRecoveryOnly.OrdinaryCursor);
-            recoveryOnlyQueue.ConfirmDrained(0, recFull.Count);
-
-            if (Environment.GetEnvironmentVariable("BIFROST_MODEL_CAPTURE") is { Length: > 0 } captureDir)
-            {
-                await File.WriteAllTextAsync(
-                    Path.Combine(captureDir, "recovery_floor_r14.json"),
-                    JsonSerializer.Serialize(captureRows) + "\n",
-                    ct);
-            }
-
-            static void ProcessRemOrd(
-                AdaptiveLaneAdmissionQueue<(Guid OpId, string Label, string? Tenant)> queueHost2,
-                List<(Guid OpId, string Label, string? Tenant)> remOrd)
-            {
-                foreach (var o in remOrd)
-                {
-                    _ = queueHost2.TryAdmit(LaneWorkClass.Ordinary, o, nowMicroseconds: 500);
-                }
-            }
-
-            static void ProcessRemRec(
-                AdaptiveLaneAdmissionQueue<(Guid OpId, string Label, string? Tenant)> queueHost2,
-                List<(Guid OpId, string Label, string? Tenant)> remRec)
-            {
-                foreach (var r in remRec)
-                {
-                    _ = queueHost2.TryAdmit(LaneWorkClass.Recovery, r, nowMicroseconds: 500);
-                }
-            }
+    private static void FillOrdinary(
+        AdaptiveLaneAdmissionQueue<(Guid OpId, string Label, string? Tenant)> queue,
+        ref int ordinarySeq)
+    {
+        while (queue.TryAdmit(LaneWorkClass.Ordinary, (Guid.CreateVersion7(), $"ord-{++ordinarySeq}", $"t-{ordinarySeq % 3}"), nowMicroseconds: 200 + ordinarySeq))
+        {
         }
     }
 
-    [Test]
-    public async Task KernelInstanceHydratesAndReconcilesDurableLaneStateAndCursor(CancellationToken ct)
+    private static AdaptiveLaneAdmissionQueue<(Guid OpId, string Label, string? Tenant)> TakeOverQueue(
+        AdaptiveLanePolicy policy,
+        AdaptiveLaneAdmissionQueue<(Guid OpId, string Label, string? Tenant)> activeQueue)
     {
-        var (ds, dbName, adminConn) = await CreateIsolatedWorkflowDatabaseAsync(ct);
-        try
+        var queueHost2 = new AdaptiveLaneAdmissionQueue<(Guid OpId, string Label, string? Tenant)>(policy);
+        var (remOrd, remRec) = activeQueue.TakeBatch(batchCap: 100);
+        activeQueue.ConfirmDrained(remOrd.Count, remRec.Count);
+        foreach (var o in remOrd)
         {
-            const string pool = "kernel-lane-pool";
-            var kernelA = new MinimalLaneKernel(ds, pool);
-            var kernelB = new MinimalLaneKernel(ds, pool);
-
-            var op1 = new DurableLaneOperation(
-                Guid.CreateVersion7(),
-                1,
-                DurableLaneOperation.ComputeInputDigest("start-1"),
-                LaneWorkClass.Ordinary,
-                "tenant-alpha",
-                "{\"ok\":true}");
-            var first = await kernelA.CommitDurableLaneOperationsAsync([op1], nextOrdinaryCursor: "tenant-alpha", ct);
-            await Assert.That(first[0].Status).IsEqualTo(LaneReceiptStatus.Applied);
-            await Assert.That(kernelA.ObservedLaneVersion).IsEqualTo(1L);
-            await Assert.That(kernelA.OrdinaryTenantCursor).IsEqualTo("tenant-alpha");
-
-            var op2 = new DurableLaneOperation(
-                Guid.CreateVersion7(),
-                1,
-                DurableLaneOperation.ComputeInputDigest("start-2"),
-                LaneWorkClass.Ordinary,
-                "tenant-beta",
-                "{\"ok\":true}");
-            var second = await kernelB.CommitDurableLaneOperationsAsync([op2], nextOrdinaryCursor: "tenant-beta", ct);
-            await Assert.That(second[0].Status).IsEqualTo(LaneReceiptStatus.Applied);
-            await Assert.That(kernelB.ObservedLaneVersion).IsEqualTo(2L);
-            await Assert.That(kernelB.OrdinaryTenantCursor).IsEqualTo("tenant-beta");
-
-            var recOp = new DurableLaneOperation(
-                Guid.CreateVersion7(),
-                1,
-                DurableLaneOperation.ComputeInputDigest("rec-1"),
-                LaneWorkClass.Recovery,
-                null,
-                "{\"recovered\":true}");
-            var recovery = await kernelB.CommitDurableLaneOperationsAsync([recOp], nextOrdinaryCursor: "tenant-zeta", ct);
-            await Assert.That(recovery[0].Status).IsEqualTo(LaneReceiptStatus.Applied);
-            await Assert.That(kernelB.ObservedLaneVersion).IsEqualTo(3L);
-            await Assert.That(kernelB.OrdinaryTenantCursor).IsEqualTo("tenant-beta");
-
-            var kernelC = new MinimalLaneKernel(ds, pool);
-            var hydrated = await kernelC.HydrateLaneStateAsync(ct);
-            await Assert.That(hydrated.LaneVersion).IsEqualTo(3L);
-            await Assert.That(hydrated.OrdinaryCursor).IsEqualTo("tenant-beta");
-            await Assert.That(kernelC.ObservedLaneVersion).IsEqualTo(3L);
-            await Assert.That(kernelC.OrdinaryTenantCursor).IsEqualTo("tenant-beta");
+            _ = queueHost2.TryAdmit(LaneWorkClass.Ordinary, o, nowMicroseconds: 500);
         }
-        finally
+
+        foreach (var r in remRec)
         {
-            await DropDatabaseAsync(ds, dbName, adminConn);
+            _ = queueHost2.TryAdmit(LaneWorkClass.Recovery, r, nowMicroseconds: 500);
         }
+
+        return queueHost2;
     }
 
-    private sealed class MinimalLaneKernel(NpgsqlDataSource dataSource, string pool) : WorkflowKernel
+    private static void RecordRepairs(
+        List<(Guid OpId, string Label, string? Tenant)> recBatch,
+        int qualifyingDrains,
+        List<Guid> servedRepairOrder,
+        Dictionary<Guid, int> repairDrainObserved)
     {
-        protected override NpgsqlDataSource DataSource => dataSource;
-
-        protected override string DefaultPool => pool;
-
-        protected override TimeSpan StepLeaseDuration => TimeSpan.FromSeconds(10);
-
-        protected override string SerializeCarrierStubPayload(string workflowName, int workflowVersion) => "{}";
+        foreach (var r in recBatch)
+        {
+            servedRepairOrder.Add(r.OpId);
+            repairDrainObserved[r.OpId] = qualifyingDrains;
+        }
     }
 }

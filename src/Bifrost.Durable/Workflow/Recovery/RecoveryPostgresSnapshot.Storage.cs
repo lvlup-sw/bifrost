@@ -1,4 +1,7 @@
 using System.Collections.Immutable;
+using System.Text;
+using System.Text.Json;
+using Bifrost.Buffers;
 using Bifrost.Postgres;
 using Npgsql;
 
@@ -72,7 +75,7 @@ internal static partial class RecoveryPostgresSnapshot
             efStores.Add("workflow");
         }
 
-        var presentHistoryStores = await ReadLegacyMigrationsAndProbeHistoryAsync(
+        var presentHistoryStores = await ReadInstalledMigrationsAndProbeHistoryAsync(
             snapshot, installed, efStores, entries, cancellationToken);
         bool workflowHistoryVerified = presentHistoryStores.Count > 0 &&
             await ReadEfHistoryEntriesAsync(snapshot, presentHistoryStores, entries, cancellationToken);
@@ -109,10 +112,9 @@ internal static partial class RecoveryPostgresSnapshot
         {
             string text = rows.GetString(0);
             entries.Add(text);
-            using var row = Parse(text, "snapshot-migration-state-invalid");
-            if (row.RootElement[0].GetString() == "schema")
+            if (TryReadSchemaEntry(text, "snapshot-migration-state-invalid", out string? schemaName) && schemaName is not null)
             {
-                seenSchemas.Add(row.RootElement[1].GetString()!);
+                seenSchemas.Add(schemaName);
             }
         }
 
@@ -132,7 +134,7 @@ internal static partial class RecoveryPostgresSnapshot
         }
     }
 
-    private static async Task<List<string>> ReadLegacyMigrationsAndProbeHistoryAsync(
+    private static async Task<List<string>> ReadInstalledMigrationsAndProbeHistoryAsync(
         NpgsqlTransaction snapshot,
         List<string> installed,
         List<string> efStores,
@@ -232,5 +234,40 @@ internal static partial class RecoveryPostgresSnapshot
         }
 
         return count;
+    }
+
+    private static bool TryReadSchemaEntry(string text, string diagnostic, out string? schemaName)
+    {
+        schemaName = null;
+        int maxBytes = Encoding.UTF8.GetMaxByteCount(text.Length);
+        using var leased = maxBytes > 256 ? PooledArrayLease<byte>.Rent(maxBytes) : default;
+        Span<byte> buffer = maxBytes > 256 ? leased.Span : stackalloc byte[256];
+        int written = Encoding.UTF8.GetBytes(text, buffer);
+        try
+        {
+            var reader = new Utf8JsonReader(buffer[..written]);
+            if (!reader.Read() || reader.TokenType != JsonTokenType.StartArray
+                || !reader.Read() || reader.TokenType != JsonTokenType.String)
+            {
+                throw new RecoveryAssemblyFailure(diagnostic);
+            }
+
+            if (!reader.ValueTextEquals("schema"u8))
+            {
+                return false;
+            }
+
+            if (!reader.Read() || reader.TokenType != JsonTokenType.String || reader.GetString() is not { Length: > 0 } found)
+            {
+                throw new RecoveryAssemblyFailure(diagnostic);
+            }
+
+            schemaName = found;
+            return true;
+        }
+        catch (JsonException)
+        {
+            throw new RecoveryAssemblyFailure(diagnostic);
+        }
     }
 }

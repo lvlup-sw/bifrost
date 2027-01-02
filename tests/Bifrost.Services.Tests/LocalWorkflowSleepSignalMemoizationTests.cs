@@ -594,7 +594,7 @@ public sealed partial class LocalWorkflowSleepSignalMemoizationTests
 
     private sealed class TestBindings(DateTimeOffset anchor) : IContinuationBindings
     {
-        public JsonElement Invoke(BindingReference binding, ImmutableArray<JsonElement> arguments) =>
+        public JsonElement Invoke(BindingReference binding, ReadOnlySpan<JsonElement> arguments) =>
             binding.Id switch
             {
                 "coord.apply-signal" => JsonSerializer.SerializeToElement(

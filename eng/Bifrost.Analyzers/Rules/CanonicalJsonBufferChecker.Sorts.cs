@@ -26,6 +26,15 @@ internal sealed partial class CanonicalJsonBufferChecker
     public void CheckIndexerWrite(OperationAnalysisContext context)
     {
         var reference = (IPropertyReferenceOperation)context.Operation;
+        if (reference.Property.Name == "Name"
+            && this.zeroAllocTargets.Count > 0
+            && this.types.IsProperty(reference.Property.ContainingType)
+            && TypeNames.EnclosingIn(context.ContainingSymbol, this.zeroAllocTargets) is not null)
+        {
+            this.ReportTarget(context, "JsonProperty.Name", this.zeroAllocEntryPoint);
+            return;
+        }
+
         if (!reference.Property.IsIndexer || !IsSortedCollection(reference.Property.ContainingType))
         {
             return;

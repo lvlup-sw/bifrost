@@ -286,7 +286,11 @@ internal static partial class EmbeddedWorkflowKernelStore
         }
 
         var visit = WorkflowKernel.VisitId.From(transition.PreparedInvocationId ?? Guid.CreateVersion7());
-        WorkflowKernel.WaitDeadline? timeout = transition.WaitDelay is { } delay ? WorkflowKernel.WaitDeadline.After(delay) : null;
+        WorkflowKernel.WaitDeadline? timeout = transition.WaitUntil is { } until
+            ? WorkflowKernel.WaitDeadline.At(until)
+            : transition.WaitDelay is { } delay
+                ? WorkflowKernel.WaitDeadline.After(delay)
+                : null;
         WorkflowKernel.WakeToken? token = transition.WakeToken is { } wake ? WorkflowKernel.WakeToken.From(wake) : null;
         return transition.WaitKind switch
         {
@@ -351,7 +355,7 @@ internal static partial class EmbeddedWorkflowKernelStore
             Node = node,
             StateJson = transition.StateJson,
             LoopsJson = transition.LoopsJson,
-            StagedJson = transition.StagedJson,
+            StagedJson = transition.StagedDispatch.ToStoredJson(),
             Pool = pool,
             SideRecords = transition.SideRecords ?? [],
             CallerTransaction = callerTransaction,
@@ -490,7 +494,7 @@ internal static partial class EmbeddedWorkflowKernelStore
         else if (ToWaitTarget(transition) is { } wait && transition.NextNode is { } waitNode)
         {
             successor = WorkflowKernel.WaitSuccessor.WaitAt(
-                waitNode, wait, string.IsNullOrEmpty(transition.StagedJson) ? null : transition.StagedJson);
+                waitNode, wait, string.IsNullOrEmpty(transition.StagedDispatch.ToStoredJson()) ? null : transition.StagedDispatch.ToStoredJson());
         }
         else if (transition.NextNode is null)
         {
@@ -573,20 +577,7 @@ internal static partial class EmbeddedWorkflowKernelStore
         catch (Exception error) when (error is not OperationCanceledException)
         {
             var compositionFailure = FailureOfInput(error, input, transition.NextNode, expectedRevision);
-            var priorSides = transition.SideRecords;
-            transition = DurableCoordinator.ReviewEmbeddedKernelDecision(
-                expectedRevision,
-                transition.RunIdentity,
-                runOriginJson,
-                transition.StateElement,
-                transition.LoopIterations,
-                compositionFailure,
-                planNow);
-            if (priorSides is { Count: > 0 })
-            {
-                transition.Carry(priorSides);
-            }
-
+            transition = transition.ToReviewDecision(expectedRevision, runOriginJson, compositionFailure, planNow);
             return true;
         }
     }
@@ -608,7 +599,7 @@ internal static partial class EmbeddedWorkflowKernelStore
         WorkflowKernel.StepLeaseClaim? reserved = null;
         invocationId = transition.PreparedInvocationId ?? Guid.CreateVersion7();
         effectId = invocationId;
-        string? stagedJson = string.IsNullOrEmpty(transition.StagedJson) ? null : transition.StagedJson;
+        string? stagedJson = string.IsNullOrEmpty(transition.StagedDispatch.ToStoredJson()) ? null : transition.StagedDispatch.ToStoredJson();
         CarrierIntent? carrier = host.Service is { } carrierHost && carrierHost.TryGetPoolKernel(pool, out var carrierTarget)
             ? carrierHost.CarrierFor(carrierTarget, tenant, run, transition, continuation: true)
             : null;

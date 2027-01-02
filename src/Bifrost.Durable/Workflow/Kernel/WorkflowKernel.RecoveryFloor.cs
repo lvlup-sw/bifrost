@@ -12,53 +12,6 @@ namespace Bifrost.Durable.Workflow.Kernel;
 
 internal abstract partial class WorkflowKernel
 {
-    /// <summary>
-    /// Executes <c>bifrost_allocation.claim_mixed_floor_batch</c> under the classified persistence owner.
-    /// </summary>
-    internal static async Task<IReadOnlyList<MixedFloorClaim>> ClaimMixedFloorBatchCoreAsync(
-        NpgsqlTransaction transaction,
-        string pool,
-        int batchCapacity,
-        int recoveryFloor,
-        TimeSpan leaseDuration,
-        CancellationToken cancellationToken = default)
-    {
-        ArgumentNullException.ThrowIfNull(transaction);
-        ArgumentException.ThrowIfNullOrWhiteSpace(pool);
-        ArgumentOutOfRangeException.ThrowIfLessThan(recoveryFloor, 1, nameof(recoveryFloor));
-        ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(recoveryFloor, batchCapacity, nameof(recoveryFloor));
-
-        await using var cmd = new NpgsqlCommand(
-            "SELECT o_class, o_tenant, o_invocation_id, o_work_id, o_lease_id, o_lease_expires_at, o_ordinary_cursor, o_admitted_at, o_payload " +
-            "FROM bifrost_allocation.claim_mixed_floor_batch($1, $2, $3, $4)",
-            RequireOpenConnection(transaction),
-            transaction);
-        PgParamBuilder.For(cmd.Parameters)
-            .Text(pool)
-            .Int(batchCapacity)
-            .Int(recoveryFloor)
-            .Interval(leaseDuration);
-
-        var claims = new List<MixedFloorClaim>(batchCapacity);
-        await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
-        while (await reader.ReadAsync(cancellationToken))
-        {
-            var row = PgRowReader.Over(reader);
-            claims.Add(new MixedFloorClaim(
-                (LaneWorkClass)row.Int16(0),
-                row.String(1),
-                row.Guid(2),
-                row.Guid(3),
-                row.Guid(4),
-                row.DateTimeOffset(5),
-                row.StringOrNull(6),
-                row.DateTimeOffsetOrNull(7) ?? default,
-                row.StringOrEmpty(8)));
-        }
-
-        return claims;
-    }
-
     internal static async Task<bool> HasExpiredLeaseCoreAsync(
         NpgsqlConnection connection,
         string pool,
@@ -130,19 +83,5 @@ internal abstract partial class WorkflowKernel
         }
 
         return (total, recovery);
-    }
-
-    internal static async Task<string?> ReadOrdinaryCursorCoreAsync(
-        NpgsqlTransaction transaction,
-        string pool,
-        CancellationToken cancellationToken = default)
-    {
-        await using var cmd = new NpgsqlCommand(
-            "SELECT last_tenant FROM bifrost_allocation.pool_ordinary_cursor WHERE pool = $1",
-            RequireOpenConnection(transaction),
-            transaction);
-        PgParamBuilder.For(cmd.Parameters).Text(pool);
-        var result = await cmd.ExecuteScalarAsync(cancellationToken);
-        return result is string s ? s : null;
     }
 }

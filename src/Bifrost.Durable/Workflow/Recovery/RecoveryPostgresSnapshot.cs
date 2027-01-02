@@ -4,6 +4,7 @@ using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using Bifrost.Buffers;
 using Bifrost.Durable.Allocation;
 using Bifrost.Execution.Continuation;
 using Bifrost.Postgres;
@@ -51,41 +52,25 @@ internal static partial class RecoveryPostgresSnapshot
         var visits = await ReadPinnedVisitsAsync(snapshot, witness.Enrollment.DocumentSchema, definitions, cancellationToken);
         var resultSchemas = ImmutableHashSet.CreateBuilder<string>(StringComparer.Ordinal);
         var receipts = new List<ResultReceipt>();
-        await using (var readResults = Command(snapshot, "SELECT payload::text FROM bifrost_allocation.work_result WHERE service_schema = $1"))
+        await using (var readResults = Command(snapshot, "SELECT payload FROM bifrost_allocation.work_result WHERE service_schema = $1"))
         {
             PgParamBuilder.For(readResults.Parameters).Text(witness.Enrollment.DocumentSchema);
             await using var results = await readResults.ExecuteReaderAsync(cancellationToken);
             while (await results.ReadAsync(cancellationToken))
             {
-                using var payload = Parse(results.GetString(0), "result-document-invalid");
-                const string diagnostic = "result-activation-uncovered";
-                string id = ReadText(payload.RootElement, "Id", diagnostic, insensitive: true);
-                string activationId = ReadText(payload.RootElement, "ActivationId", diagnostic, insensitive: true);
-                string resultSchema = ReadText(payload.RootElement, "Schema", diagnostic, insensitive: true);
-                var location = ReadMember(payload.RootElement, "Address", diagnostic, insensitive: true);
-                var address = ReadDispatchAddress(location, location, diagnostic);
-                if (id.Length <= 33 || id[32] != ':' || !Guid.TryParseExact(id.AsSpan(0, 32), "N", out Guid work)
-                    || !long.TryParse(id.AsSpan(33), NumberStyles.None, CultureInfo.InvariantCulture, out long revision) || revision <= 0)
+                byte[] utf8 = PgRowReader.Over(results).Utf8Bytes(0);
+                var parsed = ParseResultDocumentUtf8(utf8);
+                if (!visits.TryGetValue((parsed.Address.Tenant, parsed.WorkId), out var pin)
+                    || pin.Address != parsed.Address
+                    || pin.ActivationId != parsed.ActivationId
+                    || pin.ResultSchema != parsed.ResultSchema)
                 {
-                    throw new RecoveryAssemblyFailure(diagnostic);
+                    throw new RecoveryAssemblyFailure("result-activation-uncovered");
                 }
 
-                if (!visits.TryGetValue((address.Tenant, work), out var pin)
-                    || pin.Address != address
-                    || pin.ActivationId != activationId
-                    || pin.ResultSchema != resultSchema)
-                {
-                    throw new RecoveryAssemblyFailure(diagnostic);
-                }
-
-                const string digestDiagnostic = "result-digest-mismatch";
-                string digest = ReadText(payload.RootElement, "Digest", digestDiagnostic, insensitive: true);
-                var jsonMember = ReadMember(payload.RootElement, "Json", digestDiagnostic, insensitive: true);
-                var payloadMember = ReadMember(payload.RootElement, "Payload", digestDiagnostic, insensitive: true);
-                VerifyResultPayloadDigest(address.Tenant, digest, jsonMember, payloadMember, digestDiagnostic);
-
-                receipts.Add(new(address, work, revision, digest));
-                resultSchemas.Add(resultSchema);
+                VerifyResultPayloadDigestUtf8(parsed.Address.Tenant, parsed.Digest, utf8.AsSpan(parsed.PayloadStart, parsed.PayloadLength));
+                receipts.Add(new(parsed.Address, parsed.WorkId, parsed.Revision, parsed.Digest));
+                resultSchemas.Add(parsed.ResultSchema);
             }
         }
 
@@ -122,30 +107,167 @@ internal static partial class RecoveryPostgresSnapshot
         return new(definitions, registrations.ToImmutable());
     }
 
-    private static void VerifyResultPayloadDigest(
-        string tenant,
-        string digest,
-        JsonElement jsonMember,
-        JsonElement payloadMember,
-        string digestDiagnostic)
+    internal readonly record struct ParsedResultRow(
+        DispatchAddress Address,
+        Guid WorkId,
+        long Revision,
+        string ActivationId,
+        string ResultSchema,
+        string Digest,
+        int PayloadStart,
+        int PayloadLength);
+
+    internal static ParsedResultRow ParseResultDocumentUtf8(ReadOnlySpan<byte> utf8)
     {
-        bool validDigest;
-        if (jsonMember.ValueKind == JsonValueKind.String && jsonMember.GetString() is { Length: > 0 } legacyJson)
+        const string diagnostic = "result-activation-uncovered";
+        try
         {
-            validDigest = DigestEquals(legacyJson, digest);
+            var reader = new Utf8JsonReader(utf8);
+            if (!reader.Read() || reader.TokenType != JsonTokenType.StartObject)
+            {
+                throw new RecoveryAssemblyFailure("result-document-invalid");
+            }
+
+            string? id = null;
+            string? activationId = null;
+            string? resultSchema = null;
+            string? digest = null;
+            DispatchAddress? address = null;
+            int payloadStart = -1;
+            int payloadLength = 0;
+
+            while (reader.Read() && reader.TokenType != JsonTokenType.EndObject)
+            {
+                if (reader.TokenType != JsonTokenType.PropertyName)
+                {
+                    throw new RecoveryAssemblyFailure("result-document-invalid");
+                }
+
+                ReadResultField(
+                    ref reader,
+                    diagnostic,
+                    ref id,
+                    ref activationId,
+                    ref resultSchema,
+                    ref digest,
+                    ref address,
+                    ref payloadStart,
+                    ref payloadLength);
+            }
+
+            if (reader.Read())
+            {
+                throw new RecoveryAssemblyFailure("result-document-invalid");
+            }
+
+            return FinalizeParsedResult(id, activationId, resultSchema, digest, address, payloadStart, payloadLength, diagnostic);
         }
-        else if (jsonMember.ValueKind == JsonValueKind.String && payloadMember.ValueKind != JsonValueKind.Undefined)
+        catch (JsonException)
         {
-            validDigest = CanonicalJsonDigest.MatchesHex(payloadMember, digest);
+            throw new RecoveryAssemblyFailure("result-document-invalid");
         }
-        else
+    }
+
+    private static void ReadResultField(
+        ref Utf8JsonReader reader,
+        string diagnostic,
+        ref string? id,
+        ref string? activationId,
+        ref string? resultSchema,
+        ref string? digest,
+        ref DispatchAddress? address,
+        ref int payloadStart,
+        ref int payloadLength)
+    {
+        if (NameEquals(ref reader, "Id"u8, "id"u8))
         {
-            throw new RecoveryAssemblyFailure(digestDiagnostic, tenant);
+            id = ReadUniqueString(ref reader, id, diagnostic);
+            return;
         }
 
-        if (!validDigest)
+        if (NameEquals(ref reader, "ActivationId"u8, "activationId"u8))
         {
-            throw new RecoveryAssemblyFailure(digestDiagnostic, tenant);
+            activationId = ReadUniqueString(ref reader, activationId, diagnostic);
+            return;
+        }
+
+        if (NameEquals(ref reader, "Schema"u8, "schema"u8))
+        {
+            resultSchema = ReadUniqueString(ref reader, resultSchema, diagnostic);
+            return;
+        }
+
+        if (NameEquals(ref reader, "Digest"u8, "digest"u8))
+        {
+            digest = ReadUniqueString(ref reader, digest, "result-digest-mismatch");
+            return;
+        }
+
+        if (NameEquals(ref reader, "Address"u8, "address"u8))
+        {
+            if (address is not null)
+            {
+                throw new RecoveryAssemblyFailure(diagnostic);
+            }
+
+            address = ReadDispatchAddressUtf8(ref reader, diagnostic);
+            return;
+        }
+
+        if (NameEquals(ref reader, "Payload"u8, "payload"u8))
+        {
+            if (payloadStart >= 0)
+            {
+                throw new RecoveryAssemblyFailure("result-digest-mismatch");
+            }
+
+            ReadRawValueBounds(ref reader, out payloadStart, out payloadLength, "result-digest-mismatch");
+            return;
+        }
+
+        reader.Skip();
+    }
+
+    private static ParsedResultRow FinalizeParsedResult(
+        string? id,
+        string? activationId,
+        string? resultSchema,
+        string? digest,
+        DispatchAddress? address,
+        int payloadStart,
+        int payloadLength,
+        string diagnostic)
+    {
+        if (string.IsNullOrEmpty(id) || string.IsNullOrEmpty(activationId) || string.IsNullOrEmpty(resultSchema) || address is null)
+        {
+            throw new RecoveryAssemblyFailure(diagnostic);
+        }
+
+        if (id.Length <= 33 || id[32] != ':' || !Guid.TryParseExact(id.AsSpan(0, 32), "N", out Guid work)
+            || !long.TryParse(id.AsSpan(33), NumberStyles.None, CultureInfo.InvariantCulture, out long revision) || revision <= 0)
+        {
+            throw new RecoveryAssemblyFailure(diagnostic);
+        }
+
+        if (string.IsNullOrEmpty(digest) || payloadStart < 0 || payloadLength <= 0)
+        {
+            throw new RecoveryAssemblyFailure("result-digest-mismatch", address.Tenant);
+        }
+
+        return new(address, work, revision, activationId, resultSchema, digest, payloadStart, payloadLength);
+    }
+
+    internal static void VerifyResultPayloadDigestUtf8(string tenant, string digest, ReadOnlySpan<byte> payloadUtf8)
+    {
+        if (CanonicalJsonDigest.MatchesBytesHex(payloadUtf8, digest))
+        {
+            return;
+        }
+
+        var element = DetachedJson.ParseElement(payloadUtf8);
+        if (!CanonicalJsonDigest.MatchesHex(payloadUtf8, element, digest))
+        {
+            throw new RecoveryAssemblyFailure("result-digest-mismatch", tenant);
         }
     }
 
@@ -287,92 +409,112 @@ internal static partial class RecoveryPostgresSnapshot
         }
     }
 
-    private static JsonDocument Parse(string json, string diagnostic)
+    private static bool NameEquals(ref Utf8JsonReader reader, ReadOnlySpan<byte> pascal, ReadOnlySpan<byte> camel) =>
+        reader.ValueTextEquals(pascal) || reader.ValueTextEquals(camel);
+
+    private static string ReadUniqueString(ref Utf8JsonReader reader, string? existing, string diagnostic)
     {
-        try
-        {
-            return JsonDocument.Parse(json);
-        }
-        catch (JsonException)
+        if (existing is not null || !reader.Read() || reader.TokenType != JsonTokenType.String)
         {
             throw new RecoveryAssemblyFailure(diagnostic);
         }
+
+        string? value = reader.GetString();
+        return string.IsNullOrEmpty(value) ? throw new RecoveryAssemblyFailure(diagnostic) : value;
     }
 
-    private static JsonElement ReadMember(JsonElement root, string name, string diagnostic, bool insensitive = false)
+    private static long ReadUniquePositiveInt64(ref Utf8JsonReader reader, long? existing, string diagnostic)
     {
-        if (root.ValueKind != JsonValueKind.Object)
+        if (existing.HasValue || !reader.Read() || reader.TokenType != JsonTokenType.Number || !reader.TryGetInt64(out long value) || value <= 0)
         {
             throw new RecoveryAssemblyFailure(diagnostic);
-        }
-
-        JsonElement value = default;
-        foreach (var field in root.EnumerateObject())
-        {
-            if (!MatchesPropertyName(field, name, insensitive))
-            {
-                continue;
-            }
-
-            if (value.ValueKind != JsonValueKind.Undefined)
-            {
-                throw new RecoveryAssemblyFailure(diagnostic);
-            }
-
-            value = field.Value;
         }
 
         return value;
     }
 
-    private static bool MatchesPropertyName(JsonProperty field, string name, bool insensitive)
+    private static int ReadUniquePositiveInt32(ref Utf8JsonReader reader, int? existing, string diagnostic)
     {
-        if (!insensitive)
+        if (existing.HasValue || !reader.Read() || reader.TokenType != JsonTokenType.Number || !reader.TryGetInt32(out int value) || value <= 0)
         {
-            return field.NameEquals(name);
+            throw new RecoveryAssemblyFailure(diagnostic);
         }
 
-        ReadOnlySpan<byte> raw = JsonMarshal.GetRawUtf8PropertyName(field);
-        if (raw.Length != name.Length)
-        {
-            if (raw.IndexOfAnyInRange((byte)0x80, (byte)0xFF) < 0 && raw.IndexOf((byte)'\\') < 0)
-            {
-                return false;
-            }
-
-            return field.Name.Equals(name, StringComparison.OrdinalIgnoreCase);
-        }
-
-        for (int i = 0; i < raw.Length; i++)
-        {
-            byte utf8Byte = raw[i];
-            char expected = name[i];
-            if (utf8Byte == (byte)'\\' || utf8Byte >= 0x80 || expected >= 0x80)
-            {
-                return field.Name.Equals(name, StringComparison.OrdinalIgnoreCase);
-            }
-
-            if (utf8Byte == expected)
-            {
-                continue;
-            }
-
-            int lowerByte = utf8Byte | 0x20;
-            int lowerExpected = expected | 0x20;
-            if ((uint)(lowerExpected - 'a') > ('z' - 'a') || lowerByte != lowerExpected)
-            {
-                return false;
-            }
-        }
-
-        return true;
+        return value;
     }
 
-    private static string ReadText(JsonElement root, string name, string diagnostic, bool insensitive = false)
+    private static Guid ReadUniqueNonEmptyGuid(ref Utf8JsonReader reader, Guid? existing, string diagnostic)
     {
-        var value = ReadMember(root, name, diagnostic, insensitive);
-        return value.ValueKind == JsonValueKind.String && value.GetString() is { Length: > 0 } text
-            ? text : throw new RecoveryAssemblyFailure(diagnostic);
+        if (existing.HasValue || !reader.Read() || reader.TokenType != JsonTokenType.String || !reader.TryGetGuid(out Guid value) || value == Guid.Empty)
+        {
+            throw new RecoveryAssemblyFailure(diagnostic);
+        }
+
+        return value;
+    }
+
+    private static void ReadRawValueBounds(ref Utf8JsonReader reader, out int start, out int length, string diagnostic)
+    {
+        if (!reader.Read())
+        {
+            throw new RecoveryAssemblyFailure(diagnostic);
+        }
+
+        start = (int)reader.TokenStartIndex;
+        if (reader.TokenType is JsonTokenType.StartObject or JsonTokenType.StartArray)
+        {
+            reader.Skip();
+        }
+
+        length = (int)reader.BytesConsumed - start;
+    }
+
+    internal static DispatchAddress ReadDispatchAddressUtf8(ref Utf8JsonReader reader, string diagnostic)
+    {
+        if (!reader.Read() || reader.TokenType != JsonTokenType.StartObject)
+        {
+            throw new RecoveryAssemblyFailure(diagnostic);
+        }
+
+        string? tenant = null;
+        string? scope = null;
+        long? generation = null;
+        Guid? invocationId = null;
+        while (reader.Read() && reader.TokenType != JsonTokenType.EndObject)
+        {
+            if (reader.TokenType != JsonTokenType.PropertyName)
+            {
+                throw new RecoveryAssemblyFailure(diagnostic);
+            }
+
+            if (NameEquals(ref reader, "Tenant"u8, "tenant"u8))
+            {
+                tenant = ReadUniqueString(ref reader, tenant, diagnostic);
+            }
+            else if (NameEquals(ref reader, "Scope"u8, "scope"u8))
+            {
+                scope = ReadUniqueString(ref reader, scope, diagnostic);
+            }
+            else if (NameEquals(ref reader, "Generation"u8, "generation"u8))
+            {
+                generation = ReadUniquePositiveInt64(ref reader, generation, diagnostic);
+            }
+            else if (NameEquals(ref reader, "InvocationId"u8, "invocationId"u8))
+            {
+                invocationId = ReadUniqueNonEmptyGuid(ref reader, invocationId, diagnostic);
+            }
+            else
+            {
+                reader.Skip();
+            }
+        }
+
+        if (string.IsNullOrEmpty(tenant) || string.IsNullOrEmpty(scope) || generation is null || invocationId is null)
+        {
+            throw new RecoveryAssemblyFailure(diagnostic, tenant);
+        }
+
+        return new(tenant, scope, generation.Value, invocationId.Value);
     }
 
     private static NpgsqlCommand Command(NpgsqlTransaction transaction, string sql) => new(sql, transaction.Connection, transaction);

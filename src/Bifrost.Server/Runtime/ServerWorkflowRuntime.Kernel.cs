@@ -6,6 +6,7 @@
 
 using System.Globalization;
 using System.Text.Json;
+using Bifrost.Concurrency;
 using Bifrost.Contracts.Generated;
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow;
@@ -60,19 +61,22 @@ public sealed partial class ServerWorkflowRuntime
     internal long KernelLaneBusyRetryCount => this.kernel.BusyRetryCount;
 
     /// <summary>
-    /// Registers the limits of a pool with the kernel of the default lane. When the pool is a served lane, that lane takes
-    /// the same limits, so that its queued drain, its wait inputs and the hand-offs into it reserve under the one set of
-    /// limits that the kernel admits with (U-14). Before, a lane kept the limits of its dispatcher, and a drain under load
-    /// could admit a third run of a tenant whose limit was two.
+    /// A served pool belongs to its own lane. Registering it on the default kernel as well would claim
+    /// the same queue twice and charge the wrong dispatcher for recovered work. The default kernel
+    /// handles additional pools without a dedicated lane.
     /// </summary>
     internal void RegisterKernelPool(
         string pool,
         WorkflowPendingLimits? pendingLimits = null,
         AllocationLimits? allocationLimits = null)
     {
-        this.kernel.RegisterPool(pool, pendingLimits, allocationLimits);
-        if (pendingLimits is { } pending && allocationLimits is { } allocation &&
-            this.lanesByPool.TryGetValue(pool, out var served))
+        if (!this.lanesByPool.TryGetValue(pool, out var served))
+        {
+            this.kernel.RegisterPool(pool, pendingLimits, allocationLimits);
+            return;
+        }
+
+        if (pendingLimits is { } pending && allocationLimits is { } allocation)
         {
             served.UseLimits(pending, allocation);
         }
@@ -148,8 +152,11 @@ public sealed partial class ServerWorkflowRuntime
         /// <summary>Gets the kernel of the pool. Its lanes start, hand off and finish the steps of the pool.</summary>
         internal ServerKernel Kernel { get; }
 
+        /// <summary>Gets or sets the most recent due-wake horizon observed by this pool's timed sweep.</summary>
+        internal DateTimeOffset? KnownWakeHorizon { get; set; }
+
         /// <summary>Gets or sets a value indicating whether the last timed sweep left a due wake, which is a delayed retry in the queue.</summary>
-        /// <remarks>Only the timed sweep of the host reads and writes it, under its gate.</remarks>
+        /// <remarks>Only the timed sweep of the pool reads and writes it while holding this pool's sweep lease.</remarks>
         internal bool RetryDue { get; set; }
 
         private int placeWait;
@@ -197,13 +204,44 @@ public sealed partial class ServerWorkflowRuntime
     }
 
     /// <summary>Keep wire formats, resident payloads and notifications on the server side of the store.</summary>
-    private sealed class ServerKernel(ServerWorkflowRuntime runtime, ServerPoolLane lane) : WorkflowKernel<DispatchedGrantPayload, ServerWorkflowSnapshot>
+    private sealed class ServerKernel : WorkflowKernel<DispatchedGrantPayload, ServerWorkflowSnapshot>
     {
-        private readonly DispatcherKernelWorkerPool workerPool = new(lane.Dispatcher);
+        private readonly ServerWorkflowRuntime runtime;
+        private readonly ServerPoolLane lane;
+        private readonly DispatcherKernelWorkerPool workerPool;
+        private readonly GroupCommitLane<RetryLeaseRotationRequest, AllocationLease?> retryRotationLane;
+        private readonly GroupCommitLane<ParkRetryBackoffRequest, DateTimeOffset?> retryBackoffParkLane;
+        private readonly GroupCommitLane<WaitInputProposalBatchItem, WaitInputResult> waitInputProposalLane;
+        private readonly GroupCommitLane<WaitRegistration, WaitRegistrationResult> waitRegistrationLane;
+        private readonly GroupCommitLane<ChildrenStart, ChildrenStartResult> childrenStartLane;
 
-        protected override CancellationToken LifetimeToken => runtime.Detached.Token;
+        internal ServerKernel(ServerWorkflowRuntime runtime, ServerPoolLane lane)
+        {
+            this.runtime = runtime;
+            this.lane = lane;
+            this.workerPool = new DispatcherKernelWorkerPool(lane.Dispatcher);
+            runtime.resources.AttachLane(this.CreateRetryRotationLane(), out this.retryRotationLane);
+            runtime.resources.AttachLane(this.CreateRetryBackoffParkLane(), out this.retryBackoffParkLane);
+            runtime.resources.AttachLane(this.CreateWaitInputProposalLane(), out this.waitInputProposalLane);
+            runtime.resources.AttachLane(this.CreateWaitRegistrationLane(), out this.waitRegistrationLane);
+            runtime.resources.AttachLane(this.CreateChildrenStartLane(), out this.childrenStartLane);
+        }
 
-        protected override void TrackDetached(Task task) => runtime.Detached.Track(task);
+        protected override GroupCommitLane<RetryLeaseRotationRequest, AllocationLease?> RetryRotationLane => this.retryRotationLane;
+
+        protected override GroupCommitLane<ParkRetryBackoffRequest, DateTimeOffset?> RetryBackoffParkLane => this.retryBackoffParkLane;
+
+        protected override GroupCommitLane<SignalIngressBatchItem, WaitInputResult>? SignalIngressLane => this.runtime.signalIngressLane;
+
+        protected override GroupCommitLane<WaitInputProposalBatchItem, WaitInputResult> WaitInputProposalLane => this.waitInputProposalLane;
+
+        protected override GroupCommitLane<WaitRegistration, WaitRegistrationResult> WaitRegistrationLane => this.waitRegistrationLane;
+
+        protected override GroupCommitLane<ChildrenStart, ChildrenStartResult> ChildrenStartLane => this.childrenStartLane;
+
+        protected override CancellationToken LifetimeToken => this.runtime.Detached.Token;
+
+        protected override void TrackDetached(Task task) => this.runtime.Detached.Track(task);
 
         protected override int EffectiveLowDepthBypassThreshold =>
             LaneRoundMinimumStarts == 4 ? ServerLowDepthBypassThreshold : LaneRoundMinimumStarts;
@@ -213,71 +251,71 @@ public sealed partial class ServerWorkflowRuntime
 
         protected override int InProcessStartTargetWaitMicroseconds => 400;
 
-        protected override NpgsqlDataSource DataSource => runtime.dataSource;
+        protected override NpgsqlDataSource DataSource => this.runtime.dataSource;
 
-        protected override string DefaultPool => lane.Name;
+        protected override string DefaultPool => this.lane.Name;
 
-        protected override TimeSpan StepLeaseDuration => runtime.options.StepLeaseDuration;
+        protected override TimeSpan StepLeaseDuration => this.runtime.options.StepLeaseDuration;
 
         protected override IKernelWorkerPool WorkerPool => this.workerPool;
 
         protected override WorkflowPendingLimits PendingLimits =>
-            this.TryGetRegisteredPoolLimits(this.DefaultPool, out var pending, out _) ? pending : lane.PendingLimits;
+            this.TryGetRegisteredPoolLimits(this.DefaultPool, out var pending, out _) ? pending : this.lane.PendingLimits;
 
         protected override AllocationLimits AllocationLimits =>
-            this.TryGetRegisteredPoolLimits(this.DefaultPool, out _, out var alloc) ? alloc : lane.AllocationLimits;
+            this.TryGetRegisteredPoolLimits(this.DefaultPool, out _, out var alloc) ? alloc : this.lane.AllocationLimits;
 
         protected override string SerializeCarrierStubPayload(string workflowName, int workflowVersion) =>
             ServerWorkflowRuntime.SerializeCarrierStubPayload(workflowName, workflowVersion);
 
         protected override void CacheResidentGrantPayload(Guid invocationId, DispatchedGrantPayload payload) =>
-            runtime.CacheResidentGrantPayload(invocationId, payload);
+            this.runtime.CacheResidentGrantPayload(invocationId, payload);
 
         protected override void EvictResidentGrantPayload(Guid invocationId) =>
-            runtime.TryTakeResidentGrantPayload(invocationId, out _);
+            this.runtime.TryTakeResidentGrantPayload(invocationId, out _);
 
         protected override void RememberStart(string tenant, string workflowName, int workflowVersion, string scope, bool started)
         {
-            runtime.RememberStartedWorkflowRun(tenant, workflowName, workflowVersion, scope);
+            this.runtime.RememberStartedWorkflowRun(tenant, workflowName, workflowVersion, scope);
         }
 
         protected override void PulseAttachWaiters(string tenant, string workflowName, int workflowVersion, string scope) =>
-            runtime.PulseAttachWaiters(tenant, workflowName, workflowVersion, scope);
+            this.runtime.PulseAttachWaiters(tenant, workflowName, workflowVersion, scope);
 
         protected override ValueTask<ServerWorkflowSnapshot?> QueryWorkflowStateAsync(
             string tenant, string workflowName, int workflowVersion, string scope, CancellationToken cancellationToken) =>
-            runtime.QueryWorkflowStateAsync(tenant, workflowName, workflowVersion, scope, cancellationToken);
+            this.runtime.QueryWorkflowStateAsync(tenant, workflowName, workflowVersion, scope, cancellationToken);
 
         protected override ValueTask<ServerWorkflowSnapshot?> QueryExistingStartAsync(
             string tenant, Run run, string? operationKey, CancellationToken cancellationToken) =>
-            runtime.QueryStartedRunAsync(tenant, run.WorkflowName, run.WorkflowVersion, run.Scope, operationKey, cancellationToken);
+            this.runtime.QueryStartedRunAsync(tenant, run.WorkflowName, run.WorkflowVersion, run.Scope, operationKey, cancellationToken);
 
         protected override ValueTask<ServerWorkflowSnapshot?> DrainBufferedSignalsAsync(
             string tenant, string workflowName, int workflowVersion, string scope, CancellationToken cancellationToken) =>
-            runtime.DrainBufferedSignalsAsync(tenant, workflowName, workflowVersion, scope, cancellationToken);
+            this.runtime.DrainBufferedSignalsAsync(tenant, workflowName, workflowVersion, scope, cancellationToken);
 
         protected override DispatchedGrantPayload? TryHydrateQueuedStepPayload(RecoveredStep step) =>
-            runtime.TryHydrateClaimedKernelStepPayload(step, hydratePriorMemos: false);
+            this.runtime.TryHydrateClaimedKernelStepPayload(step, hydratePriorMemos: step.Attempt > 0);
 
         protected override void OnTimedWaitScheduled(string pool, DateTimeOffset wakeAtUtc)
         {
-            runtime.ArmLocalWakeTimer(wakeAtUtc, notifyPeers: true, pool);
+            this.runtime.ArmLocalWakeTimer(wakeAtUtc, notifyPeers: true, pool);
         }
 
         protected override async ValueTask<(NpgsqlConnection Connection, bool Rented)> OpenWorkflowBatchConnectionAsync()
         {
-            if (runtime.directClaimSession is { } session)
+            if (this.runtime.directClaimSession is { } session)
             {
                 return (await session.RentWorkflowBatchConnectionAsync(), true);
             }
 
-            var conn = await WorkflowConnectionScope.OpenRetainedAsync(runtime.dataSource, CancellationToken.None);
+            var conn = await WorkflowConnectionScope.OpenRetainedAsync(this.runtime.dataSource, CancellationToken.None);
             return (conn, false);
         }
 
         protected override async ValueTask ReturnWorkflowBatchConnectionAsync(NpgsqlConnection connection, bool rented, bool faulted)
         {
-            if (rented && runtime.directClaimSession is { } session)
+            if (rented && this.runtime.directClaimSession is { } session)
             {
                 await session.ReturnWorkflowBatchConnectionAsync(connection, faulted);
                 return;
@@ -303,9 +341,10 @@ public sealed partial class ServerWorkflowRuntime
         private readonly ServerWorkflowRunStatus resolvedStatus;
         private readonly IReadOnlyDictionary<string, int> snappedLoops;
         private readonly IReadOnlyList<WorkflowKernel.KernelSideRecord>? sideRecords;
+        private readonly bool isPortableProgram;
         private string? cachedStateJson;
         private string? cachedLoopsJson;
-        private string? cachedStagedJson;
+        private StagedDispatchEnvelope? cachedStagedEnvelope;
 
         public ServerTransition(
             ServerWorkflowRuntime runtime,
@@ -318,7 +357,9 @@ public sealed partial class ServerWorkflowRuntime
             TimeSpan? sleepDelay,
             DateTimeOffset? admissionDeadline,
             EmbeddedWorkflowKernelStore.KernelCompositionPlan.Start? children,
-            bool endsFailed)
+            bool endsFailed,
+            bool isPortableProgram,
+            DateTimeOffset? sleepUntil)
         {
             this.runtime = runtime;
             this.continuation = continuation;
@@ -332,6 +373,8 @@ public sealed partial class ServerWorkflowRuntime
             this.AdmissionDeadline = admissionDeadline;
             this.Children = children;
             this.EndsFailed = endsFailed;
+            this.isPortableProgram = isPortableProgram;
+            this.SleepUntil = sleepUntil;
         }
 
         public static ServerTransition FromContinuation(
@@ -350,16 +393,21 @@ public sealed partial class ServerWorkflowRuntime
                 sleepDelay: SleepDelayFromMs(continuation.SleepDurationMs),
                 admissionDeadline: admissionDeadline,
                 children: null,
-                endsFailed: false);
+                endsFailed: false,
+                isPortableProgram: false,
+                sleepUntil: null);
+
+        /// <summary>Gets a value indicating whether this transition belongs to a published portable program.</summary>
+        internal bool IsPortableProgram => this.isPortableProgram;
 
         /// <summary>Gets the checked state of the transition.</summary>
         internal ValidatedStateEnvelope ValidatedState => this.validatedState;
 
-        /// <summary>
-        /// Gets the served pool of the next dispatch, or null for the default pool. The planner of a published program
-        /// sets it from the pool that the program states for the job (DR-12).
-        /// </summary>
+        /// <summary>Gets the served pool of the next dispatch, or null for the default pool. The planner of a published program sets it from the pool that the program states for the job (DR-12).</summary>
         internal string? Pool { get; }
+
+        /// <summary>Gets the exact target instant of a portable <c>Sleep.until</c> wait, or null when the wait is relative or not an instant sleep.</summary>
+        internal DateTimeOffset? SleepUntil { get; }
 
         /// <summary>
         /// Gets or sets the served pool whose timers hold a wait that the transition enters, or null for the default
@@ -442,9 +490,9 @@ public sealed partial class ServerWorkflowRuntime
             ? HttpStepExecutor.SerializeToString([node], ServerWireJson.StringArray)
             : "[]";
 
-        internal override string StagedJson => this.cachedStagedJson ??= this.continuation.NextDispatch is { } staged
-            ? SerializeStoredStagedDispatch(staged)
-            : string.Empty;
+        internal override StagedDispatchEnvelope StagedDispatch => this.cachedStagedEnvelope ??= this.continuation.NextDispatch is { } staged
+            ? BuildStagedDispatchEnvelope(staged, this.continuation.NextState, this.validatedState.Payload, this.isPortableProgram)
+            : StagedDispatchEnvelope.None.Instance;
 
         internal override ServerWorkflowSnapshot Started(string tenant, WorkflowKernel.Run run, Guid runId, DateTimeOffset startedAt) =>
             new()
@@ -468,7 +516,7 @@ public sealed partial class ServerWorkflowRuntime
         internal override AllocationRequest BuildAllocation(string tenant, WorkflowKernel.Run run, int revision, string effectScope)
         {
             var staged = this.continuation.NextDispatch!;
-            Guid invocationId = Guid.CreateVersion7();
+            Guid invocationId = this.runtime.CreateInvocationId();
             var compact = this.CompactPayload(run, revision, invocationId, effectScope);
             string operationKey = run.Generation > 1
                 ? string.Create(CultureInfo.InvariantCulture, $"{staged.OperationKey}:g{run.Generation}")

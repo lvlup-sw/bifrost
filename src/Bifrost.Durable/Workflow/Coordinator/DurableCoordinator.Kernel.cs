@@ -256,7 +256,8 @@ public sealed partial class DurableCoordinator
         string? SignalSchema = null,
         string? ApprovalGrant = null,
         Guid? WakeToken = null,
-        TimeSpan? WaitTimeout = null)
+        TimeSpan? WaitTimeout = null,
+        DateTimeOffset? SleepTargetInstant = null)
     {
         internal EmbeddedKernelTransition Transition(
             WorkflowRunIdentity run, WorkflowActivationInputs inputs, string? actor, WorkflowWorkClass? workClass,
@@ -284,7 +285,10 @@ public sealed partial class DurableCoordinator
                 approvalRequiredGrant: this.ApprovalGrant,
                 wakeToken: this.WakeToken,
                 terminalEndNode: cursor.End,
-                waitTimeout: this.WaitTimeout);
+                waitTimeout: this.WaitTimeout)
+            {
+                WaitUntil = this.SleepTargetInstant,
+            };
     }
 
     private KernelStartPlan? PlanKernelStart(
@@ -300,9 +304,9 @@ public sealed partial class DurableCoordinator
         var node = execution.Table.Nodes[key];
         if (node.Kind == NodeKind.Sleep)
         {
-            var (duration, wakeAt) = ComputeSleepDurationAndWake(execution, node, cursor.State, now);
+            var (duration, wakeAt, targetInstant) = ComputeSleepDurationAndWake(execution, node, cursor.State, now);
             return new KernelStartPlan(defaultPool, cursorId, WaitKind: KernelWaitKind.Sleep, WaitNode: key,
-                SleepDuration: duration, WakeAt: wakeAt, WaitTimeout: node.Timeout);
+                SleepDuration: duration, WakeAt: wakeAt, WaitTimeout: node.Timeout, SleepTargetInstant: targetInstant);
         }
 
         if (node.Kind == NodeKind.Signal && node.Signal is { } signal)
@@ -869,8 +873,8 @@ public sealed partial class DurableCoordinator
                 return new WorkflowStartResult.Rejected(JobStartFailure.Conflict);
             }
 
-            using var savedInitialDoc = JsonDocument.Parse(row.InitialStateJson);
-            if (!JsonElement.DeepEquals(savedInitialDoc.RootElement, state))
+            var savedInitial = DetachedJson.ParseElement(row.InitialStateJson);
+            if (!JsonElement.DeepEquals(savedInitial, state))
             {
                 return new WorkflowStartResult.Rejected(JobStartFailure.Conflict);
             }
@@ -953,11 +957,11 @@ public sealed partial class DurableCoordinator
                 ? origin.ToActivationInputs()
                 : new WorkflowActivationInputs(row.StartedAt, "{}");
 
-            using var savedInitialDoc = JsonDocument.Parse(row.InitialStateJson);
+            var savedInitial = DetachedJson.ParseElement(row.InitialStateJson);
             if (!string.Equals(row.ServiceSchema, expectedSchema, StringComparison.Ordinal) ||
                 existingRun with { ActivationId = requested.ActivationId } != requested ||
                 (requested.ActivationId is not null && !string.Equals(row.ActivationId, requested.ActivationId, StringComparison.Ordinal)) ||
-                !JsonElement.DeepEquals(savedInitialDoc.RootElement, initialState) ||
+                !JsonElement.DeepEquals(savedInitial, initialState) ||
                 existingInputs != inputs)
             {
                 throw new WorkflowStartConflictException();
@@ -981,7 +985,7 @@ public sealed partial class DurableCoordinator
                 existingInputs,
                 ingressActor: row.Origin.IngressActor,
                 workClass: row.Origin.WorkClass is { } wc ? (WorkflowWorkClass)wc : null);
-            var cursor = ResolveCursor(execution, execution.Table.Entry, savedInitialDoc.RootElement, ImmutableDictionary<string, int>.Empty);
+            var cursor = ResolveCursor(execution, execution.Table.Entry, savedInitial, ImmutableDictionary<string, int>.Empty);
             if (cursor.Node is null)
             {
                 return (true, null);
@@ -1054,7 +1058,7 @@ public sealed partial class DurableCoordinator
         var inputs = row.Origin is { } origin
             ? origin.ToActivationInputs()
             : new WorkflowActivationInputs(row.StartedAt, "{}");
-        using var stateDoc = JsonDocument.Parse(work.StepStateJson);
+        var stateElement = DetachedJson.ParseElement(work.StepStateJson);
         Guid cursorId = work.StepStaged?.CursorId ?? work.InvocationId;
         var plan = DurableActivationExecutionCache.ResolveCurrent(
             activations,
@@ -1079,7 +1083,7 @@ public sealed partial class DurableCoordinator
                 runIdentity,
                 work.StepNode,
                 cursorId,
-                stateDoc.RootElement,
+                stateElement,
                 compCtx,
                 deadline,
                 Math.Max(1, work.StepStaged.CompensationAttempt ?? (work.Attempt + 1))).Match(
@@ -1097,7 +1101,7 @@ public sealed partial class DurableCoordinator
             return WorkflowCodeOutcome<DispatchIntent?>.Succeeded(null);
         }
 
-        return plan.Planner.TryPrepare(runIdentity, work.StepNode, cursorId, stateDoc.RootElement).Match(
+        return plan.Planner.TryPrepare(runIdentity, work.StepNode, cursorId, stateElement).Match(
             (InvocationId: work.InvocationId, OperationKey: work.StepStaged?.OperationKey),
             static (ctx, prepared) => WorkflowCodeOutcome<DispatchIntent?>.Succeeded(prepared with
             {
@@ -1509,15 +1513,21 @@ public sealed partial class DurableCoordinator
     /// (<see cref="WorkflowPlanner.SleepDuration"/>). A format 4 program evaluates its duration expression there, and a
     /// legacy catalog calls its binding.
     /// </summary>
-    private static (TimeSpan Duration, DateTimeOffset WakeAt) ComputeSleepDurationAndWake(
+    private static (TimeSpan Duration, DateTimeOffset WakeAt, DateTimeOffset? TargetInstant) ComputeSleepDurationAndWake(
         CoordinatorExecution execution,
         NodeDefinition sleepNode,
         JsonElement state,
         DateTimeOffset now)
     {
-        TimeSpan duration = execution.Walker.SleepDuration(sleepNode.Key, sleepNode, state);
+        if (execution.Walker.SleepTargetInstant(sleepNode, state, now) is { } target)
+        {
+            TimeSpan untilDelay = target > now ? target - now : TimeSpan.Zero;
+            return (untilDelay, target, target);
+        }
+
+        TimeSpan duration = execution.Walker.SleepDuration(sleepNode.Key, sleepNode, state, now);
         DateTimeOffset wakeAt = duration < DateTimeOffset.MaxValue - now ? now + duration : DateTimeOffset.MaxValue;
-        return (duration, wakeAt);
+        return (duration, wakeAt, null);
     }
 
     /// <summary>
@@ -1986,7 +1996,7 @@ public sealed partial class DurableCoordinator
         var targetNode = execution.Table.Nodes[cursor.Node];
         if (targetNode.Kind == NodeKind.Sleep)
         {
-            (TimeSpan dur, DateTimeOffset wakeAt) = ComputeSleepDurationAndWake(execution, targetNode, cursor.State, now);
+            (TimeSpan dur, DateTimeOffset wakeAt, DateTimeOffset? targetInstant) = ComputeSleepDurationAndWake(execution, targetNode, cursor.State, now);
             return new EmbeddedKernelTransition(
                 expectedRunRevision,
                 runIdentity,
@@ -2004,7 +2014,10 @@ public sealed partial class DurableCoordinator
                 sleepDuration: dur,
                 sleepWakeAt: wakeAt,
                 waitKind: KernelWaitKind.Sleep,
-                previousStepOutcome: previousStepOutcome);
+                previousStepOutcome: previousStepOutcome)
+            {
+                WaitUntil = targetInstant,
+            };
         }
 
         if (targetNode.Kind == NodeKind.Signal && targetNode.Signal is { } sigDef)
@@ -2413,7 +2426,7 @@ public sealed partial class DurableCoordinator
         private readonly TimeSpan? waitTimeout;
         private string? cachedStateJson;
         private string? cachedLoopsJson;
-        private string? cachedStagedJson;
+        private StagedDispatchEnvelope? cachedStagedEnvelope;
         private IReadOnlyList<WorkflowKernel.KernelSideRecord>? carriedRecords;
         private IReadOnlyList<WorkflowKernel.KernelSideRecord>? sideRecords;
         private bool sideRecordsBuilt;
@@ -2488,6 +2501,8 @@ public sealed partial class DurableCoordinator
 
         internal TimeSpan? WaitDelay => this.waitKind == KernelWaitKind.Sleep ? this.sleepDuration : this.waitTimeout;
 
+        internal DateTimeOffset? WaitUntil { get; init; }
+
         internal string? TerminalEndNode => this.terminalEndNode;
 
         /// <summary>
@@ -2540,6 +2555,7 @@ public sealed partial class DurableCoordinator
                 this.waitTimeout)
             {
                 Failure = this.Failure,
+                WaitUntil = this.WaitUntil,
             };
 
         internal WorkflowRunIdentity RunIdentity => this.runIdentity;
@@ -2611,6 +2627,33 @@ public sealed partial class DurableCoordinator
             this.sideRecordsBuilt = false;
         }
 
+        /// <summary>
+        /// Converts this attempted transition into a <see cref="ReviewEmbeddedKernelDecision"/> fallback,
+        /// preserving only <see cref="CarriedRecords"/> and never copying this transition's attempted terminal
+        /// settlement or failure side records (U-11, U-19).
+        /// </summary>
+        internal EmbeddedKernelTransition ToReviewDecision(
+            int expectedRevision,
+            string? runOriginJson,
+            WorkflowKernel.DecisionFailure failure,
+            DateTimeOffset now)
+        {
+            var review = ReviewEmbeddedKernelDecision(
+                expectedRevision,
+                this.runIdentity,
+                runOriginJson,
+                this.state,
+                this.loopIterations,
+                failure,
+                now);
+            if (this.carriedRecords is { Count: > 0 } carried)
+            {
+                review.Carry(carried);
+            }
+
+            return review;
+        }
+
         internal override string? NextNode => this.nextIntent?.Node ?? this.sleepNode;
 
         internal override bool HasDispatch => this.nextIntent is not null;
@@ -2635,33 +2678,54 @@ public sealed partial class DurableCoordinator
             ? JsonSerializer.Serialize([visitedNode], DurableDefaultJsonContext.Default.StringArray)
             : "[]";
 
-        internal override string StagedJson => this.cachedStagedJson ??= this.customStagedJson
-            ?? (this.nextIntent is { } intent && this.nextCursorId is { } cid
-                ? JsonSerializer.Serialize(
-                    new EmbeddedKernelStagedDispatch(
-                        cid,
-                        intent.InvocationId,
-                        EmbeddedKernelStagedDispatch.CompactKey(intent.InvocationId, intent.OperationKey),
-                        intent.AdmissionDeadline.UtcDateTime.ToString("O", CultureInfo.InvariantCulture),
-                        PreviousStepOutcome: this.previousStepOutcome),
-                    DurableDefaultJsonContext.Default.EmbeddedKernelStagedDispatch)
-                : (this.sleepNode is not null && this.nextCursorId is { } scid
-                    ? JsonSerializer.Serialize(
+        internal override StagedDispatchEnvelope StagedDispatch => this.cachedStagedEnvelope ??= this.BuildStagedEnvelope();
+
+        internal override Guid? DeterministicRunId => this.deterministicRunId;
+
+        internal override Guid? PreparedInvocationId => this.nextIntent?.InvocationId ?? this.nextCursorId;
+
+        private StagedDispatchEnvelope BuildStagedEnvelope()
+        {
+            if (this.customStagedJson is { Length: > 0 } custom)
+            {
+                return new StagedDispatchEnvelope.ExplicitPayload(custom);
+            }
+
+            if (this.nextIntent is { } intent && this.nextCursorId is { } cid)
+            {
+                return new StagedDispatchEnvelope.ReconstructibleFromCheckpoint(
+                    JsonSerializer.Serialize(
+                        new EmbeddedKernelStagedDispatch(
+                            cid,
+                            intent.InvocationId,
+                            EmbeddedKernelStagedDispatch.CompactKey(intent.InvocationId, intent.OperationKey),
+                            intent.AdmissionDeadline.UtcDateTime.ToString("O", CultureInfo.InvariantCulture),
+                            PreviousStepOutcome: this.previousStepOutcome),
+                        DurableDefaultJsonContext.Default.EmbeddedKernelStagedDispatch));
+            }
+
+            if (this.sleepNode is not null && this.nextCursorId is { } scid)
+            {
+                return new StagedDispatchEnvelope.ExplicitPayload(
+                    JsonSerializer.Serialize(
                         new EmbeddedKernelStagedDispatch(
                             scid,
                             WakeAtUtc: this.sleepWakeAt?.UtcDateTime.ToString("O", CultureInfo.InvariantCulture),
                             Duration: this.sleepDuration is { } sd ? sd.ToString("c", CultureInfo.InvariantCulture) : null,
                             PreviousStepOutcome: this.previousStepOutcome),
-                        DurableDefaultJsonContext.Default.EmbeddedKernelStagedDispatch)
-                    : (this.previousStepOutcome is not null
-                        ? JsonSerializer.Serialize(
-                            new EmbeddedKernelStagedDispatch(Guid.Empty, PreviousStepOutcome: this.previousStepOutcome),
-                            DurableDefaultJsonContext.Default.EmbeddedKernelStagedDispatch)
-                        : string.Empty)));
+                        DurableDefaultJsonContext.Default.EmbeddedKernelStagedDispatch));
+            }
 
-        internal override Guid? DeterministicRunId => this.deterministicRunId;
+            if (this.previousStepOutcome is not null)
+            {
+                return new StagedDispatchEnvelope.ExplicitPayload(
+                    JsonSerializer.Serialize(
+                        new EmbeddedKernelStagedDispatch(Guid.Empty, PreviousStepOutcome: this.previousStepOutcome),
+                        DurableDefaultJsonContext.Default.EmbeddedKernelStagedDispatch));
+            }
 
-        internal override Guid? PreparedInvocationId => this.nextIntent?.InvocationId ?? this.nextCursorId;
+            return StagedDispatchEnvelope.None.Instance;
+        }
 
         internal override string? RunOriginJson => this.originJson;
 

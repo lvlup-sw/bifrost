@@ -287,7 +287,7 @@ public sealed partial class WorkflowKernelWaitInputTests
         await Assert.That(decision.Outcome).IsEqualTo("Approved");
         await Assert.That(decision.Decision).IsEqualTo(DecisionId.From(U(800_001)));
         await Assert.That(decision.Actor).IsEqualTo("amy");
-        await Assert.That(decision.Snapshot.StateJson).IsEqualTo("{\"s\": 2}");
+        await Assert.That(decision.Snapshot.StateJson).IsEqualTo("{\"s\":2}");
         await Assert.That(await bench.TextAsync("SELECT string_agg(scope || '=' || status || '/' || revision, ',' ORDER BY scope) FROM bifrost_server.workflow_run"))
             .IsEqualTo("open=Waiting/2,saved=Waiting/2");
 
@@ -389,7 +389,7 @@ public sealed partial class WorkflowKernelWaitInputTests
             "SELECT string_agg(scope || '=' || status || '/' || revision, ',' ORDER BY scope) FROM bifrost_server.workflow_run"))
             .IsEqualTo("approved=ReviewRequired/3,signalled=ReviewRequired/3");
         await Assert.That(await bench.TextAsync(
-            "SELECT deduplication_id || '/' || consumed || '/' || (payload->>'k') || '/' || actor FROM bifrost_server.workflow_signal"))
+            "SELECT deduplication_id || '/' || consumed || '/' || (payload::jsonb->>'k') || '/' || actor FROM bifrost_server.workflow_signal"))
             .IsEqualTo("kept/false/1/amy");
         await Assert.That(await bench.TextAsync(
             "SELECT status || '/' || (decision_id = $1) || '/' || actor FROM bifrost_server.workflow_approval", U(800_001)))
@@ -566,7 +566,8 @@ public sealed partial class WorkflowKernelWaitInputTests
         await Assert.That(await WorkflowWakePlan.ReadAsync(ColdScope(reader), null, default)).IsTypeOf<WorkflowWakePlan.Ready>();
         await Assert.That(await bench.TextAsync("""
             SELECT string_agg(o_queue_kind || ':' || o_scope || ':' || o_revision, ',')
-            FROM bifrost_server.claim_due_waits_v1('p1', interval '30 seconds', 10, false, '')
+            FROM bifrost_server.claim_due_waits_v2('p1', interval '30 seconds', 10, false, '', ARRAY[]::uuid[], ARRAY[]::uuid[])
+            WHERE NOT o_is_horizon
             """)).IsEqualTo("6:x:5");
     }
 
@@ -807,7 +808,7 @@ public sealed partial class WorkflowKernelWaitInputTests
             terminal: _ => Unexpected<RegisteredWait>(registered.Code),
             invalid: _ => Unexpected<RegisteredWait>(registered.Code));
         await Assert.That(wait.BufferedSignal!.Delivery).IsEqualTo(SignalDeliveryId.From("first"));
-        await Assert.That(wait.BufferedSignal.PayloadJson).IsEqualTo("{\"k\": 1}");
+        await Assert.That(wait.BufferedSignal.PayloadJson).IsEqualTo("{\"k\":1}");
         string row = await bench.TextAsync(QueueRow, "x");
         await Assert.That(row).StartsWith("6/p1/");
 
@@ -831,7 +832,7 @@ public sealed partial class WorkflowKernelWaitInputTests
         await Assert.That(decisions).IsEqualTo(1);
         await Assert.That(await bench.TextAsync(QueueRow, "x")).IsEqualTo(row);
         await Assert.That(await bench.TextAsync(
-            "SELECT count(*) || '/' || count(*) FILTER (WHERE payload = '{}'::jsonb) FROM bifrost_server.workflow_signal WHERE scope = 'x' AND NOT consumed"))
+            "SELECT count(*) || '/' || count(*) FILTER (WHERE payload = '{}') FROM bifrost_server.workflow_signal WHERE scope = 'x' AND NOT consumed"))
             .IsEqualTo("4/3");
     }
 
@@ -1043,8 +1044,8 @@ public sealed partial class WorkflowKernelWaitInputTests
             var plan = await WorkflowWakePlan.ReadAsync(scope, null, default);
             await Assert.That(plan.GetType()).IsEqualTo(index == 0 ? typeof(WorkflowWakePlan.Idle) : typeof(WorkflowWakePlan.Ready));
             await Assert.That(await bench.TextAsync("""
-                SELECT count(*)::text FROM bifrost_server.claim_due_waits_v1('p1', interval '1 hour', 10, false, '')
-                WHERE o_queue_kind=6 AND o_scope='x' AND o_revision=2
+                SELECT count(*)::text FROM bifrost_server.claim_due_waits_v2('p1', interval '1 hour', 10, false, '', ARRAY[]::uuid[], ARRAY[]::uuid[])
+                WHERE NOT o_is_horizon AND o_queue_kind=6 AND o_scope='x' AND o_revision=2
                 """)).IsEqualTo(index == 0 ? "0" : "1");
         }
     }
@@ -1111,7 +1112,8 @@ public sealed partial class WorkflowKernelWaitInputTests
                 """);
             await Assert.That((DateTime)(await query.ExecuteScalarAsync())!).IsEqualTo(scheduled.ObservedAt + scheduled.Delay);
             await Assert.That(await bench.TextAsync("""
-                SELECT count(*)::text FROM bifrost_server.claim_due_waits_v1('p1', interval '1 minute', 10, false, '')
+                SELECT count(*)::text FROM bifrost_server.claim_due_waits_v2('p1', interval '1 minute', 10, false, '', ARRAY[]::uuid[], ARRAY[]::uuid[])
+                WHERE NOT o_is_horizon
                 """)).IsEqualTo("0");
         }
     }

@@ -89,18 +89,10 @@ public static class FusionCacheServiceCollectionExtensions
         options.Validate();
         services.Replace(ServiceDescriptor.Singleton<IOptions<BifrostFusionCacheOptions>>(Options.Create(options)));
 
-        if (options.MemoryCacheSizeLimit.HasValue)
-        {
-            var limit = options.MemoryCacheSizeLimit.Value;
-
-            services.AddKeyedSingleton<IMemoryCache>(
-                SizeLimitedMemoryCacheKey,
-                (_, _) => new MemoryCache(new MemoryCacheOptions { SizeLimit = limit }));
-        }
-        else
-        {
-            services.AddMemoryCache();
-        }
+        long limit = options.MemoryCacheSizeLimit;
+        services.AddKeyedSingleton<IMemoryCache>(
+            SizeLimitedMemoryCacheKey,
+            (_, _) => new MemoryCache(new MemoryCacheOptions { SizeLimit = limit }));
 
         object? cacheConnectionKey = null;
         if (options.HasRedisL2)
@@ -152,11 +144,7 @@ public static class FusionCacheServiceCollectionExtensions
                 entry.AllowBackgroundDistributedCacheOperations = options.AllowBackgroundDistributedCacheOperations;
                 entry.AllowBackgroundBackplaneOperations = options.AllowBackgroundBackplaneOperations;
                 entry.DistributedLockTimeout = options.DistributedLockTimeout;
-
-                if (options.MemoryCacheSizeLimit.HasValue)
-                {
-                    entry.Size = 1;
-                }
+                entry.Size = 1;
 
                 options.ConfigureDefaultEntryOptions?.Invoke(entry);
             })
@@ -168,10 +156,7 @@ public static class FusionCacheServiceCollectionExtensions
             .TryWithRegisteredDistributedLocker()
             .AsHybridCache();
 
-        if (options.MemoryCacheSizeLimit.HasValue)
-        {
-            builder.WithMemoryCache(sp => sp.GetRequiredKeyedService<IMemoryCache>(SizeLimitedMemoryCacheKey));
-        }
+        builder.WithMemoryCache(sp => sp.GetRequiredKeyedService<IMemoryCache>(SizeLimitedMemoryCacheKey));
 
         configureBuilder?.Invoke(builder);
 

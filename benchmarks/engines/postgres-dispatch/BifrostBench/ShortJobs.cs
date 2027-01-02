@@ -21,8 +21,6 @@ internal static partial class Program
         settings.ApplicationName = "short-worker";
         settings.Pooling = true;
         settings.MaxPoolSize = 16;
-        settings.MaxAutoPrepare = 64;
-        settings.AutoPrepareMinUsages = 2;
         await RecreateDatabaseAsync(monitor, name);
         try
         {
@@ -30,7 +28,7 @@ internal static partial class Program
             var token = timeout.Token;
             await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(settings.ConnectionString);
             await SeedAndWarmAsync(source, harness, "default", "Fifo", jobs, seedBench: true);
-            var options = new PostgresWorkDispatcherOptions { WorkerCount = 128, PrefetchPerWorker = 0, RequireCommittedLease = true };
+            var options = new PostgresWorkDispatcherOptions { RequireCommittedLease = true };
             var starts = new long[jobs];
             var ids = new Guid[jobs];
             var counter = -1;

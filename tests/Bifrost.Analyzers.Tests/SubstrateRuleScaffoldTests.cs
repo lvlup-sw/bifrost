@@ -33,6 +33,10 @@ public sealed class SubstrateRuleScaffoldTests
         (BfiCatalog.Bfi024, BitsetAndGraphWalkRule.ListNames, BitsetAndGraphWalkRule.SettingNames),
         (BfiCatalog.Bfi025, RoslynHelperHygieneRule.ListNames, RoslynHelperHygieneRule.SettingNames),
         (BfiCatalog.Bfi026, UniversalLifecycleAndRetryCeremonyRule.ListNames, UniversalLifecycleAndRetryCeremonyRule.SettingNames),
+        (BfiCatalog.Bfi028, UnbatchedHotPathPersistenceRule.ListNames, UnbatchedHotPathPersistenceRule.SettingNames),
+        (BfiCatalog.Bfi029, LookupAndIdentifierSubstrateRule.ListNames, LookupAndIdentifierSubstrateRule.SettingNames),
+        (BfiCatalog.Bfi030, HotPathAsyncAndTelemetryRule.ListNames, HotPathAsyncAndTelemetryRule.SettingNames),
+        (BfiCatalog.Bfi031, DigestMatchAndValidatedIdentityRule.ListNames, DigestMatchAndValidatedIdentityRule.SettingNames),
     ];
 
     /// <summary>
@@ -61,7 +65,10 @@ public sealed class SubstrateRuleScaffoldTests
         await Assert.That(unwired).IsEmpty().Because("ConventionAnalyzer.Start calls Register of each rule class");
         await Assert.That(unscoped).IsEmpty().Because("ConventionAnalyzer.Start asks the scope file for each rule of the shared schema");
         await Assert.That(Declared.Select(rule => rule.Id).ToList())
-            .IsEquivalentTo(BfiCatalog.All.Where(rule => rule.Invariant == BfiCatalog.SubstrateInvariant).Select(rule => rule.Id).ToList());
+            .IsEquivalentTo(BfiCatalog.All
+                .Where(rule => rule.Invariant is BfiCatalog.SubstrateInvariant or BfiCatalog.ConservationInvariant)
+                .Select(rule => rule.Id)
+                .ToList());
     }
 
     [Test]

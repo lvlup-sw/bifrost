@@ -13,21 +13,21 @@ namespace Bifrost.Analyzers.Tests;
 public sealed partial class CatalogTests
 {
     [Test]
-    public async Task CatalogRegistersBfi000ToBfi027WithUniqueIds()
+    public async Task CatalogRegistersBfi000ToBfi034WithUniqueIds()
     {
         var ids = BfiCatalog.All.Select(rule => rule.Id).ToList();
 
-        await Assert.That(ids).IsEquivalentTo(Enumerable.Range(0, 28).Select(n => "BFI" + n.ToString("000", System.Globalization.CultureInfo.InvariantCulture)).ToList());
+        await Assert.That(ids).IsEquivalentTo(Enumerable.Range(0, 35).Select(n => "BFI" + n.ToString("000", System.Globalization.CultureInfo.InvariantCulture)).ToList());
         await Assert.That(ids.Distinct(StringComparer.Ordinal).Count()).IsEqualTo(ids.Count);
     }
 
     [Test]
-    public async Task AllTwentySevenScopableRulesAreRegistered()
+    public async Task AllThirtyFourScopableRulesAreRegistered()
     {
-        var expectedScopable = Enumerable.Range(1, 27)
+        var expectedScopable = Enumerable.Range(1, 34)
             .Select(n => "BFI" + n.ToString("000", System.Globalization.CultureInfo.InvariantCulture))
             .ToList();
-        var expectedSupported = Enumerable.Range(0, 28)
+        var expectedSupported = Enumerable.Range(0, 35)
             .Select(n => "BFI" + n.ToString("000", System.Globalization.CultureInfo.InvariantCulture))
             .ToList();
 
@@ -35,7 +35,7 @@ public sealed partial class CatalogTests
         await Assert.That(new ConventionAnalyzer().SupportedDiagnostics.Select(d => d.Id).ToList()).IsEquivalentTo(expectedSupported);
     }
 
-    /// <summary>BFI019 to BFI026 enforce U-21, the canonical substrate and zero-arrow invariant.</summary>
+    /// <summary>BFI019 to BFI026 enforce U-21, BFI029 to BFI031 enforce U-22, and BFI032 to BFI034 enforce U-23.</summary>
     [Test]
     public async Task TheSubstrateRulesEnforceTheirOwnInvariant()
     {
@@ -47,6 +47,24 @@ public sealed partial class CatalogTests
 
         await Assert.That(invariants.Count).IsEqualTo(8);
         await Assert.That(invariants.Distinct(StringComparer.Ordinal).ToList()).IsEquivalentTo([BfiCatalog.SubstrateInvariant]);
+
+        var conservation = BfiCatalog.All
+            .Where(rule => string.CompareOrdinal(rule.Id, BfiCatalog.Bfi029) >= 0
+                && string.CompareOrdinal(rule.Id, BfiCatalog.Bfi031) <= 0)
+            .Select(rule => rule.Invariant)
+            .ToList();
+
+        await Assert.That(conservation.Count).IsEqualTo(3);
+        await Assert.That(conservation.Distinct(StringComparer.Ordinal).ToList()).IsEquivalentTo([BfiCatalog.ConservationInvariant]);
+
+        var cutover = BfiCatalog.All
+            .Where(rule => string.CompareOrdinal(rule.Id, BfiCatalog.Bfi032) >= 0
+                && string.CompareOrdinal(rule.Id, BfiCatalog.Bfi034) <= 0)
+            .Select(rule => rule.Invariant)
+            .ToList();
+
+        await Assert.That(cutover.Count).IsEqualTo(3);
+        await Assert.That(cutover.Distinct(StringComparer.Ordinal).ToList()).IsEquivalentTo([BfiCatalog.CutoverInvariant]);
     }
 
     [Test]

@@ -97,7 +97,7 @@ public sealed class WorkflowKernelSweeperAndQueueTests
 
     /// <summary>
     /// Verifies that <c>claim_queued_leases_v2</c> yields to <c>workflow_pending</c> rows first, enforces pool and
-    /// per-tenant active caps across queued runs, and rejects starts once the pending queue cap is reached.
+    /// per-tenant active caps, rotates tenants in FIFO order within each tenant, and rejects starts at the pending cap.
     /// </summary>
     [Test]
     public async Task QueuedKernelRunsRespectPendingPriorityPoolAndTenantCapsAndQueueFullLimit()
@@ -180,7 +180,8 @@ public sealed class WorkflowKernelSweeperAndQueueTests
 
         var claimed = await probe.ClaimQueuedLeasesOnConnectionAsync(conn, "qpool", pendingLimits, allocLimits, 10, CancellationToken.None);
         await Assert.That(claimed.Count).IsEqualTo(3);
-        await Assert.That(claimed.Select(c => c.Run.Scope).SequenceEqual(["run-a1", "run-a2", "run-b1"])).IsTrue();
+        await Assert.That(claimed.Select(c => c.Run.Scope).ToArray()).IsEquivalentTo(
+            ["run-a1", "run-b1", "run-a2"], TUnit.Assertions.Enums.CollectionOrdering.Matching);
 
         int poolActive = await ScalarIntAsync(conn, "SELECT active_count FROM bifrost_allocation.pool WHERE pool = 'qpool'");
         int tenantAActive = await ScalarIntAsync(conn, "SELECT active_count FROM bifrost_allocation.pool_tenant_active WHERE pool = 'qpool' AND tenant = 'tenant-a'");

@@ -64,7 +64,7 @@ internal sealed class WorkflowSignalCatalog
             return settings;
         }
 
-        using var writerScope = Bifrost.Buffers.PooledJsonWriterScope.Rent();
+        using var writerScope = Bifrost.Buffers.PooledJsonWriterScope.RentValidatedRelaxed();
         var writer = writerScope.Writer;
         writer.WriteStartObject();
         foreach (var property in settings.EnumerateObject())
@@ -139,7 +139,7 @@ internal sealed class WorkflowSignalCatalog
             using var readers = BoundedGraphWalk<JsonTypeInfo>.Create(ReferenceEqualityComparer.Instance, maxVisited: 4096);
             var graph = new ReaderShape(readers);
             graph.Index(root);
-            using var writerScope = Bifrost.Buffers.PooledJsonWriterScope.Rent();
+            using var writerScope = Bifrost.Buffers.PooledJsonWriterScope.RentDefaultEscaping();
             var writer = writerScope.Writer;
             writer.WriteStartArray();
             while (readers.TryDequeueBfs(out var reader))
@@ -417,7 +417,7 @@ internal sealed class WorkflowSignalCatalog
         var coordinatorReaders = original.Manifest.CoordinatorReaders;
         foreach (var entry in this.readers.Values)
         {
-            if (!IsCompatibleLegacyReader(entry, coordinatorReaders))
+            if (!IsCompatibleRetainedReader(entry, coordinatorReaders))
             {
                 return false;
             }
@@ -426,7 +426,7 @@ internal sealed class WorkflowSignalCatalog
         return true;
     }
 
-    private static bool IsCompatibleLegacyReader(
+    private static bool IsCompatibleRetainedReader(
         (string Schema, int Version, JsonTypeInfo Reader) entry,
         ImmutableArray<ActivationComponent> coordinatorReaders)
     {

@@ -155,8 +155,8 @@ public sealed partial class LocalExecutionTests
         var graph = ServiceCompiler.Compile(definition.Build()).Service ?? throw new InvalidOperationException("Expected non-null value.");
         var declaredPool = graph.Dispatcher.Pools.Single();
 
-        await Assert.That(BifrostServiceBuilder.ResolveDefaultPoolConcurrency(declaredPool, 1)).IsEqualTo(1);
-        await Assert.That(BifrostServiceBuilder.ResolveDefaultPoolConcurrency(declaredPool, 8)).IsEqualTo(8);
+        await Assert.That(BifrostServiceBuilder.ResolveDefaultPoolConcurrency(declaredPool, 1)).IsEqualTo(16);
+        await Assert.That(BifrostServiceBuilder.ResolveDefaultPoolConcurrency(declaredPool, 8)).IsEqualTo(16);
         await Assert.That(BifrostServiceBuilder.ResolveDefaultPoolConcurrency(declaredPool, 64)).IsEqualTo(16);
 
         var highPerTenant = declaredPool with { Capacity = 4, PerTenantConcurrency = 6 };
@@ -172,8 +172,7 @@ public sealed partial class LocalExecutionTests
         using var host = builder.Build();
         await host.StartAsync();
         var dispatcher = host.Services.GetRequiredService<LocalDispatcher>();
-        int expectedCeiling = Math.Max(1, Math.Min(16, Environment.ProcessorCount));
-        await Assert.That(dispatcher.ReadPoolConcurrency("shared")).IsEqualTo(new LocalPoolConcurrency(expectedCeiling, 0, expectedCeiling));
+        await Assert.That(dispatcher.ReadPoolConcurrency("shared")).IsEqualTo(new LocalPoolConcurrency(16, 0, 16));
         await host.StopAsync();
     }
 

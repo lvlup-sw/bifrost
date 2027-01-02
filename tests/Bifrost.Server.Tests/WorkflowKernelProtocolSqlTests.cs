@@ -65,9 +65,11 @@ public sealed partial class WorkflowKernelProtocolSqlTests
         CREATE FUNCTION kt.approval(p_scope text, p_n integer, p_rev integer, p_delay interval DEFAULT NULL, p_grant text DEFAULT '')
         RETURNS text LANGUAGE sql AS $$
             SELECT o_code || ':' || COALESCE(o_revision::text, '')
-            FROM bifrost_server.register_wait_v1('', 't', 'flow', 1, p_scope, 1, p_rev, kt.u(p_n + 2), kt.u(p_n + 3),
-                5::smallint, kt.u(p_n + 5), 'approve', '{"s":2}', '{}', '', 'p1',
-                p_delay => p_delay, p_required_grant => p_grant) $$;
+            FROM bifrost_server.register_waits_batch_v1('', ARRAY[0], ARRAY['t'], ARRAY['flow'], ARRAY[1], ARRAY[p_scope],
+                ARRAY[1]::bigint[], ARRAY[p_rev], ARRAY[kt.u(p_n + 2)], ARRAY[kt.u(p_n + 3)],
+                ARRAY[5::smallint], ARRAY[kt.u(p_n + 5)], ARRAY['approve'], ARRAY['{"s":2}'], ARRAY['{}'], ARRAY[''], ARRAY['p1'],
+                ARRAY[p_delay], ARRAY[NULL::timestamptz], ARRAY[NULL::uuid], ARRAY[NULL::text], ARRAY[NULL::text],
+                ARRAY[p_grant], ARRAY[NULL::text], ARRAY[NULL::uuid], true, true) $$;
 
         CREATE FUNCTION kt.decide(p_scope text, p_n integer, p_rev integer, p_decision integer, p_outcome text, p_grant text DEFAULT NULL,
                                   p_next text DEFAULT 'Completed')
@@ -153,7 +155,7 @@ public sealed partial class WorkflowKernelProtocolSqlTests
                   SELECT 1 FROM unnest(p.proargtypes::oid[]) AS a(type_id)
                   JOIN pg_type AS t ON t.oid = a.type_id WHERE t.typcategory = 'A')
               AND NOT (COALESCE(p.proconfig, '{}') @> ARRAY['plan_cache_mode=force_generic_plan'])
-            """)).IsEqualTo("lower_pool_counts_v1");
+            """)).IsEqualTo(string.Empty);
     }
 
     /// <summary>Bytes that do not hash to their key are refused by the function and by the table.</summary>
@@ -309,6 +311,40 @@ public sealed partial class WorkflowKernelProtocolSqlTests
         await Assert.That(await db.TextAsync(epochs)).IsEqualTo("a=3,b=5");
     }
 
+    /// <summary>The embedded caller maps one-based results to work IDs and rejects stale tokens and generations.</summary>
+    [Test]
+    public async Task EmbeddedLeaseRenewalReturnsOnlyTheWorkThatStillBelongsToTheHost()
+    {
+        await using var db = await KernelDatabase.CreateAsync();
+        await db.ExecuteAsync("""
+            SELECT kt.start('stale', 100);
+            SELECT kt.start('live', 200);
+            SELECT kt.start('stopped', 300);
+            UPDATE bifrost_server.workflow_run SET service_schema = 'svc';
+            INSERT INTO bifrost_allocation.generation (tenant, scope, generation)
+            VALUES ('t', 'stale', 1), ('t', 'live', 1), ('t', 'stopped', 2)
+            ON CONFLICT (tenant, scope) DO UPDATE SET generation = EXCLUDED.generation;
+            """);
+        var live = Guid.Parse(await db.TextAsync("SELECT kt.u(202)::text"));
+        var renewed = await Bifrost.Durable.Workflow.EmbeddedWorkflowKernelStore.RenewKernelLeasesAsync(
+            db.Source,
+            ["t", "t", "t"],
+            ["flow", "flow", "flow"],
+            [1, 1, 1],
+            ["stale", "live", "stopped"],
+            [Guid.Parse(await db.TextAsync("SELECT kt.u(102)::text")), live, Guid.Parse(await db.TextAsync("SELECT kt.u(302)::text"))],
+            [Guid.Empty, Guid.Parse(await db.TextAsync("SELECT kt.u(203)::text")), Guid.Parse(await db.TextAsync("SELECT kt.u(303)::text"))],
+            TimeSpan.FromHours(2),
+            CancellationToken.None);
+
+        await Assert.That(renewed.Count).IsEqualTo(1);
+        await Assert.That(renewed.Contains(live)).IsTrue();
+        await Assert.That(await db.TextAsync("""
+            SELECT string_agg(scope, ',') FROM bifrost_server.workflow_run
+            WHERE lease_expires_at > clock_timestamp() + interval '1 hour'
+            """)).IsEqualTo("live");
+    }
+
     /// <summary>A start stores the format of its program, and a start without a format stores 0.</summary>
     [Test]
     public async Task StartStoresTheFormatOfThePinnedProgram()
@@ -339,7 +375,7 @@ public sealed partial class WorkflowKernelProtocolSqlTests
     [Test]
     [Arguments("hand_off_lease_v2", "SELECT kt.hand_off('x', 100, 1, true)", "0:6")]
     [Arguments("advance_leases_v2", "SELECT kt.finish('x', 100, 1, true)", "")]
-    [Arguments("register_wait_v1", "SELECT kt.approval('x', 100, 1)", "6:1")]
+    [Arguments("register_waits_batch_v1", "SELECT kt.approval('x', 100, 1)", "6:1")]
     [Arguments("renew_leases_v1", """
         SELECT string_agg(o_ord || ':' || o_code, ',') FROM bifrost_server.renew_leases_v1(
             ARRAY['t'], ARRAY['flow'], ARRAY[1], ARRAY['x'], ARRAY[kt.u(102)], ARRAY[kt.u(103)], interval '1 minute', false, true)
@@ -352,12 +388,14 @@ public sealed partial class WorkflowKernelProtocolSqlTests
             true, true)
         """, "0:6")]
     [Arguments("materialize_carrier_v2", "SELECT bifrost_server.materialize_carrier_v2('t', kt.u(101), 1, kt.u(102), kt.u(103))::text", "false")]
-    [Arguments("start_children_v1", """
-        SELECT o_code || ':' || o_started FROM bifrost_server.start_children_v1('', 't', 'flow', 1, 'x', 1, 1, kt.u(102), kt.u(103),
-            7::smallint, kt.u(120), 'call', '{"s":2}', '{}', '', 'p1', NULL, NULL,
-            ARRAY[kt.u(120)], ARRAY[0], ARRAY[NULL::text], ARRAY['child'], ARRAY[1], ARRAY['x/child'], ARRAY[kt.u(130)],
+    [Arguments("start_children_batch_v1", """
+        SELECT o_code || ':' || o_started FROM bifrost_server.start_children_batch_v1('', ARRAY[0], ARRAY['t'], ARRAY['flow'], ARRAY[1], ARRAY['x'],
+            ARRAY[1]::bigint[], ARRAY[1], ARRAY[kt.u(102)], ARRAY[kt.u(103)], ARRAY[7::smallint], ARRAY[kt.u(120)],
+            ARRAY['call'], ARRAY['{"s":2}'], ARRAY['{}'], ARRAY[''], ARRAY['p1'], ARRAY[NULL::text],
+            ARRAY[NULL::uuid], ARRAY[NULL::text], ARRAY[NULL::uuid], NULL, NULL,
+            ARRAY[0], ARRAY[kt.u(120)], ARRAY[0], ARRAY[NULL::text], ARRAY['child'], ARRAY[1], ARRAY['x/child'], ARRAY[kt.u(130)],
             ARRAY['dep'], ARRAY['digest'], ARRAY[0::smallint], ARRAY['first'], ARRAY['e'], ARRAY['{}'], ARRAY[''], ARRAY[''],
-            ARRAY[kt.u(131)], ARRAY['p1'], ARRAY[''])
+            ARRAY[kt.u(131)], ARRAY['p1'], ARRAY[''], ARRAY[''], NULL, true, true)
         """, "6:0")]
     [Arguments("park_timed_wait_v1", """
         SELECT count(*)::text FROM bifrost_server.park_timed_wait_v1(
@@ -516,8 +554,11 @@ public sealed partial class WorkflowKernelProtocolSqlTests
                 ARRAY[kt.u(102), kt.u(202)], ARRAY[kt.u(103), kt.u(204)], interval '2 minutes', false)
             """)).IsEqualTo("1:7,2:1");
         await Assert.That(await db.TextAsync("""
-            SELECT o_code::text FROM bifrost_server.register_wait_v1('', 't', 'flow', 1, 'held', 1, 1, kt.u(102), kt.u(103),
-                2::smallint, kt.u(105), 'nap', '{}', '{}', '', 'p1', p_delay => interval '1 hour', p_wait => false)
+            SELECT o_code::text FROM bifrost_server.register_waits_batch_v1('', ARRAY[0], ARRAY['t'], ARRAY['flow'], ARRAY[1], ARRAY['held'],
+                ARRAY[1]::bigint[], ARRAY[1], ARRAY[kt.u(102)], ARRAY[kt.u(103)], ARRAY[2::smallint], ARRAY[kt.u(105)],
+                ARRAY['nap'], ARRAY['{}'], ARRAY['{}'], ARRAY[''], ARRAY['p1'],
+                ARRAY[interval '1 hour'], ARRAY[NULL::timestamptz], ARRAY[NULL::uuid], ARRAY[NULL::text], ARRAY[NULL::text],
+                ARRAY[NULL::text], ARRAY[NULL::text], ARRAY[NULL::uuid], true, false)
             """)).IsEqualTo("7");
         await tx.RollbackAsync();
 
@@ -551,7 +592,7 @@ public sealed partial class WorkflowKernelProtocolSqlTests
             FROM bifrost_server.apply_wait_inputs_v1('', 'p1', ARRAY[0], ARRAY['t'], ARRAY['flow'], ARRAY[1], ARRAY['x'],
                 ARRAY[1]::bigint[], ARRAY[NULL::integer], ARRAY[1::smallint], ARRAY[kt.u(105)], ARRAY[kt.u(900)::text], ARRAY['Approved'],
                 p_grant_ord => ARRAY[0], p_grant => ARRAY['ops'])
-            """)).IsEqualTo("5:2:{\"s\": 2}:Waiting:true");
+            """)).IsEqualTo("5:2:{\"s\":2}:Waiting:true");
         await Assert.That(await db.TextAsync("SELECT status FROM bifrost_server.workflow_approval")).IsEqualTo("Pending");
 
         await Assert.That(await db.TextAsync("SELECT kt.decide('x', 100, 1, 900, 'Approved', 'ops')")).IsEqualTo("0:6");
@@ -619,8 +660,11 @@ public sealed partial class WorkflowKernelProtocolSqlTests
             SELECT kt.start('a', 100); SELECT kt.start('b', 200); SELECT kt.start('c', 300); SELECT kt.start('d', 400); SELECT kt.start('e', 500);
             SELECT kt.approval('a', 100, 1, NULL, 'ops'); SELECT kt.approval('b', 200, 1); SELECT kt.approval('c', 300, 1);
             SELECT kt.approval('e', 500, 1);
-            SELECT bifrost_server.register_wait_v1('', 't', 'flow', 1, 'd', 1, 1, kt.u(402), kt.u(403), 4::smallint, kt.u(405), 'wait',
-                '{"s":2}', '{}', '', 'p1', p_signal_name => 'go');
+            SELECT bifrost_server.register_waits_batch_v1('', ARRAY[0], ARRAY['t'], ARRAY['flow'], ARRAY[1], ARRAY['d'],
+                ARRAY[1]::bigint[], ARRAY[1], ARRAY[kt.u(402)], ARRAY[kt.u(403)], ARRAY[4::smallint], ARRAY[kt.u(405)],
+                ARRAY['wait'], ARRAY['{"s":2}'], ARRAY['{}'], ARRAY[''], ARRAY['p1'],
+                ARRAY[NULL::interval], ARRAY[NULL::timestamptz], ARRAY[NULL::uuid], ARRAY['go'], ARRAY[NULL::text],
+                ARRAY[NULL::text], ARRAY[NULL::text], ARRAY[NULL::uuid], true, true);
             SELECT bifrost_server.apply_wait_inputs_v1('', 'p1', ARRAY[0], ARRAY['t'], ARRAY['flow'], ARRAY[1], ARRAY['d'],
                 ARRAY[1]::bigint[], ARRAY[NULL::integer], ARRAY[2::smallint], ARRAY[NULL::uuid], ARRAY['stored'], ARRAY['other'],
                 p_input_payload => ARRAY['{"k":1}'], p_input_sha => ARRAY['sha-stored']);
@@ -683,14 +727,18 @@ public sealed partial class WorkflowKernelProtocolSqlTests
         await Assert.That(await db.TextAsync("SELECT count(*)::text FROM bifrost_server.workflow_queue")).IsEqualTo("0");
         await Assert.That(await db.TextAsync("""
             SELECT o_code || ':' || o_revision || ':' || o_signal_id || ':' || o_signal_payload
-            FROM bifrost_server.register_wait_v1('', 't', 'flow', 1, 'x', 1, 1, kt.u(102), kt.u(103), 4::smallint, kt.u(105), 'wait',
-                '{"s":2}', '{}', '', 'p1', p_signal_name => 'go', p_delay => interval '1 hour')
-            """)).IsEqualTo("1:2:early:{\"k\": 1}");
+            FROM bifrost_server.register_waits_batch_v1('', ARRAY[0], ARRAY['t'], ARRAY['flow'], ARRAY[1], ARRAY['x'],
+                ARRAY[1]::bigint[], ARRAY[1], ARRAY[kt.u(102)], ARRAY[kt.u(103)], ARRAY[4::smallint], ARRAY[kt.u(105)],
+                ARRAY['wait'], ARRAY['{"s":2}'], ARRAY['{}'], ARRAY[''], ARRAY['p1'],
+                ARRAY[interval '1 hour'], ARRAY[NULL::timestamptz], ARRAY[NULL::uuid], ARRAY['go'], ARRAY[NULL::text],
+                ARRAY[NULL::text], ARRAY[NULL::text], ARRAY[NULL::uuid], true, true)
+            """)).IsEqualTo("1:2:early:{\"k\":1}");
         await Assert.That(await db.TextAsync(
             "SELECT queue_kind || '/' || (not_before <= clock_timestamp()) FROM bifrost_server.workflow_queue")).IsEqualTo("6/true");
         await Assert.That(await db.TextAsync("""
             SELECT string_agg(o_queue_kind || ':' || o_scope || ':' || o_revision, ',')
-            FROM bifrost_server.claim_due_waits_v1('p1', interval '30 seconds', 10, false, '')
+            FROM bifrost_server.claim_due_waits_v2('p1', interval '30 seconds', 10, false, '', ARRAY[]::uuid[], ARRAY[]::uuid[])
+            WHERE NOT o_is_horizon
             """)).IsEqualTo("6:x:2");
 
         await Assert.That(await db.TextAsync(send, "late", false)).IsEqualTo("0:4");
@@ -789,7 +837,7 @@ public sealed partial class WorkflowKernelProtocolSqlTests
             FROM bifrost_server.read_workflow_snapshots_v1(ARRAY['t', 't', 't', 't'], ARRAY['flow', 'flow', 'flow', 'flow'],
                 ARRAY[1, 1, 1, 1], ARRAY['a', 'b', 'missing', 'c'], ARRAY[encode(sha256('two'::bytea), 'hex')])
             """)).IsEqualTo(
-                "1:1:Waiting:2:5:Pending:{\"s\": 2}: 2:1::::::one 1:2:Running:1:::{\"s\": 1}: 1:4:Running:1:::{\"s\": 1}:");
+                "1:1:Waiting:2:5:Pending:{\"s\":2}: 2:1::::::one 1:2:Running:1:::{\"s\":1}: 1:4:Running:1:::{\"s\":1}:");
         await Assert.That(await db.TextAsync("""
             SELECT string_agg(o_ord || ':' || o_truncated || ':' || (o_state IS NULL) || ':' || (o_updated_at <= o_now), ',' ORDER BY o_ord)
             FROM bifrost_server.read_workflow_snapshots_v1(ARRAY['t', 't'], ARRAY['flow', 'flow'], ARRAY[1, 1], ARRAY['b', 'c'],
@@ -815,15 +863,18 @@ public sealed partial class WorkflowKernelProtocolSqlTests
         await Assert.That(await db.TextAsync("""
             SELECT o_code || ':' || o_revision || ':' || o_started
             FROM (SELECT array_agg(i ORDER BY i) AS idx FROM generate_series(0, 31) AS i) AS arms,
-            LATERAL bifrost_server.start_children_v1('', 't', 'flow', 1, 'p', 1, 1, kt.u(102), kt.u(103), 8::smallint, kt.u(110),
-                'fork', '{"s":2}', '{}', '', 'p1', 'join', NULL,
-                array_fill(NULL::uuid, ARRAY[32]), arms.idx, array_fill(NULL::text, ARRAY[32]), array_fill('flow'::text, ARRAY[32]),
+            LATERAL bifrost_server.start_children_batch_v1('', ARRAY[0], ARRAY['t'], ARRAY['flow'], ARRAY[1], ARRAY['p'],
+                ARRAY[1]::bigint[], ARRAY[1], ARRAY[kt.u(102)], ARRAY[kt.u(103)], ARRAY[8::smallint], ARRAY[kt.u(110)],
+                ARRAY['fork'], ARRAY['{"s":2}'], ARRAY['{}'], ARRAY[''], ARRAY['p1'], ARRAY['join'],
+                ARRAY[NULL::uuid], ARRAY[NULL::text], ARRAY[NULL::uuid], NULL, NULL,
+                array_fill(0, ARRAY[32]), array_fill(NULL::uuid, ARRAY[32]), arms.idx, array_fill(NULL::text, ARRAY[32]), array_fill('flow'::text, ARRAY[32]),
                 array_fill(1, ARRAY[32]), ARRAY(SELECT 'p/' || lpad(i::text, 2, '0') FROM unnest(arms.idx) AS i),
                 ARRAY(SELECT kt.u(1000 + i) FROM unnest(arms.idx) AS i), array_fill('dep'::text, ARRAY[32]),
                 array_fill('digest'::text, ARRAY[32]), array_fill(0::smallint, ARRAY[32]), array_fill('arm'::text, ARRAY[32]),
                 array_fill('e'::text, ARRAY[32]), ARRAY(SELECT '{"arm":' || i || '}' FROM unnest(arms.idx) AS i),
                 array_fill(''::text, ARRAY[32]), array_fill(''::text, ARRAY[32]),
-                ARRAY(SELECT kt.u(2000 + i) FROM unnest(arms.idx) AS i), array_fill('p1'::text, ARRAY[32]), array_fill(''::text, ARRAY[32]))
+                ARRAY(SELECT kt.u(2000 + i) FROM unnest(arms.idx) AS i), array_fill('p1'::text, ARRAY[32]), array_fill(''::text, ARRAY[32]),
+                array_fill(''::text, ARRAY[32]), NULL, true, true)
             """)).IsEqualTo("1:2:32");
         await Assert.That(await db.TextAsync("""
             SELECT (SELECT count(*) FROM bifrost_server.workflow_run WHERE scope LIKE 'p/%' AND status = 'Running')
@@ -867,7 +918,7 @@ public sealed partial class WorkflowKernelProtocolSqlTests
                 || ':' || max(o_visit_status) FILTER (WHERE o_kind = 1)
                 || ':' || (array_agg(o_state ORDER BY o_index) FILTER (WHERE o_kind = 4))[32]
             FROM bifrost_server.read_workflow_snapshots_v1(ARRAY['t'], ARRAY['flow'], ARRAY[1], ARRAY['p'])
-            """)).IsEqualTo("1:32:Ready:{\"done\": 31}");
+            """)).IsEqualTo("1:32:Ready:{\"done\":31}");
 
         const string join = """
             SELECT string_agg(o_ord || ':' || o_code, ',') FROM bifrost_server.apply_wait_inputs_v1('', 'p1', ARRAY[0], ARRAY['t'],
@@ -937,11 +988,13 @@ public sealed partial class WorkflowKernelProtocolSqlTests
             """)).IsEqualTo("p/1/first/effect-p/2,q/1/first/effect-q/2");
 
         await Assert.That(await db.TextAsync("""
-            SELECT o_code || ':' || o_started FROM bifrost_server.start_children_v1('', 't', 'flow', 1, 'p', 1, 2, kt.u(102), kt.u(104),
-                7::smallint, kt.u(120), 'call', '{"s":3}', '{}', '', 'p1', NULL, NULL,
-                ARRAY[kt.u(120)], ARRAY[0], ARRAY[NULL::text], ARRAY['child'], ARRAY[1], ARRAY['p/child'], ARRAY[kt.u(130)],
+            SELECT o_code || ':' || o_started FROM bifrost_server.start_children_batch_v1('', ARRAY[0], ARRAY['t'], ARRAY['flow'], ARRAY[1], ARRAY['p'],
+                ARRAY[1]::bigint[], ARRAY[2], ARRAY[kt.u(102)], ARRAY[kt.u(104)], ARRAY[7::smallint], ARRAY[kt.u(120)],
+                ARRAY['call'], ARRAY['{"s":3}'], ARRAY['{}'], ARRAY[''], ARRAY['p1'], ARRAY[NULL::text],
+                ARRAY[NULL::uuid], ARRAY[NULL::text], ARRAY[NULL::uuid], NULL, NULL,
+                ARRAY[0], ARRAY[kt.u(120)], ARRAY[0], ARRAY[NULL::text], ARRAY['child'], ARRAY[1], ARRAY['p/child'], ARRAY[kt.u(130)],
                 ARRAY['dep'], ARRAY['digest'], ARRAY[0::smallint], ARRAY['first'], ARRAY['e'], ARRAY['{"c":1}'], ARRAY[''], ARRAY[''],
-                ARRAY[kt.u(131)], ARRAY['p1'], ARRAY[''])
+                ARRAY[kt.u(131)], ARRAY['p1'], ARRAY[''], ARRAY[''], NULL, true, true)
             """)).IsEqualTo("1:1");
         await Assert.That(await db.TextAsync(
             "SELECT count(*)::text FROM bifrost_server.claim_queued_leases_v2('p1', 10, 10, 8, 8, interval '1 minute', 8, 'fifo:1', false, '')"))
@@ -965,7 +1018,7 @@ public sealed partial class WorkflowKernelProtocolSqlTests
             SELECT string_agg(o_kind || ':' || COALESCE(o_visit_kind::text, '') || ':' || COALESCE(o_outcome, '') || ':' || COALESCE(o_state, ''),
                               ' ' ORDER BY o_kind)
             FROM bifrost_server.read_workflow_snapshots_v1(ARRAY['t'], ARRAY['flow'], ARRAY[1], ARRAY['p'])
-            """)).IsEqualTo("1:7::{\"s\": 3} 3::Completed:{\"c\": \"done\"} 5::Recorded:");
+            """)).IsEqualTo("1:7::{\"s\":3} 3::Completed:{\"c\":\"done\"} 5::Recorded:");
         await Assert.That(await db.TextAsync("""
             SELECT string_agg(o_ord || ':' || o_code || ':' || o_revision, ',') FROM bifrost_server.apply_wait_inputs_v1('', 'p1',
                 ARRAY[0], ARRAY['t'], ARRAY['flow'], ARRAY[1], ARRAY['p'], ARRAY[1]::bigint[], ARRAY[3], ARRAY[4::smallint], ARRAY[kt.u(120)],
@@ -1009,8 +1062,11 @@ public sealed partial class WorkflowKernelProtocolSqlTests
     {
         await using var db = await KernelDatabase.CreateAsync();
         const string review = """
-            SELECT o_code::text FROM bifrost_server.register_wait_v1('', 't', 'flow', 1, $1, 1, 1, kt.u($2 + 2), kt.u($2 + 3),
-                9::smallint, kt.u($2 + 5), 'first', '{"s":1}', '{}', '', '',
+            SELECT o_code::text FROM bifrost_server.register_waits_batch_v1('', ARRAY[0], ARRAY['t'], ARRAY['flow'], ARRAY[1], ARRAY[$1],
+                ARRAY[1]::bigint[], ARRAY[1], ARRAY[kt.u($2 + 2)], ARRAY[kt.u($2 + 3)],
+                ARRAY[9::smallint], ARRAY[kt.u($2 + 5)], ARRAY['first'], ARRAY['{"s":1}'], ARRAY['{}'], ARRAY[''], ARRAY[''],
+                ARRAY[NULL::interval], ARRAY[NULL::timestamptz], ARRAY[NULL::uuid], ARRAY[NULL::text], ARRAY[NULL::text],
+                ARRAY[NULL::text], ARRAY[NULL::text], ARRAY[NULL::uuid], true, true,
                 p_side_ord => ARRAY[0], p_side_kind => ARRAY[5::smallint], p_side_uuid1 => ARRAY[NULL::uuid],
                 p_side_uuid2 => ARRAY[NULL::uuid], p_side_uuid3 => ARRAY[NULL::uuid], p_side_int => ARRAY[0],
                 p_side_big => ARRAY[NULL::bigint], p_side_text1 => ARRAY['fault'], p_side_text2 => ARRAY['first'],
@@ -1045,7 +1101,7 @@ public sealed partial class WorkflowKernelProtocolSqlTests
                            JOIN bifrost_server.workflow_run AS r ON r.run_id = f.run_id WHERE r.scope = 'm')
                 || ' ' || (SELECT action || '/' || actor || '/' || new_generation || '/' || (detail->>'adapterDigest')
                            FROM bifrost_server.workflow_operator_event WHERE scope = 'm')
-                || ' ' || (SELECT state_envelope->>'s' FROM bifrost_server.workflow_checkpoint AS c
+                || ' ' || (SELECT NULLIF(state_envelope, '')::jsonb->>'s' FROM bifrost_server.workflow_checkpoint AS c
                            JOIN bifrost_server.workflow_run AS r ON r.run_id = c.run_id AND r.revision = c.revision WHERE r.scope = 'm')
             """)).IsEqualTo("2/3/Running/fixed-node/4/dep-2/true 2 3@p1 Migrated migrate/ops/2/adapter-digest adapted");
 
@@ -1099,9 +1155,13 @@ public sealed partial class WorkflowKernelProtocolSqlTests
             '{}', '{}', '{}', '{}', '{}', '{}', '{}', '{}', '{}', '{}', '{}', '{}', '{}', '{}', '{}', '{}', '{}', '{}', '{}',
             'p1', 10, 10, 8, 8, interval '1 minute', 0, p_recovery_installation => 'inst', p_recovery_epoch => $1)
         """)]
-    [Arguments("register_wait_v1", """
-        SELECT count(*) FROM bifrost_server.register_wait_v1('', 't', 'flow', 1, 'x', 1, 1, kt.u(102), kt.u(103), 2::smallint, kt.u(105),
-            'nap', '{}', '{}', '', 'p1', p_delay => interval '1 hour', p_recovery_installation => 'inst', p_recovery_epoch => $1)
+    [Arguments("register_waits_batch_v1", """
+        SELECT count(*) FROM bifrost_server.register_waits_batch_v1('', ARRAY[0], ARRAY['t'], ARRAY['flow'], ARRAY[1], ARRAY['x'],
+            ARRAY[1]::bigint[], ARRAY[1], ARRAY[kt.u(102)], ARRAY[kt.u(103)], ARRAY[2::smallint], ARRAY[kt.u(105)],
+            ARRAY['nap'], ARRAY['{}'], ARRAY['{}'], ARRAY[''], ARRAY['p1'],
+            ARRAY[interval '1 hour'], ARRAY[NULL::timestamptz], ARRAY[NULL::uuid], ARRAY[NULL::text], ARRAY[NULL::text],
+            ARRAY[NULL::text], ARRAY[NULL::text], ARRAY[NULL::uuid], true, true,
+            p_recovery_installation => 'inst', p_recovery_epoch => $1)
         """)]
     [Arguments("renew_leases_v1", """
         SELECT count(*) FROM bifrost_server.renew_leases_v1(ARRAY['t'], ARRAY['flow'], ARRAY[1], ARRAY['x'], ARRAY[kt.u(102)],
@@ -1314,12 +1374,18 @@ public sealed partial class WorkflowKernelProtocolSqlTests
                AND bifrost_server.materialize_carrier_v2('t', kt.u(p_n + 1), 1, kt.u(p_n + 2), kt.u(p_n + 3)) $$;
 
         CREATE FUNCTION kt.nap(p_scope text, p_n integer) RETURNS text LANGUAGE sql AS $$
-            SELECT o_code::text FROM bifrost_server.register_wait_v1('', 't', 'flow', 1, p_scope, 1, 1, kt.u(p_n + 2), kt.u(p_n + 3),
-                2::smallint, kt.u(p_n + 5), 'nap', '{}', '{}', '', 'p1', p_delay => interval '1 hour') $$;
+            SELECT o_code::text FROM bifrost_server.register_waits_batch_v1('', ARRAY[0], ARRAY['t'], ARRAY['flow'], ARRAY[1], ARRAY[p_scope],
+                ARRAY[1]::bigint[], ARRAY[1], ARRAY[kt.u(p_n + 2)], ARRAY[kt.u(p_n + 3)],
+                ARRAY[2::smallint], ARRAY[kt.u(p_n + 5)], ARRAY['nap'], ARRAY['{}'], ARRAY['{}'], ARRAY[''], ARRAY['p1'],
+                ARRAY[interval '1 hour'], ARRAY[NULL::timestamptz], ARRAY[NULL::uuid], ARRAY[NULL::text], ARRAY[NULL::text],
+                ARRAY[NULL::text], ARRAY[NULL::text], ARRAY[NULL::uuid], true, true) $$;
 
         CREATE FUNCTION kt.unclaimed_nap(p_scope text, p_n integer) RETURNS text LANGUAGE sql AS $$
-            SELECT o_code::text FROM bifrost_server.register_wait_v1('', 't', 'flow', 1, p_scope, 1, 1, NULL, NULL,
-                2::smallint, kt.u(p_n + 5), 'nap', '{}', '{}', '', 'p1', p_delay => interval '1 hour') $$;
+            SELECT o_code::text FROM bifrost_server.register_waits_batch_v1('', ARRAY[0], ARRAY['t'], ARRAY['flow'], ARRAY[1], ARRAY[p_scope],
+                ARRAY[1]::bigint[], ARRAY[1], ARRAY[NULL::uuid], ARRAY[NULL::uuid],
+                ARRAY[2::smallint], ARRAY[kt.u(p_n + 5)], ARRAY['nap'], ARRAY['{}'], ARRAY['{}'], ARRAY[''], ARRAY['p1'],
+                ARRAY[interval '1 hour'], ARRAY[NULL::timestamptz], ARRAY[NULL::uuid], ARRAY[NULL::text], ARRAY[NULL::text],
+                ARRAY[NULL::text], ARRAY[NULL::text], ARRAY[NULL::uuid], true, true) $$;
 
         CREATE FUNCTION kt.signal(p_scope text) RETURNS text LANGUAGE sql AS $$
             SELECT string_agg(o_ord || ':' || o_code, ',') FROM bifrost_server.apply_wait_inputs_v1('', 'p1', ARRAY[0], ARRAY['t'],
