@@ -8,6 +8,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <PackageReference Include="NSubstitute" />
     <PackageReference Include="TUnit" />
     <Compile Include="../Shared/WorkflowVocabularyChecker.cs" Link="Shared/WorkflowVocabularyChecker.cs" />
     <Compile Include="../../src/Bifrost.Durable/Concurrency/MonotonicWakeSignal.cs" Link="Shared/MonotonicWakeSignal.cs" />

@@ -6,7 +6,6 @@
 
 using System.Collections.Immutable;
 using System.Diagnostics;
-using System.Reflection;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Xml.Linq;
@@ -15,12 +14,15 @@ using Bifrost.Tests.Shared;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.Diagnostics;
+using Microsoft.CodeAnalysis.Diagnostics.Telemetry;
+using NSubstitute;
+using RoslynSourceText = Microsoft.CodeAnalysis.Text.SourceText;
 
 namespace Bifrost.Architecture.Tests;
 
 /// <summary>
 /// U-24 conformance gates (Checks 24.1 through 24.4):
-/// analyzer &amp; MSBuild target roster, <see cref="AnalyzerTelemetryInfo"/> budget,
+/// analyzer &amp; MSBuild target roster, <see cref="AnalyzerTelemetryInfo"/> and initialization checks,
 /// <c>eng/release/pack.slnf</c> closed-world equality, and Ring 2 test-project LOC ratchet.
 /// </summary>
 public sealed class VerificationCostArchitectureTests
@@ -42,20 +44,9 @@ public sealed class VerificationCostArchitectureTests
         var ring2 = evaluations["tests/Bifrost.Server.Tests/Bifrost.Server.Tests.csproj"];
         var ring3 = evaluations["eng/Bifrost.Coverage/Bifrost.Coverage.csproj"];
 
-        string globalConfigText = File.ReadAllText(RepoTree.RequireFile("eng/analyzers/vs-ide-threading.globalconfig"));
-        await Assert.That(globalConfigText.Contains("is_global = true", StringComparison.Ordinal)).IsTrue();
-        foreach (string id in (string[])["VSTHRD010", "VSTHRD012", "VSTHRD108", "VSTHRD109"])
+        foreach (var project in new[] { ring1, ring2, ring3 })
         {
-            await Assert.That(globalConfigText.Contains($"dotnet_diagnostic.{id}.severity = none", StringComparison.Ordinal)).IsTrue()
-                .Because($"Check 24.1: {id} must be suppressed globally in eng/analyzers/vs-ide-threading.globalconfig");
-        }
-
-        foreach (var eval in new[] { ring1, ring2, ring3 })
-        {
-            bool hasGlobalConfig = eval.GlobalAnalyzerConfigFiles.Any(
-                path => path.EndsWith("vs-ide-threading.globalconfig", StringComparison.OrdinalIgnoreCase));
-            await Assert.That(hasGlobalConfig).IsTrue()
-                .Because($"Check 24.1: {eval.RelativePath} must include eng/analyzers/vs-ide-threading.globalconfig");
+            _ = RequireThreadingPolicy(project);
         }
 
         await Assert.That(ring1.BifrostConventionRing).IsEqualTo("Product");
@@ -77,50 +68,29 @@ public sealed class VerificationCostArchitectureTests
     }
 
     /// <summary>
-    /// Check 24.2 (U-24): <see cref="AnalyzerTelemetryInfo"/> proves <c>VSTHRD010MainThreadUsageAnalyzer</c>
-    /// executes zero actions and takes zero time when <c>vs-ide-threading.globalconfig</c> is active,
-    /// with a broken control proving it does register work without the globalconfig.
+    /// Check 24.2 (U-24): verify global suppression, zero actions and no initialization.
+    /// Roslyn can time descriptor discovery even when it skips every analyzer callback.
     /// </summary>
     [Test]
-    public async Task Check24_2_AnalyzerTelemetryConfirmsZeroVsthrd010ExecutionWithBrokenControl()
+    public async Task Check24_2_AnalyzerTelemetryConfirmsZeroVsthrd010ActionsWithDiagnosticControl()
     {
         var evaluations = await GetRepresentativeEvaluationsAsync();
-        var ring2 = evaluations["tests/Bifrost.Server.Tests/Bifrost.Server.Tests.csproj"];
-        var threadingDlls = ring2.AnalyzerPaths
-            .Where(path => Path.GetFileName(path).StartsWith("Microsoft.VisualStudio.Threading.Analyzers", StringComparison.OrdinalIgnoreCase)
-                && path.EndsWith(".dll", StringComparison.OrdinalIgnoreCase))
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .ToArray();
-        await Assert.That(threadingDlls).IsNotEmpty()
-            .Because("Check 24.2: Microsoft.VisualStudio.Threading.Analyzers assemblies must be present in the MSBuild analyzer set");
-
-        var analyzers = LoadThreadingAnalyzers(threadingDlls);
-        var vsthrd010 = analyzers.SingleOrDefault(
-            a => a.GetType().Name.Contains("VSTHRD010", StringComparison.Ordinal));
-        await Assert.That(vsthrd010).IsNotNull()
-            .Because("Check 24.2: VSTHRD010MainThreadUsageAnalyzer must exist in Microsoft.VisualStudio.Threading.Analyzers");
-
-        var compilation = BuildRepresentativeAsyncCompilation();
-        var globalOptions = ParseGlobalConfigOptions(RepoTree.RequireFile("eng/analyzers/vs-ide-threading.globalconfig"));
-        var suppressedResult = await RunAnalyzersWithTelemetryAsync(compilation, analyzers, globalOptions);
-        var suppressedInfo = suppressedResult.AnalyzerTelemetryInfo[vsthrd010!];
-
-        await Assert.That(suppressedInfo.SyntaxNodeActionsCount).IsEqualTo(0);
-        await Assert.That(suppressedInfo.OperationActionsCount).IsEqualTo(0);
-        await Assert.That(suppressedInfo.SymbolActionsCount).IsEqualTo(0);
-        await Assert.That(suppressedInfo.ExecutionTime).IsLessThan(TimeSpan.FromMilliseconds(10));
-
-        var unsuppressedResult = await RunAnalyzersWithTelemetryAsync(
-            compilation,
-            ImmutableArray.Create(vsthrd010!),
-            ImmutableDictionary<string, string>.Empty);
-        var unsuppressedInfo = unsuppressedResult.AnalyzerTelemetryInfo[vsthrd010!];
-        bool executedWithoutConfig = unsuppressedInfo.CompilationStartActionsCount > 0
-            || unsuppressedInfo.OperationActionsCount > 0
-            || unsuppressedInfo.SyntaxNodeActionsCount > 0
-            || unsuppressedInfo.SymbolActionsCount > 0;
-        await Assert.That(executedWithoutConfig).IsTrue()
-            .Because("Check 24.2 broken control: removing vs-ide-threading.globalconfig must re-activate VSTHRD010");
+        var project = evaluations["tests/Bifrost.Server.Tests/Bifrost.Server.Tests.csproj"];
+        var policy = RequireThreadingPolicy(project);
+        var analyzerType = LoadThreadingAnalyzer(project);
+        var compilation = BuildRepresentativeCompilation(project);
+        await Assert.That(compilation.GetDiagnostics().Where(static d => d.Severity == DiagnosticSeverity.Error)).IsEmpty();
+        foreach (bool enabled in new[] { true, false })
+        {
+            var provider = new ThreadingPolicy(policy, enabled);
+            var configured = compilation.WithOptions(compilation.Options.WithSyntaxTreeOptionsProvider(provider));
+            await CheckTelemetryAsync(configured, CreateAnalyzer(analyzerType), enabled);
+            var probe = new InitializationProbe(CreateAnalyzer(analyzerType));
+            await CheckTelemetryAsync(configured, probe.Forwarder, enabled);
+            await Assert.That(probe.DescriptorReads).IsGreaterThan(0);
+            await Assert.That(probe.Initializations).IsEqualTo(enabled ? 1 : 0);
+            Console.WriteLine($"VSTHRD010 enabled={enabled} descriptorReads={probe.DescriptorReads} initialized={probe.Initializations}");
+        }
     }
 
     /// <summary>
@@ -229,125 +199,116 @@ public sealed class VerificationCostArchitectureTests
         return violations;
     }
 
-    private static ImmutableArray<DiagnosticAnalyzer> LoadThreadingAnalyzers(string[] assemblyPaths)
+    private static AnalyzerConfigSet RequireThreadingPolicy(ProjectEvaluation project)
     {
-        var builder = ImmutableArray.CreateBuilder<DiagnosticAnalyzer>();
-        foreach (string assemblyPath in assemblyPaths)
+        string owner = RepoTree.RequireFile("eng/analyzers/vs-ide-threading.globalconfig");
+        if (project.EditorConfigFiles.Count(path => string.Equals(path, owner, StringComparison.Ordinal)) != 1)
         {
-            CollectAnalyzersFromAssembly(assemblyPath, builder);
+            throw new InvalidOperationException($"Missing or duplicate threading policy for {project.RelativePath}.");
         }
 
-        return builder.ToImmutable();
+        var policy = ParsePolicy([owner]);
+        RequireSuppressions(policy.GlobalConfigOptions.TreeOptions, owner);
+        var effective = ParsePolicy(project.EditorConfigFiles);
+        RequireSuppressions(effective.GlobalConfigOptions.TreeOptions, project.RelativePath);
+        var local = effective.GetOptionsForSourcePath(ProbePath(project));
+        if (!local.Diagnostics.IsEmpty)
+        {
+            throw new InvalidOperationException($"Invalid analyzer settings for {project.RelativePath}.");
+        }
+
+        RequireSuppressions(effective.GlobalConfigOptions.TreeOptions.SetItems(local.TreeOptions), project.RelativePath);
+        return effective;
     }
 
-    private static void CollectAnalyzersFromAssembly(
-        string assemblyPath,
-        ImmutableArray<DiagnosticAnalyzer>.Builder builder)
+    private static AnalyzerConfigSet ParsePolicy(IEnumerable<string> paths)
     {
-        var assembly = System.Reflection.Assembly.LoadFrom(assemblyPath);
-        foreach (var type in assembly.GetTypes())
+        var configs = paths.Select(static path => AnalyzerConfig.Parse(File.ReadAllText(path), path)).ToArray();
+        var set = AnalyzerConfigSet.Create(configs, out var diagnostics);
+        if (!diagnostics.IsEmpty || !set.GlobalConfigOptions.Diagnostics.IsEmpty)
         {
-            if (type.IsAbstract
-                || !typeof(DiagnosticAnalyzer).IsAssignableFrom(type)
-                || type.GetConstructor(Type.EmptyTypes) is null)
+            throw new InvalidOperationException("Conflicting global analyzer policy.");
+        }
+
+        return set;
+    }
+
+    private static void RequireSuppressions(ImmutableDictionary<string, ReportDiagnostic> rules, string origin)
+    {
+        foreach (string id in (string[])["VSTHRD010", "VSTHRD012", "VSTHRD108", "VSTHRD109"])
+        {
+            if (!rules.TryGetValue(id, out var action) || action != ReportDiagnostic.Suppress)
             {
-                continue;
+                throw new InvalidOperationException($"{origin} must suppress {id} globally.");
             }
-
-            builder.Add((DiagnosticAnalyzer)Activator.CreateInstance(type)!);
         }
     }
 
-    private static CSharpCompilation BuildRepresentativeAsyncCompilation()
+    private static Type LoadThreadingAnalyzer(ProjectEvaluation project)
+    {
+        const string prefix = "Microsoft.VisualStudio.Threading.Analyzers";
+        var common = project.AnalyzerPaths.Single(path => Path.GetFileName(path) == prefix + ".dll");
+        var csharp = project.AnalyzerPaths.Single(path => Path.GetFileName(path) == prefix + ".CSharp.dll");
+        _ = System.Reflection.Assembly.LoadFrom(common);
+        return System.Reflection.Assembly.LoadFrom(csharp).GetType(prefix + ".VSTHRD010MainThreadUsageAnalyzer", throwOnError: true)!;
+    }
+
+    private static DiagnosticAnalyzer CreateAnalyzer(Type type) => (DiagnosticAnalyzer)Activator.CreateInstance(type)!;
+
+    private static string ProbePath(ProjectEvaluation project) =>
+        Path.Combine(Path.GetDirectoryName(RepoTree.RequireFile(project.RelativePath))!, "SampleWorkflowService.cs");
+
+    private static CSharpCompilation BuildRepresentativeCompilation(ProjectEvaluation project)
     {
         const string source = """
-            using System;
-            using System.Collections.Generic;
-            using System.Threading;
-            using System.Threading.Tasks;
-
-            namespace TelemetryProbe;
-
+            namespace Probe;
+            public interface IView { void Refresh(); }
             public sealed class SampleWorkflowService
             {
-                public async Task<int> ExecuteAsync(IReadOnlyList<int> items, CancellationToken cancellationToken)
-                {
-                    int sum = 0;
-                    foreach (int item in items)
-                    {
-                        await Task.Yield();
-                        cancellationToken.ThrowIfCancellationRequested();
-                        sum += item;
-                    }
-
-                    return sum;
-                }
+                public void Execute(IView view) => view.Refresh();
             }
             """;
-        var tree = CSharpSyntaxTree.ParseText(source, path: "SampleWorkflowService.cs");
-        return InMemoryCompilationHost.CreateFromCore("TelemetryBudgetProbe", [tree]);
+        var tree = CSharpSyntaxTree.ParseText(source, path: ProbePath(project));
+        return InMemoryCompilationHost.CreateFromCore("ThreadingProbe", [tree]);
     }
 
-    private static ImmutableDictionary<string, string> ParseGlobalConfigOptions(string path)
+    private static async Task CheckTelemetryAsync(CSharpCompilation compilation, DiagnosticAnalyzer analyzer, bool enabled)
     {
-        var builder = ImmutableDictionary.CreateBuilder<string, string>(StringComparer.OrdinalIgnoreCase);
-        foreach (string rawLine in File.ReadLines(path))
-        {
-            string line = rawLine.Trim();
-            if (line.Length == 0 || line.StartsWith('#') || line.StartsWith('['))
-            {
-                continue;
-            }
-
-            int eq = line.IndexOf('=');
-            if (eq > 0)
-            {
-                builder[line[..eq].Trim()] = line[(eq + 1)..].Trim();
-            }
-        }
-
-        return builder.ToImmutable();
-    }
-
-    private static Task<AnalysisResult> RunAnalyzersWithTelemetryAsync(
-        CSharpCompilation compilation,
-        ImmutableArray<DiagnosticAnalyzer> analyzers,
-        ImmutableDictionary<string, string> globalOptions)
-    {
-        var specific = BuildSpecificDiagnosticOptions(globalOptions);
-        var configuredCompilation = compilation.WithOptions(
-            compilation.Options.WithSpecificDiagnosticOptions(specific));
-        var analyzerOptions = new AnalyzerOptions(
-            ImmutableArray<AdditionalText>.Empty,
-            new DictionaryConfigOptionsProvider(globalOptions));
         var options = new CompilationWithAnalyzersOptions(
-            analyzerOptions,
-            onAnalyzerException: null,
-            concurrentAnalysis: true,
-            logAnalyzerExecutionTime: true,
-            reportSuppressedDiagnostics: false);
-        var driver = new CompilationWithAnalyzers(configuredCompilation, analyzers, options);
-        return driver.GetAnalysisResultAsync(CancellationToken.None);
+            new AnalyzerOptions([new MainThreadMembers()]), onAnalyzerException: null, concurrentAnalysis: false,
+            logAnalyzerExecutionTime: true, reportSuppressedDiagnostics: false);
+        var driver = new CompilationWithAnalyzers(compilation, [analyzer], options);
+        var result = await driver.GetAnalysisResultAsync(CancellationToken.None);
+        var diagnostics = result.GetAllDiagnostics(analyzer);
+        await Assert.That(diagnostics.Where(static d => d.Id != "VSTHRD010")).IsEmpty();
+        var info = result.AnalyzerTelemetryInfo[analyzer];
+        int actions = CountActions(info);
+        Console.WriteLine($"{analyzer.GetType().Name} enabled={enabled} ticks={info.ExecutionTime.Ticks} actions={actions} hits={diagnostics.Length}");
+        await Assert.That(actions > 0).IsEqualTo(enabled);
+        await Assert.That(diagnostics.Length).IsEqualTo(enabled ? 1 : 0);
     }
 
-    private static ImmutableDictionary<string, ReportDiagnostic> BuildSpecificDiagnosticOptions(
-        ImmutableDictionary<string, string> globalOptions)
+    private static int CountActions(AnalyzerTelemetryInfo info)
     {
-        var builder = ImmutableDictionary.CreateBuilder<string, ReportDiagnostic>(StringComparer.Ordinal);
-        foreach (var pair in globalOptions)
+        var counters = typeof(AnalyzerTelemetryInfo).GetProperties()
+            .Where(static p => p.Name.EndsWith("ActionsCount", StringComparison.Ordinal)).ToArray();
+        if (counters.Length == 0)
         {
-            if (!pair.Key.StartsWith("dotnet_diagnostic.", StringComparison.OrdinalIgnoreCase)
-                || !pair.Key.EndsWith(".severity", StringComparison.OrdinalIgnoreCase)
-                || !string.Equals(pair.Value, "none", StringComparison.OrdinalIgnoreCase))
-            {
-                continue;
-            }
-
-            string id = pair.Key["dotnet_diagnostic.".Length..^".severity".Length];
-            builder[id] = ReportDiagnostic.Suppress;
+            throw new InvalidOperationException("Roslyn did not expose analyzer action counters.");
         }
 
-        return builder.ToImmutable();
+        int actions = 0;
+        foreach (var counter in counters)
+        {
+            if (counter.GetValue(info) is not int count || count < 0)
+            {
+                throw new InvalidOperationException($"Invalid Roslyn counter {counter.Name}.");
+            }
+
+            actions = checked(actions + count);
+        }
+
+        return actions;
     }
 
     private static List<string> ReadPackSolutionFilterProjects(string slnfPath)
@@ -507,7 +468,7 @@ public sealed class VerificationCostArchitectureTests
             """
             <Project>
               <Target Name="_BifrostEmitVerificationCostSnapshot" DependsOnTargets="ResolvePackageAssets;ResolveLockFileAnalyzers">
-                <Message Importance="High" Text="BIFROST_U24_SNAP|$(MSBuildProjectFullPath)|RING=$(BifrostConventionRing)|CA=$(LvlupConfigureAwait)|PACK=$(IsPackable)|MINVER=$(MinVerSkip)|GCFG=@(GlobalAnalyzerConfigFiles,';')|AN=@(Analyzer,';')" />
+                <Message Importance="High" Text="BIFROST_U24_SNAP|$(MSBuildProjectFullPath)|RING=$(BifrostConventionRing)|CA=$(LvlupConfigureAwait)|PACK=$(IsPackable)|MINVER=$(MinVerSkip)|CFG=@(EditorConfigFiles->'%(FullPath)',';')|AN=@(Analyzer->'%(FullPath)',';')" />
               </Target>
             </Project>
             """);
@@ -584,7 +545,7 @@ public sealed class VerificationCostArchitectureTests
             fields.GetValueOrDefault("CA", string.Empty),
             fields.GetValueOrDefault("PACK", string.Empty),
             fields.GetValueOrDefault("MINVER", string.Empty),
-            SplitNonEmpty(fields.GetValueOrDefault("GCFG", string.Empty)),
+            SplitNonEmpty(fields.GetValueOrDefault("CFG", string.Empty)),
             SplitNonEmpty(fields.GetValueOrDefault("AN", string.Empty)));
     }
 
@@ -599,24 +560,57 @@ public sealed class VerificationCostArchitectureTests
         string LvlupConfigureAwait,
         string IsPackable,
         string MinVerSkip,
-        ImmutableArray<string> GlobalAnalyzerConfigFiles,
+        ImmutableArray<string> EditorConfigFiles,
         ImmutableArray<string> AnalyzerPaths);
 
-    private sealed class DictionaryConfigOptionsProvider(ImmutableDictionary<string, string> globalOptions)
-        : AnalyzerConfigOptionsProvider
+    private sealed class MainThreadMembers : AdditionalText
     {
-        private readonly DictionaryConfigOptions global = new(globalOptions);
+        public override string Path => "vs-threading.MembersRequiringMainThread.txt";
 
-        public override AnalyzerConfigOptions GlobalOptions => this.global;
-
-        public override AnalyzerConfigOptions GetOptions(SyntaxTree tree) => this.global;
-
-        public override AnalyzerConfigOptions GetOptions(AdditionalText textFile) => this.global;
+        public override RoslynSourceText GetText(CancellationToken cancellationToken = default) => RoslynSourceText.From("[Probe.IView]");
     }
 
-    private sealed class DictionaryConfigOptions(ImmutableDictionary<string, string> values)
-        : AnalyzerConfigOptions
+    private sealed class InitializationProbe
     {
-        public override bool TryGetValue(string key, out string value) => values.TryGetValue(key, out value!);
+        internal int DescriptorReads;
+        internal int Initializations;
+
+        internal InitializationProbe(DiagnosticAnalyzer analyzer)
+        {
+            this.Forwarder.SupportedDiagnostics.Returns(_ =>
+            {
+                Interlocked.Increment(ref this.DescriptorReads);
+                return analyzer.SupportedDiagnostics;
+            });
+            this.Forwarder.When(static proxy => proxy.Initialize(Arg.Any<AnalysisContext>())).Do(call =>
+            {
+                Interlocked.Increment(ref this.Initializations);
+                analyzer.Initialize(call.Arg<AnalysisContext>());
+            });
+        }
+
+        internal DiagnosticAnalyzer Forwarder { get; } = Substitute.For<DiagnosticAnalyzer>();
+    }
+
+    private sealed class ThreadingPolicy(AnalyzerConfigSet configs, bool enabled) : SyntaxTreeOptionsProvider
+    {
+        public override GeneratedKind IsGenerated(SyntaxTree tree, CancellationToken cancellationToken) => GeneratedKind.NotGenerated;
+
+        public override bool TryGetGlobalDiagnosticValue(string id, CancellationToken cancellationToken, out ReportDiagnostic severity) =>
+            this.Resolve(configs.GlobalConfigOptions.TreeOptions, id, out severity);
+
+        public override bool TryGetDiagnosticValue(SyntaxTree tree, string id, CancellationToken cancellationToken, out ReportDiagnostic severity) =>
+            this.Resolve(configs.GetOptionsForSourcePath(tree.FilePath).TreeOptions, id, out severity);
+
+        private bool Resolve(ImmutableDictionary<string, ReportDiagnostic> rules, string id, out ReportDiagnostic severity)
+        {
+            if (enabled && id == "VSTHRD010")
+            {
+                severity = ReportDiagnostic.Warn;
+                return true;
+            }
+
+            return rules.TryGetValue(id, out severity);
+        }
     }
 }

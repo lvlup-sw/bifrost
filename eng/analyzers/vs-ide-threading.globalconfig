@@ -2,7 +2,7 @@ is_global = true
 global_level = 2
 
 # U-24: Visual Studio IDE / VSIX COM STA UI-thread affinity rules do not apply to .NET server, CLI, or library code.
-# Setting them to none in a globalconfig prevents Roslyn's AnalyzerDriver from instantiating and running
+# Setting them to none in a globalconfig prevents Roslyn's AnalyzerDriver from initializing and executing
 # VSTHRD010MainThreadUsageAnalyzer across all 97 projects (measured 52s in Bifrost.Server.Tests and 25s per TFM in
 # Bifrost.Durable). Companion upstream handoff: docs/handoffs/2027-01-01-hierophant-lvlup-build-analyzer-cutover.md.
 # Remove this file when upgrading to Lvlup.Build 2.2.0 (U-23 single-owner cutover).

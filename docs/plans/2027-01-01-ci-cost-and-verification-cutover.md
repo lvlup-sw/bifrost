@@ -148,7 +148,7 @@ Execute all six workstreams together in one clean branch and PR. Remember `AGENT
 
 1. **`tests/Bifrost.Architecture.Tests/VerificationCostArchitectureTests.cs` (`Checks 24.1`–`24.4`):**
    - **Check 24.1 (Analyzer & MSBuild target roster):** Evaluate representative Ring 1 (`src/Bifrost.Durable`) and Ring 2 (`tests/Bifrost.Server.Tests`) projects and assert: (a) `VSTHRD010`, `VSTHRD108`, `VSTHRD109`, and `VSTHRD012` resolve to effective global `ReportDiagnostic.Suppress` (`none`), (b) `LvlupConfigureAwait` is `true` on Ring 1 and `false` on Rings 2–3, (c) `MinVerSkip` is `true` whenever `IsPackable == false`, and (d) `.editorconfig` contains zero file-glob `dotnet_diagnostic.*.severity = none` entries (all `none` severities must live in `is_global = true` `.globalconfig` files or `<NoWarn>`).
-   - **Check 24.2 (`AnalyzerTelemetryInfo` CPU budget):** Run `CompilationWithAnalyzers.GetAnalysisResultAsync` (`logAnalyzerExecutionTime: true`) over a fixed representative C# syntax tree with the repository's active analyzer set and globalconfigs, asserting `VSTHRD010MainThreadUsageAnalyzer` has `0` actions/time and no single analyzer exceeds the pinned budget share.
+   - **Check 24.2 (analyzer suppression)** Run `CompilationWithAnalyzers.GetAnalysisResultAsync` with timing enabled on a known main-thread violation using the evaluated threading analyzer and global configuration. Assert zero actions across every counter, zero initialization through a forwarding probe and no VSTHRD010 diagnostic. Require actions, initialization and a real diagnostic with the rule enabled. Record raw execution ticks separately for comparison because they include descriptor discovery.
    - **Check 24.3 (`pack.slnf` closed-world equality):** Parse `eng/release/pack.slnf`, `bifrost.slnx`, and `eng/release/roster.json`; assert `pack.slnf` equals the exact set of `.csproj` files in `bifrost.slnx` with `IsPackable != false`, contains every package in `roster.json`, contains zero `tests/`, `samples/`, or `benchmarks/` projects, and assert zero scripts in `scripts/` or `eng/` contain `dotnet pack bifrost.slnx`.
    - **Check 24.4 (Test-suite sharding & LOC ceiling):** Assert no single Ring 2 test project exceeds the pinned source-line ratchet ceiling (preventing `Bifrost.Durable.Tests` from growing further and forcing new test growth into domain-sharded test assemblies).
 2. **`scripts/ci/test_local_pipeline.py` (`Check 24.5` — Canary PR vCPU-budget matrix & script invariants):**
@@ -177,7 +177,7 @@ Execute all six workstreams together in one clean branch and PR. Remember `AGENT
    dotnet build bifrost.slnx -c Release --no-restore /clp:PerformanceSummary
    dotnet build tests/Bifrost.Server.Tests/Bifrost.Server.Tests.csproj -c Release --no-restore --no-dependencies --no-incremental -p:ReportAnalyzer=true -v:d | grep -E "Total analyzer execution time:|VSTHRD010"
    ```
-   Confirm `VSTHRD010` is completely absent (`0s`), `LvlupRewriteConfigureAwait` runs on the 35 Ring 1 projects only (0 runs on Rings 2–3), and `dotnet pack eng/release/pack.slnf` packs only packable projects.
+   Confirm check 24.2 passes, `LvlupRewriteConfigureAwait` runs on the 35 Ring 1 projects only (0 runs on Rings 2–3), and `dotnet pack eng/release/pack.slnf` packs only packable projects.
 3. **Rule, architecture, and unit test suites:**
    ```bash
    dotnet run --project tests/Bifrost.Architecture.Tests/Bifrost.Architecture.Tests.csproj -c Release --no-build
