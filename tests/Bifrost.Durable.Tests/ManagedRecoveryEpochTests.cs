@@ -178,6 +178,28 @@ public sealed class ManagedRecoveryEpochTests
         }
     }
 
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    [PostgresAllocatorTests.SkipIfNoAllocationDatabase]
+    public async Task SharedHighWaterRequiresAnExactReadBackBeforeAdoption(bool advanced)
+    {
+        var connection = await CreateDatabaseAsync(Primary);
+        try
+        {
+            await using var workload = BifrostNpgsqlDataSourceDefaults.CreatePooled(connection);
+            var store = new SharedFloor { AdvanceInsteadOfConfirming = advanced };
+            var gate = new ManagedRecoveryRuntimeGate(workload, SharedOptions(store));
+            await Assert.ThrowsAsync<RecoveryGateException>(() => gate.StartAsync());
+            await Assert.That(store.Writes).IsEqualTo(1);
+            await Assert.That(gate.CurrentEpoch).IsNull();
+        }
+        finally
+        {
+            await DropDatabaseAsync(connection);
+        }
+    }
+
     private static ManagedRecoveryOptions SharedOptions(IManagedRecoveryHighWater store) => new()
     {
         Installation = "shared",
@@ -190,6 +212,7 @@ public sealed class ManagedRecoveryEpochTests
     {
         internal long? Value { get; set; }
         internal int Writes { get; private set; }
+        internal bool? AdvanceInsteadOfConfirming { get; init; }
 
         public ValueTask<long?> ReadAsync(string installation, CancellationToken cancellationToken = default) =>
             ValueTask.FromResult(this.Value);
@@ -197,7 +220,12 @@ public sealed class ManagedRecoveryEpochTests
         public ValueTask WriteAsync(RecoveryEpoch epoch, CancellationToken cancellationToken = default)
         {
             this.Writes++;
-            this.Value = Math.Max(this.Value ?? 0, epoch.Value);
+            this.Value = this.AdvanceInsteadOfConfirming switch
+            {
+                true => epoch.Value + 1,
+                false => null,
+                null => Math.Max(this.Value ?? 0, epoch.Value),
+            };
             return ValueTask.CompletedTask;
         }
     }
