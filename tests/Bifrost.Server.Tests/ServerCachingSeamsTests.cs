@@ -361,6 +361,93 @@ public sealed class ServerCachingSeamsTests
         await Assert.That(converged).IsTrue();
     }
 
+    [Test]
+    public async Task ClassD1_EpochFencing_RejectsStaleOwnerAndPointerFillsAfterActivation()
+    {
+        var sharedL2 = new InMemoryBufferDistributedCache();
+        var backplaneHub = new InProcessBackplaneHub();
+        await using var replica1CacheSp = BuildReplicaCacheProvider(sharedL2, backplaneHub);
+        await using var replica2CacheSp = BuildReplicaCacheProvider(sharedL2, backplaneHub);
+
+        var cache1 = new HybridProgramArtifactCache(replica1CacheSp.GetRequiredService<HybridCache>());
+        var cache2 = new HybridProgramArtifactCache(replica2CacheSp.GetRequiredService<HybridCache>());
+        var service = new ProgramService(string.Empty, "orders");
+
+        await cache1.InvalidateActivationPointersAsync("tenant-epoch", service, new[] { "parent" }, epoch: 2, CancellationToken.None);
+
+        await cache2.SetWorkflowOwnerAsync("tenant-epoch", "parent", owner: null, epoch: 1, CancellationToken.None);
+        await cache2.SetServicePointerAsync("tenant-epoch", service, new CachedServicePointer("stale-digest", "act-1", Retired: false, Epoch: 1), CancellationToken.None);
+
+        var (ownerFound, _) = await cache2.TryGetWorkflowOwnerAsync("tenant-epoch", "parent", CancellationToken.None);
+        var pointer = await cache2.TryGetServicePointerAsync("tenant-epoch", service, CancellationToken.None);
+        await Assert.That(ownerFound).IsFalse();
+        await Assert.That(pointer).IsNull();
+
+        await cache2.SetWorkflowOwnerAsync("tenant-epoch", "parent", service, epoch: 2, CancellationToken.None);
+        await cache2.SetServicePointerAsync("tenant-epoch", service, new CachedServicePointer("fresh-digest", "act-2", Retired: false, Epoch: 2), CancellationToken.None);
+
+        var (freshOwnerFound, freshOwner) = await cache2.TryGetWorkflowOwnerAsync("tenant-epoch", "parent", CancellationToken.None);
+        var freshPointer = await cache2.TryGetServicePointerAsync("tenant-epoch", service, CancellationToken.None);
+        await Assert.That(freshOwnerFound).IsTrue();
+        await Assert.That(freshOwner).IsEqualTo(service);
+        await Assert.That(freshPointer?.Digest).IsEqualTo("fresh-digest");
+    }
+
+    [Test]
+    public async Task PostCommitEviction_LogsAndDoesNotFailCommittedWorkWhenCacheThrows()
+    {
+        await using var db = await BifrostServerTests.PrivateDatabase.CreateAsync(RequirePostgresConnection());
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton<HybridCache>(new ThrowingRemoveHybridCache());
+        services.AddBifrostServer(db.ConnectionString, opts =>
+        {
+            opts.UseInsecureDevelopmentDefaults();
+            opts.DefaultHandlerBaseUri = new Uri("http://127.0.0.1:9");
+            opts.DefaultPoolCapacity = 8;
+            opts.EnableBackgroundRecovery = false;
+        });
+
+        await using var sp = services.BuildServiceProvider();
+        var runtime = sp.GetRequiredService<ServerWorkflowRuntime>();
+        await runtime.InitializeAsync();
+        var deployments = sp.GetRequiredService<ServerDeploymentRegistry>();
+        var dataSource = sp.GetRequiredService<Npgsql.NpgsqlDataSource>();
+
+        await InsertSeedDeploymentRowAsync(dataSource, "tenant-throw", "dep-throw-1");
+        var drained = await deployments.MarkDrainingAsync("tenant-throw", "dep-throw-1", CancellationToken.None);
+        await Assert.That(drained).IsNotNull();
+        await Assert.That(drained!.Draining).IsTrue();
+
+        var program = PortableDeclarationFixtures.Load().Single(static f => f.Name == "signal-reducer/valid");
+        var compiled = ProgramRegistry.CompileProgram(program.Canonical)!;
+        var workflow = compiled.Graph.Workflows.Single(static w => w.Key.Name == "parent").Key;
+        var principal = new RemoteJobPrincipal { TenantId = "tenant-throw", ActorId = "publisher-throw" };
+        var publisher = new ProgramRegistry(dataSource, AllowAllPrograms, artifactCache: sp.GetRequiredService<ProgramRegistry>().ArtifactCache);
+        var pub = await publisher.PublishAsync(principal, program.Canonical, proved: null, CancellationToken.None);
+        await Assert.That(pub).IsTypeOf<ProgramPublishOutcome.Published>();
+        var act = await publisher.ActivateAsync(
+            principal,
+            ProgramActivation.For(new ProgramService(string.Empty, "throw-svc"), compiled, "act-throw-1", expectedDigest: null),
+            CancellationToken.None);
+        await Assert.That(act).IsTypeOf<ProgramActivationOutcome.Activated>();
+
+        var started = await runtime.StartWorkflowAsync(
+            "tenant-throw",
+            new ServerWorkflowStartRequest
+            {
+                WorkflowName = workflow.Name,
+                WorkflowVersion = workflow.Version,
+                Scope = "scope-throw-1",
+                OperationKey = "op-throw-1",
+                InitialState = MakeOrderStateEnvelope("tenant-throw", count: 0),
+            });
+        await Assert.That(started.Status).IsEqualTo(ServerWorkflowRunStatus.Waiting);
+
+        var paused = await runtime.PauseWorkflowAsync("tenant-throw", workflow.Name, workflow.Version, "scope-throw-1");
+        await Assert.That(paused.Status).IsEqualTo(ServerWorkflowRunStatus.Paused);
+    }
+
     private static string RequirePostgresConnection() =>
         Environment.GetEnvironmentVariable("BIFROST_ALLOCATION_TEST_CONN") is { Length: > 0 } allocConn
             ? allocConn
@@ -612,5 +699,31 @@ public sealed class ServerCachingSeamsTests
 
             public void Deliver(BackplaneMessage message) => this.handler?.Invoke(message);
         }
+    }
+
+    private sealed class ThrowingRemoveHybridCache : HybridCache
+    {
+        public override ValueTask<T> GetOrCreateAsync<TState, T>(
+            string key,
+            TState state,
+            Func<TState, CancellationToken, ValueTask<T>> factory,
+            HybridCacheEntryOptions? options = null,
+            IEnumerable<string>? tags = null,
+            CancellationToken cancellationToken = default) =>
+            factory(state, cancellationToken);
+
+        public override ValueTask SetAsync<T>(
+            string key,
+            T value,
+            HybridCacheEntryOptions? options = null,
+            IEnumerable<string>? tags = null,
+            CancellationToken cancellationToken = default) =>
+            ValueTask.FromException(new InvalidOperationException($"Simulated cache set failure for '{key}'."));
+
+        public override ValueTask RemoveAsync(string key, CancellationToken cancellationToken = default) =>
+            ValueTask.FromException(new InvalidOperationException($"Simulated cache remove failure for '{key}'."));
+
+        public override ValueTask RemoveByTagAsync(string tag, CancellationToken cancellationToken = default) =>
+            ValueTask.FromException(new InvalidOperationException($"Simulated cache tag remove failure for '{tag}'."));
     }
 }

@@ -93,7 +93,7 @@ Every project that references Npgsql must activate BFI020. The compiler checks t
 
 ### BFI021, `BoundedBufferAndArrayPoolRule`
 
-Product and tool code uses `PooledArrayLease<T>`, `PooledByteBufferWriter`, bounded stream and frame readers, `Utf8Sha256`, `VectorMath` and `BoundedCache`. The rule reports raw pool calls, duplicate writers, unbounded read loops, pipe framing, UTF-8 hash conversions, duplicate cosine wrappers and a `BitFaster.Caching` cache, builder or scheduler created outside `BoundedCache`. Product code also gets BFI012 for raw HTTP ingress and response body reads.
+Product and tool code uses `PooledArrayLease<T>`, `PooledByteBufferWriter`, bounded stream and frame readers, `Utf8Sha256`, `VectorMath`, `BoundedCache`, and `services.AddBifrostFusionCache()`. The rule reports raw pool calls, duplicate writers, unbounded read loops, pipe framing, UTF-8 hash conversions, duplicate cosine wrappers, a `BitFaster.Caching` cache, builder or scheduler created outside `BoundedCache`, and raw `MemoryCache`/`FusionCache` construction or direct `AddMemoryCache`/`AddFusionCache`/`WithSystemTextJsonSerializer` wiring outside `FusionCacheServiceCollectionExtensions`. Product code also gets BFI012 for raw HTTP ingress and response body reads.
 
 ### BFI022, `CanonicalJsonBufferRule`
 

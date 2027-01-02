@@ -32,7 +32,7 @@ Most C# owners are in `src/Shared/`, test owners in `tests/Shared/`, and TypeScr
 
 - **SQL:** in product code, run it only in a store type that `scopes.json` declares. `BifrostNpgsqlDataSourceDefaults`, `WorkflowConnectionScope`, `PostgresNotificationSession`, `SlotReservation`, `PgParamBuilder`, `PooledUnnestColumn<T>`, `PooledUnnestBatch`, `PgRowReader`, `PgIdentifier`, `PostgresTransientRetry`, `FencedCommit`.
 - **Buffers, hashes, vectors:** `PooledArrayLease<T>`, `ValueByteBuffer`, `PooledByteBufferWriter`, `Utf8Sha256`, `VectorMath`.
-- **Caches:** `BoundedCache`. Remove a stale entry by key and value. MemoryPack stays in `Bifrost.Infrastructure`, and no product project references `CommunityToolkit.HighPerformance`.
+- **Caches:** `BoundedCache`, `ImmutableCacheBytes`, and `services.AddBifrostFusionCache()`. Remove a stale entry by key and value. MemoryPack stays in `Bifrost.Infrastructure`, `Bifrost.Agents`, and `Bifrost.Caching.Fusion`, and no product project references `CommunityToolkit.HighPerformance`.
 - **Streams and NDJSON:** `BoundedStreamReader`, `BoundedNdjsonFrameReader`, `NdjsonPipeReader`.
 - **JSON:** `PooledJsonWriterScope`, `DetachedJson`, `CanonicalJson`, `CanonicalJsonDigest`.
 - **HTTP:** `AuthenticatedRouteBuilders`, `BoundedIngress`, `Http2RelayClient`.

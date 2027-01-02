@@ -257,6 +257,12 @@ public sealed class ServerDeploymentRegistry : IDisposable
         new EventId(5401, "DeploymentQuarantined"),
         "Stored deployment '{DeploymentId}' of tenant '{Tenant}' does not compile and is quarantined; it serves no start and no step: {Reason}");
 
+    private static readonly Action<ILogger, string, string, Exception?> DeploymentPointerInvalidationFailed =
+        LoggerMessage.Define<string, string>(
+            LogLevel.Warning,
+            new EventId(3103, nameof(DeploymentPointerInvalidationFailed)),
+            "Best-effort post-commit deployment pointer invalidation failed for tenant '{Tenant}', deployment '{DeploymentId}'.");
+
     private static JsonSerializerOptions WireOptions => ServerWireJson.Options;
 
     private readonly NpgsqlDataSource dataSource;
@@ -686,8 +692,15 @@ public sealed class ServerDeploymentRegistry : IDisposable
             return;
         }
 
-        await cache.RemoveAsync(DeploymentPointerKey(tenant, deploymentId), CancellationToken.None);
-        await cache.RemoveAsync(TenantDeploymentsPointerKey(tenant), CancellationToken.None);
+        try
+        {
+            await cache.RemoveAsync(DeploymentPointerKey(tenant, deploymentId), CancellationToken.None);
+            await cache.RemoveAsync(TenantDeploymentsPointerKey(tenant), CancellationToken.None);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            DeploymentPointerInvalidationFailed(this.Logger, tenant, deploymentId, ex);
+        }
     }
 
     /// <summary>Reads the status and live PostgreSQL drain counters for <paramref name="deploymentId"/>.</summary>

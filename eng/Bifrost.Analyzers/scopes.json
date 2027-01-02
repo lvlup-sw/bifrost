@@ -1414,7 +1414,9 @@
           "Bifrost.Numerics.VectorMath"
         ],
         "cacheOwners": [
-          "Bifrost.Caching.BoundedCache",
+          "Bifrost.Caching.BoundedCache"
+        ],
+        "fusionCacheOwners": [
           "Bifrost.Caching.Fusion.FusionCacheServiceCollectionExtensions"
         ],
         "httpBodyOwners": [
@@ -1472,7 +1474,7 @@
           "Bifrost.Schema.Buffers.PooledLeaseToken"
         ]
       },
-      "entryPoint": "PooledArrayLease<T>, ValueByteBuffer, PooledByteBufferWriter, BoundedStreamReader, NdjsonPipeReader, Utf8Sha256, VectorMath, or BoundedCache"
+      "entryPoint": "PooledArrayLease<T>, ValueByteBuffer, PooledByteBufferWriter, BoundedStreamReader, NdjsonPipeReader, Utf8Sha256, VectorMath, BoundedCache, or services.AddBifrostFusionCache()"
     },
 
     "BFI022": {

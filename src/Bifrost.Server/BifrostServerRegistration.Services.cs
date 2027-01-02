@@ -152,7 +152,11 @@ public static partial class BifrostServerRegistration
             ServerDatabase(provider),
             ProgramPolicyOf(options, provider.GetRequiredService<IHttpContextAccessor>()),
             provider.GetService<ProgramPublicationLimits>(),
-            provider.GetService<HybridCache>() is { } hybridCache ? new HybridProgramArtifactCache(hybridCache) : null);
+            provider.GetService<HybridCache>() is { } hybridCache
+                ? new HybridProgramArtifactCache(
+                    hybridCache,
+                    provider.GetService<ILoggerFactory>()?.CreateLogger<HybridProgramArtifactCache>() ?? (ILogger)NullLogger.Instance)
+                : null);
 
         public HttpStepExecutor StepExecutor(IServiceProvider provider)
         {

@@ -35,27 +35,32 @@ internal interface IProgramArtifactCache
         byte[] utf8Bytes,
         CancellationToken cancellationToken);
 
+    /// <summary>Probes the monotonic tenant catalog epoch stored in the shared cache (0 when absent).</summary>
+    ValueTask<long> TryGetTenantEpochAsync(string tenant, CancellationToken cancellationToken);
+
     /// <summary>Probes the shared pointer cache for the service owning a tenant workflow name.</summary>
     ValueTask<(bool Found, ProgramService? Owner)> TryGetWorkflowOwnerAsync(
         string tenant,
         string workflowName,
         CancellationToken cancellationToken);
 
-    /// <summary>Stores the service owning a tenant workflow name in the shared pointer cache.</summary>
+    /// <summary>Stores the service owning a tenant workflow name in the shared pointer cache, fenced by the read epoch.</summary>
     ValueTask SetWorkflowOwnerAsync(
         string tenant,
         string workflowName,
         ProgramService? owner,
+        long epoch,
         CancellationToken cancellationToken);
 
     /// <summary>
-    /// Evicts cached workflow owner pointers and service activation pointer post-commit so peer
-    /// replicas receive backplane invalidation immediately.
+    /// Advances the tenant catalog epoch and evicts cached workflow owner pointers and service activation pointer
+    /// post-commit so peer replicas reject any in-flight stale fill and receive backplane invalidation immediately.
     /// </summary>
     ValueTask InvalidateActivationPointersAsync(
         string tenant,
         ProgramService service,
         ReadOnlyMemory<string> workflowNames,
+        long epoch,
         CancellationToken cancellationToken);
 
     /// <summary>Probes the shared pointer cache for the active start view of a tenant service.</summary>
@@ -71,12 +76,13 @@ internal interface IProgramArtifactCache
         CachedServicePointer pointer,
         CancellationToken cancellationToken);
 
-    /// <summary>Evicts a retired program's cached retirement pointer post-commit.</summary>
+    /// <summary>Advances the tenant catalog epoch and evicts a retired program's cached retirement pointer post-commit.</summary>
     ValueTask InvalidateProgramRetirementAsync(
         string tenant,
         string graphDigest,
+        long epoch,
         CancellationToken cancellationToken);
 }
 
-/// <summary>Serializable Class D.1 active pointer view for a tenant service.</summary>
-internal sealed record CachedServicePointer(string? Digest, string? ActivationId, bool Retired);
+/// <summary>Serializable Class D.1 active pointer view for a tenant service, fenced by catalog epoch.</summary>
+internal sealed record CachedServicePointer(string? Digest, string? ActivationId, bool Retired, long Epoch);

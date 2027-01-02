@@ -61,6 +61,7 @@ internal sealed class BoundedBufferChecks
     private readonly HashSet<string> utf8HashOwners;
     private readonly HashSet<string> cosineOwners;
     private readonly HashSet<string> cacheOwners;
+    private readonly HashSet<string> fusionCacheOwners;
     private readonly HashSet<string> httpBodyOwners;
     private readonly HashSet<string> threadScratchOwners;
     private readonly bool checksHttpBody;
@@ -79,6 +80,7 @@ internal sealed class BoundedBufferChecks
         this.utf8HashOwners = Owners(scope, BoundedBufferAndArrayPoolRule.Utf8HashOwners);
         this.cosineOwners = Owners(scope, BoundedBufferAndArrayPoolRule.CosineOwners);
         this.cacheOwners = Owners(scope, BoundedBufferAndArrayPoolRule.CacheOwners);
+        this.fusionCacheOwners = Owners(scope, BoundedBufferAndArrayPoolRule.FusionCacheOwners);
         this.httpBodyOwners = Owners(scope, BoundedBufferAndArrayPoolRule.HttpBodyOwners);
         this.threadScratchOwners = Owners(scope, BoundedBufferAndArrayPoolRule.ThreadScratchOwners);
         this.checksHttpBody = scope.List(BoundedBufferAndArrayPoolRule.HttpBodyProjects).Contains(project, StringComparer.Ordinal);
@@ -117,6 +119,11 @@ internal sealed class BoundedBufferChecks
                 return;
             case "CosineSimilarity":
                 this.CheckCosine(context, method);
+                return;
+            case "AddMemoryCache":
+            case "AddFusionCache":
+            case "WithSystemTextJsonSerializer":
+                this.CheckManagedCacheWiring(context, method);
                 return;
             case "Read":
             case "ReadAsync":
@@ -162,6 +169,11 @@ internal sealed class BoundedBufferChecks
                 return;
             case "CosineSimilarity":
                 this.CheckCosine(context, method);
+                return;
+            case "AddMemoryCache":
+            case "AddFusionCache":
+            case "WithSystemTextJsonSerializer":
+                this.CheckManagedCacheWiring(context, method);
                 return;
             case "ReadAsStream":
             case "ReadAsStreamAsync":
@@ -215,7 +227,7 @@ internal sealed class BoundedBufferChecks
             return;
         }
 
-        if (BoundedBufferNames.IsRawMemoryOrFusionCache(created) && !IsOwner(context, this.cacheOwners))
+        if (BoundedBufferNames.IsRawMemoryOrFusionCache(created) && !IsOwner(context, this.fusionCacheOwners))
         {
             this.ReportBuffer(
                 context,
@@ -616,6 +628,17 @@ internal sealed class BoundedBufferChecks
         }
 
         this.ReportBuffer(context, context.Operation.Syntax.GetLocation(), "TensorPrimitives.CosineSimilarity", CosineDropIn);
+    }
+
+    private void CheckManagedCacheWiring(OperationAnalysisContext context, IMethodSymbol method)
+    {
+        if (!BoundedBufferNames.IsRawManagedCacheWiring(method) || IsOwner(context, this.fusionCacheOwners))
+        {
+            return;
+        }
+
+        var symbol = (method.ContainingType?.Name ?? string.Empty) + "." + method.Name;
+        this.ReportBuffer(context, context.Operation.Syntax.GetLocation(), symbol, ManagedCacheDropIn);
     }
 
     private void CheckReadLoop(OperationAnalysisContext context, IInvocationOperation invocation, IMethodSymbol method)

@@ -138,7 +138,7 @@ public static class FusionCacheServiceCollectionExtensions
                 fc.PreferSyncSerialization = true;
                 fc.SkipAutoCloneForImmutableObjects = true;
                 fc.DisableTagging = options.DisableTagging;
-                fc.DefaultEntryOptionsProvider = new PrefixRoutedEntryOptionsProvider(options.CacheKeyPrefix);
+                fc.DefaultEntryOptionsProvider = new PrefixRoutedEntryOptionsProvider();
 
                 options.ConfigureFusionCache?.Invoke(fc);
             })
@@ -283,17 +283,15 @@ public static class FusionCacheServiceCollectionExtensions
     private static Func<Task<IConnectionMultiplexer>> ResolveConnectionFactory(IServiceProvider services, object key) =>
         services.GetRequiredKeyedService<SharedRedisConnection>(key).GetSharedAsync;
 
-    private sealed class PrefixRoutedEntryOptionsProvider(string? keyPrefix) : FusionCacheEntryOptionsProvider
+    private sealed class PrefixRoutedEntryOptionsProvider : FusionCacheEntryOptionsProvider
     {
-        private readonly string? keyPrefix = string.IsNullOrWhiteSpace(keyPrefix) ? null : keyPrefix;
-
         public override FusionCacheEntryOptions? GetEntryOptions(
             FusionCacheEntryOptionsProviderContext ctx,
             string key,
             out bool canMutate)
         {
             canMutate = false;
-            var logicalKey = this.StripPrefix(key);
+            var logicalKey = key.AsSpan();
             if (IsImmutablePrefix(logicalKey))
             {
                 canMutate = true;
@@ -333,10 +331,5 @@ public static class FusionCacheServiceCollectionExtensions
             || key.StartsWith("emb:", StringComparison.Ordinal)
             || key.StartsWith("step-json:", StringComparison.Ordinal)
             || key.StartsWith("step-mp:", StringComparison.Ordinal);
-
-        private ReadOnlySpan<char> StripPrefix(string key) =>
-            this.keyPrefix is { } prefix && key.StartsWith(prefix, StringComparison.Ordinal)
-                ? key.AsSpan(prefix.Length)
-                : key.AsSpan();
     }
 }

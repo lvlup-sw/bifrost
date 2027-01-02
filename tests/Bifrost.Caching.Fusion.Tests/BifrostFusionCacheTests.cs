@@ -936,6 +936,28 @@ public sealed class BifrostFusionCacheTests
         await Assert.That(backplane.PublishedKeys.Count).IsGreaterThan(publishesBeforeRemove);
     }
 
+    [Test]
+    public async Task DefaultEntryOptionsProvider_PreservesQueryRouteWhenCacheKeyPrefixOverlaps()
+    {
+        var store = new CountingBufferDistributedCache();
+        var services = new ServiceCollection();
+        services.AddSingleton<IDistributedCache>(store);
+        services.AddBifrostFusionCache(options =>
+        {
+            options.CacheKeyPrefix = "qry:";
+            options.JitterMaxDuration = TimeSpan.Zero;
+            options.AllowBackgroundDistributedCacheOperations = false;
+            options.AllowBackgroundBackplaneOperations = false;
+        });
+
+        using var provider = services.BuildServiceProvider();
+        var hybridCache = provider.GetRequiredService<HybridCache>();
+
+        int setsBefore = store.BufferSetCalls;
+        await hybridCache.SetAsync("qry:run:t1:r1", "snapshot-v1");
+        await Assert.That(store.BufferSetCalls).IsEqualTo(setsBefore);
+    }
+
     private static ServiceProvider BuildWithBufferCache(CountingBufferDistributedCache store)
     {
         var services = new ServiceCollection();

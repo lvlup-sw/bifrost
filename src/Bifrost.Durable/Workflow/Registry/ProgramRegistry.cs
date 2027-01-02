@@ -518,6 +518,7 @@ internal sealed class ProgramRegistry
         object?[] row = ReadRow(reader);
         short code = (short)row[0]!;
         long stored = row[2] as long? ?? 0;
+        await reader.CloseAsync();
         if (code is 1 or 2 && this.artifactCache is { } cache)
         {
             await cache.SetProgramBytesAsync(principal.TenantId, program.Digest, document, cancellationToken);
@@ -577,12 +578,14 @@ internal sealed class ProgramRegistry
         ProgramActivationOutcome.Pointer? pointer = row[2] is string active && row[3] is string activationId
             ? new(ProgramDigest.From(active), activationId, epoch)
             : null;
-        if (code == 1 && this.artifactCache is { } cache)
+        await reader.CloseAsync();
+        if (code is 1 or 2 && this.artifactCache is { } cache)
         {
             await cache.InvalidateActivationPointersAsync(
                 principal.TenantId,
                 activation.Service,
                 activation.WorkflowNames.AsMemory(),
+                epoch,
                 CancellationToken.None);
         }
 
@@ -658,9 +661,10 @@ internal sealed class ProgramRegistry
         object?[] row = ReadRow(reader);
         short code = (short)row[0]!;
         long epoch = row[1] as long? ?? 0;
-        if (code == 1 && this.artifactCache is { } cache)
+        await reader.CloseAsync();
+        if (code is 1 or 2 && this.artifactCache is { } cache)
         {
-            await cache.InvalidateProgramRetirementAsync(principal.TenantId, digest.Value, CancellationToken.None);
+            await cache.InvalidateProgramRetirementAsync(principal.TenantId, digest.Value, epoch, CancellationToken.None);
         }
 
         return code switch
@@ -712,6 +716,7 @@ internal sealed class ProgramRegistry
         }
 
         short code = (short)ReadRow(reader)[0]!;
+        await reader.CloseAsync();
         if (code is 1 or 2 && this.artifactCache is { } cache)
         {
             await cache.SetAdapterBytesAsync(

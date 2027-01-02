@@ -214,9 +214,16 @@ internal sealed class ServerProgramPlanner
             return cachedOwner;
         }
 
+        var localStamp = this.Resolver.ReadInvalidationStamp(tenant);
+        long epochBefore = await artifactCache.TryGetTenantEpochAsync(tenant, cancellationToken);
         Interlocked.Increment(ref this.ownerReads);
         var loaded = await this.registry.ReadOwnerAsync(tenant, workflowName, cancellationToken);
-        await artifactCache.SetWorkflowOwnerAsync(tenant, workflowName, loaded, cancellationToken);
+        long epochAfter = await artifactCache.TryGetTenantEpochAsync(tenant, cancellationToken);
+        if (this.Resolver.ReadInvalidationStamp(tenant) == localStamp && epochAfter == epochBefore)
+        {
+            await artifactCache.SetWorkflowOwnerAsync(tenant, workflowName, loaded, epochBefore, cancellationToken);
+        }
+
         return loaded;
     }
 

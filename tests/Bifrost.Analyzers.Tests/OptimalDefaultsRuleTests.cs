@@ -29,6 +29,12 @@ public sealed class OptimalDefaultsRuleTests
 
                 public bool UseBoundedCache { get; set; } = true;
 
+                public bool UseHybridCache { get; set; } = true;
+
+                public bool UseFusionCache { get; set; } = true;
+
+                public bool EnableQueryCache { get; set; } = true;
+
                 public bool EnableFusedStepSession { get; set; } = true;
 
                 public bool DisableFastBatchPath { get; set; }
@@ -36,6 +42,8 @@ public sealed class OptimalDefaultsRuleTests
                 public bool? EnableLegacyFallback { get; set; }
 
                 public bool RequireAuthenticatedCalls { get; set; } = true;
+
+                public bool DisableTagging { get; set; }
 
                 public bool? BatchDispatch { get; set; }
             }
@@ -45,6 +53,9 @@ public sealed class OptimalDefaultsRuleTests
 
         await Assert.That(result.CompilerErrors).IsEmpty();
         await Assert.That(result.Ids).IsEquivalentTo([
+            BfiCatalog.Bfi034,
+            BfiCatalog.Bfi034,
+            BfiCatalog.Bfi034,
             BfiCatalog.Bfi034,
             BfiCatalog.Bfi034,
             BfiCatalog.Bfi034,
