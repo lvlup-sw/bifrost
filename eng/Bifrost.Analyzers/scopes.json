@@ -837,6 +837,11 @@
         "Bifrost.Server.HttpStepExecutor+EndpointSessionPool",
         "Bifrost.Server.HttpStepExecutor+StepSession"
       ],
+      "lists": {
+        "wakePaddingOwners": [
+          "Bifrost.Concurrency.WakeHorizonPolicy"
+        ]
+      },
       "entryPoint": "TrackedLoopOwner.StartLoop / BatchDrainRunner.ForEachIsolatedAsync"
     },
     "BFI010": {

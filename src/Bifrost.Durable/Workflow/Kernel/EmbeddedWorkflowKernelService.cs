@@ -3193,9 +3193,14 @@ internal sealed partial class EmbeddedWorkflowKernelService(
         }
 
         var kernelRun = state.EnsureKernelRun(payload.RunIdentity);
-        var trackedLease = this.BindActiveGrantLease(state, kernelRun);
+        var trackedLease = this.BindActiveGrantLease(state, kernelRun, out bool releaseRejectedGrant);
         if (trackedLease is null)
         {
+            if (releaseRejectedGrant)
+            {
+                await this.ReleaseGrantAsync(state.PoolKernel, state.CurrentGrant, state.CurrentLease);
+            }
+
             return false;
         }
 
@@ -3267,8 +3272,12 @@ internal sealed partial class EmbeddedWorkflowKernelService(
         }
     }
 
-    private ActiveKernelLease? BindActiveGrantLease(GrantExecutionState state, WorkflowKernel.Run kernelRun)
+    private ActiveKernelLease? BindActiveGrantLease(
+        GrantExecutionState state,
+        WorkflowKernel.Run kernelRun,
+        out bool releaseRejectedGrant)
     {
+        releaseRejectedGrant = false;
         var existing = state.TrackedLease;
         if (existing is not null && existing.WorkId == state.CurrentGrant.WorkId)
         {
@@ -3293,6 +3302,8 @@ internal sealed partial class EmbeddedWorkflowKernelService(
         if (!this.activeLeases.TryAdd(tracked.WorkId, tracked) && !this.ReplaceCanceledOwner(tracked))
         {
             state.DuplicateGrant = true;
+            releaseRejectedGrant = !this.activeLeases.TryGetValue(tracked.WorkId, out var currentOwner)
+                || currentOwner.LeaseId != tracked.LeaseId;
             return null;
         }
 

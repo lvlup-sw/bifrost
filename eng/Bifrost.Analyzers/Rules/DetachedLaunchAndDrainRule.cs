@@ -6,6 +6,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Collections.Immutable;
 using System.Linq;
 using Bifrost.Analyzers.Configuration;
 using Bifrost.Analyzers.Shared;
@@ -26,6 +27,10 @@ namespace Bifrost.Analyzers.Rules;
 internal static class DetachedLaunchAndDrainRule
 {
     private const string ExpectedTransientAttribute = "Bifrost.Conventions.ExpectedTransientExceptionAttribute";
+    private const string WakePaddingOwnersList = "wakePaddingOwners";
+
+    /// <summary>The named scope lists that BFI008 reads from <c>scopes.json</c>.</summary>
+    public static readonly ImmutableArray<string> ListNames = ImmutableArray.Create(WakePaddingOwnersList);
 
     /// <summary>Registers BFI008 for one compilation.</summary>
     /// <param name="start">The compilation start context.</param>
@@ -41,22 +46,17 @@ internal static class DetachedLaunchAndDrainRule
         List<string> problems)
     {
         var owners = new HashSet<string>(scope.Owners, StringComparer.Ordinal);
-        foreach (var owner in scope.Owners)
-        {
-            if (start.Compilation.GetTypesByMetadataName(owner).IsEmpty
-                && !TypeNames.BelongsToUnreferencedScopedProject(start.Compilation, scope, owner))
-            {
-                problems.Add("rule '" + scope.Id + "' names lifecycle owner '" + owner + "', which does not resolve in this project");
-            }
-        }
+        ValidateOwners(start.Compilation, scope, scope.Owners, "lifecycle owner", problems);
+        var wakePaddingOwners = new HashSet<string>(scope.List(WakePaddingOwnersList), StringComparer.Ordinal);
+        ValidateOwners(start.Compilation, scope, scope.List(WakePaddingOwnersList), "wake-padding owner", problems);
 
         SyncOverAsyncChecker.Register(start, symbols, BfiCatalog.DetachedLaunch, reporter);
         start.RegisterOperationAction(
-            context => CheckWakePadding(context, (IBinaryOperation)context.Operation, symbols, reporter),
+            context => CheckWakePadding(context, (IBinaryOperation)context.Operation, wakePaddingOwners, symbols, reporter),
             OperationKind.Binary);
 
         start.RegisterOperationAction(
-            context => CheckInvocation(context, (IInvocationOperation)context.Operation, owners, symbols, scope.EntryPoint, reporter),
+            context => CheckInvocation(context, (IInvocationOperation)context.Operation, owners, wakePaddingOwners, symbols, scope.EntryPoint, reporter),
             OperationKind.Invocation);
         start.RegisterOperationAction(
             context => CheckCreation(context, (IObjectCreationOperation)context.Operation, owners, symbols, scope.EntryPoint, reporter),
@@ -69,6 +69,23 @@ internal static class DetachedLaunchAndDrainRule
             SyntaxKind.CatchClause);
     }
 
+    private static void ValidateOwners(
+        Compilation compilation,
+        RuleScope scope,
+        IReadOnlyList<string> ownerNames,
+        string label,
+        List<string> problems)
+    {
+        foreach (var owner in ownerNames)
+        {
+            if (compilation.GetTypesByMetadataName(owner).IsEmpty
+                && !TypeNames.BelongsToUnreferencedScopedProject(compilation, scope, owner))
+            {
+                problems.Add("rule '" + scope.Id + "' names " + label + " '" + owner + "', which does not resolve in this project");
+            }
+        }
+    }
+
     /// <summary>
     /// Timer ownership permits scheduling, but a durable deadline must pass through unchanged.
     /// Distinguish moving a timestamp from computing a relative timeout from a clock.
@@ -76,13 +93,14 @@ internal static class DetachedLaunchAndDrainRule
     private static void CheckWakePadding(
         OperationAnalysisContext context,
         IBinaryOperation binary,
+        HashSet<string> wakePaddingOwners,
         BfiSymbolCache symbols,
         RuleReporter reporter)
     {
         if (binary.OperatorKind == BinaryOperatorKind.Add &&
             IsHorizon(binary.LeftOperand, symbols) && PositiveOffset(binary.RightOperand, symbols))
         {
-            ReportWakePadding(context, reporter);
+            ReportWakePadding(context, wakePaddingOwners, reporter);
         }
     }
 
@@ -108,19 +126,103 @@ internal static class DetachedLaunchAndDrainRule
             name.Equals("due", StringComparison.OrdinalIgnoreCase);
     }
 
-    private static bool PositiveOffset(IOperation value, BfiSymbolCache symbols) =>
-        RoslynUnwrap.AllConversions(value) is IInvocationOperation factory &&
-        factory.TargetMethod.Name.StartsWith("From", StringComparison.Ordinal) &&
-        BfiSymbolCache.IsOriginal(factory.TargetMethod.ContainingType, symbols.TimeSpan) &&
-        factory.Arguments.Length > 0 && PositiveConstant(factory.Arguments[0].Value);
+    private static bool PositiveOffset(IOperation value, BfiSymbolCache symbols)
+    {
+        if (RoslynUnwrap.AllConversions(value) is not IInvocationOperation factory
+            || !factory.TargetMethod.Name.StartsWith("From", StringComparison.Ordinal)
+            || !BfiSymbolCache.IsOriginal(factory.TargetMethod.ContainingType, symbols.TimeSpan)
+            || factory.Arguments.Length == 0)
+        {
+            return false;
+        }
+
+        if (factory.Arguments.Length == 1)
+        {
+            return PositiveConstant(factory.Arguments[0].Value);
+        }
+
+        decimal totalTicks = 0m;
+        foreach (var argument in factory.Arguments)
+        {
+            if (!TryReadConstantDecimal(argument.Value, out decimal component)
+                || !TryScaleTimeSpanComponent(argument.Parameter?.Name, component, out decimal ticks))
+            {
+                return false;
+            }
+
+            totalTicks += ticks;
+        }
+
+        return totalTicks > 0m;
+    }
+
+    private static bool TryReadConstantDecimal(IOperation value, out decimal result)
+    {
+        var constant = (RoslynUnwrap.AllConversions(value) ?? value).ConstantValue;
+        if (!constant.HasValue)
+        {
+            result = 0m;
+            return false;
+        }
+
+        switch (constant.Value)
+        {
+            case int i:
+                result = i;
+                return true;
+            case long l:
+                result = l;
+                return true;
+            case double d when !double.IsNaN(d) && !double.IsInfinity(d) && Math.Abs(d) <= 1e27d:
+                result = (decimal)d;
+                return true;
+            case float f when !float.IsNaN(f) && !float.IsInfinity(f) && Math.Abs(f) <= 1e27f:
+                result = (decimal)f;
+                return true;
+            default:
+                result = 0m;
+                return false;
+        }
+    }
+
+    private static bool TryScaleTimeSpanComponent(string? parameterName, decimal value, out decimal ticks)
+    {
+        switch (parameterName)
+        {
+            case "days":
+                ticks = value * 864_000_000_000m;
+                return true;
+            case "hours":
+                ticks = value * 36_000_000_000m;
+                return true;
+            case "minutes":
+                ticks = value * 600_000_000m;
+                return true;
+            case "seconds":
+                ticks = value * 10_000_000m;
+                return true;
+            case "milliseconds":
+                ticks = value * 10_000m;
+                return true;
+            case "microseconds":
+                ticks = value * 10m;
+                return true;
+            default:
+                ticks = 0m;
+                return false;
+        }
+    }
 
     private static bool PositiveConstant(IOperation value) =>
         (RoslynUnwrap.AllConversions(value) ?? value).ConstantValue is { HasValue: true, Value: > 0 or > 0L or > 0d or > 0f };
 
-    private static void ReportWakePadding(OperationAnalysisContext context, RuleReporter reporter)
+    private static void ReportWakePadding(
+        OperationAnalysisContext context,
+        HashSet<string> wakePaddingOwners,
+        RuleReporter reporter)
     {
         var owner = context.ContainingSymbol.ContainingType;
-        if (owner is null || TypeNames.FullName(owner) == "Bifrost.Concurrency.WakeHorizonPolicy")
+        if (owner is null || wakePaddingOwners.Contains(TypeNames.FullName(owner)))
         {
             return;
         }
@@ -138,6 +240,7 @@ internal static class DetachedLaunchAndDrainRule
         OperationAnalysisContext context,
         IInvocationOperation invocation,
         HashSet<string> owners,
+        HashSet<string> wakePaddingOwners,
         BfiSymbolCache symbols,
         string entryPoint,
         RuleReporter reporter)
@@ -147,7 +250,7 @@ internal static class DetachedLaunchAndDrainRule
             IsHorizon(timestamp, symbols) &&
             (PositiveOffset(invocation.Arguments[0].Value, symbols) || PositiveConstant(invocation.Arguments[0].Value)))
         {
-            ReportWakePadding(context, reporter);
+            ReportWakePadding(context, wakePaddingOwners, reporter);
         }
 
         if (TypeNames.EnclosingIn(context.ContainingSymbol, owners) is not null)

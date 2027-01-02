@@ -23,13 +23,13 @@ internal sealed class CapacityEscrowTransferLane : IAsyncDisposable
 
     internal CapacityEscrowTransferLane(
         NpgsqlDataSource source, string cell, CapacityEscrowCoordinator coordinator,
-        Action? wake, TimeSpan linger = default)
+        Action? wake, TimeSpan linger = default, TimeProvider? clock = null, CancellationToken lifetimeToken = default)
     {
         this.source = source;
         this.cell = cell;
         this.coordinator = coordinator;
         this.wake = wake;
-        this.lane = new(this.CommitAsync, minLinger: linger, maxLinger: linger);
+        this.lane = new(this.CommitAsync, clock: clock, minLinger: linger, maxLinger: linger, lifetimeToken: lifetimeToken);
     }
 
     /// <summary>Gets the number of peer requests admitted to this server's lane.</summary>

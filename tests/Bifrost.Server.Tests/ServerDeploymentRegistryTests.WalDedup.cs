@@ -103,18 +103,18 @@ public sealed partial class ServerDeploymentRegistryTests
         await Assert.That(((JsonElement)hydratedExplicit!.Request!).GetProperty("count").GetInt32()).IsEqualTo(99);
     }
 
-    /// <summary>Malformed checkpoint references cannot be treated as an empty request.</summary>
+    /// <summary>Malformed checkpoint references or unavailable checkpoint state cannot be treated as an empty request.</summary>
     [Test]
-    [Arguments("\"r\":\"unrecognized\"")]
-    [Arguments("\"r\":\"s\"")]
-    [Arguments("\"r\":\"p\"")]
-    [Arguments("\"q\":42,\"r\":\"p\"")]
-    [Arguments("\"other\":1")]
-    public async Task MissingOrAmbiguousStoredInputIsRejectedBeforeDispatch(string source)
+    [Arguments("\"r\":\"unrecognized\"", true)]
+    [Arguments("\"r\":\"s\"", false)]
+    [Arguments("\"r\":\"p\"", false)]
+    [Arguments("\"q\":42,\"r\":\"p\"", true)]
+    [Arguments("\"other\":1", true)]
+    public async Task MissingOrAmbiguousStoredInputIsRejectedBeforeDispatch(string source, bool hasState)
     {
         string json = $$$"""{"j":"work","k":"stable","s":"input","u":"2030-01-01T00:00:00Z",{{{source}}}}""";
         var failure = Assert.Throws<JsonException>(() =>
-            ServerWorkflowRuntime.DeserializeStoredStagedDispatch(json, statePayload: null, out _));
+            ServerWorkflowRuntime.DeserializeStoredStagedDispatch(json, statePayload: null, out _, hasState: hasState));
         await Assert.That(failure).IsNotNull();
     }
 

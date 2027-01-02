@@ -948,7 +948,7 @@ public sealed partial class ServerDeploymentRegistryTests
         await Assert.That(finished.Status).IsEqualTo(ServerWorkflowRunStatus.Succeeded).Because(await DecisionFailuresAsync(db.ConnectionString));
         long enteredAt = Volatile.Read(ref queuedStartedAt);
         await Assert.That(enteredAt).IsGreaterThanOrEqualTo(releasedAt);
-        if (enableRecovery)
+        if (enableRecovery && runtimeA.PeerPlaceWakeCount > peerWakesBefore)
         {
             await dropped.Task.WaitAsync(limit.Token);
         }

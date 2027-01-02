@@ -101,6 +101,7 @@ public sealed class BatchedRetryLaneTests
         await using var commits = await PostgresCommitCounter.CreateAsync(
             baseConn, "coordinator-all-stores-v1", WorkflowTransactionTests.OwnedDatabase.InstallCoreStoresAsync, ct);
         var source = commits.Source;
+        await DisableAutovacuumAsync(source, ct);
 
         await using var kernel = new TestRetryKernel(source, pool);
         try
@@ -289,6 +290,19 @@ public sealed class BatchedRetryLaneTests
     {
         await using var cmd = new NpgsqlCommand(sql, conn);
         PgParamBuilder.For(cmd.Parameters).Text(tenant);
+        await cmd.ExecuteNonQueryAsync(ct);
+    }
+
+    private static async Task DisableAutovacuumAsync(NpgsqlDataSource source, CancellationToken ct)
+    {
+        await using var scope = await WorkflowConnectionScope.OpenAsync(source, ct);
+        await using var cmd = new NpgsqlCommand(
+            """
+            ALTER TABLE bifrost_server.workflow_run SET (autovacuum_enabled = false);
+            ALTER TABLE bifrost_server.workflow_slot SET (autovacuum_enabled = false);
+            ALTER TABLE bifrost_server.workflow_attempt_event SET (autovacuum_enabled = false);
+            """,
+            scope.Connection);
         await cmd.ExecuteNonQueryAsync(ct);
     }
 

@@ -528,15 +528,20 @@ public sealed class CapacityEscrowTests
         }
 
         int wakes = 0;
+        var clock = new GroupCommitLaneTests.ManualTimeProvider();
         await using var lane = new CapacityEscrowTransferLane(
-            source, "lender", coordinator, () => Interlocked.Increment(ref wakes), TimeSpan.FromMilliseconds(100));
+            source, "lender", coordinator, () => Interlocked.Increment(ref wakes), TimeSpan.FromMilliseconds(100), clock);
         var id = Guid.CreateVersion7();
-        var replies = await Task.WhenAll(
+        var pending = new[]
+        {
             lane.BorrowAsync(pool, id, "peer", ct).AsTask(),
             lane.BorrowAsync(pool, id, "peer", ct).AsTask(),
             lane.BorrowAsync(pool, id, "other", ct).AsTask(),
             lane.BorrowAsync(pool, Guid.CreateVersion7(), "peer", ct).AsTask(),
-            lane.BorrowAsync(pool, Guid.CreateVersion7(), "peer", ct).AsTask());
+            lane.BorrowAsync(pool, Guid.CreateVersion7(), "peer", ct).AsTask(),
+        };
+        clock.Advance(TimeSpan.FromMilliseconds(100));
+        var replies = await Task.WhenAll(pending);
         await Assert.That(lane.BatchCount).IsEqualTo(1L);
         await Assert.That(wakes).IsEqualTo(1);
         await Assert.That(replies[0].Status).IsEqualTo(EscrowDebitStatus.Debited);

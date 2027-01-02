@@ -326,9 +326,11 @@ public static partial class BifrostServerRegistration
         public CapacityEscrowTransferLane Transfers(IServiceProvider provider)
         {
             var outbox = provider.GetService<CapacityEscrowOutboxHostedService>();
+            var stopping = provider.GetService<IHostApplicationLifetime>()?.ApplicationStopping ?? CancellationToken.None;
             return new CapacityEscrowTransferLane(
                 ServerDatabase(provider), options.CellId, provider.GetRequiredService<CapacityEscrowCoordinator>(),
-                outbox is null ? null : outbox.NotifyEscrowActivity);
+                outbox is null ? null : outbox.NotifyEscrowActivity,
+                lifetimeToken: stopping);
         }
 
         public CapacityEscrowOutboxHostedService EscrowOutbox(IServiceProvider provider) => new(

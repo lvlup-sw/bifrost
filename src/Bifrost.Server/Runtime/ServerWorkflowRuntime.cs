@@ -93,6 +93,12 @@ public sealed partial class ServerWorkflowRuntime
         new EventId(5412, "StepFaulted"),
         "The host could not finish the step of the invocation {InvocationId}. The step runs again when its lease ends.");
 
+    private static readonly Action<ILogger, string, string, int, string, Exception?> CheckpointReconstructionDeferred =
+        LoggerMessage.Define<string, string, int, string>(
+            LogLevel.Warning,
+            new EventId(5414, "CheckpointReconstructionDeferred"),
+            "The host deferred unadmitted checkpoint recovery for {Tenant}/{WorkflowName}@{WorkflowVersion}/{Scope} because checkpoint reconstruction failed.");
+
     private readonly ServerKernel kernel;
     private readonly GroupCommitLane<WorkflowKernel.SignalIngressBatchItem, WorkflowKernel.WaitInputResult> signalIngressLane;
     private readonly GroupCommitLane<WorkflowKernel.RunKey, ServerWorkflowStore.WorkflowRunReadRow?> runReadLane;
@@ -3130,7 +3136,7 @@ public sealed partial class ServerWorkflowRuntime
         var state = DeserializeStoredStateEnvelope(hydrated.StateJson);
         var loops = JsonSerializer.Deserialize<Dictionary<string, int>>(hydrated.LoopsJson, WireOptions)
             ?? new Dictionary<string, int>(StringComparer.Ordinal);
-        var staged = DeserializeStoredStagedDispatch(hydrated.StagedJson, state?.Payload, out bool needsProgramInput);
+        var staged = DeserializeStoredStagedDispatch(hydrated.StagedJson, state?.Payload, out bool needsProgramInput, hasState: state is not null);
         string resolvedScope = hydrated.Scope;
         string resolvedWfName = hydrated.WorkflowName;
         int resolvedWfVer = hydrated.WorkflowVersion;
@@ -3899,7 +3905,8 @@ public sealed partial class ServerWorkflowRuntime
     internal static StagedDispatchIntentV1? DeserializeStoredStagedDispatch(
         string json,
         object? statePayload,
-        out bool needsProgramInput)
+        out bool needsProgramInput,
+        bool hasState = true)
     {
         needsProgramInput = false;
         if (string.IsNullOrWhiteSpace(json))
@@ -3913,12 +3920,13 @@ public sealed partial class ServerWorkflowRuntime
             return null;
         }
 
-        return HydrateCompactStagedDispatchElement(root, statePayload, out needsProgramInput);
+        return HydrateCompactStagedDispatchElement(root, statePayload, hasState, out needsProgramInput);
     }
 
     private static StagedDispatchIntentV1 HydrateCompactStagedDispatchElement(
         JsonElement el,
         object? statePayload,
+        bool hasState,
         out bool needsProgramInput) =>
         new()
         {
@@ -3927,14 +3935,18 @@ public sealed partial class ServerWorkflowRuntime
             OperationKey = el.GetProperty("k").GetString()!,
             RequestSchemaId = el.GetProperty("s").GetString()!,
             DeadlineUtc = el.GetProperty("u").GetString()!,
-            Request = ResolveCompactRequest(el, statePayload, out needsProgramInput),
+            Request = ResolveCompactRequest(el, statePayload, hasState, out needsProgramInput),
             FairnessKey = el.TryGetProperty("f", out var fProp) && fProp.ValueKind == JsonValueKind.String ? fProp.GetString() : null,
             Pool = el.TryGetProperty("o", out var oProp) && oProp.ValueKind == JsonValueKind.String ? oProp.GetString() : null,
         };
 
     /// <summary>A checkpoint names exactly one input source. Never deliver an undefined value
     /// to a worker if a saved input or its pinned program can no longer be read.</summary>
-    private static JsonElement ResolveCompactRequest(JsonElement el, object? statePayload, out bool needsProgramInput)
+    private static JsonElement ResolveCompactRequest(
+        JsonElement el,
+        object? statePayload,
+        bool hasState,
+        out bool needsProgramInput)
     {
         needsProgramInput = false;
         bool marked = el.TryGetProperty("r", out var marker);
@@ -3944,12 +3956,12 @@ public sealed partial class ServerWorkflowRuntime
         }
 
         string? source = marked && marker.ValueKind == JsonValueKind.String ? marker.GetString() : null;
-        if (source == RequestSourceState && statePayload is not null)
+        if (source == RequestSourceState && hasState)
         {
             return UnwrapOrSerializeJsonElement(statePayload).Clone();
         }
 
-        if (source != RequestSourceProgram || statePayload is null)
+        if (source != RequestSourceProgram || !hasState)
         {
             throw new JsonException("Missing checkpoint input or unrecognized source.");
         }
@@ -3971,10 +3983,10 @@ public sealed partial class ServerWorkflowRuntime
         StagedDispatchIntentV1 staged,
         CancellationToken cancellationToken)
     {
-        if (string.IsNullOrEmpty(currentNode) || statePayload is null ||
+        if (string.IsNullOrEmpty(currentNode) ||
             await this.ResolveProgramAsync(tenant, deploymentId, graphDigest, cancellationToken) is not { } program)
         {
-            throw new InvalidOperationException("Pinned program or state is unavailable for checkpoint reconstruction.");
+            throw new InvalidOperationException("Pinned program or node is unavailable for checkpoint reconstruction.");
         }
 
         var runIdentity = new WorkflowRunIdentity(
@@ -3986,7 +3998,7 @@ public sealed partial class ServerWorkflowRuntime
         {
             ActivationId = deploymentId,
         };
-        JsonElement stateEl = statePayload is not null ? UnwrapOrSerializeJsonElement(statePayload) : default;
+        JsonElement stateEl = UnwrapOrSerializeJsonElement(statePayload);
         return program.TryPrepareDispatchInput(runIdentity, currentNode, stateEl, out var reconstructed, out _)
             ? staged with { Request = reconstructed }
             : throw new InvalidOperationException("The pinned program cannot reconstruct this dispatch.");
