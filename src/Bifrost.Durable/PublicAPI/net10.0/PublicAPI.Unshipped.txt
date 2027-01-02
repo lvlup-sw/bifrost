@@ -1,1 +1,16 @@
 #nullable enable
+Bifrost.Durable.Workflow.Recovery.ManagedRecoveryOptions.RequireSharedHighWater.get -> bool
+Bifrost.Durable.Workflow.Recovery.ManagedRecoveryOptions.RequireSharedHighWater.set -> void
+Bifrost.Durable.Workflow.Supervisor.InProcessWorkerLauncher.EnforcesRecoveryEpoch.get -> bool
+Bifrost.Durable.Workflow.Supervisor.WorkerIsolationIdentity
+Bifrost.Durable.Workflow.Supervisor.WorkerIsolationIdentity.Tenant.get -> string!
+Bifrost.Durable.Workflow.Supervisor.WorkerIsolationIdentity.Tenant.init -> void
+Bifrost.Durable.Workflow.Supervisor.WorkerIsolationIdentity.WorkerIdentity.get -> string!
+Bifrost.Durable.Workflow.Supervisor.WorkerIsolationIdentity.WorkerIdentity.init -> void
+Bifrost.Durable.Workflow.Supervisor.WorkerIsolationIdentity.WorkerIsolationIdentity() -> void
+Bifrost.Durable.Workflow.Supervisor.WorkerPlacement
+Bifrost.Durable.Workflow.Supervisor.WorkerPlacementRegistration
+static Bifrost.Durable.Workflow.Supervisor.WorkerPlacement.Isolated(Bifrost.Services.VersionedKey! job, Bifrost.Durable.Workflow.Supervisor.WorkerIsolationIdentity! identity) -> Bifrost.Durable.Workflow.Supervisor.WorkerPlacement!
+static Bifrost.Durable.Workflow.Supervisor.WorkerPlacement.Trusted(Bifrost.Services.VersionedKey! job) -> Bifrost.Durable.Workflow.Supervisor.WorkerPlacement!
+static Bifrost.Durable.Workflow.Supervisor.WorkerPlacementRegistration.AddBifrostWorkerPlacements(this Microsoft.Extensions.DependencyInjection.IServiceCollection! services, Bifrost.Services.Compilation.CompiledService! service, Bifrost.Services.Compilation.ActivationManifest! activation, System.Collections.Generic.IEnumerable<Bifrost.Durable.Workflow.Supervisor.WorkerPlacement!>! placements, System.Text.Json.JsonSerializerOptions! serializers, System.Action<Bifrost.Durable.Workflow.Supervisor.DurableWorkerHandlerBuilder!>? bindTrusted, Bifrost.Durable.Workflow.Supervisor.SupervisorPollingPolicy! polling) -> Microsoft.Extensions.DependencyInjection.IServiceCollection!
+static Bifrost.Durable.Workflow.Supervisor.WorkerPlacementRegistration.AddBifrostWorkerPlacements(this Microsoft.Extensions.DependencyInjection.IServiceCollection! services, Bifrost.Services.Compilation.CompiledService! service, Bifrost.Services.Compilation.ActivationManifest! activation, System.Collections.Generic.IEnumerable<Bifrost.Durable.Workflow.Supervisor.WorkerPlacement!>! placements, System.Text.Json.Serialization.JsonSerializerContext! serializers, System.Action<Bifrost.Durable.Workflow.Supervisor.DurableWorkerHandlerBuilder!>? bindTrusted, Bifrost.Durable.Workflow.Supervisor.SupervisorPollingPolicy! polling) -> Microsoft.Extensions.DependencyInjection.IServiceCollection!

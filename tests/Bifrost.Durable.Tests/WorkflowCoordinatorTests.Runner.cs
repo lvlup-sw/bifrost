@@ -468,6 +468,10 @@ public sealed partial class WorkflowCoordinatorTests
 
         public bool RefuseStart { get; set; }
 
+        public Func<CancellationToken, Task>? BeforeAcceptance { get; set; }
+
+        public Func<CancellationToken, Task>? AfterAcceptance { get; set; }
+
         public DateTimeOffset? DeferUntil { get; set; }
 
         // Answers a start before the backend asks for acceptance, as a provider that refuses to create the container does.
@@ -498,9 +502,19 @@ public sealed partial class WorkflowCoordinatorTests
                 return answer;
             }
 
+            if (this.BeforeAcceptance is { } before)
+            {
+                await before(cancellationToken);
+            }
+
             if (this.RefuseStart || launch.Request.RecoveryEpoch != expectedEpoch || !await authorizeAcceptance(cancellationToken))
             {
                 return new(IsolatedWorkerState.Unknown);
+            }
+
+            if (this.AfterAcceptance is { } after)
+            {
+                await after(cancellationToken);
             }
 
             if (this.AcceptedAnswer?.Invoke(launch.Request.LaunchId) is { } accepted)
@@ -526,9 +540,19 @@ public sealed partial class WorkflowCoordinatorTests
         public async ValueTask<IsolatedWorkerObservation> StopAsync(Guid launchId, RecoveryEpoch? epoch,
             Func<CancellationToken, ValueTask<bool>> authorizeAcceptance, CancellationToken cancellationToken)
         {
+            if (this.BeforeAcceptance is { } before)
+            {
+                await before(cancellationToken);
+            }
+
             if (epoch != expectedEpoch || !await authorizeAcceptance(cancellationToken))
             {
                 return new(IsolatedWorkerState.Unknown);
+            }
+
+            if (this.AfterAcceptance is { } after)
+            {
+                await after(cancellationToken);
             }
 
             if (this.observations.TryGetValue(launchId, out var prior) && prior.State == IsolatedWorkerState.Stopped)

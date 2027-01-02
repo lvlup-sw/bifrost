@@ -45,6 +45,11 @@ public sealed partial class ManagedRecoveryRuntimeGate : IRecoveryRuntimeGate
             throw new ArgumentOutOfRangeException(nameof(options), "The commit acknowledgment is not a defined value.");
         }
 
+        if (options.RequireSharedHighWater && options.HighWater is null)
+        {
+            throw new ArgumentException("Register the shared managed high-water store before starting recovery.", nameof(options));
+        }
+
         this.workload = workload;
         this.options = options;
         this.highWater = options.HighWater ?? new FileManagedRecoveryHighWater(options.HighWaterDirectory ?? AppContext.BaseDirectory);
@@ -62,6 +67,9 @@ public sealed partial class ManagedRecoveryRuntimeGate : IRecoveryRuntimeGate
     public long RenewalCount => Interlocked.Read(ref this.renewalCount);
 
     private long renewalCount;
+
+    /// <summary>Gets the clock that drives the wait before the shared high-water mark is read again.</summary>
+    internal TimeProvider RetryClock { get; init; } = TimeProvider.System;
 
     /// <summary>Checks the stated guarantees, records them with the server identity, and joins or moves the installation epoch.</summary>
     public async Task<RecoveryEpoch> StartAsync(CancellationToken cancellationToken = default)
@@ -86,12 +94,43 @@ public sealed partial class ManagedRecoveryRuntimeGate : IRecoveryRuntimeGate
         ArgumentOutOfRangeException.ThrowIfEqual(operationId, Guid.Empty);
         ArgumentOutOfRangeException.ThrowIfLessThan((int)mutation, 0);
         ArgumentOutOfRangeException.ThrowIfGreaterThan((int)mutation, (int)RecoveryMutation.Callback);
+        return await this.EnterCheckedAsync(epoch, worker: false, cancellationToken);
+    }
+
+    /// <summary>Admits worker operations only after the independent floor and the installation row agree.</summary>
+    internal ValueTask<IRecoveryMutationPermit> EnterWorkerAsync(RecoveryEpoch epoch, CancellationToken cancellationToken) =>
+        this.EnterCheckedAsync(epoch, worker: true, cancellationToken);
+
+    private async ValueTask VerifyFloorAsync(RecoveryEpoch epoch, bool worker, CancellationToken cancellationToken)
+    {
+        if (!this.options.RequireSharedHighWater && !worker)
+        {
+            return;
+        }
+
+        if (this.CurrentEpoch == epoch && await this.highWater.ReadAsync(epoch.Installation, cancellationToken) == epoch.Value)
+        {
+            return;
+        }
+
+        Refusals.Add(1);
+        throw new RecoveryGateException("The independent recovery epoch must match the active workload epoch.");
+    }
+
+    private async ValueTask<IRecoveryMutationPermit> EnterCheckedAsync(RecoveryEpoch epoch, bool worker, CancellationToken cancellationToken)
+    {
         await this.AdmitAsync(epoch, cancellationToken);
         await using (var permit = ResourceAcquisition.OwnAsync(new ManagedPermit(this, epoch)))
         {
-            var (stale, _) = await this.CheckAsync(epoch, cancellationToken);
+            var (stale, restored) = await this.CheckAsync(epoch, cancellationToken);
+            if (worker && restored)
+            {
+                throw new RecoveryGateException("Reconcile the restore before accepting worker operations.");
+            }
+
             if (stale is null)
             {
+                await this.VerifyFloorAsync(epoch, worker, cancellationToken);
                 return permit.Transfer();
             }
         }
@@ -111,7 +150,7 @@ public sealed partial class ManagedRecoveryRuntimeGate : IRecoveryRuntimeGate
         ArgumentNullException.ThrowIfNull(epoch);
         await this.AdmitAsync(epoch, cancellationToken);
         await using var permit = ResourceAcquisition.OwnAsync(new ManagedPermit(this, epoch));
-        await StageAsync(transaction, epoch, cancellationToken);
+        await this.StageAsync(transaction, epoch, cancellationToken);
         await this.CheckGenerationAsync(transaction, epoch, cancellationToken);
         return permit.Transfer();
     }
@@ -126,6 +165,10 @@ public sealed partial class ManagedRecoveryRuntimeGate : IRecoveryRuntimeGate
         using (var leave = new InFlightLeaveScope(this))
         {
             (stale, restored) = await this.CheckAsync(epoch, cancellationToken);
+            if (stale is null)
+            {
+                await this.VerifyFloorAsync(epoch, worker: false, cancellationToken);
+            }
         }
 
         return stale is null ? restored : throw await this.RefuseStaleAsync(epoch, cancellationToken);
@@ -211,7 +254,7 @@ public sealed partial class ManagedRecoveryRuntimeGate : IRecoveryRuntimeGate
     /// the cluster identity when both the stored row and the transaction role provide it, as at admission.
     /// PostgreSQL can check EXECUTE even on an unused branch. Prepare the control query separately under the epoch lock.
     /// </remarks>
-    internal static async Task StageAsync(NpgsqlTransaction transaction, RecoveryEpoch epoch, CancellationToken cancellationToken)
+    private async Task StageAsync(NpgsqlTransaction transaction, RecoveryEpoch epoch, CancellationToken cancellationToken)
     {
         await using var command = new NpgsqlCommand($"""
             SELECT CASE WHEN pg_catalog.has_function_privilege('pg_catalog.pg_control_system()', 'EXECUTE')
@@ -249,6 +292,7 @@ public sealed partial class ManagedRecoveryRuntimeGate : IRecoveryRuntimeGate
 
         if (row is string)
         {
+            await this.VerifyFloorAsync(epoch, worker: false, cancellationToken);
             return;
         }
 
@@ -268,6 +312,9 @@ public sealed partial class ManagedRecoveryRuntimeGate : IRecoveryRuntimeGate
         private int released;
 
         internal RecoveryEpoch Epoch => epoch;
+
+        internal Task StageWorkloadReceiptAsync(NpgsqlTransaction transaction, CancellationToken cancellationToken) =>
+            owner.StageAsync(transaction, this.Epoch, cancellationToken);
 
         public ValueTask RecordCommittedAsync(CancellationToken cancellationToken = default) => this.Complete();
 

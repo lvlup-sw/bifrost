@@ -133,7 +133,7 @@ public sealed partial class PostgresRecoveryRuntimeGate
         permit switch
         {
             MutationPermit native => native.StageWorkloadReceiptAsync(transaction, cancellationToken),
-            ManagedRecoveryRuntimeGate.ManagedPermit managed => ManagedRecoveryRuntimeGate.StageAsync(transaction, managed.Epoch, cancellationToken),
+            ManagedRecoveryRuntimeGate.ManagedPermit managed => managed.StageWorkloadReceiptAsync(transaction, cancellationToken),
             _ => Task.CompletedTask,
         };
 

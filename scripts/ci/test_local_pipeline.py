@@ -418,6 +418,41 @@ class PipelineCostGuardTests(unittest.TestCase):
                 f'{key} timeout {steps[key]["timeout_in_minutes"]}m exceeds ceiling {ceiling}m',
             )
 
+    def test_coverage_lanes_keep_heavy_suites_parallel_across_runner_vcpu_counts(self):
+        import coverage_roster as roster
+
+        schedules = {}
+        for cpus in (2, 4, 8):
+            with tempfile.TemporaryDirectory() as directory:
+                stub_dir = Path(directory)
+                nproc_stub = stub_dir / 'nproc'
+                nproc_stub.write_text(f'#!/bin/sh\necho {cpus}\n', encoding='utf-8')
+                nproc_stub.chmod(0o700)
+                dotnet_stub = stub_dir / 'dotnet'
+                dotnet_stub.write_text('#!/bin/sh\necho "unexpected dotnet call during --print-schedule" >&2\nexit 99\n', encoding='utf-8')
+                dotnet_stub.chmod(0o700)
+
+                env = dict(os.environ, PATH=str(stub_dir) + os.pathsep + os.environ['PATH'])
+                result = subprocess.run(
+                    ['bash', 'scripts/ci/coverage.sh', '--print-schedule'],
+                    cwd=ROOT,
+                    capture_output=True,
+                    text=True,
+                    env=env,
+                )
+                self.assertEqual(0, result.returncode, f'nproc={cpus} failed: {result.stderr}')
+                lines = [line.strip() for line in result.stdout.splitlines() if line.strip()]
+                projects, solo, lanes = roster.parse_schedule_args(lines)
+                roster.check_schedule(projects, solo, lanes)
+                self.assertNotIn('Bifrost.Scenarios', solo, f'nproc={cpus}: Bifrost.Scenarios must not serialize in SOLO')
+                schedules[cpus] = (solo, lanes)
+
+        self.assertEqual(
+            schedules[4],
+            schedules[8],
+            '4-vCPU pr-large coverage lanes must match 8-vCPU parallel lane membership instead of falling back to SOLO',
+        )
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -2,6 +2,8 @@
 
 `LevelUp.Bifrost.WorkerRunner.Testing` states the `IWorkerIsolationBackend` contract as executable cases. Run them against any backend, such as Docker or a cloud sandbox, from any test framework.
 
+For a managed backend, override `public override RecoveryEpoch? Epoch => new("fixture", 7);` with the epoch of an isolated test installation. The kit reads the value once per case. Every launch, refused stop, normal stop and cleanup carries it. Every backend instance must advertise enforcement. Any observation other than Missing or Unknown must return that epoch. Leave the default null for a backend without recovery. Exercise missing and stale authority and takeover races separately in deployment tests.
+
 1. Subclass `WorkerIsolationConformanceTarget`, as `MyBackendTarget` does below. `CreateBackend()` returns a new backend instance over the same durable storage on each call: a case that calls it twice checks state across a restart. `Deployment(behavior, request)` returns the pinned deployment whose worker shows the behavior.
 2. Enumerate `WorkerIsolationConformance.Cases` as test data and call `RunAsync` on each case. A breach throws `WorkerIsolationConformanceException` with the case name.
 

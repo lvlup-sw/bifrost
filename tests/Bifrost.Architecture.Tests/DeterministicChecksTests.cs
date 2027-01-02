@@ -1202,8 +1202,10 @@ public class DeterministicChecksTests
         await Assert.That(pgGatesText.Contains("Pg017_AllActiveSchemaFunctions_AreReachableFromProductionCodeOrTriggers_WithBrokenControl", StringComparison.Ordinal)).IsTrue()
             .Because("Check 23.4: PlPgSqlProtocolChecksTests must enforce PG017");
 
-        var wordCounts = CountIdentifiersAcrossSrc();
-        var unwiredShared = FindUnwiredSharedInternalMethods(RepoTree.Files("src/Shared", "*.cs"), wordCounts);
+        var sharedFiles = RepoTree.Files("src/Shared", "*.cs").ToList();
+        var candidates = CollectSharedMethodCandidates(sharedFiles);
+        var wordCounts = CountIdentifiersAcrossSrc(candidates);
+        var unwiredShared = FindUnwiredSharedInternalMethods(sharedFiles, wordCounts);
         await Assert.That(unwiredShared).IsEmpty()
             .Because("Check 23.4: every internal method in src/Shared/ must have a live caller in src/ or a read-only [TestSeam]:\n" + string.Join("\n", unwiredShared));
     }
@@ -1253,8 +1255,6 @@ public class DeterministicChecksTests
             .Because("Check 24.5: scripts/ci/test_local_pipeline.py must define PipelineCostGuardTests");
     }
 
-    private static readonly Regex CSharpWordPattern = new(@"\b[A-Za-z_][A-Za-z0-9_]*\b", RegexOptions.CultureInvariant);
-
     private static readonly Regex SharedInternalMethodPattern = new(
         @"^[ \t]*internal\s+(?:static\s+|async\s+|sealed\s+|override\s+|virtual\s+|unsafe\s+|readonly\s+|new\s+|partial\s+)*(?:[A-Za-z0-9_<>,.?\[\]() ]+?)\s+(?<name>[A-Za-z_][A-Za-z0-9_]*)\s*(?:<[A-Za-z0-9_,\s]+>)?\s*\(",
         RegexOptions.CultureInvariant | RegexOptions.Multiline);
@@ -1289,25 +1289,84 @@ public class DeterministicChecksTests
         "GetHashCode",
     };
 
-    private static Dictionary<string, int> CountIdentifiersAcrossSrc()
+    private static HashSet<string> CollectSharedMethodCandidates(IEnumerable<string> sharedFiles)
     {
-        var counts = new Dictionary<string, int>(StringComparer.Ordinal);
+        var candidates = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var file in sharedFiles)
+        {
+            CollectSharedMethodCandidatesInFile(File.ReadAllText(file), candidates);
+        }
+
+        return candidates;
+    }
+
+    private static void CollectSharedMethodCandidatesInFile(string text, HashSet<string> candidates)
+    {
+        foreach (Match match in SharedInternalMethodPattern.Matches(text))
+        {
+            string name = match.Groups["name"].Value;
+            if (!SkippedSharedMethodNames.Contains(name))
+            {
+                candidates.Add(name);
+            }
+        }
+    }
+
+    private static Dictionary<string, int> CountIdentifiersAcrossSrc(HashSet<string> candidates)
+    {
+        var counts = new Dictionary<string, int>(candidates.Count, StringComparer.Ordinal);
+        foreach (string name in candidates)
+        {
+            counts[name] = 0;
+        }
+
+        var lookup = counts.GetAlternateLookup<ReadOnlySpan<char>>();
         foreach (var file in RepoTree.Files("src", "*.cs"))
         {
-            AddIdentifierCounts(File.ReadAllText(file), counts);
+            AddIdentifierCounts(File.ReadAllText(file).AsSpan(), lookup);
         }
 
         return counts;
     }
 
-    private static void AddIdentifierCounts(string text, Dictionary<string, int> counts)
+    private static void AddIdentifierCounts(
+        ReadOnlySpan<char> text,
+        Dictionary<string, int>.AlternateLookup<ReadOnlySpan<char>> counts)
     {
-        foreach (Match match in CSharpWordPattern.Matches(text))
+        int index = 0;
+        while (index < text.Length)
         {
-            string word = match.Value;
-            counts[word] = counts.GetValueOrDefault(word) + 1;
+            if (!IsIdentifierStart(text[index]))
+            {
+                index++;
+                continue;
+            }
+
+            int start = index++;
+            index = AdvanceIdentifierEnd(text, index);
+            ReadOnlySpan<char> word = text[start..index];
+            if (counts.TryGetValue(word, out int current))
+            {
+                counts[word] = current + 1;
+            }
         }
     }
+
+    private static int AdvanceIdentifierEnd(ReadOnlySpan<char> text, int index)
+    {
+        while (index < text.Length && IsIdentifierPart(text[index]))
+        {
+            index++;
+        }
+
+        return index;
+    }
+
+    private static bool IsIdentifierStart(char ch) =>
+        (uint)(ch - 'A') <= ('Z' - 'A') || (uint)(ch - 'a') <= ('z' - 'a') || ch == '_';
+
+    private static bool IsIdentifierPart(char ch) =>
+        IsIdentifierStart(ch) || (uint)(ch - '0') <= ('9' - '0');
 
     private static List<string> FindUnwiredSharedInternalMethods(
         IEnumerable<string> sharedFiles,

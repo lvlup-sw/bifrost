@@ -2,6 +2,7 @@
 // documents job over PostgreSQL. It compiles here; tests/Bifrost.Durable.Tests runs the same registration against a
 // database. src/Bifrost.Durable/README.md quotes the snippet below.
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Bifrost.Durable.Hosting;
 using Bifrost.Durable.Wolverine;
 using Bifrost.Durable.Workflow;
@@ -34,6 +35,20 @@ internal static class DurableJobs
         builder.Services.AddBifrostInProcessWorker();
         builder.Services.AddBifrostDurableWorkflow(connectionString, schemas, coordinator, dispatcher, worker);
         builder.Services.AddBifrostWorkflowSupervisor();
+        #endregion
+    }
+
+    // A dispatcher with a registered trusted runner can place the two jobs without splitting the activation.
+    internal static void RegisterMixed(HostApplicationBuilder builder, CompiledService service, ActivationManifest activation,
+        string tenant, JsonSerializerContext serializers, Action<DurableWorkerHandlerBuilder> bindStatus, SupervisorPollingPolicy polling)
+    {
+        #region durable-mixed-placement
+        builder.Services.AddBifrostWorkerPlacements(service, activation,
+            [
+                WorkerPlacement.Trusted(new("status", 1)),
+                WorkerPlacement.Isolated(new("ocr", 1), new() { Tenant = tenant, WorkerIdentity = "restricted-ocr" }),
+            ],
+            serializers, bindStatus, polling);
         #endregion
     }
 

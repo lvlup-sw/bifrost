@@ -214,6 +214,7 @@ Set `RequireLosslessFailover` only on a `Synchronous` provider. Startup refuses 
        options.AutomaticFailover = true;
        options.RecoveryWindow = TimeSpan.FromDays(7);
        options.HighWater = sharedHighWater;
+       options.RequireSharedHighWater = true;
        options.Observer = destinationObserver;
    });
    ```
@@ -221,6 +222,8 @@ Set `RequireLosslessFailover` only on a `Synchronous` provider. Startup refuses 
 4. Give the hosts one shared `IManagedRecoveryHighWater`, in the options or registered in the container, for example in the provider's object store. The default `FileManagedRecoveryHighWater` keeps one file per host, under `HighWaterDirectory`, so only a host that kept its file detects a restore.
 5. Supply an `IEffectDestinationObserver`, in the options or registered in the container, for each destination that can look up an effect by its case identity. Without one, every send after a restore goes to review.
 6. If the provider exposes an endpoint or failover generation, return it from `EndpointGeneration`. It detects a failover that keeps the address and port.
+
+With `RequireSharedHighWater`, only a fresh installation can start with an empty independent store. A replacement refuses a missing or lower floor before it joins the database epoch. A higher floor still detects a restored database. The gate confirms a new epoch with the store before admitting work. It checks the independent floor again at admission, before external sends and when staging a workload receipt. A missing, lower or higher floor stops those operations until it matches the active workload epoch. If a write or its reply is lost, fence both generations and verify the independent record before retrying. Never reconstruct it from the workload database. Reconcile uncertain effects before clearing the restore mark.
 
 ### Restore
 

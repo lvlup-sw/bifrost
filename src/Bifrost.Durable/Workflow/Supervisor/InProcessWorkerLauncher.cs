@@ -7,6 +7,7 @@ using System.Text.Json;
 using Bifrost.Buffers;
 using Bifrost.Concurrency;
 using Bifrost.Contracts;
+using Bifrost.Durable.Workflow.Recovery;
 using Bifrost.Postgres;
 using Bifrost.Transport;
 
@@ -89,10 +90,14 @@ public sealed partial class InProcessWorkerLauncher : IIsolatedWorkerLauncher, I
     public bool EnforcesLaunchAuthority => true;
 
     /// <inheritdoc/>
+    public bool EnforcesRecoveryEpoch => this.ManagedGate is not null;
+
+    /// <inheritdoc/>
     public async ValueTask<IsolatedWorkerObservation> LookupAsync(IsolatedWorkerLaunch launch, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(launch);
-        return await this.LookupCoreAsync(launch.LaunchId, launch.ReservedHere, cancellationToken);
+        return await this.ObserveAuthorizedAsync(launch.Request, launch.Request.RecoveryEpoch, launch.ReservedHere,
+            static (owner, request, fresh, token) => owner.LookupCoreAsync(request.LaunchId, fresh, token), cancellationToken);
     }
 
     // A launch reserved by the current advance has no stored output yet, so its lookup is answered from memory.
@@ -118,9 +123,20 @@ public sealed partial class InProcessWorkerLauncher : IIsolatedWorkerLauncher, I
     {
         ArgumentNullException.ThrowIfNull(launch);
         ArgumentNullException.ThrowIfNull(authority);
-        var request = launch.Request;
+        return await this.ObserveAuthorizedAsync(launch.Request, launch.Request.RecoveryEpoch, (launch.ReservedHere, authority),
+            static (owner, request, start, token) => owner.StartCoreAsync(request, start.ReservedHere, start.authority, token), cancellationToken);
+    }
+
+    private async ValueTask<IsolatedWorkerObservation> StartCoreAsync(IsolatedWorkerRequest request, bool reservedHere,
+        SupervisedClaim authority, CancellationToken cancellationToken)
+    {
         ObjectDisposedException.ThrowIf(this.disposal.IsCancellationRequested, this);
         this.Prune();
+        if (this.ManagedGate is not null && !await this.VerifyAuthorityAsync(authority, request.LaunchId, cancellationToken))
+        {
+            return new(IsolatedWorkerState.Unknown);
+        }
+
         if (this.stopped.ContainsKey(request.LaunchId))
         {
             return Stopped();
@@ -131,12 +147,13 @@ public sealed partial class InProcessWorkerLauncher : IIsolatedWorkerLauncher, I
             return Observe(existing);
         }
 
-        if (!launch.ReservedHere && await this.RestoreAsync(request.LaunchId, cancellationToken) is { } restored)
+        if (!reservedHere && await this.RestoreAsync(request.LaunchId, cancellationToken) is { } restored)
         {
             return Observe(restored);
         }
 
-        if (request.ExecutionDeadline <= this.clock.GetUtcNow() || !await this.VerifyAuthorityAsync(authority, request.LaunchId, cancellationToken))
+        if (request.ExecutionDeadline <= this.clock.GetUtcNow() ||
+            (this.ManagedGate is null && !await this.VerifyAuthorityAsync(authority, request.LaunchId, cancellationToken)))
         {
             return new(IsolatedWorkerState.Unknown);
         }
@@ -183,7 +200,8 @@ public sealed partial class InProcessWorkerLauncher : IIsolatedWorkerLauncher, I
     {
         ArgumentNullException.ThrowIfNull(launch);
         ArgumentNullException.ThrowIfNull(stop);
-        return this.StopCoreAsync(launch.Request, cancellationToken);
+        return this.ObserveAuthorizedAsync(launch.Request, stop.Epoch, stop,
+            static (owner, request, stop, token) => owner.StopAuthorizedAsync(request, stop, token), cancellationToken);
     }
 
     /// <inheritdoc/>
@@ -192,10 +210,22 @@ public sealed partial class InProcessWorkerLauncher : IIsolatedWorkerLauncher, I
     {
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(artifact);
+        if (this.ManagedGate is not null)
+        {
+            return await this.VerifyManagedAsync(request, artifact, result, cancellationToken);
+        }
+
+        return await this.VerifyCoreAsync(request, artifact, result, cancellationToken);
+    }
+
+    private async ValueTask<bool> VerifyCoreAsync(IsolatedWorkerRequest request, WorkerResultArtifact artifact, JsonElement result,
+        CancellationToken cancellationToken)
+    {
         var completed = this.launches.TryGetValue(request.LaunchId, out var launch)
             ? launch.Completed
             : await this.RestoreAsync(request.LaunchId, cancellationToken);
         return completed is { } output && output.EffectId == request.EffectId &&
+            (this.ManagedGate is null || (output.ActivationId == request.ActivationId && output.ExecutableDigest == request.Executable.ArtifactDigest)) &&
             artifact == CreateArtifact(request.LaunchId, output.Value) && JsonElement.DeepEquals(output.Value, result);
     }
 
@@ -269,20 +299,31 @@ public sealed partial class InProcessWorkerLauncher : IIsolatedWorkerLauncher, I
             .VerifyLaunchAuthorityAsync(authority, launchId, cancellationToken);
     }
 
-    private async Task RecordAsync(IsolatedWorkerRequest request, JsonElement output)
+    private async Task RecordAsync(IsolatedWorkerRequest request, JsonElement output, CancellationToken token)
     {
         if (this.outputs is null)
         {
             return;
         }
 
-        await using var scope = await WorkflowConnectionScope.OpenAsync(this.outputs.DataSource, CancellationToken.None);
+        await this.ConfirmEpochAsync(request.RecoveryEpoch, token);
+        var writeToken = this.ManagedGate is null ? CancellationToken.None : token;
+        await using var scope = await WorkflowConnectionScope.OpenAsync(this.outputs.DataSource, writeToken);
+        await using var transaction = this.ManagedGate is null ? null : await scope.Connection.BeginTransactionAsync(token);
+        await using var permit = transaction is null ? null : await this.StageOutputAsync(transaction, request, token);
         await SqlSupervisorAndBatchStore.StoreLaunchOutputAsync(
             scope.Connection,
             SqlSupervisorAndBatchStore.SchemaOf(this.outputs),
             new InProcessLaunchOutputDocument(request.LaunchId, request.EffectId, request.ActivationId,
                 request.Executable.ArtifactDigest, output.GetRawText(), request.ExecutionDeadline + RetainedOutput),
-            CancellationToken.None);
+            writeToken);
+        if (transaction is null || permit is null)
+        {
+            return;
+        }
+
+        await FencedCommit.CommitOnceAsync(transaction, CancellationToken.None);
+        await permit.RecordCommittedAsync(CancellationToken.None);
     }
 
     private async Task<CompletedOutput?> RestoreAsync(Guid launchId, CancellationToken cancellationToken)
@@ -412,7 +453,7 @@ public sealed partial class InProcessWorkerLauncher : IIsolatedWorkerLauncher, I
                 await record(state);
                 return;
             }
-            catch (Exception exception) when (exception is not OperationCanceledException && retry.ShouldRetry(exception))
+            catch (Exception exception) when (exception is not (OperationCanceledException or RecoveryGateException) && retry.ShouldRetry(exception))
             {
                 lifetime.ThrowIfCancellationRequested();
                 await retry.DelayNextAsync(lifetime);
@@ -534,6 +575,13 @@ public sealed partial class InProcessWorkerLauncher : IIsolatedWorkerLauncher, I
 
         private async ValueTask<bool> ExecuteAsync(InProcessWorkerLauncher owner, SupervisedClaim claim, CancellationToken token)
         {
+            await owner.ConfirmEpochAsync(this.Request.RecoveryEpoch, token);
+            if (owner.ManagedGate is not null && !await owner.VerifyAuthorityAsync(claim, this.Request.LaunchId, token))
+            {
+                throw new RecoveryGateException("The local worker lost its launch authority before dispatch.");
+            }
+
+            token.ThrowIfCancellationRequested();
             JsonElement output;
             try
             {
@@ -550,8 +598,9 @@ public sealed partial class InProcessWorkerLauncher : IIsolatedWorkerLauncher, I
                 throw;
             }
 
-            await PersistAsync((owner, this.Request, output), static args => args.owner.RecordAsync(args.Request, args.output),
+            await PersistAsync((owner, this.Request, output, token), static args => args.owner.RecordAsync(args.Request, args.output, args.token),
                 clock, token);
+            await owner.ConfirmEpochAsync(this.Request.RecoveryEpoch, token);
             Volatile.Write(ref this.completed, new(this.Request.LaunchId, this.Request.EffectId, this.Request.ActivationId,
                 this.Request.Executable.ArtifactDigest, output));
             return true;
@@ -570,7 +619,10 @@ public static class InProcessWorkerRegistration
     /// own launcher when that launcher implements <see cref="IWorkerArtifactVerifier"/>, and otherwise by a host verifier that
     /// you can register before or after this call.
     /// </remarks>
-    public static IServiceCollection AddBifrostInProcessWorker(this IServiceCollection services)
+    public static IServiceCollection AddBifrostInProcessWorker(this IServiceCollection services) =>
+        RegisterInProcessWorker(services, directSteps: true);
+
+    internal static IServiceCollection RegisterInProcessWorker(IServiceCollection services, bool directSteps)
     {
         ArgumentNullException.ThrowIfNull(services);
         if (services.Any(service => service.ServiceType == typeof(InProcessWorkerHosting)))
@@ -585,15 +637,23 @@ public static class InProcessWorkerRegistration
 
         services.AddSingleton(provider => new InProcessWorkerLauncher(provider.GetRequiredService<DurableWorkerHandlers>(),
             provider.GetRequiredService<IServiceScopeFactory>(), provider.GetService<VisitAndResultStore>(), provider.GetService<TimeProvider>(),
-            provider.GetService<ILogger<InProcessWorkerLauncher>>()) { LogPolicy = provider.GetService<WorkerLogPolicy>() });
+            provider.GetService<ILogger<InProcessWorkerLauncher>>())
+        {
+            LogPolicy = provider.GetService<WorkerLogPolicy>(),
+            ManagedGate = provider.GetService<RecoveryRuntimeSession>()?.Gate as ManagedRecoveryRuntimeGate,
+        });
         services.AddSingleton<IIsolatedWorkerLauncher>(provider => provider.GetRequiredService<InProcessWorkerLauncher>());
         services.TryAddSingleton<IWorkerArtifactVerifier>(provider => provider.GetRequiredService<InProcessWorkerLauncher>());
-        services.TryAddSingleton(provider => new InProcessStepExecutor(
-            provider.GetRequiredService<DurableWorkerHandlers>(),
-            provider.GetService<TimeProvider>(),
-            provider.GetService<ILogger<InProcessStepExecutor>>(),
-            provider.GetService<Hosting.DurableWorkerDrain>()));
-        services.TryAddSingleton<IStepExecutor>(provider => provider.GetRequiredService<InProcessStepExecutor>());
+        if (directSteps)
+        {
+            services.TryAddSingleton(provider => new InProcessStepExecutor(
+                provider.GetRequiredService<DurableWorkerHandlers>(),
+                provider.GetService<TimeProvider>(),
+                provider.GetService<ILogger<InProcessStepExecutor>>(),
+                provider.GetService<Hosting.DurableWorkerDrain>()));
+            services.TryAddSingleton<IStepExecutor>(provider => provider.GetRequiredService<InProcessStepExecutor>());
+        }
+
         services.AddSingleton<InProcessWorkerHosting>();
         return services;
     }

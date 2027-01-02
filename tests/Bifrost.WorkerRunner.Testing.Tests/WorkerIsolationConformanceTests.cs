@@ -19,6 +19,23 @@ public class WorkerIsolationConformanceTests
         (BackendDefect.IgnoresRefusedAcceptance, "refused-acceptance-runs-nothing"),
     ];
 
+    /// <summary>The managed fixture uses one epoch across restart, refusal, acceptance and cleanup.</summary>
+    [Test]
+    [MethodDataSource(nameof(CaseNames))]
+    public Task Case_ManagedBackend_Passes(string name) =>
+        WorkerIsolationConformance.Find(name).RunAsync(new ReferenceTarget(BackendDefect.None, epoch: new("fixture", 7)));
+
+    /// <summary>Declaring an epoch requires an enforcing backend and observations for that epoch.</summary>
+    [Test]
+    [Arguments(BackendDefect.MissingEpochGuard)]
+    [Arguments(BackendDefect.StaleEpoch)]
+    public async Task Case_MissingManagedEnforcement_IsRejected(BackendDefect defect)
+    {
+        var target = new ReferenceTarget(defect, epoch: new("fixture", 7));
+        await Assert.ThrowsAsync<WorkerIsolationConformanceException>(
+            () => WorkerIsolationConformance.Find("duplicate-start-accepts-once").RunAsync(target));
+    }
+
     /// <summary>A correct backend passes every case.</summary>
     /// <param name="name">The case name.</param>
     /// <returns>A task.</returns>

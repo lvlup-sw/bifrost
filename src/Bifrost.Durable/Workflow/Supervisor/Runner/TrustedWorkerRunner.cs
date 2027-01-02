@@ -39,6 +39,11 @@ public sealed class TrustedWorkerRunner : IIsolatedWorkerLauncher
         }
     }
 
+    internal PinnedWorkerIsolationDeployments RequirePinnedDeployments(RecoveryRuntimeSession? session) =>
+        ReferenceEquals(this.recovery, session) && this.deployments is PinnedWorkerIsolationDeployments pinned
+            ? pinned
+            : throw new InvalidOperationException("The runner requires pinned deployments and the coordinator's recovery session.");
+
     /// <summary>Provisions the durable runner ledger before accepting traffic.</summary>
     public static Task MigrateAsync(NpgsqlDataSource runnerDatabase, CancellationToken cancellationToken = default)
     {
@@ -83,8 +88,7 @@ public sealed class TrustedWorkerRunner : IIsolatedWorkerLauncher
         {
             try
             {
-                await managed.VerifySendAsync(current, cancellationToken);
-                return current == epoch;
+                return await CheckManagedEpochAsync(managed, current, epoch, cancellationToken);
             }
             catch (RecoveryGateException error) when (retry.ShouldRetry(error))
             {
@@ -97,6 +101,20 @@ public sealed class TrustedWorkerRunner : IIsolatedWorkerLauncher
         }
 
         return false;
+    }
+
+    private static async ValueTask<bool> CheckManagedEpochAsync(ManagedRecoveryRuntimeGate managed,
+        RecoveryEpoch current, RecoveryEpoch epoch, CancellationToken cancellationToken)
+    {
+        if (current != epoch)
+        {
+            await managed.VerifySendAsync(current, cancellationToken);
+            return false;
+        }
+
+        await using var permit = await managed.EnterWorkerAsync(current, cancellationToken);
+        await permit.RecordNoMutationAsync(CancellationToken.None);
+        return true;
     }
 
     /// <inheritdoc/>
@@ -200,7 +218,7 @@ public sealed class TrustedWorkerRunner : IIsolatedWorkerLauncher
             var observed = await owner.backend.LookupAsync(request.LaunchId, ct);
             if (observed.State != IsolatedWorkerState.Missing)
             {
-                return observed;
+                return await owner.CheckObservationAsync(observed, request.RecoveryEpoch, ct);
             }
 
             if (owner.deployments.Resolve(entry.Request) != deployment)
@@ -309,7 +327,8 @@ public sealed class TrustedWorkerRunner : IIsolatedWorkerLauncher
             return Unknown();
         }
 
-        await using var permitBox = new RecoveryPermitBox(this, launch, claim, startRequest, retirement);
+        var issued = startRequest is null ? stopEpoch : startRequest.Request.RecoveryEpoch;
+        await using var permitBox = new RecoveryPermitBox(this, launch, claim, startRequest, retirement, issued);
         var observed = startRequest is not null
             ? await this.backend.StartAsync(startRequest, permitBox.AcceptAsync, cancellationToken)
             : await this.backend.StopAsync(launch.Id, stopEpoch, permitBox.AcceptAsync, cancellationToken);
@@ -318,7 +337,7 @@ public sealed class TrustedWorkerRunner : IIsolatedWorkerLauncher
                 (observed.ExternalReference is null && observed.RecoveryEpoch == this.recovery?.Epoch)))
         {
             await permitBox.RecordNoMutationAsync();
-            return observed;
+            return await this.CheckObservationAsync(observed, issued, cancellationToken);
         }
 
         if (!permitBox.Accepted || observed.RecoveryEpoch != this.recovery?.Epoch ||
@@ -328,6 +347,18 @@ public sealed class TrustedWorkerRunner : IIsolatedWorkerLauncher
         }
 
         await permitBox.RecordCommittedAsync();
+        return await this.CheckObservationAsync(observed, issued, cancellationToken);
+    }
+
+    private async ValueTask<IsolatedWorkerObservation> CheckObservationAsync(IsolatedWorkerObservation observed,
+        RecoveryEpoch? issued, CancellationToken cancellationToken)
+    {
+        if (this.recovery?.Gate is ManagedRecoveryRuntimeGate &&
+            (observed.RecoveryEpoch != issued || !await this.IsCurrentEpochAsync(issued, cancellationToken)))
+        {
+            return Unknown();
+        }
+
         return observed;
     }
 
@@ -337,12 +368,18 @@ public sealed class TrustedWorkerRunner : IIsolatedWorkerLauncher
         bool start,
         RecoveryScope? retirement,
         RecoveryPermitBox permitBox,
+        RecoveryEpoch? issued,
         CancellationToken ct)
     {
-        if (!permitBox.TryMarkRequested() ||
+        if (!permitBox.TryMarkRequested() || issued != this.recovery?.Epoch ||
             !await this.authority.ValidateAsync(launch, claim, start, retirement, ct))
         {
             return false;
+        }
+
+        if (this.recovery?.Gate is ManagedRecoveryRuntimeGate managed && issued is not null)
+        {
+            return await this.AcceptManagedAsync(launch, claim, start, retirement, permitBox, managed, issued, ct);
         }
 
         if (this.recovery is { } session)
@@ -358,13 +395,36 @@ public sealed class TrustedWorkerRunner : IIsolatedWorkerLauncher
         return true;
     }
 
+    private async ValueTask<bool> AcceptManagedAsync(WorkflowSupervisorLaunch launch, SupervisedClaim? claim,
+        bool start, RecoveryScope? retirement, RecoveryPermitBox permitBox, ManagedRecoveryRuntimeGate gate,
+        RecoveryEpoch issued, CancellationToken cancellationToken)
+    {
+        try
+        {
+            permitBox.Permit = await gate.EnterWorkerAsync(issued, cancellationToken);
+        }
+        catch (RecoveryGateException)
+        {
+            return false;
+        }
+
+        if (!await this.authority.ValidateAsync(launch, claim, start, retirement, cancellationToken))
+        {
+            await permitBox.RecordNoMutationAsync();
+            return false;
+        }
+
+        permitBox.Accepted = true;
+        return true;
+    }
+
     private static IsolatedWorkerObservation Unknown() => new(IsolatedWorkerState.Unknown);
 
     [Bifrost.Conventions.MustScopeResource]
     [Bifrost.Conventions.ResourcePrimitive]
     private sealed class RecoveryPermitBox(
         TrustedWorkerRunner owner, WorkflowSupervisorLaunch launch, SupervisedClaim? claim,
-        WorkerIsolationLaunch? startRequest, RecoveryScope? retirement) : IAsyncDisposable
+        WorkerIsolationLaunch? startRequest, RecoveryScope? retirement, RecoveryEpoch? issued) : IAsyncDisposable
     {
         private int requested;
 
@@ -381,7 +441,7 @@ public sealed class TrustedWorkerRunner : IIsolatedWorkerLauncher
                 return ValueTask.FromResult(false);
             }
 
-            return owner.TryAcceptInvocationAsync(launch, claim, startRequest is not null, retirement, this, cancellationToken);
+            return owner.TryAcceptInvocationAsync(launch, claim, startRequest is not null, retirement, this, issued, cancellationToken);
         }
 
         public bool TryMarkRequested() => Interlocked.Exchange(ref this.requested, 1) == 0;

@@ -227,6 +227,8 @@ Both sets use the same PostgreSQL connection and run `MigrateBifrostWorkflowStor
 
 When every bound handler is trusted to share the supervisor's process, one host can run both roles. Bind the handlers with `AddBifrostDurableWorker`, call `AddBifrostInProcessWorker`, register the worker role, and then call `AddBifrostWorkflowSupervisor` (or `UseBifrostWorkflowSupervisor` on `WolverineOptions`):
 
+With `AddBifrostManagedRecovery`, the standard registration uses the host's managed gate and durable launch assignment. No local recovery adapter is needed. Configure an independent high-water store shared across replacements. Set `ManagedRecoveryOptions.RequireSharedHighWater` to refuse a replacement that cannot confirm the existing epoch independently. The launcher checks the issuing epoch, the restore mark and the current claim before running trusted code. It stages output under the managed epoch lock and verifies the result under the issuing epoch. A claimed stop requires the current lease. A retired stop requires durable retirement evidence. Stop can use a newer epoch to retire older work. Keep provider writes behind their own effect boundary. Leave isolated code outside the coordinator.
+
 <!-- snippet: durable-in-process-worker -->
 ```csharp
 var schemas = new DurableWorkflowSchemas { Documents = "documents", Messages = "messages", Queues = "queues" };
@@ -242,6 +244,28 @@ builder.Services.AddBifrostWorkflowSupervisor();
 - Running launches are held in memory. Each completed output is written to `bifrost_allocation.in_process_launch_output` before the supervisor sees it, and kept until a day after the launch's execution deadline. After a restart, a completed launch still reads as succeeded and its output is collected without running the handler again. A launch that was still running reads as missing, and the supervisor starts it again under the same effect ID, so handlers must still be idempotent on `JobAttemptContext.EffectId`. Run `MigrateBifrostWorkflowStorageAsync` after upgrading to apply the latest schema migrations.
 - Register an `IWorkerEffectReconciler` and an `IDurableResultReader`, as for any supervised host.
 - Jobs routed with `AddBifrostIsolatedWorkerLauncher` keep their own launcher. The supervisor checks each result with the launcher that ran it when that launcher implements `IWorkerArtifactVerifier`, and with the host's verifier otherwise. To verify routed results that way, register your own `IWorkerArtifactVerifier`, before or after `AddBifrostInProcessWorker`. The in-process launcher still verifies its own launches.
+
+### Place trusted and isolated jobs from one catalog
+
+Use `AddBifrostWorkerPlacements` in a durable coordinator after registering storage, routes, limits, the result reader, effect reconciliation and any recovery session. A ServiceDefaults host can call it directly. The registration includes the workflow supervisor. Pass the complete service and its current activation, including the isolated executables.
+
+Pass the application's generated JSON context or its JSON options. The `bindStatus` callback binds the status handler with `For(...).Use<StatusHandler>()`.
+
+<!-- snippet: durable-mixed-placement -->
+```csharp
+builder.Services.AddBifrostWorkerPlacements(service, activation,
+    [
+        WorkerPlacement.Trusted(new("status", 1)),
+        WorkerPlacement.Isolated(new("ocr", 1), new() { Tenant = tenant, WorkerIdentity = "restricted-ocr" }),
+    ],
+    serializers, bindStatus, polling);
+```
+
+Every placement goes through the supervisor, even a trusted job that could run as a direct step. The registration refuses a second direct executor. This keeps epoch checks and the on-demand dispatcher on the same execution path.
+
+For all-local execution mark every job trusted and bind every handler. For all-isolated execution mark every job isolated and pass null for the callback. Only explicitly trusted handlers enter the host. Do not register other worker launchers or a second supervisor. This API accepts one activation. Every version of a given job name must share its launcher because the supervisor routes by name.
+
+For any isolated job, register a singleton `TrustedWorkerRunner` with the workload store, a separately provisioned ledger, a backend and `PinnedWorkerIsolationDeployments.LoadAsync` using the operator-approved manifest SHA-256. Register a separate `IWorkerArtifactVerifier`. The host verifies the placement, routes, activation, executable, restricted identity and recovery session before polling. Managed local execution uses the existing managed gate. A protected session requires exclusively isolated handlers and an independent runner cluster. A missing pin or an incompatible recovery profile stops startup. A replacement needs the same activation, approved manifest and durable stores. Reconcile the restore mark and independent floor before resuming intake.
 
 ### Health checks
 

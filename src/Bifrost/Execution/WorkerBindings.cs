@@ -294,11 +294,14 @@ public sealed class WorkerBindings
     }
 
     /// <summary>Freezes the named bindings after checking for missing handlers.</summary>
-    public BoundWorker Build()
+    public BoundWorker Build() => this.Build(null);
+
+    internal BoundWorker Build(IReadOnlySet<VersionedKey>? trusted)
     {
-        if (handlers.Count != contracts.Count)
+        if (trusted is null ? handlers.Count != contracts.Count : !trusted.SetEquals(handlers.Keys))
         {
-            var missing = contracts.Keys.Where(key => !handlers.ContainsKey(key));
+            var required = trusted is null ? contracts.Keys : trusted.AsEnumerable();
+            var missing = required.Where(key => !handlers.ContainsKey(key));
             throw new InvalidOperationException($"Missing worker handler(s): {string.Join(", ", missing.Select(key => $"{key.Name}@{key.Version}"))}.");
         }
 

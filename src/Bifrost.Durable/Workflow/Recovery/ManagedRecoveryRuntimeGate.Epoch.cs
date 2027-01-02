@@ -1,6 +1,7 @@
 using Bifrost.Concurrency;
 using Bifrost.Conventions;
 using Bifrost.Postgres;
+using Bifrost.Transport;
 using Microsoft.Extensions.Logging;
 using Npgsql;
 
@@ -27,6 +28,10 @@ public sealed partial class ManagedRecoveryRuntimeGate
         SELECT pg_catalog.host(pg_catalog.inet_server_addr()), pg_catalog.inet_server_port(),
                '/' || {Timeline}, pg_catalog.pg_is_in_recovery()
         """;
+
+    private const int FloorReads = 6;
+    private static readonly TimeSpan FloorRecheckDelay = TimeSpan.FromMilliseconds(25);
+    private static readonly TimeSpan FloorRecheckLimit = TimeSpan.FromMilliseconds(400);
 
     private volatile bool systemReadable;
     private TaskCompletionSource<bool>? lastMove;
@@ -208,6 +213,7 @@ public sealed partial class ManagedRecoveryRuntimeGate
         var installation = this.options.Installation;
         var generation = await this.ReadGenerationAsync(cancellationToken);
         var mark = await this.highWater.ReadAsync(installation, cancellationToken);
+        this.RequireRecordedFloor(mark, this.CurrentEpoch?.Value);
         await using var connectionScope = await WorkflowConnectionScope.OpenAsync(this.workload, cancellationToken);
         var connection = connectionScope.Connection;
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
@@ -258,6 +264,8 @@ public sealed partial class ManagedRecoveryRuntimeGate
             }
         }
 
+        mark = await this.ReadCaughtUpFloorAsync(mark, prior, cancellationToken);
+        this.RequireRecordedFloor(mark, prior);
         long floor = Math.Max(mark ?? 0, this.CurrentEpoch?.Value ?? 0);
         bool restored = prior is null ? floor > 0 : prior < floor;
         bool moved = prior is null || restored || !recorded!.SameServer(server);
@@ -303,7 +311,7 @@ public sealed partial class ManagedRecoveryRuntimeGate
 
         await FencedCommit.CommitOnceAsync(transaction, cancellationToken);
         var epoch = new RecoveryEpoch(installation, next);
-        await this.highWater.WriteAsync(epoch, cancellationToken);
+        await this.ConfirmFloorAsync(epoch, mark, cancellationToken);
         var previous = this.Adopt(epoch, cancellationToken);
         if (preflight && !server.HasSystemIdentifier)
         {
@@ -363,6 +371,8 @@ public sealed partial class ManagedRecoveryRuntimeGate
             recorded = ReadIdentity(pg, 1, pg.StringOrNull(4), inRecovery: false);
         }
 
+        mark = await this.ReadCaughtUpFloorAsync(mark, row, cancellationToken);
+        this.RequireRecordedFloor(mark, row);
         if (row < Math.Max(mark ?? 0, this.CurrentEpoch?.Value ?? 0) || !recorded.SameServer(server))
         {
             return false;
@@ -370,7 +380,7 @@ public sealed partial class ManagedRecoveryRuntimeGate
 
         await FencedCommit.CommitOnceAsync(transaction, cancellationToken);
         var epoch = new RecoveryEpoch(this.options.Installation, row);
-        await this.highWater.WriteAsync(epoch, cancellationToken);
+        await this.ConfirmFloorAsync(epoch, mark, cancellationToken);
         var previous = this.Adopt(epoch, cancellationToken);
         if (previous is null || previous.Value == row)
         {
@@ -381,6 +391,57 @@ public sealed partial class ManagedRecoveryRuntimeGate
         Renewals.Add(1);
         LogRenewed(this.logger, this.options.Installation, previous.Value, row, false);
         return true;
+    }
+
+    private void RequireRecordedFloor(long? mark, long? known)
+    {
+        if (this.options.RequireSharedHighWater && (mark is < 1 || IsBehind(mark, known)))
+        {
+            throw new RecoveryGateException("The shared high-water mark is missing or behind the known epoch. Reconcile the independent store.");
+        }
+    }
+
+    private static bool IsBehind(long? mark, long? known) => known is { } minimum && (mark is null || mark < minimum);
+
+    /// <summary>Reads the shared mark again while it is behind the epoch row, for a bounded time.</summary>
+    /// <remarks>
+    /// A host writes the mark after it commits the row. A mark that this host read before that write is behind a healthy store.
+    /// A lost or regressed mark stays behind, and the caller then refuses it.
+    /// </remarks>
+    private async ValueTask<long?> ReadCaughtUpFloorAsync(long? mark, long? known, CancellationToken cancellationToken)
+    {
+        if (!this.options.RequireSharedHighWater)
+        {
+            return mark;
+        }
+
+        var retry = BackoffRetry.Start(this.RetryClock, FloorRecheckDelay, FloorRecheckLimit, FloorReads);
+        while (IsBehind(mark, known) && retry.CanRetry)
+        {
+            await retry.DelayNextAsync(cancellationToken);
+            mark = await this.highWater.ReadAsync(this.options.Installation, cancellationToken);
+        }
+
+        return mark;
+    }
+
+    private async ValueTask ConfirmFloorAsync(RecoveryEpoch epoch, long? mark, CancellationToken cancellationToken)
+    {
+        if (!this.options.RequireSharedHighWater)
+        {
+            await this.highWater.WriteAsync(epoch, cancellationToken);
+            return;
+        }
+
+        if (mark != epoch.Value)
+        {
+            await this.highWater.WriteAsync(epoch, cancellationToken);
+        }
+
+        if (await this.highWater.ReadAsync(epoch.Installation, cancellationToken) != epoch.Value)
+        {
+            throw new RecoveryGateException("The shared high-water store did not confirm the exact managed epoch.");
+        }
     }
 
     /// <summary>Publishes the epoch unless the renewal deadline passed, so a late renewal never replaces the current epoch.</summary>
