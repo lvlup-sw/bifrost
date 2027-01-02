@@ -615,7 +615,7 @@ public sealed partial class DurableCoordinator
                     cancellationToken);
                 bool stateMatches = saved.InitialState is { ValueKind: not JsonValueKind.Undefined } savedInitial
                     ? JsonElement.DeepEquals(savedInitial, state)
-                    : (kernelPrior is not null && JsonElement.DeepEquals(ParseSingleJsonValue(System.Text.Encoding.UTF8.GetBytes(kernelPrior.InitialStateJson)), state));
+                    : (kernelPrior is not null && JsonElement.DeepEquals(ParseSingleJsonValue(kernelPrior.InitialStateJson), state));
                 WorkflowStartReceipt? replayReceipt = saved.AdmissionVersion == 1 &&
                     saved.AdmissionReceipt is { } original &&
                     original == Receipt(saved.Run, saved.Service, original.FirstInvocation) &&

@@ -4,10 +4,16 @@
 // </copyright>
 // =============================================================================
 
+using System.ComponentModel;
+
 using Bifrost.Abstractions;
+using Bifrost.Buffers;
+using Bifrost.Caching;
 using Bifrost.Concurrency;
 using Bifrost.Primitives;
 using Bifrost.Selection;
+
+using BitFaster.Caching;
 
 using Microsoft.Extensions.Caching.Hybrid;
 
@@ -35,7 +41,7 @@ namespace Bifrost.Infrastructure.Selection;
 /// with an L1-only cache on restart. Learned priors then fall back to the uninformative prior.
 /// </para>
 /// <para>
-/// Index memberships are written before the belief and rewritten on every write, so a failed or
+/// Index memberships are written before the belief and periodically refreshed, so a failed or
 /// cancelled write never leaves a listed-but-unindexed belief, a retry restores any missing
 /// membership, and an index stays live as long as the beliefs it lists.
 /// </para>
@@ -43,19 +49,22 @@ namespace Bifrost.Infrastructure.Selection;
 public sealed class HybridBeliefStore : IBeliefStore, IDisposable
 {
     private const int StripeCount = 64;
-
-    private static readonly HybridCacheEntryOptions ReadOnlyProbeOptions = new()
-    {
-        Flags = HybridCacheEntryFlags.DisableUnderlyingData
-            | HybridCacheEntryFlags.DisableLocalCacheWrite
-            | HybridCacheEntryFlags.DisableDistributedCacheWrite,
-    };
+    private const int MembershipCacheCapacity = 4_096;
+    private const long MembershipRefreshWindowMs = 3_600_000L;
 
     /// <summary>
     /// The explicit lifetime of a belief or index entry. Beliefs are state, not cache, so they must not
     /// inherit the cache's default duration (15 minutes for <c>AddBifrostFusionCache</c>).
     /// </summary>
     internal static readonly TimeSpan EntryExpiration = TimeSpan.FromDays(365);
+
+    private static readonly HybridCacheEntryOptions ReadOnlyProbeOptions = new()
+    {
+        Expiration = EntryExpiration,
+        LocalCacheExpiration = EntryExpiration,
+        Flags = HybridCacheEntryFlags.DisableUnderlyingData
+            | HybridCacheEntryFlags.DisableDistributedCacheWrite,
+    };
 
     internal static readonly HybridCacheEntryOptions WriteOptions = new()
     {
@@ -66,7 +75,10 @@ public sealed class HybridBeliefStore : IBeliefStore, IDisposable
     private readonly HybridCache _hybridCache;
     private readonly ILogger<HybridBeliefStore> _logger;
     private readonly AsyncMutex[] _updateLocks = new AsyncMutex[StripeCount];
-    private readonly AsyncMutex _indexLock;
+    private readonly AsyncMutex[] _agentIndexLocks = new AsyncMutex[StripeCount];
+    private readonly AsyncMutex[] _categoryIndexLocks = new AsyncMutex[StripeCount];
+    private readonly ICache<(string AgentId, string TaskCategory), long> _indexedMemberships =
+        BoundedCache.Lru<(string AgentId, string TaskCategory), long>(MembershipCacheCapacity);
 
     /// <summary>
     /// Initializes a new instance of the <see cref="HybridBeliefStore"/> class.
@@ -83,10 +95,11 @@ public sealed class HybridBeliefStore : IBeliefStore, IDisposable
 
         _hybridCache = hybridCache;
         _logger = logger;
-        _indexLock = new AsyncMutex();
-        for (var i = 0; i < _updateLocks.Length; i++)
+        for (var i = 0; i < StripeCount; i++)
         {
             _updateLocks[i] = new AsyncMutex();
+            _agentIndexLocks[i] = new AsyncMutex();
+            _categoryIndexLocks[i] = new AsyncMutex();
         }
     }
 
@@ -106,12 +119,9 @@ public sealed class HybridBeliefStore : IBeliefStore, IDisposable
             ReadOnlyProbeOptions,
             cancellationToken: cancellationToken);
 
-        if (existing is not null)
-        {
-            return Result<AgentBelief>.Success(existing);
-        }
-
-        return Result<AgentBelief>.Success(AgentBelief.CreatePrior(agentId, taskCategory));
+        return existing is not null
+            ? Result<AgentBelief>.Success(existing)
+            : Result<AgentBelief>.Success(AgentBelief.CreatePrior(agentId, taskCategory));
     }
 
     /// <inheritdoc/>
@@ -133,22 +143,9 @@ public sealed class HybridBeliefStore : IBeliefStore, IDisposable
             ReadOnlyProbeOptions,
             cancellationToken: cancellationToken);
 
-        AgentBelief updated;
-        if (existing is not null)
-        {
-            updated = success ? existing.WithSuccess() : existing.WithFailure();
-        }
-        else
-        {
-            updated = new AgentBelief
-            {
-                AgentId = agentId,
-                TaskCategory = taskCategory,
-                Alpha = success ? AgentBelief.DefaultPriorAlpha + 1.0 : AgentBelief.DefaultPriorAlpha,
-                Beta = success ? AgentBelief.DefaultPriorBeta : AgentBelief.DefaultPriorBeta + 1.0,
-                ObservationCount = 1,
-            };
-        }
+        var updated = existing is not null
+            ? (success ? existing.WithSuccess() : existing.WithFailure())
+            : CreateFirstObservedBelief(agentId, taskCategory, success);
 
         await EnsureIndexedAsync(agentId, taskCategory, cancellationToken);
         await _hybridCache.SetAsync(key, updated, WriteOptions, cancellationToken: cancellationToken);
@@ -164,32 +161,18 @@ public sealed class HybridBeliefStore : IBeliefStore, IDisposable
         ArgumentNullException.ThrowIfNull(agentId);
         cancellationToken.ThrowIfCancellationRequested();
 
-        var categories = await _hybridCache.GetOrCreateAsync<string[]?>(
+        var indexSet = await _hybridCache.GetOrCreateAsync<BeliefIndexSet?>(
             FormatAgentIndexKey(agentId),
-            static _ => ValueTask.FromResult<string[]?>(null),
+            static _ => ValueTask.FromResult<BeliefIndexSet?>(null),
             ReadOnlyProbeOptions,
             cancellationToken: cancellationToken);
 
-        if (categories is null || categories.Length == 0)
+        if (indexSet is null || indexSet.Items.Length == 0)
         {
             return Result<IReadOnlyList<AgentBelief>>.Success(Array.Empty<AgentBelief>());
         }
 
-        var beliefs = new List<AgentBelief>(categories.Length);
-        for (var i = 0; i < categories.Length; i++)
-        {
-            var belief = await _hybridCache.GetOrCreateAsync<AgentBelief?>(
-                FormatBeliefKey(agentId, categories[i]),
-                static _ => ValueTask.FromResult<AgentBelief?>(null),
-                ReadOnlyProbeOptions,
-                cancellationToken: cancellationToken);
-
-            if (belief is not null)
-            {
-                beliefs.Add(belief);
-            }
-        }
-
+        var beliefs = await LoadIndexedBeliefsAsync(agentId, indexSet.Items, byAgent: true, cancellationToken);
         return Result<IReadOnlyList<AgentBelief>>.Success(beliefs);
     }
 
@@ -201,32 +184,18 @@ public sealed class HybridBeliefStore : IBeliefStore, IDisposable
         ArgumentNullException.ThrowIfNull(taskCategory);
         cancellationToken.ThrowIfCancellationRequested();
 
-        var agents = await _hybridCache.GetOrCreateAsync<string[]?>(
+        var indexSet = await _hybridCache.GetOrCreateAsync<BeliefIndexSet?>(
             FormatCategoryIndexKey(taskCategory),
-            static _ => ValueTask.FromResult<string[]?>(null),
+            static _ => ValueTask.FromResult<BeliefIndexSet?>(null),
             ReadOnlyProbeOptions,
             cancellationToken: cancellationToken);
 
-        if (agents is null || agents.Length == 0)
+        if (indexSet is null || indexSet.Items.Length == 0)
         {
             return Result<IReadOnlyList<AgentBelief>>.Success(Array.Empty<AgentBelief>());
         }
 
-        var beliefs = new List<AgentBelief>(agents.Length);
-        for (var i = 0; i < agents.Length; i++)
-        {
-            var belief = await _hybridCache.GetOrCreateAsync<AgentBelief?>(
-                FormatBeliefKey(agents[i], taskCategory),
-                static _ => ValueTask.FromResult<AgentBelief?>(null),
-                ReadOnlyProbeOptions,
-                cancellationToken: cancellationToken);
-
-            if (belief is not null)
-            {
-                beliefs.Add(belief);
-            }
-        }
-
+        var beliefs = await LoadIndexedBeliefsAsync(taskCategory, indexSet.Items, byAgent: false, cancellationToken);
         return Result<IReadOnlyList<AgentBelief>>.Success(beliefs);
     }
 
@@ -254,13 +223,23 @@ public sealed class HybridBeliefStore : IBeliefStore, IDisposable
     /// <inheritdoc/>
     public void Dispose()
     {
-        for (var i = 0; i < _updateLocks.Length; i++)
+        for (var i = 0; i < StripeCount; i++)
         {
             _updateLocks[i].Dispose();
+            _agentIndexLocks[i].Dispose();
+            _categoryIndexLocks[i].Dispose();
         }
-
-        _indexLock.Dispose();
     }
+
+    private static AgentBelief CreateFirstObservedBelief(string agentId, string taskCategory, bool success) =>
+        new()
+        {
+            AgentId = agentId,
+            TaskCategory = taskCategory,
+            Alpha = success ? AgentBelief.DefaultPriorAlpha + 1.0 : AgentBelief.DefaultPriorAlpha,
+            Beta = success ? AgentBelief.DefaultPriorBeta : AgentBelief.DefaultPriorBeta + 1.0,
+            ObservationCount = 1,
+        };
 
     private static string FormatBeliefKey(string agentId, string taskCategory) =>
         $"belief:{agentId.Length}:{agentId}:{taskCategory}";
@@ -289,16 +268,103 @@ public sealed class HybridBeliefStore : IBeliefStore, IDisposable
         return (uint)hash % StripeCount;
     }
 
+    private static uint SingleKeyStripe(string key) =>
+        (uint)key.GetHashCode(StringComparison.Ordinal) % StripeCount;
+
+    private static bool ContainsOrdinal(string[] items, string candidate)
+    {
+        for (var i = 0; i < items.Length; i++)
+        {
+            if (string.Equals(items[i], candidate, StringComparison.Ordinal))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private async ValueTask<List<AgentBelief>> LoadIndexedBeliefsAsync(
+        string fixedKey,
+        string[] peers,
+        bool byAgent,
+        CancellationToken cancellationToken)
+    {
+        int count = peers.Length;
+        using var slots = PooledArrayLease<AgentBelief?>.Rent(count);
+        using var pendingIndices = PooledArrayLease<int>.Rent(count);
+        List<Task<AgentBelief?>>? pendingTasks = null;
+        int pendingCount = 0;
+
+        for (var i = 0; i < count; i++)
+        {
+            string beliefKey = byAgent
+                ? FormatBeliefKey(fixedKey, peers[i])
+                : FormatBeliefKey(peers[i], fixedKey);
+            var probe = _hybridCache.GetOrCreateAsync<AgentBelief?>(
+                beliefKey,
+                static _ => ValueTask.FromResult<AgentBelief?>(null),
+                ReadOnlyProbeOptions,
+                cancellationToken: cancellationToken);
+            if (probe.IsCompletedSuccessfully)
+            {
+                AgentBelief? hit = await probe;
+                slots[i] = hit;
+                continue;
+            }
+
+            slots[i] = null;
+            pendingTasks ??= new List<Task<AgentBelief?>>(count - i);
+            pendingTasks.Add(probe.AsTask());
+            pendingIndices[pendingCount] = i;
+            pendingCount++;
+        }
+
+        if (pendingTasks is not null)
+        {
+            AgentBelief?[] resolved = await Task.WhenAll(pendingTasks);
+            for (var p = 0; p < pendingCount; p++)
+            {
+                slots[pendingIndices[p]] = resolved[p];
+            }
+        }
+
+        var beliefs = new List<AgentBelief>(count);
+        for (var i = 0; i < count; i++)
+        {
+            if (slots[i] is { } belief)
+            {
+                beliefs.Add(belief);
+            }
+        }
+
+        return beliefs;
+    }
+
     private async ValueTask EnsureIndexedAsync(
         string agentId,
         string taskCategory,
         CancellationToken cancellationToken)
     {
-        using (await _indexLock.AcquireAsync(cancellationToken))
+        long now = Environment.TickCount64;
+        var pair = (agentId, taskCategory);
+        bool hadStamp = _indexedMemberships.TryGet(pair, out long verifiedAt);
+        if (hadStamp && now - verifiedAt < MembershipRefreshWindowMs)
         {
-            await AddToIndexSetAsync(FormatAgentIndexKey(agentId), taskCategory, cancellationToken);
-            await AddToIndexSetAsync(FormatCategoryIndexKey(taskCategory), agentId, cancellationToken);
+            return;
         }
+
+        using (await _agentIndexLocks[SingleKeyStripe(agentId)].AcquireAsync(cancellationToken))
+        {
+            await AddToIndexSetAsync(FormatAgentIndexKey(agentId), taskCategory, refreshExisting: hadStamp, cancellationToken);
+        }
+
+        using (await _categoryIndexLocks[SingleKeyStripe(taskCategory)].AcquireAsync(cancellationToken))
+        {
+            await AddToIndexSetAsync(FormatCategoryIndexKey(taskCategory), agentId, refreshExisting: hadStamp, cancellationToken);
+        }
+
+        _indexedMemberships.AddOrUpdate(pair, now);
 
         if (_logger.IsEnabled(LogLevel.Debug))
         {
@@ -312,34 +378,37 @@ public sealed class HybridBeliefStore : IBeliefStore, IDisposable
     private async ValueTask AddToIndexSetAsync(
         string indexKey,
         string item,
+        bool refreshExisting,
         CancellationToken cancellationToken)
     {
-        var existing = await _hybridCache.GetOrCreateAsync<string[]?>(
+        var existing = await _hybridCache.GetOrCreateAsync<BeliefIndexSet?>(
             indexKey,
-            static _ => ValueTask.FromResult<string[]?>(null),
+            static _ => ValueTask.FromResult<BeliefIndexSet?>(null),
             ReadOnlyProbeOptions,
             cancellationToken: cancellationToken);
 
         if (existing is null)
         {
-            await _hybridCache.SetAsync(indexKey, new[] { item }, WriteOptions, cancellationToken: cancellationToken);
+            await _hybridCache.SetAsync(indexKey, new BeliefIndexSet([item]), WriteOptions, cancellationToken: cancellationToken);
             return;
         }
 
-        for (var i = 0; i < existing.Length; i++)
+        if (ContainsOrdinal(existing.Items, item))
         {
-            if (!string.Equals(existing[i], item, StringComparison.Ordinal))
+            if (refreshExisting)
             {
-                continue;
+                await _hybridCache.SetAsync(indexKey, existing, WriteOptions, cancellationToken: cancellationToken);
             }
 
-            await _hybridCache.SetAsync(indexKey, existing, WriteOptions, cancellationToken: cancellationToken);
             return;
         }
 
-        var updated = new string[existing.Length + 1];
-        Array.Copy(existing, updated, existing.Length);
-        updated[existing.Length] = item;
-        await _hybridCache.SetAsync(indexKey, updated, WriteOptions, cancellationToken: cancellationToken);
+        var updated = new string[existing.Items.Length + 1];
+        Array.Copy(existing.Items, updated, existing.Items.Length);
+        updated[existing.Items.Length] = item;
+        await _hybridCache.SetAsync(indexKey, new BeliefIndexSet(updated), WriteOptions, cancellationToken: cancellationToken);
     }
+
+    [ImmutableObject(true)]
+    internal sealed record BeliefIndexSet(string[] Items);
 }

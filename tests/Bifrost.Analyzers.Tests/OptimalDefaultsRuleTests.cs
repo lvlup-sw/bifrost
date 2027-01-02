@@ -190,4 +190,132 @@ public sealed class OptimalDefaultsRuleTests
             BfiCatalog.Bfi034,
         ]);
     }
+
+    [Test]
+    public async Task RejectsBoundedCacheLfuForegroundDefaultOrCallSiteAndEnforcesFusionDisableTaggingDefault()
+    {
+        const string brokenLfuAndTagging = """
+            namespace Bifrost.Caching
+            {
+                internal enum CacheMaintenance
+                {
+                    Foreground,
+                    ThreadPool,
+                }
+
+                internal static class BoundedCache
+                {
+                    public static object Lfu<TKey, TValue>(
+                        int capacity,
+                        CacheMaintenance maintenance = CacheMaintenance.Foreground) =>
+                        (capacity, maintenance);
+                }
+            }
+
+            namespace Bifrost.Caching.Fusion
+            {
+                public sealed class BifrostFusionCacheOptions
+                {
+                    public bool DisableTagging { get; set; } = false;
+                }
+            }
+
+            namespace Fixture.Product
+            {
+                using Bifrost.Caching;
+
+                internal static class Consumer
+                {
+                    internal static object ExplicitForeground() =>
+                        BoundedCache.Lfu<int, int>(32, CacheMaintenance.Foreground);
+
+                    internal static object ExplicitThreadPool() =>
+                        BoundedCache.Lfu<int, int>(32, CacheMaintenance.ThreadPool);
+                }
+            }
+            """;
+
+        var broken = await AnalyzerHarness.RunAsync(brokenLfuAndTagging, DefaultScope);
+
+        await Assert.That(broken.CompilerErrors).IsEmpty();
+        await Assert.That(broken.Ids).IsEquivalentTo([
+            BfiCatalog.Bfi034,
+            BfiCatalog.Bfi034,
+            BfiCatalog.Bfi034,
+        ]);
+
+        const string uninitializedTaggingAndOptimalLfu = """
+            namespace Bifrost.Caching
+            {
+                internal enum CacheMaintenance
+                {
+                    Foreground,
+                    ThreadPool,
+                }
+
+                internal static class BoundedCache
+                {
+                    public static object Lfu<TKey, TValue>(
+                        int capacity,
+                        CacheMaintenance maintenance = CacheMaintenance.ThreadPool) =>
+                        (capacity, maintenance);
+                }
+            }
+
+            namespace Bifrost.Caching.Fusion
+            {
+                public sealed class BifrostFusionCacheOptions
+                {
+                    public bool DisableTagging { get; set; }
+                }
+            }
+            """;
+
+        var uninitialized = await AnalyzerHarness.RunAsync(uninitializedTaggingAndOptimalLfu, DefaultScope);
+
+        await Assert.That(uninitialized.CompilerErrors).IsEmpty();
+        await Assert.That(uninitialized.Ids).IsEquivalentTo([BfiCatalog.Bfi034]);
+
+        const string cleanOptimalDefaults = """
+            namespace Bifrost.Caching
+            {
+                internal enum CacheMaintenance
+                {
+                    Foreground,
+                    ThreadPool,
+                }
+
+                internal static class BoundedCache
+                {
+                    public static object Lfu<TKey, TValue>(
+                        int capacity,
+                        CacheMaintenance maintenance = CacheMaintenance.ThreadPool) =>
+                        (capacity, maintenance);
+                }
+            }
+
+            namespace Bifrost.Caching.Fusion
+            {
+                public sealed class BifrostFusionCacheOptions
+                {
+                    public bool DisableTagging { get; set; } = true;
+                }
+            }
+
+            namespace Fixture.Product
+            {
+                using Bifrost.Caching;
+
+                internal static class Consumer
+                {
+                    internal static object DefaultLfu() => BoundedCache.Lfu<int, int>(32);
+                }
+            }
+            """;
+
+        var clean = await AnalyzerHarness.RunAsync(cleanOptimalDefaults, DefaultScope);
+
+        await Assert.That(clean.CompilerErrors).IsEmpty();
+        await Assert.That(clean.Ids).IsEmpty();
+    }
 }

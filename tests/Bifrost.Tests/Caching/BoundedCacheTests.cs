@@ -22,9 +22,16 @@ public sealed class BoundedCacheTests
     private const int Capacity = 16;
 
     [Test]
-    public async Task Lfu_DefaultMaintenanceRunsOnTheCaller()
+    public async Task Lfu_DefaultMaintenanceRunsOnTheThreadPool()
     {
         var cache = BoundedCache.Lfu<int, string>(Capacity);
+        await Assert.That(cache.GetType().GetProperty("Scheduler")?.GetValue(cache)).IsTypeOf<ThreadPoolScheduler>();
+    }
+
+    [Test]
+    public async Task Lfu_ExplicitForegroundMaintenanceRunsOnTheCaller()
+    {
+        var cache = BoundedCache.Lfu<int, string>(Capacity, maintenance: CacheMaintenance.Foreground);
         await Assert.That(cache.GetType().GetProperty("Scheduler")?.GetValue(cache)).IsTypeOf<ForegroundScheduler>();
     }
 
@@ -53,11 +60,11 @@ public sealed class BoundedCacheTests
         await Assert.That(cache.TryGet(0, out _)).IsFalse();
     }
 
-    /// <summary>The policy runs its maintenance on the writing thread, so the bound holds without a wait.</summary>
+    /// <summary>Explicit foreground maintenance drains synchronously on the writing thread, so the bound holds without a wait.</summary>
     [Test]
-    public async Task Lfu_ManyDistinctKeys_HoldsItsCapacityWithoutABackgroundThread()
+    public async Task Lfu_ManyDistinctKeys_HoldsItsCapacityWithForegroundMaintenance()
     {
-        var cache = BoundedCache.Lfu<int, string>(Capacity);
+        var cache = BoundedCache.Lfu<int, string>(Capacity, maintenance: CacheMaintenance.Foreground);
 
         for (int key = 0; key < 50 * Capacity; key++)
         {

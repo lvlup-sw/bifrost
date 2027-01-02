@@ -4,6 +4,8 @@
 // </copyright>
 // =============================================================================
 
+using System.ComponentModel;
+
 namespace Bifrost.Durable.Workflow.Registry;
 
 /// <summary>
@@ -15,13 +17,13 @@ namespace Bifrost.Durable.Workflow.Registry;
 internal interface IProgramArtifactCache
 {
     /// <summary>Probes the shared cache for verified canonical UTF-8 bytes of a published program.</summary>
-    ValueTask<byte[]?> TryGetProgramBytesAsync(string tenant, string graphDigest, CancellationToken cancellationToken);
+    ValueTask<ReadOnlyMemory<byte>?> TryGetProgramBytesAsync(string tenant, string graphDigest, CancellationToken cancellationToken);
 
     /// <summary>Stores verified canonical UTF-8 bytes of a published program after commit or database load.</summary>
-    ValueTask SetProgramBytesAsync(string tenant, string graphDigest, byte[] utf8Bytes, CancellationToken cancellationToken);
+    ValueTask SetProgramBytesAsync(string tenant, string graphDigest, ReadOnlyMemory<byte> utf8Bytes, CancellationToken cancellationToken);
 
     /// <summary>Probes the shared cache for verified canonical UTF-8 bytes of a schema adapter.</summary>
-    ValueTask<byte[]?> TryGetAdapterBytesAsync(
+    ValueTask<ReadOnlyMemory<byte>?> TryGetAdapterBytesAsync(
         string tenant,
         string sourceSchemaDigest,
         string targetSchemaDigest,
@@ -32,14 +34,14 @@ internal interface IProgramArtifactCache
         string tenant,
         string sourceSchemaDigest,
         string targetSchemaDigest,
-        byte[] utf8Bytes,
+        ReadOnlyMemory<byte> utf8Bytes,
         CancellationToken cancellationToken);
 
     /// <summary>Probes the monotonic tenant catalog epoch stored in the shared cache (0 when absent).</summary>
     ValueTask<long> TryGetTenantEpochAsync(string tenant, CancellationToken cancellationToken);
 
-    /// <summary>Probes the shared pointer cache for the service owning a tenant workflow name.</summary>
-    ValueTask<(bool Found, ProgramService? Owner)> TryGetWorkflowOwnerAsync(
+    /// <summary>Probes the shared pointer cache for the service owning a tenant workflow name and returns the observed tenant epoch.</summary>
+    ValueTask<(bool Found, ProgramService? Owner, long TenantEpoch)> TryGetWorkflowOwnerAsync(
         string tenant,
         string workflowName,
         CancellationToken cancellationToken);
@@ -67,7 +69,8 @@ internal interface IProgramArtifactCache
     ValueTask<CachedServicePointer?> TryGetServicePointerAsync(
         string tenant,
         ProgramService service,
-        CancellationToken cancellationToken);
+        CancellationToken cancellationToken,
+        long? knownTenantEpoch = null);
 
     /// <summary>Stores the active start view of a tenant service in the shared pointer cache.</summary>
     ValueTask SetServicePointerAsync(
@@ -85,4 +88,5 @@ internal interface IProgramArtifactCache
 }
 
 /// <summary>Serializable Class D.1 active pointer view for a tenant service, fenced by catalog epoch.</summary>
+[ImmutableObject(true)]
 internal sealed record CachedServicePointer(string? Digest, string? ActivationId, bool Retired, long Epoch);

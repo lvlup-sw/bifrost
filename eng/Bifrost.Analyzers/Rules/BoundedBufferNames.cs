@@ -24,11 +24,15 @@ internal static class BoundedBufferNames
 
     private static readonly string[] SystemBuffers = { "System", "Buffers" };
 
+    private static readonly string[] SystemCollectionsConcurrent = { "System", "Collections", "Concurrent" };
+
     private static readonly string[] SystemIo = { "System", "IO" };
 
     private static readonly string[] SystemIoPipelines = { "System", "IO", "Pipelines" };
 
     private static readonly string[] SystemText = { "System", "Text" };
+
+    private static readonly string[] SystemTextJson = { "System", "Text", "Json" };
 
     private static readonly string[] SystemCryptography = { "System", "Security", "Cryptography" };
 
@@ -51,6 +55,12 @@ internal static class BoundedBufferNames
     /// <returns><see langword="true"/> for an array pool.</returns>
     public static bool IsArrayPool(ITypeSymbol? type) => DerivesFrom(type, "ArrayPool`1", SystemBuffers);
 
+    /// <summary>Tells whether a type is <c>System.Collections.Concurrent.ConcurrentDictionary&lt;TKey, TValue&gt;</c>.</summary>
+    /// <param name="type">The field or property type.</param>
+    /// <returns><see langword="true"/> for ConcurrentDictionary.</returns>
+    public static bool IsConcurrentDictionary(ITypeSymbol? type) =>
+        type is INamedTypeSymbol { Arity: 2 } named && Is(named, "ConcurrentDictionary`2", SystemCollectionsConcurrent);
+
     /// <summary>Tells whether an interface is <c>System.Buffers.IBufferWriter&lt;T&gt;</c>.</summary>
     /// <param name="type">The interface.</param>
     /// <returns><see langword="true"/> for the buffer writer interface.</returns>
@@ -65,6 +75,14 @@ internal static class BoundedBufferNames
     /// <param name="type">The type that declares the member in use, or the type of a receiver.</param>
     /// <returns><see langword="true"/> for SHA-256.</returns>
     public static bool IsSha256(ITypeSymbol? type) => DerivesFrom(type, "SHA256", SystemCryptography);
+
+    /// <summary>Tells whether a method is a static <c>SHA256.HashData</c>, <c>TryHashData</c>, or <c>HashDataAsync</c> call.</summary>
+    /// <param name="method">The invoked method.</param>
+    /// <returns><see langword="true"/> for static SHA-256 hash methods.</returns>
+    public static bool IsStaticSha256Hash(IMethodSymbol method) =>
+        method.IsStatic
+        && method.Name is "HashData" or "TryHashData" or "HashDataAsync"
+        && IsSha256(method.ContainingType);
 
     /// <summary>Tells whether a type is <c>System.Security.Cryptography.IncrementalHash</c>.</summary>
     /// <param name="type">The type that declares the member in use.</param>
@@ -111,8 +129,9 @@ internal static class BoundedBufferNames
         || DerivesFrom(type, "FusionCache", FusionCaching);
 
     /// <summary>
-    /// Tells whether a method is a raw DI registration or serializer bypass for <c>MemoryCache</c> or
-    /// <c>FusionCache</c> (<c>AddMemoryCache</c>, <c>AddFusionCache</c>, or <c>WithSystemTextJsonSerializer</c>).
+    /// Tells whether a method is a raw DI registration or serializer bypass for <c>MemoryCache</c>,
+    /// <c>StackExchangeRedisCache</c>, or <c>FusionCache</c> (<c>AddMemoryCache</c>,
+    /// <c>AddStackExchangeRedisCache</c>, <c>AddFusionCache</c>, or <c>WithSystemTextJsonSerializer</c>).
     /// </summary>
     /// <param name="method">The called or referenced method.</param>
     /// <returns><see langword="true"/> when the method bypasses <c>AddBifrostFusionCache</c>.</returns>
@@ -122,12 +141,25 @@ internal static class BoundedBufferNames
         return method.Name switch
         {
             "AddMemoryCache" => Is(owner, "MemoryCacheServiceCollectionExtensions", ExtensionsDependencyInjection),
+            "AddStackExchangeRedisCache" => HasNamespace(owner?.ContainingNamespace, ExtensionsDependencyInjection),
             "AddFusionCache" => HasNamespace(owner?.ContainingNamespace, ExtensionsDependencyInjection)
                 || HasNamespacePrefix(owner?.ContainingNamespace, FusionCaching),
             "WithSystemTextJsonSerializer" => HasNamespacePrefix(owner?.ContainingNamespace, FusionCaching),
             _ => false,
         };
     }
+
+    /// <summary>Tells whether a method is <c>System.Text.Json.JsonSerializer.SerializeToUtf8Bytes</c>.</summary>
+    /// <param name="method">The invoked method.</param>
+    /// <returns><see langword="true"/> for <c>JsonSerializer.SerializeToUtf8Bytes</c>.</returns>
+    public static bool IsJsonUtf8BytesSerialization(IMethodSymbol method) =>
+        method.IsStatic && method.Name == "SerializeToUtf8Bytes" && Is(method.ContainingType, "JsonSerializer", SystemTextJson);
+
+    /// <summary>Tells whether a digest helper is the netstandard2.0 source-generator polyfill.</summary>
+    /// <param name="method">The invoked digest method.</param>
+    /// <returns><see langword="true"/> for <c>Bifrost.Generators.ServiceModel.PortablePlatform.Sha256Hex</c>.</returns>
+    public static bool IsGeneratorPolyfillDigest(IMethodSymbol method) =>
+        method.Name == "Sha256Hex" && Is(method.ContainingType, "PortablePlatform", GeneratorModel);
 
     /// <summary>Tells whether a type is <c>System.Net.Http.HttpContent</c> or derives from it.</summary>
     /// <param name="type">The type that declares the member in use.</param>
@@ -179,7 +211,7 @@ internal static class BoundedBufferNames
     /// <returns>Whether this call accepts bytes instead of UTF-8 text.</returns>
     public static bool IsByteDigest(IMethodSymbol method)
     {
-        if (!method.IsStatic || method.Parameters.Length != 1)
+        if (!method.IsStatic || method.Parameters.IsEmpty)
         {
             return false;
         }
@@ -187,13 +219,21 @@ internal static class BoundedBufferNames
         var type = method.ContainingType;
         return method.Name switch
         {
-            "Sha256Hex" => Is(type, "PortablePlatform", BifrostServices) || Is(type, "PortablePlatform", GeneratorModel),
-            "HexLower" => Is(type, "Utf8Sha256", BifrostBuffers) &&
-                method.Parameters[0].Type is INamedTypeSymbol { TypeArguments.Length: 1 } span &&
-                span.TypeArguments[0].SpecialType == SpecialType.System_Byte,
+            "Sha256Hex" => method.Parameters.Length == 1
+                && (Is(type, "PortablePlatform", BifrostServices) || Is(type, "PortablePlatform", GeneratorModel)),
+            "HexLower" or "DeterministicGuid" => method.Parameters.Length == 1
+                && Is(type, "Utf8Sha256", BifrostBuffers)
+                && IsByteSpanParameter(method.Parameters[0]),
+            "WriteDigest" => method.Parameters.Length == 2
+                && Is(type, "Utf8Sha256", BifrostBuffers)
+                && IsByteSpanParameter(method.Parameters[0]),
             _ => false,
         };
     }
+
+    private static bool IsByteSpanParameter(IParameterSymbol parameter) =>
+        parameter.Type is INamedTypeSymbol { TypeArguments.Length: 1 } span
+        && span.TypeArguments[0].SpecialType == SpecialType.System_Byte;
 
     private static bool DerivesFrom(ITypeSymbol? type, string metadataName, string[] spaces)
     {

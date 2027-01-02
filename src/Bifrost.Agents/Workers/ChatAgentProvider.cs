@@ -72,11 +72,17 @@ public sealed class ChatAgentProvider<TRequest, TEvidence, TResult> : IAgentProv
                 : new AgentIncomplete<TResult>("chat-did-not-finish");
         }
 
-        byte[] promptBytes = JsonSerializer.SerializeToUtf8Bytes(promptMessages, ChatMessagesTypeInfo);
-        string promptDigest = Utf8Sha256.HexLower(promptBytes);
+        string promptDigest = ComputePromptDigest(promptMessages);
         return this.resultTypeInfo is { } typeInfo
             ? await this.InferProjectedAsync(memoizer, attempt, promptDigest, promptMessages, options, typeInfo, cancellationToken)
             : await this.InferResponseAsync(memoizer, attempt, promptDigest, promptMessages, options, cancellationToken);
+    }
+
+    private static string ComputePromptDigest(ChatMessage[] promptMessages)
+    {
+        using var writer = Bifrost.Buffers.PooledJsonWriterScope.RentDefaultEscaping();
+        JsonSerializer.Serialize(writer.Writer, promptMessages, ChatMessagesTypeInfo);
+        return Utf8Sha256.HexLower(writer.WrittenSpan);
     }
 
     // Memoizes the projected result, so the projection always reads the live response with its raw representation.

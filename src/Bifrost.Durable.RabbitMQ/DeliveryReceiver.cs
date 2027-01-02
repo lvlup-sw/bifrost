@@ -108,7 +108,9 @@ public sealed class DeliveryReceiver
             .Text(delivery.Tenant)
             .Text(delivery.OrderingKey);
         var last = (long)(await read.ExecuteScalarAsync(token))!;
-        var digest = System.Security.Cryptography.SHA256.HashData(System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(delivery));
+        using var digestWriter = Bifrost.Buffers.PooledJsonWriterScope.RentDefaultEscaping();
+        System.Text.Json.JsonSerializer.Serialize(digestWriter.Writer, delivery);
+        var digest = Bifrost.Buffers.Utf8Sha256.Digest(digestWriter.WrittenSpan);
         if (sequence <= last)
         {
             await using var check = new NpgsqlCommand("""

@@ -97,8 +97,7 @@ public sealed partial class PostgresWorkflowScheduleJournal
         CancellationToken cancellationToken)
     {
         var binding = bindings.RuntimeBinding(command.Template, scope.Key);
-        var fingerprint = Convert.ToHexStringLower(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(
-            command, CalendarCommandJson.Default.RuntimeCalendarCommand)));
+        var fingerprint = ComputeCommandFingerprint(command);
         var connection = transaction.Connection!;
         await this.LockScheduleCapacityAsync(connection, transaction, scope.Service, permit, cancellationToken);
         await using var replay = new NpgsqlCommand("""
@@ -205,5 +204,12 @@ public sealed partial class PostgresWorkflowScheduleJournal
         var result = ScheduleOccurrenceCalculator.Initialize(schedule);
         this.limits.ValidateInterval(definition.Cadence);
         return result with { Lifecycle = current?.Lifecycle ?? ScheduleLifecycle.Active };
+    }
+
+    private static string ComputeCommandFingerprint(RuntimeCalendarCommand command)
+    {
+        using var writer = Bifrost.Buffers.PooledJsonWriterScope.RentDefaultEscaping();
+        JsonSerializer.Serialize(writer.Writer, command, CalendarCommandJson.Default.RuntimeCalendarCommand);
+        return Bifrost.Buffers.Utf8Sha256.HexLower(writer.WrittenSpan);
     }
 }

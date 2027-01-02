@@ -151,7 +151,9 @@ public sealed partial class PostgresRecoveryCatalog
 
     private static string ArtifactRegistrationId(RecoveryPosition workload, RecoveryReference reference)
     {
-        var identity = JsonSerializer.SerializeToUtf8Bytes(
+        using var writer = Bifrost.Buffers.PooledJsonWriterScope.RentDefaultEscaping();
+        JsonSerializer.Serialize(
+            writer.Writer,
             new ArtifactRegistrationIdentityPayload(
                 workload.SystemIdentifier,
                 reference.Scope,
@@ -159,6 +161,6 @@ public sealed partial class PostgresRecoveryCatalog
                 reference.Location,
                 reference.Version),
             DurableDefaultJsonContext.Default.ArtifactRegistrationIdentityPayload);
-        return Convert.ToHexStringLower(SHA256.HashData(identity));
+        return Bifrost.Buffers.Utf8Sha256.HexLower(writer.WrittenSpan);
     }
 }

@@ -1,21 +1,25 @@
 using System.Collections;
-using System.Collections.Concurrent;
+using System.Collections.Frozen;
 using System.Diagnostics.CodeAnalysis;
 using System.Linq.Expressions;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 
 namespace Bifrost.Ontology.MCP.Internal;
 
 /// <summary>
-/// Caches compiled CLR property getters while preserving dictionary-backed polyglot fallbacks (INV-8).
+/// Caches compiled CLR property getters per <see cref="Type"/> without unbounded negative caching of arbitrary property names,
+/// while preserving dictionary-backed polyglot fallbacks (INV-8).
 /// </summary>
 internal static class CompiledPropertyAccessorCache
 {
-    private static readonly ConcurrentDictionary<(Type Type, string PropertyName), Func<object, object?>?> Accessors = new();
+    private static readonly ConditionalWeakTable<Type, FrozenDictionary<string, Func<object, object?>>> AccessorsByType = new();
 
-    [RequiresUnreferencedCode("Reflects over the target CLR type once per (Type, PropertyName) pair.")]
+    [RequiresUnreferencedCode("Reflects over the target CLR type once per Type.")]
     public static Func<object, object?>? GetClrAccessor(Type targetType, string propertyName) =>
-        Accessors.GetOrAdd((targetType, propertyName), static key => BuildClrAccessor(key.Type, key.PropertyName));
+        AccessorsByType.GetValue(targetType, BuildTypeAccessors).TryGetValue(propertyName, out var accessor)
+            ? accessor
+            : null;
 
     [UnconditionalSuppressMessage(
         "Trimming",
@@ -23,29 +27,9 @@ internal static class CompiledPropertyAccessorCache
         Justification = "Callers in MCP tools retain ontology CLR types via the OntologyGraph and IObjectSetProvider.")]
     public static bool TryReadValue(object instance, string propertyName, out object? value)
     {
-        if (instance is IReadOnlyDictionary<string, object?> readOnlyDict)
+        if (TryReadFromDictionary(instance, propertyName, out value, out bool handled))
         {
-            if (readOnlyDict.TryGetValue(propertyName, out value))
-            {
-                return true;
-            }
-
-            if (instance.GetType() == typeof(Dictionary<string, object?>))
-            {
-                return false;
-            }
-        }
-        else if (instance is IDictionary<string, object?> dict)
-        {
-            if (dict.TryGetValue(propertyName, out value))
-            {
-                return true;
-            }
-        }
-        else if (instance is IDictionary untypedDict && untypedDict.Contains(propertyName))
-        {
-            value = untypedDict[propertyName];
-            return true;
+            return handled;
         }
 
         var accessor = GetClrAccessor(instance.GetType(), propertyName);
@@ -61,12 +45,7 @@ internal static class CompiledPropertyAccessorCache
 
     public static string? ExtractStringProperty(object? instance, string propertyName)
     {
-        if (instance is null)
-        {
-            return null;
-        }
-
-        if (!TryReadValue(instance, propertyName, out var raw) || raw is null)
+        if (instance is null || !TryReadValue(instance, propertyName, out var raw) || raw is null)
         {
             return null;
         }
@@ -74,25 +53,118 @@ internal static class CompiledPropertyAccessorCache
         return raw as string ?? raw.ToString();
     }
 
-    [RequiresUnreferencedCode("Reflects over targetType to compile a typed property getter delegate.")]
-    private static Func<object, object?>? BuildClrAccessor(Type targetType, string propertyName)
+    private static bool TryReadFromDictionary(object instance, string propertyName, out object? value, out bool found)
+    {
+        if (instance is IReadOnlyDictionary<string, object?> readOnlyDict)
+        {
+            if (readOnlyDict.TryGetValue(propertyName, out value))
+            {
+                found = true;
+                return true;
+            }
+
+            if (instance.GetType() == typeof(Dictionary<string, object?>))
+            {
+                found = false;
+                return true;
+            }
+        }
+
+        if (instance is IDictionary<string, object?> dict && dict.TryGetValue(propertyName, out value))
+        {
+            found = true;
+            return true;
+        }
+
+        if (instance is IDictionary untypedDict && untypedDict.Contains(propertyName))
+        {
+            value = untypedDict[propertyName];
+            found = true;
+            return true;
+        }
+
+        value = null;
+        found = false;
+        return false;
+    }
+
+    [RequiresUnreferencedCode("Reflects over targetType hierarchy once to compile all readable public instance property getters.")]
+    private static FrozenDictionary<string, Func<object, object?>> BuildTypeAccessors(Type targetType)
     {
         if (targetType == typeof(object) || targetType == typeof(Dictionary<string, object?>))
         {
-            return null;
+            return FrozenDictionary<string, Func<object, object?>>.Empty;
         }
 
-        var property = ResolveProperty(targetType, propertyName);
-        if (property is null
-            || property.GetIndexParameters().Length > 0
-            || property.GetMethod is not { IsPublic: true })
+        bool isDictionaryLike = IsDictionaryLikeType(targetType);
+        var map = new Dictionary<string, Func<object, object?>>(StringComparer.Ordinal);
+        if (targetType.IsInterface)
+        {
+            PopulateDeclaredAccessors(targetType, targetType, isDictionaryLike, BindingFlags.Public | BindingFlags.Instance, map);
+            return ToFrozenOrEmpty(map);
+        }
+
+        for (var current = targetType; current is not null && current != typeof(object); current = current.BaseType)
+        {
+            PopulateDeclaredAccessors(
+                targetType,
+                current,
+                isDictionaryLike,
+                BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly,
+                map);
+        }
+
+        return ToFrozenOrEmpty(map);
+    }
+
+    private static FrozenDictionary<string, Func<object, object?>> ToFrozenOrEmpty(Dictionary<string, Func<object, object?>> map) =>
+        map.Count == 0
+            ? FrozenDictionary<string, Func<object, object?>>.Empty
+            : map.ToFrozenDictionary(StringComparer.Ordinal);
+
+    [RequiresUnreferencedCode("Reflects over declared properties to compile typed property getter delegates.")]
+    private static void PopulateDeclaredAccessors(
+        Type targetType,
+        Type declaringView,
+        bool isDictionaryLike,
+        BindingFlags flags,
+        Dictionary<string, Func<object, object?>> destination)
+    {
+        var properties = declaringView.GetProperties(flags);
+        var seenNamesOnLevel = new HashSet<string>(StringComparer.Ordinal);
+        for (var i = 0; i < properties.Length; i++)
+        {
+            var property = properties[i];
+            if (!seenNamesOnLevel.Add(property.Name))
+            {
+                destination.Remove(property.Name);
+                continue;
+            }
+
+            if (destination.ContainsKey(property.Name))
+            {
+                continue;
+            }
+
+            var compiled = TryCompilePropertyAccessor(targetType, property, isDictionaryLike);
+            if (compiled is not null)
+            {
+                destination[property.Name] = compiled;
+            }
+        }
+    }
+
+    [RequiresUnreferencedCode("Compiles an expression tree for a validated public instance property.")]
+    private static Func<object, object?>? TryCompilePropertyAccessor(Type targetType, PropertyInfo property, bool isDictionaryLike)
+    {
+        if (property.GetIndexParameters().Length > 0 || property.GetMethod is not { IsPublic: true } getter)
         {
             return null;
         }
 
-        if (IsDictionaryLikeType(targetType)
+        if (isDictionaryLike
             && (IsFrameworkCollectionDeclaringType(property.DeclaringType)
-                || IsDictionaryInterfaceGetter(targetType, property.GetMethod)))
+                || IsDictionaryInterfaceGetter(targetType, getter)))
         {
             return null;
         }
@@ -107,28 +179,6 @@ internal static class CompiledPropertyAccessorCache
             : Expression.TypeAs(propertyAccess, typeof(object));
 
         return Expression.Lambda<Func<object, object?>>(boxedResult, instanceParam).Compile();
-    }
-
-    [RequiresUnreferencedCode("Reflects over targetType hierarchy to locate a public instance property.")]
-    private static PropertyInfo? ResolveProperty(Type targetType, string propertyName)
-    {
-        if (targetType.IsInterface)
-        {
-            return targetType.GetProperty(propertyName, BindingFlags.Public | BindingFlags.Instance);
-        }
-
-        for (var current = targetType; current is not null && current != typeof(object); current = current.BaseType)
-        {
-            var declared = current.GetProperty(
-                propertyName,
-                BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly);
-            if (declared is not null)
-            {
-                return declared;
-            }
-        }
-
-        return null;
     }
 
     [RequiresUnreferencedCode("Inspects implemented interfaces to detect dictionary-like types.")]
@@ -156,16 +206,10 @@ internal static class CompiledPropertyAccessorCache
         return false;
     }
 
-    private static bool IsGenericDictionaryInterface(Type iface)
-    {
-        if (!iface.IsGenericType)
-        {
-            return false;
-        }
-
-        var genericDef = iface.GetGenericTypeDefinition();
-        return genericDef == typeof(IDictionary<,>) || genericDef == typeof(IReadOnlyDictionary<,>);
-    }
+    private static bool IsGenericDictionaryInterface(Type iface) =>
+        iface.IsGenericType
+        && (iface.GetGenericTypeDefinition() == typeof(IDictionary<,>)
+            || iface.GetGenericTypeDefinition() == typeof(IReadOnlyDictionary<,>));
 
     private static bool IsGenericDictionaryOrCollectionInterface(Type iface)
     {
@@ -203,18 +247,23 @@ internal static class CompiledPropertyAccessorCache
         for (var i = 0; i < interfaces.Length; i++)
         {
             var iface = interfaces[i];
-            if (!IsGenericDictionaryOrCollectionInterface(iface))
+            if (IsGenericDictionaryOrCollectionInterface(iface)
+                && MapTargetsGetter(targetType.GetInterfaceMap(iface), getter))
             {
-                continue;
+                return true;
             }
+        }
 
-            var map = targetType.GetInterfaceMap(iface);
-            for (var m = 0; m < map.TargetMethods.Length; m++)
+        return false;
+    }
+
+    private static bool MapTargetsGetter(InterfaceMapping map, MethodInfo getter)
+    {
+        for (var m = 0; m < map.TargetMethods.Length; m++)
+        {
+            if (map.TargetMethods[m] == getter)
             {
-                if (map.TargetMethods[m] == getter)
-                {
-                    return true;
-                }
+                return true;
             }
         }
 

@@ -34,7 +34,7 @@ internal sealed record WorkflowPosition(string Tenant, string DeploymentId, stri
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 internal sealed record WorkflowTarget(Guid Candidate, string Target, WorkflowRegistration[] Registrations, WorkflowPosition[] Workflows)
 {
-    internal string Hash() => Utf8Sha256.HexLower(JsonSerializer.SerializeToUtf8Bytes(this));
+    internal string Hash() => Utf8Sha256.HexLower(JsonSerializer.Serialize(this));
 
     internal static WorkflowTarget Compile(WorkflowRegistration[] registrations)
     {

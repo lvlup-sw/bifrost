@@ -354,6 +354,13 @@ internal sealed class BifrostBufferFusionCacheSerializer : IBufferFusionCacheSer
             return string.Empty;
         }
 
+        if (reader.UnreadSpan.Length >= length)
+        {
+            string fast = Encoding.UTF8.GetString(reader.UnreadSpan[..length]);
+            reader.Advance(length);
+            return fast;
+        }
+
         var slice = reader.UnreadSequence.Slice(0, length);
         string text = Encoding.UTF8.GetString(slice);
         reader.Advance(length);

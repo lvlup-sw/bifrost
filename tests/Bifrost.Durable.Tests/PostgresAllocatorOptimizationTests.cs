@@ -1576,7 +1576,7 @@ public sealed class PostgresAllocatorOptimizationTests
     }
 
     private static Guid ReferenceDeliveryId(string tenant, string kind, JobKeyV1 job, string deliveryKey) =>
-        new(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new { tenant, kind, job.Service, job.Job, job.Version, deliveryKey })).AsSpan(0, 16));
+        Bifrost.Buffers.Utf8Sha256.DeterministicGuid(JsonSerializer.Serialize(new { tenant, kind, job.Service, job.Job, job.Version, deliveryKey }));
 
     private static DurableOutcomeWriter CreateOutcomeWriter(IDurableResultReader reader)
     {

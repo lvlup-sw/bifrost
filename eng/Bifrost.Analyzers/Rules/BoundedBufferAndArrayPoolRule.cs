@@ -129,6 +129,9 @@ internal static class BoundedBufferAndArrayPoolRule
     /// <summary>The list of the Ring 1 types that may own thread-local scratch or memoization fields.</summary>
     internal const string ThreadScratchOwners = "threadScratchOwners";
 
+    /// <summary>The list of the Ring 1 types that may own process-lifetime static ConcurrentDictionary registries.</summary>
+    internal const string StaticMapOwners = "staticMapOwners";
+
     /// <summary>
     /// Gets the names of the string lists that the rule reads from the <c>lists</c> object of its scope with
     /// <see cref="RuleScope.List"/>. The scope file may carry no other list name for this rule.
@@ -144,7 +147,8 @@ internal static class BoundedBufferAndArrayPoolRule
         FusionCacheOwners,
         HttpBodyOwners,
         HttpBodyProjects,
-        ThreadScratchOwners);
+        ThreadScratchOwners,
+        StaticMapOwners);
 
     /// <summary>
     /// Gets the names of the values that the rule reads from the <c>settings</c> object of its scope with

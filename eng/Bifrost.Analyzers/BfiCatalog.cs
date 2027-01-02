@@ -132,6 +132,9 @@ internal static class BfiCatalog
     /// <summary>The id of the rule enforcing bounded verification cost: shared Roslyn hosts and no unowned nested dotnet build/test/pack subprocesses across Rings 2–3.</summary>
     public const string Bfi035 = "BFI035";
 
+    /// <summary>The id of the rule enforcing sealed [ImmutableObject(true)] HybridCache payloads and L1-populating read-only L2 probes across Ring 1 assemblies.</summary>
+    public const string Bfi036 = "BFI036";
+
     /// <summary>The diagnostic category of every BFI rule.</summary>
     public const string Category = "Bifrost.Conventions";
 
@@ -142,7 +145,7 @@ internal static class BfiCatalog
     public const string SubstrateInvariant = "U-21";
 
     /// <summary>
-    /// The invariant of BFI029 to BFI031: U-22, <c>representation-conservation-and-amortized-execution</c>.
+    /// The invariant of BFI029 to BFI031 and BFI036: U-22, <c>representation-conservation-and-amortized-execution</c>.
     /// </summary>
     public const string ConservationInvariant = "U-22";
 
@@ -480,6 +483,15 @@ internal static class BfiCatalog
         "InMemoryCompilationHost or a declared verification owner with AsyncResourceStack.RunProcessAsync",
         implemented: true);
 
+    /// <summary>Gets BFI036, the HybridCache representation and L1 conservation rule for U-22.</summary>
+    public static BfiRule HybridCacheConservation { get; } = new(
+        Bfi036,
+        ConservationInvariant,
+        "Mutable or unsealed reference type cached in HybridCache, or unowned DisableUnderlyingData | DisableLocalCacheWrite flags",
+        "'{0}' violates HybridCache representation or L1 conservation in {1}; use {2} instead",
+        "a sealed [ImmutableObject(true)] class/record or L1-populating probe options without DisableLocalCacheWrite",
+        implemented: true);
+
     /// <summary>Gets every entry, in id order.</summary>
     public static ImmutableArray<BfiRule> All { get; } = ImmutableArray.Create(
         Configuration,
@@ -517,7 +529,8 @@ internal static class BfiCatalog
         CleanBreak,
         LiveProductionWiring,
         OptimalDefaults,
-        VerificationCost);
+        VerificationCost,
+        HybridCacheConservation);
 
     /// <summary>Gets the descriptors of every implemented entry.</summary>
     public static ImmutableArray<DiagnosticDescriptor> Supported { get; } =

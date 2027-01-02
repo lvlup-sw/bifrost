@@ -70,6 +70,7 @@ internal sealed class ScopeFile
             [BfiCatalog.Bfi033] = SubstrateKeys,
             [BfiCatalog.Bfi034] = SubstrateKeys,
             [BfiCatalog.Bfi035] = SubstrateKeys,
+            [BfiCatalog.Bfi036] = SubstrateKeys,
         }.ToImmutableDictionary(StringComparer.Ordinal);
 
     /// <summary>
@@ -97,6 +98,7 @@ internal sealed class ScopeFile
             [BfiCatalog.Bfi033] = new DeclaredNames(LiveProductionWiringRule.ListNames, LiveProductionWiringRule.SettingNames),
             [BfiCatalog.Bfi034] = new DeclaredNames(OptimalDefaultsRule.ListNames, OptimalDefaultsRule.SettingNames),
             [BfiCatalog.Bfi035] = new DeclaredNames(VerificationCostRule.ListNames, VerificationCostRule.SettingNames),
+            [BfiCatalog.Bfi036] = new DeclaredNames(HybridCacheConservationRule.ListNames, HybridCacheConservationRule.SettingNames),
         }.ToImmutableDictionary(StringComparer.Ordinal);
 
     private static readonly ImmutableArray<string> RestrictionKeys = ImmutableArray.Create("symbols", "owners", "receipts", "tables", "entryPoint");

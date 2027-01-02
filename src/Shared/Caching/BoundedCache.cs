@@ -26,8 +26,8 @@ internal enum CacheMaintenance
 }
 
 /// <summary>
-/// Canonical constructor of bounded in-memory caches (U-21, BFI021). LFU uses foreground maintenance
-/// by default. A caller can move that work to the thread pool independently of its eviction policy.
+/// Canonical constructor of bounded in-memory caches (U-21, BFI021). LFU uses thread-pool maintenance
+/// by default so concurrent readers never stall on foreground policy buffer drains.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -78,14 +78,14 @@ internal static partial class BoundedCache
     /// <param name="capacity">The most entries that the cache holds, at least <see cref="MinimumCapacity"/>.</param>
     /// <param name="comparer">The key comparer, or null for the default comparer of the key type.</param>
     /// <param name="expireAfterWrite">The time after a write at which an entry expires, or null for no expiry.</param>
-    /// <param name="maintenance">Where to run policy maintenance.</param>
+    /// <param name="maintenance">Where to run policy maintenance. Defaults to <see cref="CacheMaintenance.ThreadPool"/>.</param>
     /// <param name="atomicGetOrAdd">Coalesce concurrent synchronous loads of the same key.</param>
     /// <returns>The cache.</returns>
     public static ICache<TKey, TValue> Lfu<TKey, TValue>(
         int capacity,
         IEqualityComparer<TKey>? comparer = null,
         TimeSpan? expireAfterWrite = null,
-        CacheMaintenance maintenance = CacheMaintenance.Foreground,
+        CacheMaintenance maintenance = CacheMaintenance.ThreadPool,
         bool atomicGetOrAdd = false)
         where TKey : notnull
     {

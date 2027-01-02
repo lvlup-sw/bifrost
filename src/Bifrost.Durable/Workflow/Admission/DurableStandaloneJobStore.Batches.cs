@@ -51,8 +51,14 @@ internal sealed partial record WorkflowBatchGroup(Guid Id, string Budget, string
         this with { Open = false, Reason = reason, CheckAt = now };
 
     /// <summary>Computes the SHA-256 digest over nullable batch key parts (JSON serializer accepts null array elements).</summary>
-    internal static string Digest(params string?[] parts) =>
-        Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(parts!, DurableDefaultJsonContext.Default.StringArray)));
+    internal static string Digest(params string?[] parts)
+    {
+        using var writer = Bifrost.Buffers.PooledJsonWriterScope.RentDefaultEscaping();
+        JsonSerializer.Serialize(writer.Writer, parts!, DurableDefaultJsonContext.Default.StringArray);
+        Span<byte> hash = stackalloc byte[SHA256.HashSizeInBytes];
+        SHA256.HashData(writer.WrittenSpan, hash);
+        return Convert.ToHexString(hash);
+    }
 
     // Lock the partition before the shared admission budget. Take just the partition for cancellation,
     // execution and settlement. The handler runs only after the transaction commits.

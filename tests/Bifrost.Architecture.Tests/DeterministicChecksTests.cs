@@ -1082,7 +1082,7 @@ public class DeterministicChecksTests
     }
 
     /// <summary>
-    /// Check 22.5 (U-22): <c>BFI029</c>–<c>BFI031</c> are registered in <c>BfiCatalog.cs</c>
+    /// Check 22.5 (U-22): <c>BFI029</c>–<c>BFI031</c> and <c>BFI036</c> are registered in <c>BfiCatalog.cs</c>
     /// bound to <c>U-22</c>, activated in <c>scopes.json</c>, and <c>exceptions.json</c> is empty.
     /// </summary>
     [Test]
@@ -1092,7 +1092,7 @@ public class DeterministicChecksTests
         var scopesText = File.ReadAllText(RepoTree.RequireFile("eng/Bifrost.Analyzers/scopes.json"));
         var exceptionsText = File.ReadAllText(RepoTree.RequireFile("eng/conventions/exceptions.json"));
 
-        foreach (var id in new[] { "BFI029", "BFI030", "BFI031" })
+        foreach (var id in new[] { "BFI029", "BFI030", "BFI031", "BFI036" })
         {
             await Assert.That(catalogText.Contains($"\"{id}\"", StringComparison.Ordinal)).IsTrue()
                 .Because($"Check 22.5: BfiCatalog.cs must define {id}");

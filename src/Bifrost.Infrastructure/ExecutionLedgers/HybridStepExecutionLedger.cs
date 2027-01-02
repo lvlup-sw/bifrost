@@ -16,18 +16,20 @@ namespace Bifrost.Infrastructure.ExecutionLedgers;
 /// </summary>
 public sealed class HybridStepExecutionLedger : IStepExecutionLedger
 {
-    private static readonly HybridCacheEntryOptions ReadOnlyProbeOptions = new()
-    {
-        Flags = HybridCacheEntryFlags.DisableUnderlyingData
-            | HybridCacheEntryFlags.DisableLocalCacheWrite
-            | HybridCacheEntryFlags.DisableDistributedCacheWrite,
-    };
-
     /// <summary>
     /// Cap on a memoized result's L1 lifetime. Results are content-addressed by step and input hash,
     /// so L2 keeps them for the full expiration while each node holds only recently used ones in memory.
     /// </summary>
     private static readonly TimeSpan LocalExpiration = TimeSpan.FromMinutes(5);
+
+    private static readonly HybridCacheEntryOptions ReadOnlyProbeOptions = new()
+    {
+        LocalCacheExpiration = LocalExpiration,
+        Flags = HybridCacheEntryFlags.DisableUnderlyingData
+            | HybridCacheEntryFlags.DisableDistributedCacheWrite,
+    };
+
+    private static readonly JsonSerializerOptions HashJsonOptions = BifrostJsonOptions.Create();
 
     private readonly HybridCache _hybridCache;
     private readonly ILogger<HybridStepExecutionLedger> _logger;
@@ -109,7 +111,7 @@ public sealed class HybridStepExecutionLedger : IStepExecutionLedger
         ArgumentNullException.ThrowIfNull(input, nameof(input));
 
         using var writerScope = PooledJsonWriterScope.RentDefaultEscaping();
-        JsonSerializer.Serialize(writerScope.Writer, input);
+        JsonSerializer.Serialize(writerScope.Writer, input, HashJsonOptions);
         writerScope.Writer.Flush();
         return Utf8Sha256.HexLower(writerScope.WrittenSpan);
     }

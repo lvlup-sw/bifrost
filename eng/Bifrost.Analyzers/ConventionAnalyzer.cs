@@ -283,6 +283,12 @@ public sealed class ConventionAnalyzer : DiagnosticAnalyzer
                 VerificationCostRule.Register(start, verificationCost, reporter, configuration.RepositoryRoot, ruleProblems);
             }
 
+            if (configuration.ActiveFor(BfiCatalog.Bfi036, project) is { } hybridConservation)
+            {
+                active = true;
+                HybridCacheConservationRule.Register(start, hybridConservation, symbols, reporter, ruleProblems);
+            }
+
             foreach (var problem in ruleProblems)
             {
                 problems.Add((ScopeFile.RelativePath, problem));

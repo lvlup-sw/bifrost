@@ -118,4 +118,31 @@ public sealed class InMemoryCacheBoundingTests
                 .Because($"{RepoTree.Relative(file)} must use BitFaster.Caching via BoundedCache.");
         }
     }
+
+    /// <summary>
+    /// Verifies that MCP reflection and JSON Schema type caches use collectible
+    /// <c>ConditionalWeakTable</c> mappings rather than unbounded static <c>ConcurrentDictionary</c> maps.
+    /// </summary>
+    /// <returns>A task representing the asynchronous test.</returns>
+    [Test]
+    public async Task McpReflectionAndSchemaCaches_UseCollectibleConditionalWeakTableWithoutConcurrentDictionary()
+    {
+        var files = new[]
+        {
+            RepoTree.RequireFile("src/Bifrost.Ontology.MCP/Internal/CompiledPropertyAccessorCache.cs"),
+            RepoTree.RequireFile("src/Bifrost.Ontology.MCP/Internal/JsonSchemaHelper.cs"),
+        };
+
+        var dictHits = RepoTree.Grep(files, ConcurrentDictionaryPattern, SourceText.StripCSharpCommentsAndStrings);
+        await Assert.That(dictHits).IsEmpty()
+            .Because($"MCP type caches must not root CLR Type keys in static ConcurrentDictionary maps:\n{RepoTree.Format(dictHits)}");
+
+        var cwtPattern = new Regex(@"\bConditionalWeakTable\b", RegexOptions.CultureInvariant);
+        foreach (var file in files)
+        {
+            var cwtHits = RepoTree.Grep([file], cwtPattern, SourceText.StripCSharpCommentsAndStrings);
+            await Assert.That(cwtHits).IsNotEmpty()
+                .Because($"{RepoTree.Relative(file)} must key per-Type metadata through ConditionalWeakTable.");
+        }
+    }
 }

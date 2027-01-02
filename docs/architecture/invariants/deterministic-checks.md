@@ -621,7 +621,7 @@ Expected: exit 0 from both. `scripts/ci/conventions.sh` runs them when a JavaScr
 Each test compares the tree with the scope in both directions and holds a broken control.
 
 - `RepositoryEnrollmentInventoryTests`: every tracked `.csproj` is in exactly one of the four rings, the Ring 4 list has no stale entry, and no Ring 1, Ring 2 or Ring 3 project disables or replaces the analyzer. The tracked `Directory.Build.*` files are an exact list, because a nested file hides the root import of the analyzer. The project templates (`*.csproj.in`) and the directories of C# sources without a project are two more exact lists; they belong to Ring 4, because a script builds them outside the repository.
-- `ScopeFileTests` and the enrollment tests: every project of a ring is listed under each rule that covers that ring (`BFI019` for Rings 1 to 3, `BFI021` for Rings 1 and 3, `BFI022`, `BFI023`, `BFI024` and `BFI026` for Ring 1), and no rule lists a project that does not exist.
+- `ScopeFileTests` and the enrollment tests: every project of a ring is listed under each rule that covers that ring (`BFI019` and `BFI032` for Rings 1 to 3, `BFI021` for Rings 1 and 3, `BFI011`, `BFI022`, `BFI023`, `BFI024`, `BFI026`, `BFI033`, `BFI034`, and `BFI036` for Ring 1), and no rule lists a project that does not exist.
 - `NpgsqlBoundaryInventoryTests`: every project whose restored closure contains Npgsql and whose source names Npgsql is listed under `BFI001` and `BFI020`, and `eng/conventions/exceptions.json` is `{"exceptions": []}`.
 - `PackageBoundaryInventoryTests`: the projects that reference `BitFaster.Caching`, `MemoryPack` and `CommunityToolkit.HighPerformance` are an exact list for each package. Core `Bifrost` references no serializer, and no product project references the toolkit.
 - `TypeScriptEnrollmentInventoryTests`: every tracked JavaScript or TypeScript file is enrolled, is an authored script that the geometry check covers, or is on the exact list of generated and vendored files.
@@ -644,7 +644,7 @@ Expected: zero diagnostics. The test fails when it finds no source file, so a mo
 
 ## U-22: Representation conservation and amortized execution
 
-The runtime, compilation, and PostgreSQL kernel invariants of U-22 are enforced by Roslyn rules (`BFI005`, `BFI021`, `BFI022`, `BFI028`–`BFI031`), SQL protocol gates (`PG006`, `PG014`–`PG016`), and the mechanical repository checks below.
+The runtime, compilation, caching, and PostgreSQL kernel invariants of U-22 are enforced by Roslyn rules (`BFI005`, `BFI021`, `BFI022`, `BFI028`–`BFI031`, `BFI036`), SQL protocol gates (`PG006`, `PG014`–`PG016`), and the mechanical repository checks below.
 
 ### Check 22.1: Single-representation `WorkflowResultDocument`
 
@@ -670,9 +670,9 @@ Active `bifrost_server` functions in `src/Bifrost.Schema/Workflow/Migrations/` e
 
 Expected: zero `CREATE TEMP TABLE` statements in active `bifrost_server` kernel functions.
 
-### Check 22.5: `BFI029`–`BFI031` and `PG006`/`PG014`–`PG016` enrollment
+### Check 22.5: `BFI029`–`BFI031`, `BFI036`, and `PG006`/`PG014`–`PG016` enrollment
 
-`BfiCatalog.cs` registers `BFI029`–`BFI031` bound to `U-22`, `eng/Bifrost.Analyzers/scopes.json` activates all three, `PlPgSqlProtocolChecksTests.cs` enforces `PG006` and `PG014`–`PG016`, and `eng/conventions/exceptions.json` remains empty.
+`BfiCatalog.cs` registers `BFI029`–`BFI031` and `BFI036` bound to `U-22`, `eng/Bifrost.Analyzers/scopes.json` activates all four, `PlPgSqlProtocolChecksTests.cs` enforces `PG006` and `PG014`–`PG016`, and `eng/conventions/exceptions.json` remains empty.
 
 ```bash
 dotnet run --project tests/Bifrost.Analyzers.Tests/Bifrost.Analyzers.Tests.csproj -- --treenode-filter "/*/*/CatalogTests/*"
@@ -711,7 +711,7 @@ Expected: exit 0 with zero unwired Ring 1 methods, zero unreachable SQL function
 
 ### Check 23.5: Optimal defaults and benchmark configuration parity (`BFI034`)
 
-`BfiCatalog.cs` registers `BFI034` bound to `U-23`, `eng/Bifrost.Analyzers/scopes.json` activates `BFI034` across every Ring 1 product assembly, and `DefaultConfigurationParityTests` verifies bounded caches, batched durable dispatcher/route defaults, HNSW + `StrictOrder` iterative pgvector defaults, Kestrel HTTP/2 stream limits (`>= 1024`), `BifrostClient.CreateHttp2Client`, and zero opt-out toggle assignments or sub-1024 HTTP/2 caps in `benchmarks/`.
+`BfiCatalog.cs` registers `BFI034` bound to `U-23`, `eng/Bifrost.Analyzers/scopes.json` activates `BFI034` across every Ring 1 product assembly, and `DefaultConfigurationParityTests` verifies bounded caches, `BifrostFusionCacheOptions.DisableTagging == true`, `BoundedCache.Lfu` thread-pool maintenance, batched durable dispatcher/route defaults, HNSW + `StrictOrder` iterative pgvector defaults, Kestrel HTTP/2 stream limits (`>= 1024`), `BifrostClient.CreateHttp2Client`, and zero opt-out toggle assignments or sub-1024 HTTP/2 caps in `benchmarks/`.
 
 Expected: exit 0 from `Bifrost.Analyzers.Tests` and `Bifrost.Architecture.Tests`.
 

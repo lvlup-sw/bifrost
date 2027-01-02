@@ -54,6 +54,12 @@ public sealed class DefaultConfigurationParityTests
             .Because("BifrostFusionCacheOptions.BackplaneCircuitBreakerDuration must fail fast during backplane outages.");
         await Assert.That(fusion.AutoRecoveryMaxItems >= 1_000).IsTrue()
             .Because("BifrostFusionCacheOptions.AutoRecoveryMaxItems must bound the auto-recovery queue out of the box.");
+        await Assert.That(fusion.DisableTagging).IsTrue()
+            .Because("BifrostFusionCacheOptions.DisableTagging must default to true so GetOrCreateAsync skips tag-wildcard L1/L2 probes.");
+
+        var boundedCacheText = File.ReadAllText(RepoTree.RequireFile("src/Shared/Caching/BoundedCache.cs"));
+        await Assert.That(boundedCacheText.Contains("CacheMaintenance maintenance = CacheMaintenance.ThreadPool", StringComparison.Ordinal)).IsTrue()
+            .Because("BoundedCache.Lfu must default maintenance to CacheMaintenance.ThreadPool.");
 
         var ledger = new StepExecutionLedgerOptions();
         await Assert.That(ledger.CacheCapacity >= 1_000).IsTrue()

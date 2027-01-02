@@ -23,6 +23,7 @@ namespace Bifrost.Caching.Fusion;
 internal sealed class SharedRedisConnection : IAsyncDisposable, IDisposable
 {
     private readonly Func<Task<IConnectionMultiplexer>> _factory;
+    private readonly ConfigurationOptions? _configuration;
     private readonly bool _owned;
     private readonly Lock _gate = new();
     private TaskCompletionSource<IConnectionMultiplexer>? _connection;
@@ -31,18 +32,25 @@ internal sealed class SharedRedisConnection : IAsyncDisposable, IDisposable
     private int _factoryCalls;
     private bool _disposed;
 
-    internal SharedRedisConnection(Func<Task<IConnectionMultiplexer>> factory, bool owned)
+    internal SharedRedisConnection(
+        Func<Task<IConnectionMultiplexer>> factory,
+        bool owned,
+        ConfigurationOptions? configuration = null)
     {
         ArgumentNullException.ThrowIfNull(factory);
         _factory = factory;
         _owned = owned;
+        _configuration = configuration;
     }
 
     /// <summary>Gets how many times the underlying factory ran (for tests).</summary>
     internal int FactoryCalls => Volatile.Read(ref _factoryCalls);
 
     internal static SharedRedisConnection FromConfiguration(ConfigurationOptions configuration) =>
-        new(async () => await ConnectionMultiplexer.ConnectAsync(configuration), owned: true);
+        new(
+            async () => await ConnectionMultiplexer.ConnectAsync(configuration),
+            owned: true,
+            configuration: configuration);
 
     /// <summary>
     /// Builds the connection options for a connection string: <c>abortConnect=false</c>,
@@ -101,6 +109,21 @@ internal sealed class SharedRedisConnection : IAsyncDisposable, IDisposable
     /// Publish the in-flight operation before calling host code. The factory can trigger disposal synchronously or join the
     /// same open from a different thread.
     /// </remarks>
+    internal IConnectionMultiplexer GetSync()
+    {
+        if (TryGetCompletedConnection(out var existing))
+        {
+            return existing;
+        }
+
+        if (_configuration is null)
+        {
+            return TryOpenCompletedFactorySync();
+        }
+
+        return PublishSyncOpen(ConnectionMultiplexer.Connect(_configuration));
+    }
+
     internal Task<IConnectionMultiplexer> GetAsync(CancellationToken waitCancellation = default)
     {
         waitCancellation.ThrowIfCancellationRequested();
@@ -119,6 +142,66 @@ internal sealed class SharedRedisConnection : IAsyncDisposable, IDisposable
         }
 
         return OpenAsync(completion, waitCancellation).WaitAsync(waitCancellation);
+    }
+
+    private bool TryGetCompletedConnection([System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out IConnectionMultiplexer? multiplexer)
+    {
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            var task = _connection?.Task;
+            if (task is not null && task.IsCompletedSuccessfully)
+            {
+                multiplexer = task.Result;
+                return true;
+            }
+        }
+
+        multiplexer = null;
+        return false;
+    }
+
+    private IConnectionMultiplexer TryOpenCompletedFactorySync()
+    {
+        var opening = _factory() ?? throw new InvalidOperationException("The Redis connection factory returned no task.");
+        if (!opening.IsCompletedSuccessfully)
+        {
+            throw new InvalidOperationException("Synchronous distributed cache operations require an open connection or a RedisConnectionString.");
+        }
+
+        return PublishSyncOpen(opening.Result);
+    }
+
+    private IConnectionMultiplexer PublishSyncOpen(IConnectionMultiplexer opened)
+    {
+        IConnectionMultiplexer? existing = null;
+        bool disposed;
+        lock (_gate)
+        {
+            disposed = _disposed;
+            var currentTask = _connection?.Task;
+            if (!disposed && currentTask is not null && currentTask.IsCompletedSuccessfully)
+            {
+                existing = currentTask.Result;
+            }
+
+            if (!disposed && existing is null && (currentTask is null || currentTask.IsFaulted || currentTask.IsCanceled))
+            {
+                Interlocked.Increment(ref _factoryCalls);
+                var completion = new TaskCompletionSource<IConnectionMultiplexer>(TaskCreationOptions.RunContinuationsAsynchronously);
+                completion.SetResult(opened);
+                _connection = completion;
+                return opened;
+            }
+        }
+
+        if (_owned)
+        {
+            opened.Dispose();
+        }
+
+        ObjectDisposedException.ThrowIf(disposed, this);
+        return existing ?? throw new InvalidOperationException("Asynchronous Redis connection open is currently in flight.");
     }
 
     /// <remarks>

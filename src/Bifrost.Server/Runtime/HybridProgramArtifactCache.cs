@@ -29,27 +29,46 @@ internal sealed class HybridProgramArtifactCache(HybridCache cache, ILogger? log
             new EventId(3101, nameof(CacheOperationFailed)),
             "Best-effort program artifact cache {Operation} failed for key '{CacheKey}'.");
 
-    private static readonly HybridCacheEntryOptions ReadOnlyProbeOptions = new()
-    {
-        Flags = HybridCacheEntryFlags.DisableUnderlyingData
-            | HybridCacheEntryFlags.DisableLocalCacheWrite
-            | HybridCacheEntryFlags.DisableDistributedCacheWrite,
-    };
-
     private static readonly HybridCacheEntryOptions ImmutableArtifactOptions = new()
     {
         LocalCacheExpiration = TimeSpan.FromMinutes(1),
         Expiration = TimeSpan.FromHours(24),
     };
 
+    private static readonly HybridCacheEntryOptions ImmutableProbeOptions = new()
+    {
+        LocalCacheExpiration = TimeSpan.FromMinutes(1),
+        Expiration = TimeSpan.FromHours(24),
+        Flags = HybridCacheEntryFlags.DisableUnderlyingData
+            | HybridCacheEntryFlags.DisableDistributedCacheWrite,
+    };
+
     private static readonly HybridCacheEntryOptions PointerOptions = new()
     {
+        LocalCacheExpiration = TimeSpan.FromMinutes(5),
         Expiration = TimeSpan.FromMinutes(5),
+    };
+
+    private static readonly HybridCacheEntryOptions PointerProbeOptions = new()
+    {
+        LocalCacheExpiration = TimeSpan.FromMinutes(5),
+        Expiration = TimeSpan.FromMinutes(5),
+        Flags = HybridCacheEntryFlags.DisableUnderlyingData
+            | HybridCacheEntryFlags.DisableDistributedCacheWrite,
     };
 
     private static readonly HybridCacheEntryOptions TenantEpochOptions = new()
     {
+        LocalCacheExpiration = TimeSpan.FromMinutes(30),
         Expiration = TimeSpan.FromMinutes(30),
+    };
+
+    private static readonly HybridCacheEntryOptions TenantEpochProbeOptions = new()
+    {
+        LocalCacheExpiration = TimeSpan.FromMinutes(30),
+        Expiration = TimeSpan.FromMinutes(30),
+        Flags = HybridCacheEntryFlags.DisableUnderlyingData
+            | HybridCacheEntryFlags.DisableDistributedCacheWrite,
     };
 
     private readonly ILogger logger = logger ?? NullLogger.Instance;
@@ -73,7 +92,7 @@ internal sealed class HybridProgramArtifactCache(HybridCache cache, ILogger? log
         $"ptr:retire:v4:{tenant.Length}:{tenant}:{graphDigest}";
 
     /// <inheritdoc/>
-    public async ValueTask<byte[]?> TryGetProgramBytesAsync(
+    public async ValueTask<ReadOnlyMemory<byte>?> TryGetProgramBytesAsync(
         string tenant,
         string graphDigest,
         CancellationToken cancellationToken)
@@ -81,25 +100,25 @@ internal sealed class HybridProgramArtifactCache(HybridCache cache, ILogger? log
         var cached = await cache.GetOrCreateAsync<ImmutableCacheBytes?>(
             ProgramKey(tenant, graphDigest),
             static _ => ValueTask.FromResult<ImmutableCacheBytes?>(null),
-            ReadOnlyProbeOptions,
+            ImmutableProbeOptions,
             cancellationToken: cancellationToken);
-        return cached is null ? null : cached.Span.ToArray();
+        return cached?.Bytes;
     }
 
     /// <inheritdoc/>
     public ValueTask SetProgramBytesAsync(
         string tenant,
         string graphDigest,
-        byte[] utf8Bytes,
+        ReadOnlyMemory<byte> utf8Bytes,
         CancellationToken cancellationToken) =>
         this.SetBestEffortAsync(
             ProgramKey(tenant, graphDigest),
-            ImmutableCacheBytes.CopyFrom(utf8Bytes),
+            ImmutableCacheBytes.CopyFrom(utf8Bytes.Span),
             ImmutableArtifactOptions,
             cancellationToken);
 
     /// <inheritdoc/>
-    public async ValueTask<byte[]?> TryGetAdapterBytesAsync(
+    public async ValueTask<ReadOnlyMemory<byte>?> TryGetAdapterBytesAsync(
         string tenant,
         string sourceSchemaDigest,
         string targetSchemaDigest,
@@ -108,9 +127,9 @@ internal sealed class HybridProgramArtifactCache(HybridCache cache, ILogger? log
         var cached = await cache.GetOrCreateAsync<ImmutableCacheBytes?>(
             AdapterKey(tenant, sourceSchemaDigest, targetSchemaDigest),
             static _ => ValueTask.FromResult<ImmutableCacheBytes?>(null),
-            ReadOnlyProbeOptions,
+            ImmutableProbeOptions,
             cancellationToken: cancellationToken);
-        return cached is null ? null : cached.Span.ToArray();
+        return cached?.Bytes;
     }
 
     /// <inheritdoc/>
@@ -118,11 +137,11 @@ internal sealed class HybridProgramArtifactCache(HybridCache cache, ILogger? log
         string tenant,
         string sourceSchemaDigest,
         string targetSchemaDigest,
-        byte[] utf8Bytes,
+        ReadOnlyMemory<byte> utf8Bytes,
         CancellationToken cancellationToken) =>
         this.SetBestEffortAsync(
             AdapterKey(tenant, sourceSchemaDigest, targetSchemaDigest),
-            ImmutableCacheBytes.CopyFrom(utf8Bytes),
+            ImmutableCacheBytes.CopyFrom(utf8Bytes.Span),
             ImmutableArtifactOptions,
             cancellationToken);
 
@@ -132,13 +151,13 @@ internal sealed class HybridProgramArtifactCache(HybridCache cache, ILogger? log
         var cached = await cache.GetOrCreateAsync<CachedTenantEpoch?>(
             TenantEpochKey(tenant),
             static _ => ValueTask.FromResult<CachedTenantEpoch?>(null),
-            ReadOnlyProbeOptions,
+            TenantEpochProbeOptions,
             cancellationToken: cancellationToken);
         return cached?.Epoch ?? 0L;
     }
 
     /// <inheritdoc/>
-    public async ValueTask<(bool Found, ProgramService? Owner)> TryGetWorkflowOwnerAsync(
+    public async ValueTask<(bool Found, ProgramService? Owner, long TenantEpoch)> TryGetWorkflowOwnerAsync(
         string tenant,
         string workflowName,
         CancellationToken cancellationToken)
@@ -147,16 +166,16 @@ internal sealed class HybridProgramArtifactCache(HybridCache cache, ILogger? log
         var cached = await cache.GetOrCreateAsync<CachedWorkflowOwner?>(
             WorkflowOwnerKey(tenant, workflowName),
             static _ => ValueTask.FromResult<CachedWorkflowOwner?>(null),
-            ReadOnlyProbeOptions,
+            PointerProbeOptions,
             cancellationToken: cancellationToken);
         if (cached is null || cached.Epoch < tenantEpoch)
         {
-            return (false, null);
+            return (false, null, tenantEpoch);
         }
 
         return cached.HasOwner && cached.Schema is not null && cached.Key is not null
-            ? (true, new ProgramService(cached.Schema, cached.Key))
-            : (true, null);
+            ? (true, new ProgramService(cached.Schema, cached.Key), tenantEpoch)
+            : (true, null, tenantEpoch);
     }
 
     /// <inheritdoc/>
@@ -197,13 +216,14 @@ internal sealed class HybridProgramArtifactCache(HybridCache cache, ILogger? log
     public async ValueTask<CachedServicePointer?> TryGetServicePointerAsync(
         string tenant,
         ProgramService service,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        long? knownTenantEpoch = null)
     {
-        long tenantEpoch = await this.TryGetTenantEpochAsync(tenant, cancellationToken);
+        long tenantEpoch = knownTenantEpoch ?? await this.TryGetTenantEpochAsync(tenant, cancellationToken);
         var pointer = await cache.GetOrCreateAsync<CachedServicePointer?>(
             ServicePointerKey(tenant, service),
             static _ => ValueTask.FromResult<CachedServicePointer?>(null),
-            ReadOnlyProbeOptions,
+            PointerProbeOptions,
             cancellationToken: cancellationToken);
         return pointer is not null && pointer.Epoch >= tenantEpoch ? pointer : null;
     }

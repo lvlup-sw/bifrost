@@ -59,17 +59,16 @@ internal sealed class SchemaAdapterDocument
     /// <param name="adapter">The adapter when the document is valid.</param>
     /// <param name="fault">The reason when the document is not valid.</param>
     /// <returns>True when the document is valid.</returns>
-    internal static bool TryRead(byte[] document, Func<string, string?>? shapes, out SchemaAdapterDocument? adapter, out string? fault)
+    internal static bool TryRead(ReadOnlyMemory<byte> document, Func<string, string?>? shapes, out SchemaAdapterDocument? adapter, out string? fault)
     {
-        ArgumentNullException.ThrowIfNull(document);
         adapter = null;
-        if (!CanonicalGraphJson.IsCanonical(document))
+        if (!CanonicalGraphJson.IsCanonical(document.Span))
         {
             fault = "The adapter document is not in its RFC 8785 canonical form.";
             return false;
         }
 
-        string text = Encoding.UTF8.GetString(document);
+        string text = Encoding.UTF8.GetString(document.Span);
         if (PortableServiceReader.CheckSchemaAdapter(text, shapes) is { } diagnostic)
         {
             fault = $"{diagnostic.Code} at '{diagnostic.Path}': {diagnostic.Message}";
@@ -92,7 +91,7 @@ internal sealed class SchemaAdapterDocument
         }
 
         adapter = new SchemaAdapterDocument(
-            ProgramDigest.Of(document),
+            ProgramDigest.Of(document.Span),
             source.GetProperty("id").GetString()!,
             source.GetProperty("digest").GetString()!,
             target.GetProperty("id").GetString()!,

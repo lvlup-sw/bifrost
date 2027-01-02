@@ -119,6 +119,10 @@ In product code, keep teardown inside disposal or a `[ResourcePrimitive]` type. 
 
 Active across Rings 2 and 3 (U-24). Rejects raw `CSharpCompilation.Create` / `CSharpCompilation.CreateScriptCompilation` outside `Bifrost.Tests.Shared.InMemoryCompilationHost` (and declared benchmark owners) and rejects nested `dotnet build`, `msbuild`, `pack`, `publish`, `run`, or `test` subprocesses outside declared verification owners in `scopes.json`.
 
+### BFI036, `HybridCacheConservationRule`
+
+Active across Ring 1 (U-22). Requires every closed concrete reference type (other than `string`) cached via `HybridCache.GetOrCreateAsync` or `HybridCache.SetAsync` to be `sealed` and decorated with `[ImmutableObject(true)]` so FusionCache shares L1 entries without defensive binary-clone round-trips, and rejects `HybridCacheEntryFlags.DisableUnderlyingData | HybridCacheEntryFlags.DisableLocalCacheWrite` outside declared `dualL1Owners`.
+
 ## Build cost
 
 Measured on 17 December 2026 on the development host, with SDK 11.0.100 and `dotnet build bifrost.slnx -nodeReuse:false`. Each arm ran in its own fresh worktree, and the two arms alternated in ABBA order. A clean build starts without `bin/` and `obj/` and includes the restore. An incremental build follows a `touch` of `src/Bifrost/GlobalUsings.cs`.

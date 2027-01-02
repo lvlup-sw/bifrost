@@ -786,21 +786,25 @@ invariants:
       - src/Bifrost.Durable/**
       - src/Bifrost.Server/**
       - src/Bifrost.Infrastructure/**
+      - src/Bifrost.Caching.Fusion/**
+      - src/Bifrost.Ontology.Embeddings/**
       - src/Bifrost.Generators/**
       - src/Bifrost.Schema/**
       - src/Shared/**
       - eng/Bifrost.Analyzers/**
     summary: >
-      Owner: Runtime, schema and analyzer owners across src/Bifrost,
-      src/Bifrost.Durable, src/Bifrost.Server, src/Bifrost.Schema and
-      eng/Bifrost.Analyzers. Hot-path payloads stay in one canonical UTF-8 or
-      typed representation across execution and storage boundaries without
-      redundant parses or double encoding; topology, closed-enum maps and
-      digests are precomputed once; and PostgreSQL OLTP mutations amortize
-      shared contention rows in UNNEST batches under force_generic_plan with
-      guarded update triggers and zero hot-write jsonb conversions. Enforced by
-      BFI005, BFI021, BFI022, BFI028 to BFI031, PG006 and PG014 to PG016 with
-      eng/conventions/exceptions.json kept empty.
+      Owner: Runtime, caching, schema and analyzer owners across src/Bifrost,
+      src/Bifrost.Durable, src/Bifrost.Server, src/Bifrost.Caching.Fusion,
+      src/Bifrost.Schema and eng/Bifrost.Analyzers. Hot-path payloads stay in
+      one canonical UTF-8 or sealed [ImmutableObject(true)] typed representation
+      across execution, HybridCache L1/L2, and storage boundaries without
+      redundant parses, double encoding, or per-hit defensive L1 clones;
+      topology, closed-enum maps and digests are precomputed once; and
+      PostgreSQL OLTP mutations amortize shared contention rows in UNNEST
+      batches under force_generic_plan with guarded update triggers and zero
+      hot-write jsonb conversions. Enforced by BFI005, BFI021, BFI022, BFI028 to
+      BFI031, BFI036, PG006 and PG014 to PG016 with eng/conventions/exceptions.json
+      kept empty.
     references:
       - docs/architecture/invariants/U-22-representation-conservation-and-amortized-execution.md
       - docs/architecture/invariants/deterministic-checks.md
@@ -819,13 +823,17 @@ invariants:
       mode: audit
       audit-prompt: >
         Does the diff re-parse or double-encode JSON on a hot path, use UTF-16
-        JsonDocument.Parse outside authoring loaders, allocate ThreadStatic
-        memoization caches, compare computed hex digest strings instead of
-        MatchesHex, clone enum dictionaries in record With* transitions, add
-        unconditional yields or unguarded Activity.SetTag boxing, add an
-        unbatched hot-path SQL write or an unguarded FOR EACH ROW UPDATE
-        trigger, or introduce ::jsonb/jsonb_agg/force_custom_plan on hot OLTP
-        kernel functions? Cite the offending file + line.
+        JsonDocument.Parse or Encoding.UTF8.GetBytes->JSON readers outside
+        authoring loaders, cache a mutable or unsealed reference type in
+        HybridCache without [ImmutableObject(true)], suppress HybridCache L1
+        population with DisableUnderlyingData | DisableLocalCacheWrite outside
+        dualL1Owners, allocate ThreadStatic or unbounded static
+        ConcurrentDictionary memoization caches, compare computed hex digest
+        strings instead of MatchesHex, clone enum dictionaries in record With*
+        transitions, add unconditional yields or unguarded Activity.SetTag
+        boxing, add an unbatched hot-path SQL write or an unguarded FOR EACH
+        ROW UPDATE trigger, or introduce ::jsonb/jsonb_agg/force_custom_plan on
+        hot OLTP kernel functions? Cite the offending file + line.
 
   - id: U-23
     dimension: single-path-cutover-live-wiring-and-optimal-defaults
