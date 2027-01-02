@@ -1,13 +1,1 @@
 #nullable enable
-*REMOVED*Bifrost.Agents.Configuration.RagConfiguration
-*REMOVED*Bifrost.Agents.Configuration.RagConfiguration.IncludeMetadata.get -> bool
-*REMOVED*Bifrost.Agents.Configuration.RagConfiguration.IncludeMetadata.set -> void
-*REMOVED*Bifrost.Agents.Configuration.RagConfiguration.MinRelevance.get -> double
-*REMOVED*Bifrost.Agents.Configuration.RagConfiguration.MinRelevance.set -> void
-*REMOVED*Bifrost.Agents.Configuration.RagConfiguration.RagConfiguration() -> void
-*REMOVED*Bifrost.Agents.Configuration.RagConfiguration.ResultFormat.get -> string!
-*REMOVED*Bifrost.Agents.Configuration.RagConfiguration.ResultFormat.set -> void
-*REMOVED*Bifrost.Agents.Configuration.RagConfiguration.SectionHeader.get -> string!
-*REMOVED*Bifrost.Agents.Configuration.RagConfiguration.SectionHeader.set -> void
-*REMOVED*Bifrost.Agents.Configuration.RagConfiguration.TopK.get -> int
-*REMOVED*Bifrost.Agents.Configuration.RagConfiguration.TopK.set -> void

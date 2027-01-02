@@ -51,7 +51,6 @@ Bifrost.Caching.Fusion.BifrostFusionCacheOptions.JsonSerializerOptions.get -> Sy
 Bifrost.Caching.Fusion.BifrostFusionCacheOptions.JsonSerializerOptions.set -> void
 Bifrost.Caching.Fusion.BifrostFusionCacheOptions.LocalCacheDuration.get -> System.TimeSpan?
 Bifrost.Caching.Fusion.BifrostFusionCacheOptions.LocalCacheDuration.set -> void
-Bifrost.Caching.Fusion.BifrostFusionCacheOptions.MemoryCacheSizeLimit.get -> long?
 Bifrost.Caching.Fusion.BifrostFusionCacheOptions.MemoryCacheSizeLimit.set -> void
 Bifrost.Caching.Fusion.BifrostFusionCacheOptions.Protocol.get -> StackExchange.Redis.RedisProtocol?
 Bifrost.Caching.Fusion.BifrostFusionCacheOptions.Protocol.set -> void
@@ -65,3 +64,5 @@ Bifrost.Caching.Fusion.BifrostFusionCacheOptions.WaitForInitialBackplaneSubscrib
 Bifrost.Caching.Fusion.BifrostFusionCacheOptions.WaitForInitialBackplaneSubscribe.set -> void
 Bifrost.Caching.Fusion.FusionCacheServiceCollectionExtensions
 static Bifrost.Caching.Fusion.FusionCacheServiceCollectionExtensions.AddBifrostFusionCache(this Microsoft.Extensions.DependencyInjection.IServiceCollection! services, System.Action<Bifrost.Caching.Fusion.BifrostFusionCacheOptions!>? configure = null, System.Action<ZiggyCreatures.Caching.Fusion.IFusionCacheBuilder!>? configureBuilder = null) -> Microsoft.Extensions.DependencyInjection.IServiceCollection!
+Bifrost.Caching.Fusion.BifrostFusionCacheOptions.MemoryCacheSizeLimit.get -> long
+const Bifrost.Caching.Fusion.BifrostFusionCacheOptions.DefaultMemoryCacheSizeLimit = 10000 -> long

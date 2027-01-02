@@ -570,10 +570,6 @@ Bifrost.Durable.Workflow.DurableWorkflowClient.StartWorkflowAsync<TState>(Bifros
 Bifrost.Durable.Workflow.DurableWorkflowOptions
 Bifrost.Durable.Workflow.DurableWorkflowOptions.BatchDispatch.get -> bool?
 Bifrost.Durable.Workflow.DurableWorkflowOptions.BatchDispatch.set -> void
-Bifrost.Durable.Workflow.DurableWorkflowOptions.EnableEagerAdmission.get -> bool
-Bifrost.Durable.Workflow.DurableWorkflowOptions.EnableEagerAdmission.set -> void
-Bifrost.Durable.Workflow.DurableWorkflowOptions.EnableEagerOutcomeResume.get -> bool
-Bifrost.Durable.Workflow.DurableWorkflowOptions.EnableEagerOutcomeResume.set -> void
 Bifrost.Durable.Workflow.DurableWorkflowOptions.EnableRemotePoolNotify.get -> bool
 Bifrost.Durable.Workflow.DurableWorkflowOptions.EnableRemotePoolNotify.set -> void
 Bifrost.Durable.Workflow.DurableWorkflowRegistration
@@ -1885,11 +1881,8 @@ Bifrost.Durable.Workflow.WorkflowResultDocument.Digest.get -> string!
 Bifrost.Durable.Workflow.WorkflowResultDocument.Digest.init -> void
 Bifrost.Durable.Workflow.WorkflowResultDocument.Id.get -> string!
 Bifrost.Durable.Workflow.WorkflowResultDocument.Id.init -> void
-Bifrost.Durable.Workflow.WorkflowResultDocument.Json.get -> string!
-Bifrost.Durable.Workflow.WorkflowResultDocument.Json.init -> void
 Bifrost.Durable.Workflow.WorkflowResultDocument.Schema.get -> string!
 Bifrost.Durable.Workflow.WorkflowResultDocument.Schema.init -> void
-Bifrost.Durable.Workflow.WorkflowResultDocument.WorkflowResultDocument(string! Id, Bifrost.Execution.Continuation.DispatchAddress! Address, string! ActivationId, string! Schema, string! Digest, string! Json) -> void
 Bifrost.Durable.Workflow.WorkflowRollbackState
 Bifrost.Durable.Workflow.WorkflowRollbackState.ActiveAttempt.get -> int
 Bifrost.Durable.Workflow.WorkflowRollbackState.ActiveAttempt.init -> void
@@ -2303,8 +2296,6 @@ Bifrost.Durable.Workflow.DurableJobRoute.LaunchSpend.init -> void
 Bifrost.Durable.Workflow.DurableOutcomeWriter.CompleteAsync(Npgsql.NpgsqlTransaction! transaction, Bifrost.Execution.Continuation.DispatchAddress! address, System.Guid workId, System.Guid leaseId, Bifrost.Durable.Allocation.AllocationOutcome! outcome, Bifrost.Durable.Workflow.DurableTypedResult? result = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Durable.Workflow.PostgresOutcomeCompletion!>!
 Bifrost.Durable.Workflow.DurablePoolAdministration
 Bifrost.Durable.Workflow.DurableWorkflowClient.SendSignalAsync<TPayload>(Bifrost.Execution.Continuation.WorkflowRunIdentity! run, Bifrost.Execution.WorkflowSignal! signal, TPayload payload, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Bifrost.Durable.Workflow.DurableSignalDeliveryResult!>
-Bifrost.Durable.Workflow.DurableWorkflowOptions.FuseContinuationInOutcomeTransaction.get -> bool
-Bifrost.Durable.Workflow.DurableWorkflowOptions.FuseContinuationInOutcomeTransaction.set -> void
 Bifrost.Durable.Workflow.DurableWorkReviewResolutionRegistration
 Bifrost.Durable.Workflow.IRemotePoolTenantCountAccess
 Bifrost.Durable.Workflow.IRemotePoolTenantCountAccess.AllowsAsync(Bifrost.Execution.RemoteJobPrincipal! principal, string! service, string! physicalPool, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<bool>
@@ -2469,7 +2460,6 @@ Bifrost.Durable.Workflow.WorkflowDeployment.Settings.init -> void
 Bifrost.Durable.Workflow.WorkflowDeployment.Workers.get -> System.Collections.Immutable.ImmutableArray<Bifrost.Services.Compilation.ActivatedJobExecutable!>
 Bifrost.Durable.Workflow.WorkflowDeployment.Workers.init -> void
 Bifrost.Durable.Workflow.WorkflowDeployment.WorkflowDeployment() -> void
-Bifrost.Durable.Workflow.WorkflowResultDocument.Payload.get -> System.Text.Json.JsonElement?
 Bifrost.Durable.Workflow.WorkflowResultDocument.Payload.init -> void
 Bifrost.Durable.Workflow.WorkflowRunSeedDocument
 Bifrost.Durable.Workflow.WorkflowRunSeedDocument.Id.get -> System.Guid
@@ -3117,3 +3107,5 @@ static Bifrost.Durable.Workflow.WorkflowApplicationRegistration.UsePostgres(this
 static Bifrost.Durable.Workflow.WorkflowApplicationRegistration.UsePostgres(this Bifrost.Execution.BifrostServiceBuilder! builder, string! connectionString, Bifrost.Durable.Workflow.DurableWorkflowSchemas! schemas) -> Bifrost.Durable.Workflow.PostgresWorkflowBuilder!
 static Bifrost.Durable.Workflow.WorkflowApplicationRegistration.UsePostgres(this Bifrost.Execution.BifrostServiceBuilder! builder, string! connectionString, System.Action<System.IServiceProvider!, Npgsql.NpgsqlDataSourceBuilder!>! configureDataSource, Bifrost.Durable.Workflow.DurableWorkflowSchemas! schemas) -> Bifrost.Durable.Workflow.PostgresWorkflowBuilder!
 static Bifrost.Durable.Workflow.WorkflowApplicationRegistration.UsePostgres(this Bifrost.Execution.BifrostServiceBuilder! builder, System.Func<System.IServiceProvider!, Npgsql.NpgsqlDataSource!>! dataSourceFactory, Bifrost.Durable.Workflow.DurableWorkflowSchemas! schemas) -> Bifrost.Durable.Workflow.PostgresWorkflowBuilder!
+Bifrost.Durable.Workflow.WorkflowResultDocument.Payload.get -> System.Text.Json.JsonElement
+Bifrost.Durable.Workflow.WorkflowResultDocument.WorkflowResultDocument(string! Id, Bifrost.Execution.Continuation.DispatchAddress! Address, string! ActivationId, string! Schema, string! Digest, System.Text.Json.JsonElement Payload) -> void

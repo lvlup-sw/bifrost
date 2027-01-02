@@ -78,18 +78,6 @@ Bifrost.Agents.Configuration.AgentStepConfiguration<TState, TResult>.SystemPromp
 Bifrost.Agents.Configuration.AgentStepConfiguration<TState, TResult>.Tools.get -> System.Collections.Generic.IReadOnlyList<Microsoft.Extensions.AI.AIFunction!>!
 Bifrost.Agents.Configuration.AgentStepConfiguration<TState, TResult>.ToolSources.get -> System.Collections.Generic.IReadOnlyList<Bifrost.Agents.Abstractions.IToolSource!>!
 Bifrost.Agents.Configuration.AgentStepConfiguration<TState, TResult>.UserPrompt.get -> System.Func<TState!, string!>!
-Bifrost.Agents.Configuration.RagConfiguration
-Bifrost.Agents.Configuration.RagConfiguration.IncludeMetadata.get -> bool
-Bifrost.Agents.Configuration.RagConfiguration.IncludeMetadata.set -> void
-Bifrost.Agents.Configuration.RagConfiguration.MinRelevance.get -> double
-Bifrost.Agents.Configuration.RagConfiguration.MinRelevance.set -> void
-Bifrost.Agents.Configuration.RagConfiguration.RagConfiguration() -> void
-Bifrost.Agents.Configuration.RagConfiguration.ResultFormat.get -> string!
-Bifrost.Agents.Configuration.RagConfiguration.ResultFormat.set -> void
-Bifrost.Agents.Configuration.RagConfiguration.SectionHeader.get -> string!
-Bifrost.Agents.Configuration.RagConfiguration.SectionHeader.set -> void
-Bifrost.Agents.Configuration.RagConfiguration.TopK.get -> int
-Bifrost.Agents.Configuration.RagConfiguration.TopK.set -> void
 Bifrost.Agents.Diagnostics.AgentDiagnostics
 Bifrost.Agents.Events.ChatMessageRecorded
 Bifrost.Agents.Events.ChatMessageRecorded.ChatMessageRecorded(System.Guid WorkflowId, string! TaskId, Bifrost.Agents.Models.SpecialistType SpecialistType, Bifrost.Agents.Models.MessageRole Role, string! Content, System.DateTimeOffset Timestamp) -> void
