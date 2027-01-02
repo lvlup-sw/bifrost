@@ -721,13 +721,13 @@ The build, pipeline, coverage, and test-substrate invariants of U-24 are enforce
 
 ### Check 24.1: Analyzer and MSBuild target roster
 
-Representative Ring 1 (`src/Bifrost.Durable`) and Ring 2 (`tests/Bifrost.Server.Tests`) MSBuild evaluations confirm: (a) `VSTHRD010`, `VSTHRD108`, `VSTHRD109`, and `VSTHRD012` resolve to `none` via `eng/analyzers/vs-ide-threading.globalconfig`, (b) `LvlupConfigureAwait` is `true` on Ring 1 and `false` on Rings 2–3, (c) `MinVerSkip` is `true` whenever `IsPackable == false`, and (d) `.editorconfig` contains zero file-glob `dotnet_diagnostic.*.severity = none` entries.
+MSBuild evaluates the product `Bifrost.Durable`, the test project `Bifrost.Server.Tests` and the tool `Bifrost.Coverage`. The effective compiler inputs must suppress `VSTHRD010`, `VSTHRD108`, `VSTHRD109` and `VSTHRD012` globally. The current owner is `eng/analyzers/vs-ide-threading.globalconfig`. The product retains ConfigureAwait rewriting. The other two projects skip rewriting and MinVer. The root `.editorconfig` has no file-level `dotnet_diagnostic.*.severity = none` entries.
 
 Expected: exit 0 from `VerificationCostArchitectureTests`.
 
-### Check 24.2: `AnalyzerTelemetryInfo` CPU budget
+### Check 24.2: `AnalyzerTelemetryInfo` and initialization
 
-Running `CompilationWithAnalyzers.GetAnalysisResultAsync(logAnalyzerExecutionTime: true)` over a fixed representative C# syntax tree with the repository's active analyzer set and globalconfigs confirms `VSTHRD010MainThreadUsageAnalyzer` records zero actions and zero execution time, and no single analyzer exceeds the pinned budget share.
+Load the restored `VSTHRD010MainThreadUsageAnalyzer` from the test project's compiler inputs. With the rule enabled, the real analyzer must register actions and report VSTHRD010 on a known violation. Under the effective global policy, every registered action count must be zero and the diagnostic must be absent. A separate forwarding probe observes descriptor reads in both runs and requires one call to `Initialize` in the enabled control and zero calls under suppression. Record raw execution ticks for profiling. Roslyn includes descriptor discovery in the timer even when the analyzer never initializes.
 
 Expected: exit 0 from `VerificationCostArchitectureTests`.
 
