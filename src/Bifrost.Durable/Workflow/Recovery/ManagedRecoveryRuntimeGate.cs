@@ -86,10 +86,31 @@ public sealed partial class ManagedRecoveryRuntimeGate : IRecoveryRuntimeGate
         ArgumentOutOfRangeException.ThrowIfEqual(operationId, Guid.Empty);
         ArgumentOutOfRangeException.ThrowIfLessThan((int)mutation, 0);
         ArgumentOutOfRangeException.ThrowIfGreaterThan((int)mutation, (int)RecoveryMutation.Callback);
+        return await this.EnterCheckedAsync(epoch, worker: false, cancellationToken);
+    }
+
+    /// <summary>Admits trusted handlers only after the independent floor and the installation row agree.</summary>
+    internal async ValueTask<IRecoveryMutationPermit> EnterWorkerAsync(RecoveryEpoch epoch, CancellationToken cancellationToken)
+    {
+        if (epoch != this.CurrentEpoch || await this.highWater.ReadAsync(epoch.Installation, cancellationToken) != epoch.Value)
+        {
+            throw new RecoveryGateException("The local worker requires the current independent recovery epoch.");
+        }
+
+        return await this.EnterCheckedAsync(epoch, worker: true, cancellationToken);
+    }
+
+    private async ValueTask<IRecoveryMutationPermit> EnterCheckedAsync(RecoveryEpoch epoch, bool worker, CancellationToken cancellationToken)
+    {
         await this.AdmitAsync(epoch, cancellationToken);
         await using (var permit = ResourceAcquisition.OwnAsync(new ManagedPermit(this, epoch)))
         {
-            var (stale, _) = await this.CheckAsync(epoch, cancellationToken);
+            var (stale, restored) = await this.CheckAsync(epoch, cancellationToken);
+            if (worker && restored)
+            {
+                throw new RecoveryGateException("Reconcile the restore before running a local worker.");
+            }
+
             if (stale is null)
             {
                 return permit.Transfer();

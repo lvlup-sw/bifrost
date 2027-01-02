@@ -65,6 +65,9 @@ public sealed class ManagedRecoveryFailoverTests
         await Assert.ThrowsAsync<RecoveryGateException>(() => follower.VerifySendAsync(before, CancellationToken.None));
         await Assert.That(follower.CurrentEpoch).IsEqualTo(session.Epoch);
         await follower.VerifySendAsync(session.Epoch, CancellationToken.None);
+        await Assert.ThrowsAsync<RecoveryGateException>(() => host.EnterWorkerAsync(before, CancellationToken.None).AsTask());
+        await using var accepted = await host.EnterWorkerAsync(session.Epoch, CancellationToken.None);
+        await accepted.RecordCommittedAsync(CancellationToken.None);
         if (RuntimeObservations.Directory is null)
         {
             return;

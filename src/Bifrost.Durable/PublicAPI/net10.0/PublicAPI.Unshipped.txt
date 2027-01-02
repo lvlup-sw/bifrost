@@ -1,1 +1,2 @@
 #nullable enable
+Bifrost.Durable.Workflow.Supervisor.InProcessWorkerLauncher.EnforcesRecoveryEpoch.get -> bool

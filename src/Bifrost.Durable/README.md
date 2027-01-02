@@ -227,6 +227,8 @@ Both sets use the same PostgreSQL connection and run `MigrateBifrostWorkflowStor
 
 When every bound handler is trusted to share the supervisor's process, one host can run both roles. Bind the handlers with `AddBifrostDurableWorker`, call `AddBifrostInProcessWorker`, register the worker role, and then call `AddBifrostWorkflowSupervisor` (or `UseBifrostWorkflowSupervisor` on `WolverineOptions`):
 
+With `AddBifrostManagedRecovery`, the standard registration uses the host's managed gate and durable launch assignment. No local recovery adapter is needed. Configure an independent high-water store shared across replacements. The launcher checks the issuing epoch, the restore mark and the current claim before running trusted code. It stages output under the managed epoch lock and verifies the result under the issuing epoch. A claimed stop requires the current lease. A retired stop requires durable retirement evidence. Stop can use a newer epoch to retire older work. Keep provider writes behind their own effect boundary. Leave isolated code outside the coordinator.
+
 <!-- snippet: durable-in-process-worker -->
 ```csharp
 var schemas = new DurableWorkflowSchemas { Documents = "documents", Messages = "messages", Queues = "queues" };
