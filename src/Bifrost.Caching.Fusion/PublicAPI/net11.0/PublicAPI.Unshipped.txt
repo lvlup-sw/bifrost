@@ -1,4 +1,1 @@
 #nullable enable
-*REMOVED*Bifrost.Caching.Fusion.BifrostFusionCacheOptions.MemoryCacheSizeLimit.get -> long?
-const Bifrost.Caching.Fusion.BifrostFusionCacheOptions.DefaultMemoryCacheSizeLimit = 10000 -> long
-Bifrost.Caching.Fusion.BifrostFusionCacheOptions.MemoryCacheSizeLimit.get -> long

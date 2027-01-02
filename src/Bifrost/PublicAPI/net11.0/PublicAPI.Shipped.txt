@@ -466,10 +466,8 @@ Bifrost.Execution.Continuation.DispatchVisit.WorkId.init -> void
 Bifrost.Execution.Continuation.IActivatedContinuationBindings
 Bifrost.Execution.Continuation.IActivatedContinuationBindings.ArtifactDigest.get -> string!
 Bifrost.Execution.Continuation.IActivatedContinuationBindings.Bindings.get -> System.Collections.Immutable.ImmutableArray<Bifrost.Services.Compilation.ActivationComponent!>
-Bifrost.Execution.Continuation.IActivatedContinuationBindings.Invoke(Bifrost.Services.BindingReference! binding, System.Collections.Immutable.ImmutableArray<System.Text.Json.JsonElement> arguments, Bifrost.Execution.Continuation.WorkflowActivationContext! context) -> System.Text.Json.JsonElement
 Bifrost.Execution.Continuation.IActivatedContinuationBindings.Readers.get -> System.Collections.Immutable.ImmutableArray<Bifrost.Services.Compilation.ActivationComponent!>
 Bifrost.Execution.Continuation.IContinuationBindings
-Bifrost.Execution.Continuation.IContinuationBindings.Invoke(Bifrost.Services.BindingReference! binding, System.Collections.Immutable.ImmutableArray<System.Text.Json.JsonElement> arguments) -> System.Text.Json.JsonElement
 Bifrost.Execution.Continuation.IContinuationTransaction
 Bifrost.Execution.Continuation.IContinuationTransaction.ObserveAsync(Bifrost.Execution.Continuation.OutcomeNotification! notification, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<Bifrost.Execution.Continuation.ContinuationObservation?>
 Bifrost.Execution.Continuation.IContinuationTransaction.TryStageAsync(Bifrost.Execution.Continuation.ContinuationObservation! observation, Bifrost.Execution.Continuation.ContinuationMutation! mutation, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<bool>
@@ -3968,3 +3966,44 @@ override Bifrost.Services.Compilation.PortableDurationConverter.Write(System.Tex
 override Bifrost.Services.Compilation.PortableInstantConverter.Read(ref System.Text.Json.Utf8JsonReader reader, System.Type! typeToConvert, System.Text.Json.JsonSerializerOptions! options) -> System.DateTimeOffset
 override Bifrost.Services.Compilation.PortableInstantConverter.Write(System.Text.Json.Utf8JsonWriter! writer, System.DateTimeOffset value, System.Text.Json.JsonSerializerOptions! options) -> void
 static Bifrost.Concurrency.ConcurrentPriorityQueue<TElement, TPriority>.Create(Bifrost.Concurrency.ConcurrentPriorityQueueOptions<TPriority>! options) -> Bifrost.Concurrency.ConcurrentPriorityQueue<TElement, TPriority>!
+Bifrost.Execution.Continuation.IActivatedContinuationBindings.Invoke(Bifrost.Services.BindingReference! binding, System.ReadOnlySpan<System.Text.Json.JsonElement> arguments, Bifrost.Execution.Continuation.WorkflowActivationContext! context) -> System.Text.Json.JsonElement
+Bifrost.Execution.Continuation.IActivatedContinuationBindings.InvokeGuard(Bifrost.Services.BindingReference! binding, in Bifrost.Execution.Continuation.WorkflowStateValue state, Bifrost.Execution.Continuation.WorkflowActivationContext! context) -> bool
+Bifrost.Execution.Continuation.IActivatedContinuationBindings.InvokeInstant(Bifrost.Services.BindingReference! binding, in Bifrost.Execution.Continuation.WorkflowStateValue state, Bifrost.Execution.Continuation.WorkflowActivationContext! context) -> System.DateTimeOffset
+Bifrost.Execution.Continuation.IActivatedContinuationBindings.InvokeJoin(Bifrost.Services.BindingReference! binding, in Bifrost.Execution.Continuation.WorkflowStateValue seed, System.ReadOnlySpan<Bifrost.Execution.Continuation.JoinArmOutcome> arms, Bifrost.Execution.Continuation.WorkflowActivationContext! context) -> Bifrost.Execution.Continuation.WorkflowStateValue
+Bifrost.Execution.Continuation.IActivatedContinuationBindings.InvokeOperationKey(Bifrost.Services.BindingReference! binding, in Bifrost.Execution.Continuation.WorkflowStateValue state, Bifrost.Execution.Continuation.WorkflowActivationContext! context) -> Bifrost.Services.OperationKey!
+Bifrost.Execution.Continuation.IActivatedContinuationBindings.InvokeStateStep(Bifrost.Services.BindingReference! binding, in Bifrost.Execution.Continuation.WorkflowStateValue state, Bifrost.Execution.Continuation.WorkflowActivationContext! context) -> Bifrost.Execution.Continuation.WorkflowStateValue
+Bifrost.Execution.Continuation.IActivatedContinuationBindings.MaterializeState(in Bifrost.Execution.Continuation.WorkflowStateValue state, Bifrost.Execution.Continuation.WorkflowActivationContext! context) -> System.Text.Json.JsonElement
+Bifrost.Execution.Continuation.IContinuationBindings.Invoke(Bifrost.Services.BindingReference! binding, System.ReadOnlySpan<System.Text.Json.JsonElement> arguments) -> System.Text.Json.JsonElement
+Bifrost.Execution.Continuation.IContinuationBindings.InvokeGuard(Bifrost.Services.BindingReference! binding, in Bifrost.Execution.Continuation.WorkflowStateValue state) -> bool
+Bifrost.Execution.Continuation.IContinuationBindings.InvokeInstant(Bifrost.Services.BindingReference! binding, in Bifrost.Execution.Continuation.WorkflowStateValue state) -> System.DateTimeOffset
+Bifrost.Execution.Continuation.IContinuationBindings.InvokeJoin(Bifrost.Services.BindingReference! binding, in Bifrost.Execution.Continuation.WorkflowStateValue seed, System.ReadOnlySpan<Bifrost.Execution.Continuation.JoinArmOutcome> arms) -> Bifrost.Execution.Continuation.WorkflowStateValue
+Bifrost.Execution.Continuation.IContinuationBindings.InvokeOperationKey(Bifrost.Services.BindingReference! binding, in Bifrost.Execution.Continuation.WorkflowStateValue state) -> Bifrost.Services.OperationKey!
+Bifrost.Execution.Continuation.IContinuationBindings.InvokeStateStep(Bifrost.Services.BindingReference! binding, in Bifrost.Execution.Continuation.WorkflowStateValue state) -> Bifrost.Execution.Continuation.WorkflowStateValue
+Bifrost.Execution.Continuation.IContinuationBindings.MaterializeState(in Bifrost.Execution.Continuation.WorkflowStateValue state) -> System.Text.Json.JsonElement
+Bifrost.Execution.Continuation.JoinArmOutcome
+Bifrost.Execution.Continuation.JoinArmOutcome.Arm.get -> string!
+Bifrost.Execution.Continuation.JoinArmOutcome.Arm.init -> void
+Bifrost.Execution.Continuation.JoinArmOutcome.JoinArmOutcome() -> void
+Bifrost.Execution.Continuation.JoinArmOutcome.JoinArmOutcome(string! Arm, string! Outcome, System.Text.Json.JsonElement State) -> void
+Bifrost.Execution.Continuation.JoinArmOutcome.Outcome.get -> string!
+Bifrost.Execution.Continuation.JoinArmOutcome.Outcome.init -> void
+Bifrost.Execution.Continuation.JoinArmOutcome.State.get -> System.Text.Json.JsonElement
+Bifrost.Execution.Continuation.JoinArmOutcome.State.init -> void
+Bifrost.Execution.Continuation.WorkflowStateValue
+Bifrost.Execution.Continuation.WorkflowStateValue.HasJson.get -> bool
+Bifrost.Execution.Continuation.WorkflowStateValue.HasTyped.get -> bool
+Bifrost.Execution.Continuation.WorkflowStateValue.Json.get -> System.Text.Json.JsonElement
+Bifrost.Execution.Continuation.WorkflowStateValue.Json.init -> void
+Bifrost.Execution.Continuation.WorkflowStateValue.Schema.get -> string?
+Bifrost.Execution.Continuation.WorkflowStateValue.Schema.init -> void
+Bifrost.Execution.Continuation.WorkflowStateValue.Typed.get -> object?
+Bifrost.Execution.Continuation.WorkflowStateValue.Typed.init -> void
+Bifrost.Execution.Continuation.WorkflowStateValue.WorkflowStateValue() -> void
+Bifrost.Execution.Continuation.WorkflowStateValue.WorkflowStateValue(System.Text.Json.JsonElement Json, object? Typed = null, string? Schema = null) -> void
+Bifrost.Services.Compilation.DispatcherManifest.Equals(Bifrost.Services.Compilation.DispatcherManifest? other) -> bool
+Bifrost.Services.Compilation.WorkerManifest.Equals(Bifrost.Services.Compilation.WorkerManifest? other) -> bool
+override Bifrost.Services.Compilation.DispatcherManifest.GetHashCode() -> int
+override Bifrost.Services.Compilation.WorkerManifest.GetHashCode() -> int
+static Bifrost.Execution.Continuation.JoinArmOutcome.ToJsonArray(System.ReadOnlySpan<Bifrost.Execution.Continuation.JoinArmOutcome> arms) -> System.Text.Json.JsonElement
+static Bifrost.Execution.Continuation.WorkflowStateValue.FromJson(System.Text.Json.JsonElement json) -> Bifrost.Execution.Continuation.WorkflowStateValue
+static Bifrost.Execution.Continuation.WorkflowStateValue.FromTyped(object! typed, string! schema) -> Bifrost.Execution.Continuation.WorkflowStateValue

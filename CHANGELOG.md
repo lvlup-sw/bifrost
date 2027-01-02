@@ -9,6 +9,8 @@ Each release candidate has its own section. `[Unreleased]` holds the changes on 
 
 ## [Unreleased]
 
+## [4.2.0-rc.2] - 2027-01-02
+
 ### Breaking changes
 
 - **Bifrost.Durable** removes `WorkflowResultDocument.Json` and the constructor that accepts a JSON string.
@@ -2171,7 +2173,8 @@ First stable release of the Bifrost library for building production-grade agenti
 - Transactional outbox pattern
 - Time-travel debugging via event replay
 
-[Unreleased]: https://github.com/lvlup-sw/bifrost/compare/v4.2.0-rc.1...HEAD
+[Unreleased]: https://github.com/lvlup-sw/bifrost/compare/v4.2.0-rc.2...HEAD
+[4.2.0-rc.2]: https://github.com/lvlup-sw/bifrost/releases/tag/v4.2.0-rc.2
 [4.2.0-rc.1]: https://github.com/lvlup-sw/bifrost/releases/tag/v4.2.0-rc.1
 [4.1.0]: https://github.com/lvlup-sw/bifrost/releases/tag/v4.1.0
 [4.1.0-rc.8]: https://github.com/lvlup-sw/bifrost/releases/tag/v4.1.0-rc.8
