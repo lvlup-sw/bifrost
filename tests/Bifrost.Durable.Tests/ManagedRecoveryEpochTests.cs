@@ -105,8 +105,10 @@ public sealed class ManagedRecoveryEpochTests
     }
 
     [Test]
+    [Arguments(false)]
+    [Arguments(true)]
     [PostgresAllocatorTests.SkipIfNoAllocationDatabase]
-    public async Task SharedHighWaterAllowsOnlyAnEmptyFirstStartAndNeverRebuildsADeletedFloor()
+    public async Task SharedHighWaterAllowsOnlyAnEmptyFirstStartAndNeverRebuildsADeletedFloor(bool deleted)
     {
         var connection = await CreateDatabaseAsync(Primary);
         try
@@ -132,18 +134,16 @@ public sealed class ManagedRecoveryEpochTests
             store.Value = moved.Value;
             await Assert.That(await initial.ClearRestoreAsync(mark)).IsTrue();
             var writes = store.Writes;
-            foreach (var missing in new long?[] { null, first.Value })
-            {
-                store.Value = missing;
-                var replacement = new ManagedRecoveryRuntimeGate(workload, options);
-                await Assert.ThrowsAsync<RecoveryGateException>(() => replacement.StartAsync());
-                await Assert.ThrowsAsync<RecoveryGateException>(() => replacement.RecordRestoreAsync());
-                await Assert.ThrowsAsync<RecoveryGateException>(() => initial.RecordRestoreAsync());
-                await Assert.ThrowsAsync<RecoveryGateException>(() => initial.EnterWorkerAsync(moved, default).AsTask());
-                await Assert.That(replacement.CurrentEpoch).IsNull();
-                await Assert.That(store.Value).IsEqualTo(missing);
-                await Assert.That(store.Writes).IsEqualTo(writes);
-            }
+            long? missing = deleted ? null : first.Value;
+            store.Value = missing;
+            var replacement = new ManagedRecoveryRuntimeGate(workload, options);
+            await Assert.ThrowsAsync<RecoveryGateException>(() => replacement.StartAsync());
+            await Assert.ThrowsAsync<RecoveryGateException>(() => replacement.RecordRestoreAsync());
+            await Assert.ThrowsAsync<RecoveryGateException>(() => initial.RecordRestoreAsync());
+            await Assert.ThrowsAsync<RecoveryGateException>(() => initial.EnterWorkerAsync(moved, default).AsTask());
+            await Assert.That(replacement.CurrentEpoch).IsNull();
+            await Assert.That(store.Value).IsEqualTo(missing);
+            await Assert.That(store.Writes).IsEqualTo(writes);
 
             store.Value = moved.Value;
             var verified = new ManagedRecoveryRuntimeGate(workload, options);
@@ -193,6 +193,51 @@ public sealed class ManagedRecoveryEpochTests
             await Assert.ThrowsAsync<RecoveryGateException>(() => gate.StartAsync());
             await Assert.That(store.Writes).IsEqualTo(1);
             await Assert.That(gate.CurrentEpoch).IsNull();
+        }
+        finally
+        {
+            await DropDatabaseAsync(connection);
+        }
+    }
+
+    [Test]
+    [Arguments(-1)]
+    [Arguments(0)]
+    [Arguments(1)]
+    [PostgresAllocatorTests.SkipIfNoAllocationDatabase]
+    public async Task SharedHighWaterFencesLiveWorkAndStagedReceiptsWhenTheFloorDrifts(int change)
+    {
+        var connection = await CreateDatabaseAsync(Primary);
+        try
+        {
+            await using var workload = BifrostNpgsqlDataSourceDefaults.CreatePooled(connection);
+            var store = new SharedFloor();
+            var gate = new ManagedRecoveryRuntimeGate(workload, SharedOptions(store));
+            await gate.StartAsync();
+            var epoch = await gate.RecordRestoreAsync();
+            var mark = await gate.ReadRestoreMarkAsync() ?? throw new InvalidOperationException("No restore mark.");
+            await Assert.That(await gate.ClearRestoreAsync(mark)).IsTrue();
+            await using var permit = await gate.EnterAsync(epoch, null, RecoveryMutation.Claim, Guid.NewGuid());
+            await using var openScope = await WorkflowConnectionScope.OpenAsync(workload);
+            await using var transaction = await openScope.Connection.BeginTransactionAsync();
+            var writes = store.Writes;
+            store.Value = change == 0 ? null : epoch.Value + change;
+            await Assert.ThrowsAsync<RecoveryGateException>(() =>
+                gate.EnterAsync(epoch, null, RecoveryMutation.Claim, Guid.NewGuid()).AsTask());
+            await Assert.ThrowsAsync<RecoveryGateException>(() =>
+                gate.EnterAsync(epoch, null, RecoveryMutation.Callback, Guid.NewGuid()).AsTask());
+            await Assert.ThrowsAsync<RecoveryGateException>(() => gate.EnterWorkerAsync(epoch, default).AsTask());
+            await Assert.ThrowsAsync<RecoveryGateException>(() => gate.VerifySendAsync(epoch, default));
+            await Assert.ThrowsAsync<RecoveryGateException>(() => gate.EnterStagedAsync(transaction, epoch, default).AsTask());
+            await Assert.ThrowsAsync<RecoveryGateException>(() =>
+                PostgresRecoveryRuntimeGate.StageWorkloadReceiptAsync(transaction, permit, CancellationToken.None));
+            await Assert.That(store.Writes).IsEqualTo(writes);
+            store.Value = epoch.Value;
+            await using var callback = await gate.EnterAsync(epoch, null, RecoveryMutation.Callback, Guid.NewGuid());
+            await using var worker = await gate.EnterWorkerAsync(epoch, default);
+            await using var staged = await gate.EnterStagedAsync(transaction, epoch, default);
+            await Assert.That(await gate.VerifySendAsync(epoch, default)).IsFalse();
+            await PostgresRecoveryRuntimeGate.StageWorkloadReceiptAsync(transaction, permit, CancellationToken.None);
         }
         finally
         {
