@@ -176,7 +176,7 @@ internal sealed class SharedRedisConnection : IAsyncDisposable, IDisposable
         }
 
         throw new InvalidOperationException(
-            "Synchronous distributed cache operations require an open Redis connection (warm the cache with an async call such as RefreshAsync first, return a completed Task from ConnectionMultiplexerFactory, or configure RedisConnectionString).");
+            "Synchronous distributed cache operations require an open Redis connection, a completed Task from ConnectionMultiplexerFactory, or a RedisConnectionString.");
     }
 
     private IConnectionMultiplexer PublishSyncOpen(IConnectionMultiplexer opened)

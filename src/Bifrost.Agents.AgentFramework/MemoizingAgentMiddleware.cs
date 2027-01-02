@@ -92,15 +92,6 @@ public sealed class MemoizingAgentChatClient : DelegatingChatClient
     private static readonly JsonTypeInfo<ChatResponse> ChatResponseTypeInfo =
         (JsonTypeInfo<ChatResponse>)AIJsonUtilities.DefaultOptions.GetTypeInfo(typeof(ChatResponse));
 
-    private static readonly JsonWriterOptions PromptDigestWriterOptions = new()
-    {
-        Indented = AIJsonUtilities.DefaultOptions.WriteIndented,
-        IndentCharacter = AIJsonUtilities.DefaultOptions.IndentCharacter,
-        IndentSize = AIJsonUtilities.DefaultOptions.IndentSize,
-        NewLine = AIJsonUtilities.DefaultOptions.NewLine,
-        Encoder = AIJsonUtilities.DefaultOptions.Encoder,
-    };
-
     /// <summary>
     /// Initializes a new instance of the <see cref="MemoizingAgentChatClient"/> class wrapping <paramref name="innerClient"/>.
     /// </summary>
@@ -309,7 +300,7 @@ public sealed class MemoizingAgentChatClient : DelegatingChatClient
 
     internal static string ComputePromptDigest(ChatMessage[] messages)
     {
-        using var writerScope = PooledJsonWriterScope.Rent(PromptDigestWriterOptions);
+        using var writerScope = PooledJsonWriterScope.RentDefaultEscaping();
         JsonSerializer.Serialize(writerScope.Writer, messages, ChatMessagesTypeInfo);
         writerScope.Writer.Flush();
         return Utf8Sha256.HexLower(writerScope.WrittenSpan);

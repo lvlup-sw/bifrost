@@ -472,7 +472,7 @@ public sealed class BifrostFusionCacheTests
     }
 
     [Test]
-    public async Task BifrostRedisBufferDistributedCache_RetainsSingleAsyncFactoryTaskAndAllowsSyncAfterRefreshAsync()
+    public async Task BifrostRedisBufferDistributedCache_RetainsSingleAsyncFactoryTaskAndAllowsSyncAfterAsyncOpen()
     {
         int factoryCalls = 0;
         var pending = new TaskCompletionSource<IConnectionMultiplexer>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -494,9 +494,9 @@ public sealed class BifrostFusionCacheTests
         await Assert.That(() => cache.Get("k")).Throws<InvalidOperationException>();
         await Assert.That(factoryCalls).IsEqualTo(1);
 
-        var warmTask = cache.RefreshAsync("warmup");
+        var asyncRead = cache.GetAsync("k");
         pending.SetResult(fakeMultiplexer);
-        await warmTask;
+        await Assert.That(await asyncRead).IsNull();
 
         await Assert.That(cache.Get("k")).IsNull();
         await Assert.That(factoryCalls).IsEqualTo(1);
@@ -987,6 +987,14 @@ public sealed class BifrostFusionCacheTests
 
         var stepKey = store.Keys.Single(static k => k.Contains("step-mp:", StringComparison.Ordinal));
         await Assert.That(store.GetRawWire(stepKey)[0]).IsEqualTo(BifrostBufferFusionCacheSerializer.LaneRawBinary);
+
+        using var beliefStore1 = new HybridBeliefStore(cache1, NullLogger<HybridBeliefStore>.Instance);
+        using var beliefStore2 = new HybridBeliefStore(cache2, NullLogger<HybridBeliefStore>.Instance);
+        await beliefStore1.UpdateBeliefAsync("agent-mp", "Planning", success: true);
+        var restoredBeliefs = await beliefStore2.GetBeliefsForAgentAsync("agent-mp");
+        await Assert.That(restoredBeliefs.Value.Count).IsEqualTo(1);
+        await Assert.That(store.GetRawWire("belief:idx:agent:")[0]).IsEqualTo(BifrostBufferFusionCacheSerializer.LaneMemoryPack);
+        await Assert.That(store.GetRawWire("belief:idx:cat:")[0]).IsEqualTo(BifrostBufferFusionCacheSerializer.LaneMemoryPack);
     }
 
     [Test]

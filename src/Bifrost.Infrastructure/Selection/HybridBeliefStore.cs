@@ -5,8 +5,6 @@
 // =============================================================================
 
 using System.ComponentModel;
-using System.Text.Json;
-using System.Text.Json.Serialization;
 
 using Bifrost.Abstractions;
 using Bifrost.Buffers;
@@ -16,6 +14,8 @@ using Bifrost.Primitives;
 using Bifrost.Selection;
 
 using BitFaster.Caching;
+
+using MemoryPack;
 
 using Microsoft.Extensions.Caching.Hybrid;
 
@@ -49,7 +49,7 @@ namespace Bifrost.Infrastructure.Selection;
 /// membership, and an index stays live as long as the beliefs it lists.
 /// </para>
 /// </remarks>
-public sealed class HybridBeliefStore : IBeliefStore, IDisposable
+public sealed partial class HybridBeliefStore : IBeliefStore, IDisposable
 {
     private const int StripeCount = 64;
     private const int MembershipCacheCapacity = 4_096;
@@ -408,51 +408,6 @@ public sealed class HybridBeliefStore : IBeliefStore, IDisposable
     }
 
     [ImmutableObject(true)]
-    [JsonConverter(typeof(BeliefIndexSetJsonConverter))]
-    internal sealed record BeliefIndexSet(string[] Items);
-
-    private sealed class BeliefIndexSetJsonConverter : JsonConverter<BeliefIndexSet>
-    {
-        public override BeliefIndexSet? Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
-        {
-            if (reader.TokenType == JsonTokenType.Null)
-            {
-                return null;
-            }
-
-            if (reader.TokenType != JsonTokenType.StartArray)
-            {
-                throw new JsonException("Expected JSON array for belief index set.");
-            }
-
-            var items = new List<string>();
-            while (reader.Read() && reader.TokenType != JsonTokenType.EndArray)
-            {
-                if (reader.TokenType != JsonTokenType.String || reader.GetString() is not { } element)
-                {
-                    throw new JsonException("Expected string element in belief index set.");
-                }
-
-                items.Add(element);
-            }
-
-            if (reader.TokenType != JsonTokenType.EndArray)
-            {
-                throw new JsonException("Unterminated JSON array for belief index set.");
-            }
-
-            return new BeliefIndexSet(items.ToArray());
-        }
-
-        public override void Write(Utf8JsonWriter writer, BeliefIndexSet value, JsonSerializerOptions options)
-        {
-            writer.WriteStartArray();
-            for (var i = 0; i < value.Items.Length; i++)
-            {
-                writer.WriteStringValue(value.Items[i]);
-            }
-
-            writer.WriteEndArray();
-        }
-    }
+    [MemoryPackable]
+    internal sealed partial record BeliefIndexSet(string[] Items);
 }

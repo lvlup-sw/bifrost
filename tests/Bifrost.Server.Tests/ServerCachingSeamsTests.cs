@@ -449,7 +449,7 @@ public sealed class ServerCachingSeamsTests
     }
 
     [Test]
-    public async Task BindStartContent_PreservesRelaxedEscapingByteCompatibilityWithServerWireJson()
+    public async Task BindStartContent_UsesCanonicalDefaultEscapedDigest()
     {
         var request = new ServerWorkflowStartRequest
         {
@@ -460,8 +460,12 @@ public sealed class ServerCachingSeamsTests
             InitialState = MakeOrderStateEnvelope("tenant-é", count: 3),
         };
 
-        string legacyJson = JsonSerializer.Serialize(request with { OperationKey = null }, ServerWireJson.Options);
-        string expectedKey = "op-key-1" + ServerWorkflowRuntime.StartContentMark + Bifrost.Buffers.Utf8Sha256.HexLower(legacyJson);
+        var canonicalOptions = new JsonSerializerOptions(ServerWireJson.Options)
+        {
+            Encoder = System.Text.Encodings.Web.JavaScriptEncoder.Default,
+        };
+        string canonicalJson = JsonSerializer.Serialize(request with { OperationKey = null }, canonicalOptions);
+        string expectedKey = "op-key-1" + ServerWorkflowRuntime.StartContentMark + Bifrost.Buffers.Utf8Sha256.HexLower(canonicalJson);
 
         var bound = ServerWorkflowRuntime.BindStartContent(request);
         await Assert.That(bound.OperationKey).IsEqualTo(expectedKey);

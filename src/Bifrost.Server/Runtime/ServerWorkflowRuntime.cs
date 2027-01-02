@@ -1043,7 +1043,7 @@ public sealed partial class ServerWorkflowRuntime
             return request;
         }
 
-        using var contentWriter = Bifrost.Buffers.PooledJsonWriterScope.Rent(Bifrost.Buffers.PooledJsonWriterScope.DefaultRelaxedOptions);
+        using var contentWriter = Bifrost.Buffers.PooledJsonWriterScope.RentDefaultEscaping();
         JsonSerializer.Serialize(contentWriter.Writer, request with { OperationKey = null }, WireOptions);
         return request with { OperationKey = key + StartContentMark + Bifrost.Buffers.Utf8Sha256.HexLower(contentWriter.WrittenSpan) };
     }
@@ -1103,7 +1103,7 @@ public sealed partial class ServerWorkflowRuntime
     internal async ValueTask<ServerWorkflowSnapshot> StartWithDeadlineAsync(
         string tenant, ServerWorkflowStartRequest request, DateTimeOffset deadline, CancellationToken cancellationToken)
     {
-        using var identityWriter = Bifrost.Buffers.PooledJsonWriterScope.Rent(Bifrost.Buffers.PooledJsonWriterScope.DefaultRelaxedOptions);
+        using var identityWriter = Bifrost.Buffers.PooledJsonWriterScope.RentDefaultEscaping();
         JsonSerializer.Serialize(identityWriter.Writer, request, WireOptions);
         string identity = "start-v1:" + Bifrost.Buffers.Utf8Sha256.HexLower(identityWriter.WrittenSpan);
         var snapshot = await this.StartWorkflowAsync(

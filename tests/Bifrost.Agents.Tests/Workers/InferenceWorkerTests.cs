@@ -419,8 +419,13 @@ public sealed class InferenceWorkerTests
     }
 
     [Test]
-    public async Task ChatAgentProvider_ComputePromptDigest_MatchesAIJsonUtilitiesDefaultOptionsBytes()
+    public async Task ChatAgentProvider_ComputePromptDigest_UsesCompactDefaultEscapedCanonicalBytes()
     {
+        var compactDefaultOptions = new JsonSerializerOptions(AIJsonUtilities.DefaultOptions)
+        {
+            WriteIndented = false,
+            Encoder = System.Text.Encodings.Web.JavaScriptEncoder.Default,
+        };
         ChatMessage[][] cases =
         [
             [new ChatMessage(ChatRole.User, "hello")],
@@ -432,7 +437,7 @@ public sealed class InferenceWorkerTests
 
         foreach (var messages in cases)
         {
-            string expectedJson = JsonSerializer.Serialize(messages, AIJsonUtilities.DefaultOptions);
+            string expectedJson = JsonSerializer.Serialize(messages, compactDefaultOptions);
             string expectedDigest = Bifrost.Buffers.Utf8Sha256.HexLower(expectedJson);
 
             await Assert.That(ChatAgentProvider<string, string, string>.ComputePromptDigest(messages)).IsEqualTo(expectedDigest);

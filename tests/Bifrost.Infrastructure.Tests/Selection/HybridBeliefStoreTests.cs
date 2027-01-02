@@ -178,36 +178,36 @@ public sealed class HybridBeliefStoreTests
     }
 
     [Test]
-    public async Task HybridBeliefStore_DecodesPreUpgradeStringArrayIndexesAndRefreshesIndexTtlOnFirstProcessWrite()
+    public async Task HybridBeliefStore_RefreshesExistingIndexTtlOnFirstProcessWriteAndSkipsWithinWindow()
     {
         var sharedL2 = new SharedBytesDistributedCache();
 
-        var legacyServices = new ServiceCollection();
-        legacyServices.AddSingleton<Microsoft.Extensions.Caching.Distributed.IDistributedCache>(sharedL2);
-        legacyServices.AddHybridCache();
-        using (var legacySp = legacyServices.BuildServiceProvider())
+        var initialServices = new ServiceCollection();
+        initialServices.AddSingleton<Microsoft.Extensions.Caching.Distributed.IDistributedCache>(sharedL2);
+        initialServices.AddHybridCache();
+        using (var initialSp = initialServices.BuildServiceProvider())
         {
-            var legacyCache = legacySp.GetRequiredService<HybridCache>();
-            await legacyCache.SetAsync<string[]>("belief:idx:agent:12:agent-legacy", ["Planning"], HybridBeliefStore.WriteOptions);
-            await legacyCache.SetAsync<string[]>("belief:idx:cat:8:Planning", ["agent-legacy"], HybridBeliefStore.WriteOptions);
-            await legacyCache.SetAsync(
-                "belief:12:agent-legacy:Planning",
-                new AgentBelief { AgentId = "agent-legacy", TaskCategory = "Planning", Alpha = 2, Beta = 1, ObservationCount = 1 },
-                HybridBeliefStore.WriteOptions);
+            using var initialStore = new HybridBeliefStore(
+                initialSp.GetRequiredService<HybridCache>(),
+                NullLogger<HybridBeliefStore>.Instance);
+            await initialStore.UpdateBeliefAsync("agent-restart", "Planning", success: true);
         }
 
-        var upgradedServices = new ServiceCollection();
-        upgradedServices.AddSingleton<Microsoft.Extensions.Caching.Distributed.IDistributedCache>(sharedL2);
-        upgradedServices.AddHybridCache();
-        using var upgradedSp = upgradedServices.BuildServiceProvider();
-        var recording = new RecordingHybridCache(upgradedSp.GetRequiredService<HybridCache>());
+        var restartedServices = new ServiceCollection();
+        restartedServices.AddSingleton<Microsoft.Extensions.Caching.Distributed.IDistributedCache>(sharedL2);
+        restartedServices.AddHybridCache();
+        using var restartedSp = restartedServices.BuildServiceProvider();
+        var recording = new RecordingHybridCache(restartedSp.GetRequiredService<HybridCache>());
         using var restartedStore = new HybridBeliefStore(recording, NullLogger<HybridBeliefStore>.Instance);
 
-        await restartedStore.UpdateBeliefAsync("agent-legacy", "Planning", success: true);
+        await restartedStore.UpdateBeliefAsync("agent-restart", "Planning", success: true);
         await Assert.That(recording.Writes.Count(static w => w.Key.StartsWith("belief:idx:", StringComparison.Ordinal))).IsEqualTo(2);
 
-        await restartedStore.UpdateBeliefAsync("agent-legacy", "Review", success: true);
-        var byAgent = (await restartedStore.GetBeliefsForAgentAsync("agent-legacy")).Value;
+        await restartedStore.UpdateBeliefAsync("agent-restart", "Planning", success: false);
+        await Assert.That(recording.Writes.Count(static w => w.Key.StartsWith("belief:idx:", StringComparison.Ordinal))).IsEqualTo(2);
+
+        await restartedStore.UpdateBeliefAsync("agent-restart", "Review", success: true);
+        var byAgent = (await restartedStore.GetBeliefsForAgentAsync("agent-restart")).Value;
         await Assert.That(byAgent.Select(static b => b.TaskCategory)).IsEquivalentTo(["Planning", "Review"]);
     }
 

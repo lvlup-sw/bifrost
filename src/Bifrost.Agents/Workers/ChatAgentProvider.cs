@@ -15,14 +15,6 @@ public sealed class ChatAgentProvider<TRequest, TEvidence, TResult> : IAgentProv
         (JsonTypeInfo<ChatMessage[]>)AIJsonUtilities.DefaultOptions.GetTypeInfo(typeof(ChatMessage[]));
     private static readonly JsonTypeInfo<ChatResponse> ChatResponseTypeInfo =
         (JsonTypeInfo<ChatResponse>)AIJsonUtilities.DefaultOptions.GetTypeInfo(typeof(ChatResponse));
-    private static readonly JsonWriterOptions PromptDigestWriterOptions = new()
-    {
-        Indented = AIJsonUtilities.DefaultOptions.WriteIndented,
-        IndentCharacter = AIJsonUtilities.DefaultOptions.IndentCharacter,
-        IndentSize = AIJsonUtilities.DefaultOptions.IndentSize,
-        NewLine = AIJsonUtilities.DefaultOptions.NewLine,
-        Encoder = AIJsonUtilities.DefaultOptions.Encoder,
-    };
 
     private readonly IChatClient client;
     private readonly Func<AgentContext<TRequest, TEvidence>, IEnumerable<ChatMessage>> messages;
@@ -88,7 +80,7 @@ public sealed class ChatAgentProvider<TRequest, TEvidence, TResult> : IAgentProv
 
     internal static string ComputePromptDigest(ChatMessage[] promptMessages)
     {
-        using var writer = Bifrost.Buffers.PooledJsonWriterScope.Rent(PromptDigestWriterOptions);
+        using var writer = Bifrost.Buffers.PooledJsonWriterScope.RentDefaultEscaping();
         JsonSerializer.Serialize(writer.Writer, promptMessages, ChatMessagesTypeInfo);
         writer.Writer.Flush();
         return Utf8Sha256.HexLower(writer.WrittenSpan);

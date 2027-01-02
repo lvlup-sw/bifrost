@@ -640,8 +640,13 @@ public sealed class DurableAgentFrameworkTests
     }
 
     [Test]
-    public async Task ComputePromptDigest_MatchesAIJsonUtilitiesDefaultOptionsBytesForAsciiAndUnicodePrompts()
+    public async Task ComputePromptDigest_UsesCompactDefaultEscapedCanonicalBytes()
     {
+        var compactDefaultOptions = new JsonSerializerOptions(AIJsonUtilities.DefaultOptions)
+        {
+            WriteIndented = false,
+            Encoder = System.Text.Encodings.Web.JavaScriptEncoder.Default,
+        };
         ChatMessage[][] cases =
         [
             [new ChatMessage(ChatRole.User, "hello")],
@@ -653,7 +658,7 @@ public sealed class DurableAgentFrameworkTests
 
         foreach (var messages in cases)
         {
-            string expectedJson = JsonSerializer.Serialize(messages, AIJsonUtilities.DefaultOptions);
+            string expectedJson = JsonSerializer.Serialize(messages, compactDefaultOptions);
             string expectedDigest = Convert.ToHexStringLower(
                 System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(expectedJson)));
 

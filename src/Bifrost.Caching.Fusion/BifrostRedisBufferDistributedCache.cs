@@ -23,7 +23,6 @@ namespace Bifrost.Caching.Fusion;
 /// <remarks>
 /// Entries use a single fixed Redis TTL (<c>min(absolute, sliding)</c> at write time) tailored for FusionCache's
 /// self-framed <see cref="IBufferDistributedCache"/> payloads without per-read <c>EXPIRE</c> round-trips.
-/// <see cref="RefreshAsync"/> warms the underlying multiplexer connection when not yet open.
 /// </remarks>
 internal sealed class BifrostRedisBufferDistributedCache : IBufferDistributedCache, IAsyncDisposable, IDisposable
 {
@@ -215,11 +214,11 @@ internal sealed class BifrostRedisBufferDistributedCache : IBufferDistributedCac
     public void Refresh(string key) => ArgumentNullException.ThrowIfNull(key);
 
     /// <inheritdoc/>
-    public async Task RefreshAsync(string key, CancellationToken token = default)
+    public Task RefreshAsync(string key, CancellationToken token = default)
     {
         ArgumentNullException.ThrowIfNull(key);
         token.ThrowIfCancellationRequested();
-        _ = await GetDatabaseAsync(token);
+        return Task.CompletedTask;
     }
 
     /// <inheritdoc/>
@@ -347,7 +346,7 @@ internal sealed class BifrostRedisBufferDistributedCache : IBufferDistributedCac
         }
 
         throw new InvalidOperationException(
-            "Synchronous distributed cache operations require an open Redis connection (warm the cache with an async call such as RefreshAsync first, return a completed Task from ConnectionMultiplexerFactory, or configure RedisConnectionString).");
+            "Synchronous distributed cache operations require an open Redis connection, a completed Task from ConnectionMultiplexerFactory, or a RedisConnectionString.");
     }
 
     private Task<IConnectionMultiplexer> GetOrStartReconnectTask(CancellationToken token)
