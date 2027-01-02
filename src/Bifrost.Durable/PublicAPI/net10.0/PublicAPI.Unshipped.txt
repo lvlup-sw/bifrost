@@ -7,6 +7,7 @@ Bifrost.Durable.Workflow.Supervisor.WorkerIsolationIdentity.Tenant.get -> string
 Bifrost.Durable.Workflow.Supervisor.WorkerIsolationIdentity.Tenant.init -> void
 Bifrost.Durable.Workflow.Supervisor.WorkerIsolationIdentity.WorkerIdentity.get -> string!
 Bifrost.Durable.Workflow.Supervisor.WorkerIsolationIdentity.WorkerIdentity.init -> void
+Bifrost.Durable.Workflow.Supervisor.WorkerIsolationIdentity.WorkerIsolationIdentity() -> void
 Bifrost.Durable.Workflow.Supervisor.WorkerPlacement
 Bifrost.Durable.Workflow.Supervisor.WorkerPlacementRegistration
 static Bifrost.Durable.Workflow.Supervisor.WorkerPlacement.Isolated(Bifrost.Services.VersionedKey! job, Bifrost.Durable.Workflow.Supervisor.WorkerIsolationIdentity! identity) -> Bifrost.Durable.Workflow.Supervisor.WorkerPlacement!
