@@ -30,6 +30,7 @@ export default defineConfig({
   },
   integrations: [
     starlight({
+      disable404Route: true,
       title: 'Bifrost',
       description: 'Durable jobs and workflows on PostgreSQL',
       logo: {

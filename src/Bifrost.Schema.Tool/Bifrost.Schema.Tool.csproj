@@ -8,7 +8,11 @@
     <Description>Inspect, plan and apply Bifrost PostgreSQL migrations.</Description>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../Shared/BifrostTransport/DiscoveryContracts.cs" Link="Shared/DiscoveryContracts.cs" />
     <None Include="../Bifrost.Schema/README.md" Pack="true" PackagePath="\" />
+    <ProjectReference Include="../Bifrost/Bifrost.csproj" />
+    <ProjectReference Include="../Bifrost.Platform.Contracts/Bifrost.Platform.Contracts.csproj" />
     <ProjectReference Include="../Bifrost.Schema/Bifrost.Schema.csproj" />
   </ItemGroup>
+  <Import Project="../Shared/Buffers/Utf8Sha256.props" />
 </Project>

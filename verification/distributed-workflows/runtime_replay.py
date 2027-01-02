@@ -1,9 +1,11 @@
 """Feed only raw, local integration-test observations to both models."""
 import copy
+import hashlib
 import json
 import os
 from pathlib import Path
 import subprocess
+import xml.etree.ElementTree as ET
 
 ROOT = Path(__file__).resolve().parent
 
@@ -13,7 +15,54 @@ def _load_frames(path):
     return data["frames"] if isinstance(data, dict) and "frames" in data else data
 
 
-def capture(work, logs):
+def _binaries(folder, suite, revision):
+    required = {"Bifrost.dll", "Bifrost.Durable.dll", suite + ".dll"}
+    if suite == "Bifrost.Server.Tests":
+        required.add("Bifrost.Server.dll")
+    files = {}
+    for path in sorted(folder.glob("Bifrost*.dll")):
+        binary = path.read_bytes()
+        if path.name in required and ("+" + revision).encode() not in binary:
+            raise ValueError(f"Stale runtime binary {path} for {revision}")
+        files[path.name] = hashlib.sha256(binary).hexdigest()
+    if not required <= files.keys():
+        raise ValueError(f"Incomplete {suite} build, missing {sorted(required - files.keys())}")
+    return {"revision": revision, "files": files}
+
+
+def _check_tests(path, methods):
+    root = ET.parse(path).getroot()
+    rows = root.findall(".//{*}UnitTestResult")
+    names = {row.attrib["testName"].split("(")[0] for row in rows}
+    counts = root.find(".//{*}Counters")
+    if (not rows or names != set(methods) or counts is None
+            or any(row.get("outcome") != "Passed" for row in rows)
+            or any(int(counts.get(k, -1)) != len(rows) for k in ("total", "executed", "passed"))):
+        raise ValueError(f"Incomplete or unsuccessful runtime capture in {path}, methods differ by {names ^ set(methods)}")
+
+
+def _run_tests(project, methods, work, logs, no_build):
+    repo = ROOT.parents[1]
+    suite = Path(project).stem
+    results = ((logs or work) / suite).resolve()
+    results.mkdir(exist_ok=False)
+    cmd = ["dotnet", "run", "-c", "Release", "--project", project, "--"]
+    if no_build:
+        folder = repo / Path(project).parent / "bin/Release/net10.0"
+        revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+        identity = _binaries(folder, suite, revision)
+        (results / "binaries.json").write_text(json.dumps(identity, indent=2) + "\n")
+        cmd = ["dotnet", str(folder / (suite + ".dll"))]
+    subprocess.run([*cmd, "--maximum-parallel-tests", "1", "--treenode-filter",
+                    "/*/*/*/(" + "|".join(methods) + ")", "--report-trx", "--report-trx-filename", "capture.trx",
+                    "--results-directory", str(results)], cwd=repo,
+                   env={**os.environ, "BIFROST_MODEL_CAPTURE": str(work)}, check=True)
+    _check_tests(results / "capture.trx", methods)
+    if no_build and _binaries(folder, suite, revision) != identity:
+        raise ValueError(f"Runtime binaries changed while capturing {suite}")
+
+
+def capture(work, logs, no_build=False):
     if not os.environ.get("BIFROST_ALLOCATION_TEST_CONN"):
         raise SystemExit("Set BIFROST_ALLOCATION_TEST_CONN to a disposable local PostgreSQL database")
     if not os.environ.get("BIFROST_RECOVERY_CONTROL_TEST_CONN"):
@@ -38,17 +87,11 @@ def capture(work, logs):
                "MultiCellEscrowConservesCapacityUnderRetriesFreezesAndOnlineResize",
                "CrossDomainInvocationAndReplyAreExactlyOnceUnderDuplicatesReorderingCrashesAndSupersededVisits",
                "BucketOwnershipMovePreservesSingleWriterZeroLostWritesAndUncertainChargesAcrossInterruptions")
-    subprocess.run(["dotnet", "run", "-c", "Release", "--project", project, "--",
-                    "--maximum-parallel-tests", "1", "--treenode-filter",
-                    "/*/*/*/(" + "|".join(methods) + ")"], cwd=ROOT.parents[1],
-                   env={**os.environ, "BIFROST_MODEL_CAPTURE": str(work)}, check=True)
+    _run_tests(project, methods, work, logs, no_build)
     server = "tests/Bifrost.Server.Tests/Bifrost.Server.Tests.csproj"
-    subprocess.run(["dotnet", "run", "-c", "Release", "--project", server, "--",
-                    "--maximum-parallel-tests", "1", "--treenode-filter",
-                    "/*/*/*/(IndependentProbeRecoversCommittedTimerAfterProcessLoss|"
-                    "ACommittedDispatchWakesWhenTheRecoverySweepCanAdmitIt|"
-                    "FetchWaitsForAnAdmittedPermitBeforeConsultingTheLedger)"],
-                   cwd=ROOT.parents[1], env={**os.environ, "BIFROST_MODEL_CAPTURE": str(work)}, check=True)
+    _run_tests(server, ("IndependentProbeRecoversCommittedTimerAfterProcessLoss",
+                        "ACommittedDispatchWakesWhenTheRecoverySweepCanAdmitIt",
+                        "FetchWaitsForAnAdmittedPermitBeforeConsultingTheLedger"), work, logs, no_build)
     frames = [_load_frames(work / f"{name}.json")
               for name in ("lease", "barrier", "turns", "epochs", "admission", "replies",
                            "Elastic", "Protected", "resize", "reclaim32", "reclaim160", "pacing",

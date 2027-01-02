@@ -11,9 +11,15 @@ internal static class Program
 {
     public static async Task<int> Main(string[] args)
     {
-        if (args is not (["status" or "plan", _] or ["apply", _, _] or ["verify-approval-drain", _, _, _, _] or ["verify-dependency-drain", _, _, _, _, _]))
+        if (args is ["preflight", "workflow", "--target-manifest", _] or ["target-manifest", "workflow", "--registrations", _])
         {
-            Console.Error.WriteLine("Usage: bifrost-schema status|plan STORE or bifrost-schema apply STORE MIGRATION or bifrost-schema verify-approval-drain DOCUMENT_SCHEMA RUN_ID APPROVAL_ID GRAPH_DIGEST or bifrost-schema verify-dependency-drain SOURCE_SCHEMA KEY MAXIMUM BURST STARTS_PER_SECOND");
+            return await WorkflowPreflight.RunAsync(args[0], args[3]);
+        }
+
+        if (args is not (["status" or "plan", _] or ["apply", _, _] or ["apply", _, _, "--exclusive"] or ["verify-approval-drain", _, _, _, _] or ["verify-dependency-drain", _, _, _, _, _]))
+        {
+            Console.Error.WriteLine("Usage: bifrost-schema status|plan STORE or bifrost-schema apply STORE MIGRATION [--exclusive] or bifrost-schema verify-approval-drain DOCUMENT_SCHEMA RUN_ID APPROVAL_ID GRAPH_DIGEST or bifrost-schema verify-dependency-drain SOURCE_SCHEMA KEY MAXIMUM BURST STARTS_PER_SECOND");
+            Console.Error.WriteLine("       bifrost-schema target-manifest workflow --registrations FILE or bifrost-schema preflight workflow --target-manifest FILE");
             return 64;
         }
 
@@ -75,7 +81,9 @@ internal static class Program
             SchemaPlan plan;
             if (operation == "apply")
             {
-                plan = await SchemaMigrator.UpgradeAsync(args[1], args[2], tx, cancel.Token);
+                plan = args.Length == 4
+                    ? await SchemaMigrator.UpgradeExclusiveAsync(args[1], args[2], tx, cancel.Token)
+                    : await SchemaMigrator.UpgradeAsync(args[1], args[2], tx, cancel.Token);
             }
             else
             {

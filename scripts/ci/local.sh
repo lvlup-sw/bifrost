@@ -63,6 +63,9 @@ while (( $# )); do
   shift
 done
 
+pull_flags=()
+if [[ $pull == false ]]; then pull_flags+=(--pull=never); fi
+
 for tool in git jq python3; do
   command -v "$tool" >/dev/null || die "$tool is required"
 done
@@ -118,7 +121,7 @@ cleanup() {
   if [[ -d $merge && $list == false ]]; then
     # In rootless engines the owner of the host checkout maps to container root.
     # Chowning to the numeric host uid would transfer ownership to a subordinate uid.
-    "$engine" run --rm --entrypoint sh -v "$merge:$merge" -v "$common:$common" \
+    "$engine" run "${pull_flags[@]}" --rm --entrypoint sh -v "$merge:$merge" -v "$common:$common" \
       "$image_for_chown" -c '
         if [ "$(stat -c %u "$2")" = "$3" ]; then
           chown -R --from=0 "$3:$4" "$1" "$2"
@@ -154,16 +157,24 @@ if [[ $trunk == true ]]; then
   pipeline="$state/trunk-pipeline.yml"
   git show "$base:.buildkite/pipeline.yml" >"$pipeline"
 fi
+# 3.115 validates that the token option is nonempty even in dry-run mode.
+# Isolate the parser from any inherited job, endpoint or credentials.
+local_agent() {
+  mkdir -p "$state/agent-home"
+  env -i PATH="$PATH" HOME="$state/agent-home" TZ=UTC \
+    BUILDKITE_AGENT_ACCESS_TOKEN=offline-parser BUILDKITE_AGENT_ENDPOINT=http://127.0.0.1:1 \
+    buildkite-agent "$@"
+}
 agent_ok() {
   local version
   command -v buildkite-agent >/dev/null || return 1
-  version=$(buildkite-agent --version | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -n1)
+  version=$(local_agent --version | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -n1)
   [[ -n $version ]] || return 1
   [[ $(printf '%s\n3.115.0\n' "$version" | sort -V | head -n1) == 3.115.0 ]]
 }
 if agent_ok; then
   parser='buildkite-agent'
-  (cd "$merge" && buildkite-agent pipeline upload --dry-run --format json --no-interpolation \
+  (cd "$merge" && local_agent pipeline upload --dry-run --format json --no-interpolation \
     --changed-files-path "$changed" "$pipeline") >"$dry_run"
 else
   parser='local_pipeline.py (install buildkite-agent 3.115+ for the exact parser)'
@@ -188,9 +199,9 @@ if [[ -n ${BIFROST_CONTROL_CHECKOUT:-} ]]; then
   note "Checking the pipeline against $BIFROST_CONTROL_CHECKOUT/ci/policy.json"
   (cd "$BIFROST_CONTROL_CHECKOUT" && python3 -m ci.workloads.pipeline_policy "$dry_run" --source "$pipeline") \
     || die 'the pipeline breaks ci/policy.json; PR admission would refuse it'
-elif "$engine" run --rm --entrypoint test "$policy_image" -f /opt/pilot/ci/workloads/pipeline_policy.py 2>/dev/null; then
+elif "$engine" run "${pull_flags[@]}" --rm --entrypoint test "$policy_image" -f /opt/pilot/ci/workloads/pipeline_policy.py 2>/dev/null; then
   note 'Checking the pipeline against the policy baked into the image'
-  "$engine" run --rm -v "$state:$state:ro" -v "$merge:$merge:ro" --entrypoint python3 "$policy_image" \
+  "$engine" run "${pull_flags[@]}" --rm -v "$state:$state:ro" -v "$merge:$merge:ro" --entrypoint python3 "$policy_image" \
     -m ci.workloads.pipeline_policy "$dry_run" --source "$pipeline" \
     || die 'the pipeline breaks ci/policy.json; PR admission would refuse it'
 else
@@ -209,7 +220,7 @@ run_in_image() {
   # run_in_image NAME IMAGE TIMEOUT_MINUTES QUEUE ENV_JSON SCRIPT
   local name=$1 image=$2 minutes=$3 queue=$4 env_json=$5 script=$6 args=() cpus memory status
   if [[ -z ${has_cli[$image]+set} ]]; then
-    if "$engine" run --rm --entrypoint sh "$image" -c 'command -v docker' >/dev/null 2>&1; then
+    if "$engine" run "${pull_flags[@]}" --rm --entrypoint sh "$image" -c 'command -v docker' >/dev/null 2>&1; then
       has_cli[$image]=yes
     else
       has_cli[$image]=no
@@ -247,7 +258,7 @@ run_in_image() {
   watchdog=
   rm -f "$expired"
   current=$name
-  "$engine" run "${args[@]}" --entrypoint bash "$image" -e -c "$script" &
+  "$engine" run "${pull_flags[@]}" "${args[@]}" --entrypoint bash "$image" -e -c "$script" &
   local job=$!
   if [[ -n $minutes && $minutes != null ]]; then
     (

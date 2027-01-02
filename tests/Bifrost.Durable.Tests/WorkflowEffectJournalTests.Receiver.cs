@@ -1,10 +1,11 @@
-using System.Diagnostics;
 using Bifrost.Durable.Workflow.Effects;
 
 namespace Bifrost.Durable.Tests;
 
 public sealed partial class WorkflowCoordinatorTests
 {
+    private const string PendingSend = "BIFROST_TEST_PENDING_SEND";
+
     [Test]
     [Property("Consumer", "160")]
     public async Task DeploymentReplayKeepsEffectIdentity()
@@ -43,10 +44,9 @@ public sealed partial class WorkflowCoordinatorTests
     [Property("Consumer", "162")]
     public async Task ShutdownAfterExternalCommit()
     {
-        const string variable = "BIFROST_TEST_PENDING_SEND";
         using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(1));
         var token = timeout.Token;
-        if (Environment.GetEnvironmentVariable(variable) is { } destination)
+        if (Environment.GetEnvironmentVariable(PendingSend) is { } destination)
         {
             using var http = new HttpClient();
             using var response = await http.PostAsync(new Uri(destination), null, token);
@@ -62,23 +62,7 @@ public sealed partial class WorkflowCoordinatorTests
             var grant = await fixture.Effects.AuthorizeExternalAsync(claim, intent, token);
             await Assert.That(grant.Disposition).IsEqualTo(WorkflowEffectDisposition.SendAuthorized);
             var effect = grant.Case!;
-            var info = new ProcessStartInfo("dotnet") { UseShellExecute = false };
-            info.ArgumentList.Add(typeof(WorkflowCoordinatorTests).Assembly.Location);
-            info.ArgumentList.Add("--treenode-filter");
-            info.ArgumentList.Add("/*/*/WorkflowCoordinatorTests/" + nameof(ShutdownAfterExternalCommit));
-            info.Environment[variable] = new Uri(receiver.Address, $"/{effect.Id:D}?action={mode}").AbsoluteUri;
-            using var sender = Bifrost.Tests.Shared.AsyncResourceStack.StartTrackedProcess(info)!;
-            try
-            {
-                await receiver.Committed.WaitAsync(token);
-                await Assert.That(sender.HasExited).IsFalse();
-            }
-            finally
-            {
-                ReleaseResources(sender);
-                await sender.WaitForExitAsync(token);
-            }
-
+            await InterruptProviderProcessAsync(receiver, effect.Id, mode, token);
             var recovery = await fixture.Effects.AuthorizeExternalAsync(claim, intent, token);
             await Assert.That(recovery.Disposition).IsEqualTo(WorkflowEffectDisposition.Existing);
             await Assert.That(recovery.Case!.Id).IsEqualTo(effect.Id);
@@ -99,11 +83,6 @@ public sealed partial class WorkflowCoordinatorTests
             await Assert.That(retry.Case!.Observation).IsEqualTo(observation);
             await Assert.That(receiver.Requests.Length).IsEqualTo(mode == "hold" ? 2 : 1);
             await Assert.That(await receiver.CountAsync(token)).IsEqualTo(1L);
-        }
-
-        static void ReleaseResources(Process sender)
-        {
-            if (!sender.HasExited) sender.Kill(entireProcessTree: true);
         }
     }
 }

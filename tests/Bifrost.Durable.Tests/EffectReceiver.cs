@@ -17,6 +17,7 @@ internal sealed class EffectReceiver : IAsyncDisposable
     private readonly WorkflowTransactionTests.OwnedDatabase database;
     private readonly NpgsqlDataSource source;
     private readonly ConcurrentQueue<Guid> requests = new();
+    private readonly TaskCompletionSource before = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly TaskCompletionSource committed = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly TaskCompletionSource reply = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -32,6 +33,7 @@ internal sealed class EffectReceiver : IAsyncDisposable
     }
 
     internal Uri Address => new(this.app.Urls.Single());
+    internal Task BeforeAcceptance => this.before.Task;
     internal Task Committed => this.committed.Task;
     internal Guid[] Requests => this.requests.ToArray();
 
@@ -101,6 +103,13 @@ internal sealed class EffectReceiver : IAsyncDisposable
     private async Task<IResult> ReceiveAsync(Guid key, string action, HttpResponse response, CancellationToken token)
     {
         this.requests.Enqueue(key);
+        if (action == "before")
+        {
+            this.before.TrySetResult();
+            await this.reply.Task.WaitAsync(token);
+            return Results.Conflict();
+        }
+
         if (action == "reject") return Results.Conflict();
         if (action == "throttle")
         {
@@ -109,7 +118,7 @@ internal sealed class EffectReceiver : IAsyncDisposable
         }
 
         await using var insert = this.source.CreateCommand("INSERT INTO writes VALUES ($1) ON CONFLICT DO NOTHING");
-        PgParamBuilder.For(insert.Parameters).Uuid(action == "unkeyed" ? Guid.NewGuid() : key);
+        PgParamBuilder.For(insert.Parameters).Uuid(action is "unkeyed" or "unprotected" ? Guid.NewGuid() : key);
         await insert.ExecuteNonQueryAsync(token);
         this.committed.TrySetResult();
         if (action == "large") return Results.Bytes(System.Security.Cryptography.RandomNumberGenerator.GetBytes(4 * 1024 * 1024));

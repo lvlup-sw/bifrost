@@ -27,6 +27,7 @@
     "contracts/sdk/test/conventions.test.mjs",
     "contracts/sdk/test/fetch.test.mjs",
     "contracts/sdk/test/fixtures/controller.mjs",
+    "contracts/sdk/test/fixtures/case-jobs.mjs",
     "contracts/sdk/test/fixtures/fetch.mjs",
     "contracts/sdk/test/fixtures/host.mjs",
     "contracts/sdk/test/package.test.mjs",
