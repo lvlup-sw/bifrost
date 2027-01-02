@@ -97,6 +97,112 @@ public sealed class ManagedRecoveryEpochTests
     }
 
     [Test]
+    public async Task SharedHighWaterRequiresAnExplicitStore()
+    {
+        await using var workload = BifrostNpgsqlDataSourceDefaults.CreatePooled("Host=127.0.0.1;Port=1");
+        var options = new ManagedRecoveryOptions { Installation = "shared", RequireSharedHighWater = true };
+        await Assert.That(() => new ManagedRecoveryRuntimeGate(workload, options)).Throws<ArgumentException>();
+    }
+
+    [Test]
+    [PostgresAllocatorTests.SkipIfNoAllocationDatabase]
+    public async Task SharedHighWaterAllowsOnlyAnEmptyFirstStartAndNeverRebuildsADeletedFloor()
+    {
+        var connection = await CreateDatabaseAsync(Primary);
+        try
+        {
+            await using var workload = BifrostNpgsqlDataSourceDefaults.CreatePooled(connection);
+            var store = new SharedFloor();
+            var options = SharedOptions(store);
+            var initial = new ManagedRecoveryRuntimeGate(workload, options);
+            var first = await initial.StartAsync();
+            await Assert.That(store.Value).IsEqualTo(first.Value);
+            var moved = await initial.RecordRestoreAsync();
+            await Assert.That(moved.Value).IsGreaterThan(first.Value);
+            await Assert.That(store.Value).IsEqualTo(moved.Value);
+            var mark = await initial.ReadRestoreMarkAsync() ?? throw new InvalidOperationException("No restore mark.");
+            store.Value = null;
+            await Assert.ThrowsAsync<RecoveryGateException>(() => initial.ClearRestoreAsync(mark));
+            store.Value = moved.Value + 1;
+            await Assert.ThrowsAsync<RecoveryGateException>(() => initial.RecordRestoreAsync());
+            await Assert.ThrowsAsync<RecoveryGateException>(() => initial.ClearRestoreAsync(mark));
+            var stale = new ManagedRecoveryRuntimeGate(workload, options);
+            await Assert.That(await stale.ClearRestoreAsync(mark)).IsFalse();
+            await Assert.That(await initial.ReadRestoreMarkAsync()).IsEqualTo(mark);
+            store.Value = moved.Value;
+            await Assert.That(await initial.ClearRestoreAsync(mark)).IsTrue();
+            var writes = store.Writes;
+            foreach (var missing in new long?[] { null, first.Value })
+            {
+                store.Value = missing;
+                var replacement = new ManagedRecoveryRuntimeGate(workload, options);
+                await Assert.ThrowsAsync<RecoveryGateException>(() => replacement.StartAsync());
+                await Assert.ThrowsAsync<RecoveryGateException>(() => replacement.RecordRestoreAsync());
+                await Assert.ThrowsAsync<RecoveryGateException>(() => initial.RecordRestoreAsync());
+                await Assert.ThrowsAsync<RecoveryGateException>(() => initial.EnterWorkerAsync(moved, default).AsTask());
+                await Assert.That(replacement.CurrentEpoch).IsNull();
+                await Assert.That(store.Value).IsEqualTo(missing);
+                await Assert.That(store.Writes).IsEqualTo(writes);
+            }
+
+            store.Value = moved.Value;
+            var verified = new ManagedRecoveryRuntimeGate(workload, options);
+            await Assert.That(await verified.StartAsync()).IsEqualTo(moved);
+            await Assert.That(await verified.ReadRestoreMarkAsync()).IsNull();
+        }
+        finally
+        {
+            await DropDatabaseAsync(connection);
+        }
+    }
+
+    [Test]
+    [PostgresAllocatorTests.SkipIfNoAllocationDatabase]
+    public async Task SharedHighWaterPreservesRestoreDetectionWhenAHostReplacesTheDatabase()
+    {
+        var connection = await CreateDatabaseAsync(Primary);
+        try
+        {
+            await using var workload = BifrostNpgsqlDataSourceDefaults.CreatePooled(connection);
+            var store = new SharedFloor { Value = 9 };
+            var gate = new ManagedRecoveryRuntimeGate(workload, SharedOptions(store));
+            var epoch = await gate.StartAsync();
+            await Assert.That(epoch.Value).IsEqualTo(10);
+            await Assert.That(store.Value).IsEqualTo(10);
+            await Assert.That(await gate.ReadRestoreMarkAsync()).IsNotNull();
+            await Assert.ThrowsAsync<RecoveryGateException>(() => gate.EnterWorkerAsync(epoch, default).AsTask());
+        }
+        finally
+        {
+            await DropDatabaseAsync(connection);
+        }
+    }
+
+    private static ManagedRecoveryOptions SharedOptions(IManagedRecoveryHighWater store) => new()
+    {
+        Installation = "shared",
+        RequireSharedHighWater = true,
+        HighWater = store,
+        RecoveryWindow = TimeSpan.FromDays(7),
+    };
+
+    private sealed class SharedFloor : IManagedRecoveryHighWater
+    {
+        internal long? Value { get; set; }
+        internal int Writes { get; private set; }
+
+        public ValueTask<long?> ReadAsync(string installation, CancellationToken cancellationToken = default) =>
+            ValueTask.FromResult(this.Value);
+
+        public ValueTask WriteAsync(RecoveryEpoch epoch, CancellationToken cancellationToken = default)
+        {
+            this.Writes++;
+            this.Value = Math.Max(this.Value ?? 0, epoch.Value);
+            return ValueTask.CompletedTask;
+        }
+    }
+
+    [Test]
     [PostgresAllocatorTests.SkipIfNoAllocationDatabase]
     public async Task StartAsync_TwoHosts_JoinOneEpoch()
     {

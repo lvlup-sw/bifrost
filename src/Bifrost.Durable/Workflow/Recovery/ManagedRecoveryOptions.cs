@@ -40,6 +40,13 @@ public sealed class ManagedRecoveryOptions
     /// <summary>Gets or sets the independent high-water mark store. Null keeps the default file store under <see cref="HighWaterDirectory"/>.</summary>
     public IManagedRecoveryHighWater? HighWater { get; set; }
 
+    /// <summary>Gets or sets whether an existing installation needs a shared high-water mark at least as high as the recorded epoch.</summary>
+    /// <remarks>
+    /// Enable this for a store shared across all host generations. A new installation may start with both stores empty.
+    /// A missing or regressed mark for a known installation requires independent operator evidence before another join.
+    /// </remarks>
+    public bool RequireSharedHighWater { get; set; }
+
     /// <summary>Gets or sets the directory of the default file high-water store. Null uses the application base directory.</summary>
     public string? HighWaterDirectory { get; set; }
 

@@ -45,6 +45,11 @@ public sealed partial class ManagedRecoveryRuntimeGate : IRecoveryRuntimeGate
             throw new ArgumentOutOfRangeException(nameof(options), "The commit acknowledgment is not a defined value.");
         }
 
+        if (options.RequireSharedHighWater && options.HighWater is null)
+        {
+            throw new ArgumentException("Register the shared managed high-water store before starting recovery.", nameof(options));
+        }
+
         this.workload = workload;
         this.options = options;
         this.highWater = options.HighWater ?? new FileManagedRecoveryHighWater(options.HighWaterDirectory ?? AppContext.BaseDirectory);

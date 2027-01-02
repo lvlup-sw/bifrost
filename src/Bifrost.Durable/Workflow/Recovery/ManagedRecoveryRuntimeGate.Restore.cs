@@ -30,16 +30,38 @@ public sealed partial class ManagedRecoveryRuntimeGate
 
     private async Task<bool> MarkRestoreAsync(CancellationToken cancellationToken)
     {
-        var floor = Math.Max(await this.highWater.ReadAsync(this.options.Installation, cancellationToken) ?? 0L, this.CurrentEpoch?.Value ?? 0L);
+        var mark = await this.ReadRestoreFloorAsync(cancellationToken);
+        var floor = Math.Max(mark ?? 0L, this.CurrentEpoch?.Value ?? 0L);
+        var next = this.options.RequireSharedHighWater ? checked(floor + 1) : 0L;
         await using var command = this.workload.CreateCommand("""
             UPDATE bifrost_allocation.managed_epoch
             SET epoch = GREATEST(epoch, $2) + 1, moved_at = clock_timestamp(), restored_at = clock_timestamp()
-            WHERE installation = $1
+            WHERE installation = $1 AND (NOT $3 OR epoch <= $2)
             """);
         PgParamBuilder.For(command.Parameters)
             .Text(this.options.Installation)
-            .BigInt(floor);
-        return await command.ExecuteNonQueryAsync(cancellationToken) == 1;
+            .BigInt(floor)
+            .Bool(this.options.RequireSharedHighWater);
+        var changed = await command.ExecuteNonQueryAsync(cancellationToken) == 1;
+        if (changed && this.options.RequireSharedHighWater)
+        {
+            await this.highWater.WriteAsync(new RecoveryEpoch(this.options.Installation, next), cancellationToken);
+        }
+
+        return changed;
+    }
+
+    private async ValueTask<long?> ReadRestoreFloorAsync(CancellationToken cancellationToken)
+    {
+        var mark = await this.highWater.ReadAsync(this.options.Installation, cancellationToken);
+        var current = this.CurrentEpoch;
+        this.RequireRecordedFloor(mark, current?.Value ?? 1L);
+        if (this.options.RequireSharedHighWater && current is not null && mark != current.Value)
+        {
+            throw new RecoveryGateException("The managed epoch changed before the restore operation.");
+        }
+
+        return mark;
     }
 
     /// <summary>Clears the restore mark after the operator confirmed that no rewound effect remains unobserved.</summary>
@@ -48,13 +70,15 @@ public sealed partial class ManagedRecoveryRuntimeGate
     /// <returns>True when the reviewed mark was still set and is now clear. False when no mark or a later mark is set.</returns>
     public async Task<bool> ClearRestoreAsync(DateTimeOffset reviewed, CancellationToken cancellationToken = default)
     {
+        var floor = this.options.RequireSharedHighWater ? await this.ReadRestoreFloorAsync(cancellationToken) : null;
         await using var command = this.workload.CreateCommand("""
             UPDATE bifrost_allocation.managed_epoch SET restored_at = NULL
-            WHERE installation = $1 AND restored_at = $2
+            WHERE installation = $1 AND restored_at = $2 AND ($3::bigint IS NULL OR epoch = $3)
             """);
         PgParamBuilder.For(command.Parameters)
             .Text(this.options.Installation)
-            .TimestampTz(reviewed.UtcDateTime);
+            .TimestampTz(reviewed.UtcDateTime)
+            .BigInt(floor);
         return await command.ExecuteNonQueryAsync(cancellationToken) == 1;
     }
 

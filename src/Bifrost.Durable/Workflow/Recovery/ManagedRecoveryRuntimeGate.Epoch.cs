@@ -208,6 +208,7 @@ public sealed partial class ManagedRecoveryRuntimeGate
         var installation = this.options.Installation;
         var generation = await this.ReadGenerationAsync(cancellationToken);
         var mark = await this.highWater.ReadAsync(installation, cancellationToken);
+        this.RequireRecordedFloor(mark, this.CurrentEpoch?.Value);
         await using var connectionScope = await WorkflowConnectionScope.OpenAsync(this.workload, cancellationToken);
         var connection = connectionScope.Connection;
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
@@ -258,6 +259,7 @@ public sealed partial class ManagedRecoveryRuntimeGate
             }
         }
 
+        this.RequireRecordedFloor(mark, prior);
         long floor = Math.Max(mark ?? 0, this.CurrentEpoch?.Value ?? 0);
         bool restored = prior is null ? floor > 0 : prior < floor;
         bool moved = prior is null || restored || !recorded!.SameServer(server);
@@ -303,7 +305,7 @@ public sealed partial class ManagedRecoveryRuntimeGate
 
         await FencedCommit.CommitOnceAsync(transaction, cancellationToken);
         var epoch = new RecoveryEpoch(installation, next);
-        await this.highWater.WriteAsync(epoch, cancellationToken);
+        await this.ConfirmFloorAsync(epoch, mark, cancellationToken);
         var previous = this.Adopt(epoch, cancellationToken);
         if (preflight && !server.HasSystemIdentifier)
         {
@@ -363,6 +365,7 @@ public sealed partial class ManagedRecoveryRuntimeGate
             recorded = ReadIdentity(pg, 1, pg.StringOrNull(4), inRecovery: false);
         }
 
+        this.RequireRecordedFloor(mark, row);
         if (row < Math.Max(mark ?? 0, this.CurrentEpoch?.Value ?? 0) || !recorded.SameServer(server))
         {
             return false;
@@ -370,7 +373,7 @@ public sealed partial class ManagedRecoveryRuntimeGate
 
         await FencedCommit.CommitOnceAsync(transaction, cancellationToken);
         var epoch = new RecoveryEpoch(this.options.Installation, row);
-        await this.highWater.WriteAsync(epoch, cancellationToken);
+        await this.ConfirmFloorAsync(epoch, mark, cancellationToken);
         var previous = this.Adopt(epoch, cancellationToken);
         if (previous is null || previous.Value == row)
         {
@@ -381,6 +384,33 @@ public sealed partial class ManagedRecoveryRuntimeGate
         Renewals.Add(1);
         LogRenewed(this.logger, this.options.Installation, previous.Value, row, false);
         return true;
+    }
+
+    private void RequireRecordedFloor(long? mark, long? known)
+    {
+        if (this.options.RequireSharedHighWater && (mark is < 1 || (known is { } minimum && (mark is null || mark < minimum))))
+        {
+            throw new RecoveryGateException("The shared high-water mark is missing or behind the known epoch. Reconcile the independent store.");
+        }
+    }
+
+    private async ValueTask ConfirmFloorAsync(RecoveryEpoch epoch, long? mark, CancellationToken cancellationToken)
+    {
+        if (!this.options.RequireSharedHighWater)
+        {
+            await this.highWater.WriteAsync(epoch, cancellationToken);
+            return;
+        }
+
+        if (mark != epoch.Value)
+        {
+            await this.highWater.WriteAsync(epoch, cancellationToken);
+        }
+
+        if (await this.highWater.ReadAsync(epoch.Installation, cancellationToken) != epoch.Value)
+        {
+            throw new RecoveryGateException("The shared high-water store did not confirm the exact managed epoch.");
+        }
     }
 
     /// <summary>Publishes the epoch unless the renewal deadline passed, so a late renewal never replaces the current epoch.</summary>

@@ -1,2 +1,4 @@
 #nullable enable
+Bifrost.Durable.Workflow.Recovery.ManagedRecoveryOptions.RequireSharedHighWater.get -> bool
+Bifrost.Durable.Workflow.Recovery.ManagedRecoveryOptions.RequireSharedHighWater.set -> void
 Bifrost.Durable.Workflow.Supervisor.InProcessWorkerLauncher.EnforcesRecoveryEpoch.get -> bool
