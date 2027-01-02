@@ -24,13 +24,19 @@ The `configure` delegate runs once. The validated result is what `IOptions<Bifro
 
 | Setting | Default | Why |
 | --- | --- | --- |
+| `MemoryCacheSizeLimit` / `MemoryCacheCompactionPercentage` | `10_000` / `0.10` | Bounds L1 residency while trimming 10% instead of 25% to cut compaction latency spikes. |
+| `CacheKeyPrefix` / `RedisInstanceName` | `null` / `bifrost:` | Avoids double `"bifrost:bifrost:"` prefixing and string concatenation; `StackExchangeRedisCache` writes `RedisInstanceName` directly to the socket buffer. |
 | `DistributedCacheSoftTimeout` / `HardTimeout` | 100 ms / 1 s | Measured L2 p99 is at or below 5 ms. A slow L2 call falls back to a fail-safe value and does not hold up the request. |
+| `DistributedCacheCircuitBreakerDuration` / `BackplaneCircuitBreakerDuration` | 2 s / 2 s | Fails fast during Redis outages instead of waiting on timeouts for every miss. |
 | `AllowBackgroundDistributedCacheOperations` / `AllowBackgroundBackplaneOperations` | on | A write returns once L1 holds the value. |
-| `EnableAutoRecovery` | on | L2 writes and backplane notifications that failed during an outage are replayed once the server is back. |
+| `EnableAutoRecovery` / `AutoRecoveryMaxItems` / `AutoRecoveryDelay` | on / `10_000` / 2.5 s | Bounds queued recovery items during prolonged outages and drains them once nodes reconnect. |
 | `WaitForInitialBackplaneSubscribe` | on | A node does not serve until it receives invalidations. |
+| `DisableTagging` | off | Opt-in switch to skip tag checks on reads when a host never calls `RemoveByTagAsync` or `Clear`. |
 | `BackplaneChannelPrefix` | `bifrost:{service}` | Services sharing one server do not receive each other's invalidations. Give services the same prefix only when they deliberately share entries. |
 | `Protocol` | the StackExchange.Redis default (RESP3) | Set `RedisProtocol.Resp2`, or `protocol=resp2` in the string, behind a proxy that rejects `HELLO 3`. |
 | `EnableDistributedLocker` | off | See below. |
+
+The package wires a three-lane pooled `IBufferFusionCacheSerializer` (`0x01` raw binary/UTF-8 for `ImmutableCacheBytes`, `byte[]`, and `string`; `0x02` `MemoryPack`; `0x03` `System.Text.Json`) over `IBufferDistributedCache`, and routes key prefixes via `DefaultEntryOptionsProvider`: `imm:`, `emb:`, `step-json:`, and `step-mp:` skip backplane notifications; `ptr:` disables fail-safe with a 250 ms L2 hard timeout; and `qry:` disables fail-safe and L2 writes with a 10 s L1 TTL and 500 ms jitter.
 
 ### The distributed locker
 

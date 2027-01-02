@@ -1,0 +1,220 @@
+<svg viewBox="0 0 1280 760" width="1280" height="760" role="img" aria-labelledby="fcp-title fcp-desc" xmlns="http://www.w3.org/2000/svg">
+  <title id="fcp-title">Technically Optimal FusionCache 2.11.0 Settings &amp; Implementation Plan</title>
+  <desc id="fcp-desc">Top band presents the optimal global FusionCache 2.11.0, MemoryCache, and RESP settings. Middle band presents the four workload entry profiles routed via DefaultEntryOptionsProvider. Bottom band presents the four-phase implementation sequence and verification gates.</desc>
+  <style>
+    .paper { fill: #FCF9F4; }
+    .mask { fill: #FCF9F4; }
+    .zone { fill: none; stroke-width: 1.2; }
+    .zone-g { stroke: #212E5E; stroke-width: 1.45; }
+    .zone-p { stroke: #DF752C; stroke-width: 1.45; stroke-dasharray: 5 4; }
+    .zone-s { stroke: #A9AFCB; stroke-width: 1.25; }
+    .n { fill: #FFFFFF; stroke: #212E5E; stroke-width: 1.2; }
+    .n-focal { fill: #FBE7D6; stroke: #DF752C; stroke-width: 1.55; }
+    .n-store { fill: #F2ECE2; stroke: #212E5E; stroke-width: 1.2; }
+    .n-soft { fill: #F7F2EA; stroke: #4A5478; stroke-width: 1.15; }
+    .tt { font: 600 20px Georgia, serif; fill: #212E5E; letter-spacing: -0.015em; }
+    .kicker { font: 700 11px "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace; fill: #B85A1C; letter-spacing: 0.12em; }
+    .zl { font: 700 11.5px "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace; fill: #212E5E; letter-spacing: 0.08em; }
+    .zsub { font: 10.5px "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace; fill: #4A5478; }
+    .eb { font: 700 10px "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace; fill: #B85A1C; text-anchor: middle; letter-spacing: 0.05em; }
+    .eb-navy { font: 700 10px "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace; fill: #212E5E; text-anchor: middle; letter-spacing: 0.05em; }
+    .nm { font: 700 13.8px "Figtree", ui-sans-serif, system-ui, -apple-system, sans-serif; fill: #212E5E; text-anchor: middle; }
+    .sb { font: 10.4px "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace; fill: #4A5478; text-anchor: middle; }
+    .lg { font: 11.5px "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace; fill: #4A5478; }
+    .pill-bg { fill: #F2ECE2; }
+    .pill-num { font: 700 10.5px "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace; fill: #B85A1C; text-anchor: middle; }
+    .bd-new { fill: #DF752C; }
+    .bd-navy { fill: #212E5E; }
+    .bt { font: 700 8.8px "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace; fill: #FFFFFF; letter-spacing: 0.07em; text-anchor: middle; }
+    .ar-main { fill: none; stroke: #DF752C; stroke-width: 1.85; }
+    .ar-navy { fill: none; stroke: #212E5E; stroke-width: 1.7; }
+    .ah-main { fill: #DF752C; }
+    .ah-navy { fill: #212E5E; }
+    .hair { stroke: #C9CDE0; stroke-width: 1; }
+    .lvlup-body { fill: #2E2438; }
+    .lvlup-shade { fill: #1A1023; }
+    .lvlup-wing { fill: #E45A22; }
+    .lvlup-wing-shade { fill: #C0450C; }
+  </style>
+
+  <defs>
+    <marker id="fcp-arrow-main" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon class="ah-main" points="0 0, 8 3, 0 6"/></marker>
+    <marker id="fcp-arrow-navy" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon class="ah-navy" points="0 0, 8 3, 0 6"/></marker>
+    <clipPath id="fcp-lvlup-body-clip"><path d="M14.23 40.23L7.77 33.77Q6 32 7.77 30.23L15.73 22.27Q17.5 20.5 19.27 22.27L38.23 41.23Q40 43 40 45.5L40 55.5Q40 58 37.5 58L26.5 58Q24 58 24 55.5L24 36.5Q24 34 22.23 35.77L17.77 40.23Q16 42 14.23 40.23Z"/></clipPath>
+    <clipPath id="fcp-lvlup-underside-zone"><path d="M-8 -8L72 -8L72 72L-8 72ZM-8 72L-8 55L19 28L24 33L24 72Z" clip-rule="evenodd"/></clipPath>
+    <clipPath id="fcp-lvlup-wing-clip"><path d="M23.77 14.23L30.23 7.77Q32 6 33.77 7.77L56.23 30.23Q58 32 56.23 33.77L49.77 40.23Q48 42 46.23 40.23L23.77 17.77Q22 16 23.77 14.23Z"/></clipPath>
+  </defs>
+
+  <rect class="paper" width="1280" height="760"/>
+
+  <!-- Masthead -->
+  <g transform="translate(16, 12) scale(0.25)">
+    <rect width="128" height="128" rx="28" fill="#212E5E"/>
+    <path fill="#ED8236" d="M 16.2 47.2 Q 64 31.2 111.8 47.2 Q 114.5 48.1 113.5 50.8 L 111.8 56.6 Q 111.0 59.2 108.3 58.3 Q 64 43.6 19.7 58.3 Q 17.0 59.2 16.2 56.6 L 14.5 50.8 Q 13.5 48.1 16.2 47.2 Z"/>
+    <path fill="#FCF9F4" fill-rule="evenodd" d="M 15 66.5 Q 15 64.2 17.2 63.5 Q 64 48.5 110.8 63.5 Q 113 64.2 113 66.5 L 113 97.5 Q 113 101 109.5 101 L 97.5 101 Q 94.2 101 93.7 97.8 C 89 72, 39 72, 34.3 97.8 Q 33.8 101 30.5 101 L 18.5 101 Q 15 101 15 97.5 Z M 24.5 70.2 Q 34 66.8 44 64.8 L 44 75.5 C 36.2 78.5, 29.5 83.8, 24.5 90.5 Z M 103.5 70.2 Q 94 66.8 84 64.8 L 84 75.5 C 91.8 78.5, 98.5 83.8, 103.5 90.5 Z"/>
+  </g>
+  <text class="tt" x="60" y="35">Optimal FusionCache 2.11.0 Settings, Workload Profiles &amp; Rollout Plan</text>
+  <text class="kicker" x="1232" y="32" text-anchor="end">BIFROST BY LVLUP</text>
+  <g transform="translate(1242, 16) scale(0.34375)">
+    <path class="lvlup-body" d="M14.23 40.23L7.77 33.77Q6 32 7.77 30.23L15.73 22.27Q17.5 20.5 19.27 22.27L38.23 41.23Q40 43 40 45.5L40 55.5Q40 58 37.5 58L26.5 58Q24 58 24 55.5L24 36.5Q24 34 22.23 35.77L17.77 40.23Q16 42 14.23 40.23Z"/>
+    <path class="lvlup-wing" d="M23.77 14.23L30.23 7.77Q32 6 33.77 7.77L56.23 30.23Q58 32 56.23 33.77L49.77 40.23Q48 42 46.23 40.23L23.77 17.77Q22 16 23.77 14.23Z"/>
+    <g clip-path="url(#fcp-lvlup-body-clip)" class="lvlup-shade">
+      <path d="M-8 -8L72 -8L72 72L-8 72ZM3.77 30.77L10.23 37.23Q12 39 13.77 37.23L18.23 32.77Q20 31 20 33.5L20 52.5Q20 55 22.5 55L33.5 55Q36 55 36 52.5L36 42.5Q36 40 34.23 38.23L15.27 19.27Q13.5 17.5 11.73 19.27L3.77 27.23Q2 29 3.77 30.77Z" fill-rule="evenodd" clip-path="url(#fcp-lvlup-underside-zone)"/>
+      <path d="M12.5 38.5L18.73 32.27Q20.5 30.5 22.27 32.27L22.94 32.94Q24 34 24 35.5L24 46L4 46Z"/>
+    </g>
+    <path class="lvlup-wing-shade" d="M-8 -8L72 -8L72 72L-8 72ZM26.23 4.77L19.77 11.23Q18 13 19.77 14.77L42.23 37.23Q44 39 45.77 37.23L52.23 30.77Q54 29 52.23 27.23L29.77 4.77Q28 3 26.23 4.77Z" fill-rule="evenodd" clip-path="url(#fcp-lvlup-wing-clip)"/>
+  </g>
+  <line class="hair" x1="16" y1="54" x2="1264" y2="54"/>
+
+  <!-- BAND 1: Global Engine & L1/L2 Baseline -->
+  <rect class="zone zone-g" x="16" y="72" width="1248" height="178" rx="10"/>
+  <text class="zl" x="30" y="120">01 · GLOBAL</text>
+  <text class="zl" x="30" y="136">2.11.0 BASELINE</text>
+  <text class="zsub" x="30" y="156">out-of-the-box</text>
+  <text class="zsub" x="30" y="171">defaults in</text>
+  <text class="zsub" x="30" y="186">AddBifrost-</text>
+  <text class="zsub" x="30" y="201">FusionCache</text>
+
+  <!-- 4 Global Cards -->
+  <rect class="n" x="172" y="96" width="256" height="134" rx="8"/>
+  <text class="eb-navy" x="300" y="115">L1 MEMORY &amp; KEY HYGIENE</text>
+  <text class="nm" x="300" y="135">Zero-Concat Isolated L1</text>
+  <text class="sb" x="300" y="154">SizeLimit = 10,000 (keyed L1)</text>
+  <text class="sb" x="300" y="170">CompactionPercentage = 0.10</text>
+  <text class="sb" x="300" y="186">CacheKeyPrefix = null (0 concat)</text>
+  <text class="sb" x="300" y="202">SkipAutoCloneImmutable = true</text>
+  <rect class="bd-new" x="352" y="88" width="68" height="16" rx="8"/>
+  <text class="bt" x="386" y="99">UPDATED</text>
+
+  <rect class="n-focal" x="446" y="96" width="262" height="134" rx="8"/>
+  <text class="eb" x="577" y="115">L2 BUFFER &amp; SERIALIZATION</text>
+  <text class="nm" x="577" y="135">IBufferDistributedCache</text>
+  <text class="sb" x="577" y="154">PreferSyncSerialization = true</text>
+  <text class="sb" x="577" y="170">3-Lane IBufferFusionSerializer:</text>
+  <text class="sb" x="577" y="186">0x01 Binary · 0x02 MemoryPack</text>
+  <text class="sb" x="577" y="202">0x03 Utf8Json · RedisPrefix only</text>
+  <rect class="bd-new" x="632" y="88" width="68" height="16" rx="8"/>
+  <text class="bt" x="666" y="99">2.11 NEW</text>
+
+  <rect class="n-focal" x="726" y="96" width="256" height="134" rx="8"/>
+  <text class="eb" x="854" y="115">OUTAGE CIRCUIT BREAKERS</text>
+  <text class="nm" x="854" y="135">Bounded Fast-Fail &amp; Drain</text>
+  <text class="sb" x="854" y="154">L2Soft / Hard = 100ms / 1s</text>
+  <text class="sb" x="854" y="170">L2CircuitBreaker = 2s (was 0!)</text>
+  <text class="sb" x="854" y="186">BackplaneBreaker = 2s (was 0!)</text>
+  <text class="sb" x="854" y="202">AutoRecoveryMaxItems = 10,000</text>
+  <rect class="bd-new" x="906" y="88" width="68" height="16" rx="8"/>
+  <text class="bt" x="940" y="99">HARDENED</text>
+
+  <rect class="n-store" x="1000" y="96" width="246" height="134" rx="8"/>
+  <text class="eb-navy" x="1123" y="115">RESP MULTIPLEXER &amp; TAGS</text>
+  <text class="nm" x="1123" y="135">RESP3 + Optional No-Tag</text>
+  <text class="sb" x="1123" y="154">1 shared mux: L2 + BP + Lock</text>
+  <text class="sb" x="1123" y="170">WaitForInitialSubscribe = true</text>
+  <text class="sb" x="1123" y="186">DisableTagging = opt-in true</text>
+  <text class="sb" x="1123" y="202">(skips __fc_t:* global tag probe)</text>
+
+  <!-- BAND 2: Per-Workload Entry Profiles via DefaultEntryOptionsProvider -->
+  <rect class="zone zone-p" x="16" y="268" width="1248" height="196" rx="10"/>
+  <text class="zl" x="30" y="324">02 · WORKLOAD</text>
+  <text class="zl" x="30" y="340">PROFILES</text>
+  <text class="zsub" x="30" y="360">routed by key</text>
+  <text class="zsub" x="30" y="375">prefix through</text>
+  <text class="zsub" x="30" y="390">DefaultEntry-</text>
+  <text class="zsub" x="30" y="405">OptionsProvider</text>
+
+  <rect class="n-focal" x="172" y="292" width="256" height="152" rx="8"/>
+  <text class="eb" x="300" y="311">PROFILE A · IMMUTABLE DIGESTS</text>
+  <text class="nm" x="300" y="331">Server IR &amp; StateDigest</text>
+  <text class="sb" x="300" y="351">L2 = 24h · L1 = 1m (no 2x RAM)</text>
+  <text class="sb" x="300" y="367">IsFailSafeEnabled = true (24h)</text>
+  <text class="sb" x="300" y="383">JitterMaxDuration = 0s</text>
+  <text class="sb" x="300" y="399">SkipBackplaneNotifs = true</text>
+  <text class="sb" x="300" y="415">(0 pub/sub fanout on SHA-256!)</text>
+  <rect class="bd-navy" x="344" y="284" width="76" height="16" rx="8"/>
+  <text class="bt" x="382" y="295">KEY: imm:*</text>
+
+  <rect class="n" x="446" y="292" width="262" height="152" rx="8"/>
+  <text class="eb-navy" x="577" y="311">PROFILE B · CATALOG POINTERS</text>
+  <text class="nm" x="577" y="331">Activations &amp; Deployments</text>
+  <text class="sb" x="577" y="351">L2 = 5m · L1 = 5m</text>
+  <text class="sb" x="577" y="367">IsFailSafeEnabled = false</text>
+  <text class="sb" x="577" y="383">L2HardTimeout = 250ms -&gt; PG</text>
+  <text class="sb" x="577" y="399">EnableBackplaneNotifs = true</text>
+  <text class="sb" x="577" y="415">(post-commit RemoveAsync &lt;1ms)</text>
+  <rect class="bd-navy" x="624" y="284" width="76" height="16" rx="8"/>
+  <text class="bt" x="662" y="295">KEY: ptr:*</text>
+
+  <rect class="n" x="726" y="292" width="256" height="152" rx="8"/>
+  <text class="eb-navy" x="854" y="311">PROFILE C · EXTERNAL :QUERY</text>
+  <text class="nm" x="854" y="331">Lock-Free Run Snapshots</text>
+  <text class="sb" x="854" y="351">L1 = 5-15s · SkipL2 = true</text>
+  <text class="sb" x="854" y="367">(0 L2 write tax on step loop!)</text>
+  <text class="sb" x="854" y="383">IsFailSafeEnabled = false</text>
+  <text class="sb" x="854" y="399">EnableBackplaneNotifs = true</text>
+  <text class="sb" x="854" y="415">bypassed by internal commands</text>
+  <rect class="bd-navy" x="898" y="284" width="76" height="16" rx="8"/>
+  <text class="bt" x="936" y="295">KEY: qry:*</text>
+
+  <rect class="n-soft" x="1000" y="292" width="246" height="152" rx="8"/>
+  <text class="eb-navy" x="1123" y="311">PROFILE D · WORKER COMPUTE</text>
+  <text class="nm" x="1123" y="331">Embeddings vs. Heavy LLM</text>
+  <text class="sb" x="1123" y="351">Embeddings: L2=7d, L1=1m,</text>
+  <text class="sb" x="1123" y="367">DistLock=off, SkipBP=true</text>
+  <text class="sb" x="1123" y="386">Heavy LLM: DistLock=on (10s),</text>
+  <text class="sb" x="1123" y="402">BgL2=false, SkipBP=true,</text>
+  <text class="sb" x="1123" y="418">EagerRefresh=null (no re-bill)</text>
+
+  <!-- BAND 3: 4-Phase Implementation Sequence -->
+  <rect class="zone zone-s" x="16" y="482" width="1248" height="184" rx="10"/>
+  <text class="zl" x="30" y="544">03 · ROLLOUT</text>
+  <text class="zl" x="30" y="560">PHASES</text>
+  <text class="zsub" x="30" y="580">clean cutover</text>
+  <text class="zsub" x="30" y="595">(U-21, U-22,</text>
+  <text class="zsub" x="30" y="610">U-23, U-9)</text>
+
+  <path class="ar-main" d="M412,574 H446" marker-end="url(#fcp-arrow-main)"/>
+  <path class="ar-main" d="M686,574 H720" marker-end="url(#fcp-arrow-main)"/>
+  <path class="ar-navy" d="M960,574 H994" marker-end="url(#fcp-arrow-navy)"/>
+
+  <rect class="n-focal" x="172" y="508" width="240" height="132" rx="8"/>
+  <rect class="pill-bg" x="184" y="518" width="24" height="16" rx="8"/><text class="pill-num" x="196" y="530">P1</text>
+  <text class="nm" x="302" y="531">FusionCache 2.11 Core</text>
+  <text class="sb" x="292" y="553">Bump 2.11.0 + enroll MemoryPack</text>
+  <text class="sb" x="292" y="569">ImmutableCacheBytes envelope</text>
+  <text class="sb" x="292" y="585">3-Lane IBufferFusionSerializer</text>
+  <text class="sb" x="292" y="601">Breaker/Compaction/Prefix opts</text>
+  <text class="sb" x="292" y="617">+ PublicAPI.Unshipped (10 &amp; 11)</text>
+
+  <rect class="n" x="446" y="508" width="240" height="132" rx="8"/>
+  <rect class="pill-bg" x="458" y="518" width="24" height="16" rx="8"/><text class="pill-num" x="470" y="530">P2</text>
+  <text class="nm" x="576" y="531">Consumer Zero-Clone</text>
+  <text class="sb" x="566" y="553">SkipBackplaneNotifs routing</text>
+  <text class="sb" x="566" y="569">for content-addressed keys;</text>
+  <text class="sb" x="566" y="585">verify CachingEmbeddingProvider</text>
+  <text class="sb" x="566" y="601">&amp; StepExecutionLedgers pay</text>
+  <text class="sb" x="566" y="617">0 Base64 &amp; 0 byte[] L2 churn</text>
+
+  <rect class="n" x="720" y="508" width="240" height="132" rx="8"/>
+  <rect class="pill-bg" x="732" y="518" width="24" height="16" rx="8"/><text class="pill-num" x="744" y="530">P3</text>
+  <text class="nm" x="850" y="531">Server &amp; Durable Seam</text>
+  <text class="sb" x="840" y="553">Bound ServerProgramPlanner &amp;</text>
+  <text class="sb" x="840" y="569">WorkflowProgramResolver w/ Lru;</text>
+  <text class="sb" x="840" y="585">wire optional HybridCache? L2</text>
+  <text class="sb" x="840" y="601">for ProgramDigest UTF-8 bytes</text>
+  <text class="sb" x="840" y="617">&amp; post-commit pointer evict</text>
+
+  <rect class="n-store" x="994" y="508" width="252" height="132" rx="8"/>
+  <rect class="pill-bg" x="1006" y="518" width="24" height="16" rx="8"/><text class="pill-num" x="1018" y="530">P4</text>
+  <text class="nm" x="1130" y="531">Analyzers &amp; Fast Gates</text>
+  <text class="sb" x="1120" y="553">Optional BFI021 ban on raw</text>
+  <text class="sb" x="1120" y="569">new MemoryCache / FusionCache;</text>
+  <text class="sb" x="1120" y="585">spy IBufferDistributedCache,</text>
+  <text class="sb" x="1120" y="601">Architecture + Analyzer suites,</text>
+  <text class="sb" x="1120" y="617">scripts/ci/fast-gates.sh</text>
+
+  <!-- Footer -->
+  <line class="hair" x1="16" y1="686" x2="1264" y2="686"/>
+  <text class="lg" x="16" y="712">Key 2.11.0 Win: DefaultEntryOptionsProvider applies SkipBackplaneNotifications = true and IsFailSafeEnabled = false by key prefix,</text>
+  <text class="lg" x="16" y="734">giving Microsoft HybridCache consumers full FusionCache per-workload semantics with zero ZiggyCreatures package coupling.</text>
+</svg>

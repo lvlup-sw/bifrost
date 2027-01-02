@@ -1405,7 +1405,8 @@
           "Bifrost.Numerics.VectorMath"
         ],
         "cacheOwners": [
-          "Bifrost.Caching.BoundedCache"
+          "Bifrost.Caching.BoundedCache",
+          "Bifrost.Caching.Fusion.FusionCacheServiceCollectionExtensions"
         ],
         "httpBodyOwners": [
           "Bifrost.Buffers.BoundedStreamReader",

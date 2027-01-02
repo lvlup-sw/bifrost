@@ -40,6 +40,8 @@ public sealed class BoundedBufferAndArrayPoolRuleTests
 
     private const string CacheDropIn = "use BoundedCache.Lru<TKey, TValue>(capacity) or BoundedCache.Lfu<TKey, TValue>(capacity) instead";
 
+    private const string ManagedCacheDropIn = "use BoundedCache.Lru<TKey, TValue>(capacity), BoundedCache.Lfu<TKey, TValue>(capacity), or services.AddBifrostFusionCache() instead";
+
     private const string HttpDropIn = "use BoundedIngress.ReadAsync<T>, Http2RelayClient, BoundedStreamReader.ReadJsonAsync(content, typeInfo, maxBytes, cancellationToken), or BoundedStreamReader.ReadToPooledWriterAsync(stream, maxBytes, cancellationToken) instead";
 
     private const string RawPool = """
@@ -1460,6 +1462,7 @@ public sealed class BoundedBufferAndArrayPoolRuleTests
     [
         "src/Shared",
         "src/Bifrost",
+        "src/Bifrost.Caching.Fusion",
         "src/Bifrost.Generators",
         "src/Bifrost.Infrastructure",
         "src/Bifrost.Server",
@@ -1823,6 +1826,57 @@ public sealed class BoundedBufferAndArrayPoolRuleTests
             .Contains(message => message.Contains("is raw buffer plumbing in CacheOwner", StringComparison.Ordinal));
         await Assert.That(result.Diagnostics.Select(Message))
             .Contains(message => message.Contains("is raw buffer plumbing in Nested", StringComparison.Ordinal));
+    }
+
+    /// <summary>Raw MemoryCache and FusionCache construction is rejected outside cacheOwners and allowed inside an owner.</summary>
+    [Test]
+    public async Task RawMemoryCacheAndFusionCacheAreRejectedOutsideCacheOwners()
+    {
+        const string source = """
+            namespace Microsoft.Extensions.Caching.Memory
+            {
+                public class MemoryCache
+                {
+                }
+            }
+
+            namespace ZiggyCreatures.Caching.Fusion
+            {
+                public class FusionCache
+                {
+                }
+            }
+
+            namespace Fixture
+            {
+                using Microsoft.Extensions.Caching.Memory;
+                using ZiggyCreatures.Caching.Fusion;
+
+                public sealed class Unauthorized
+                {
+                    public MemoryCache MakeMemory() => new MemoryCache();
+
+                    public FusionCache MakeFusion() => new FusionCache();
+                }
+
+                public sealed class AuthorizedOwner
+                {
+                    public MemoryCache MakeMemory() => new MemoryCache();
+
+                    public FusionCache MakeFusion() => new FusionCache();
+                }
+            }
+            """;
+
+        var scope = Scope((BoundedBufferAndArrayPoolRule.CacheOwners, ["Fixture.AuthorizedOwner"]));
+
+        var result = await AnalyzerHarness.RunAsync(source, scope);
+
+        await AssertReportedAsync(
+            result,
+            source,
+            new Expected(Buffer, "MakeMemory() => new MemoryCache()", "'new MemoryCache' is raw buffer plumbing in Unauthorized", ManagedCacheDropIn),
+            new Expected(Buffer, "MakeFusion() => new FusionCache()", "'new FusionCache' is raw buffer plumbing in Unauthorized", ManagedCacheDropIn));
     }
 
     [Test]
