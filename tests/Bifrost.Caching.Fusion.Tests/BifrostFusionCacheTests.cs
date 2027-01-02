@@ -11,7 +11,6 @@ using MemoryPack;
 
 using Microsoft.Extensions.Caching.Distributed;
 using Microsoft.Extensions.Caching.Hybrid;
-using Microsoft.Extensions.Caching.StackExchangeRedis;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
@@ -141,14 +140,14 @@ public sealed class BifrostFusionCacheTests
 
         using var provider = services.BuildServiceProvider();
         var backplane = provider.GetRequiredService<IOptions<RedisBackplaneOptions>>().Value;
-        var redis = provider.GetRequiredService<IOptions<RedisCacheOptions>>().Value;
+        var redis = provider.GetRequiredService<BifrostRedisBufferDistributedCache>();
         var backplaneConnection = provider.GetRequiredKeyedService<SharedRedisConnection>(FusionCacheServiceCollectionExtensions.BackplaneConnectionKey);
         var cacheConnection = provider.GetRequiredKeyedService<SharedRedisConnection>(FusionCacheServiceCollectionExtensions.CacheConnectionKey);
 
         await Assert.That(backplane.Configuration is null).IsTrue();
         await Assert.That(backplane.ConnectionMultiplexerFactory is not null).IsTrue();
         await Assert.That(backplaneConnection).IsNotSameReferenceAs(cacheConnection);
-        await Assert.That(Unwrap(await redis.ConnectionMultiplexerFactory!())).IsSameReferenceAs(multiplexer);
+        await Assert.That(Unwrap(await redis.ConnectionMultiplexerFactory())).IsSameReferenceAs(multiplexer);
         await Assert.That(factoryCalls).IsEqualTo(1);
     }
 
@@ -209,11 +208,11 @@ public sealed class BifrostFusionCacheTests
         });
 
         await using var provider = services.BuildServiceProvider();
-        var redis = provider.GetRequiredService<IOptions<RedisCacheOptions>>().Value;
+        var redis = provider.GetRequiredService<BifrostRedisBufferDistributedCache>();
         var backplane = provider.GetRequiredService<IOptions<RedisBackplaneOptions>>().Value;
         var locker = provider.GetRequiredService<IOptions<RedisDistributedLockerOptions>>().Value;
 
-        var fromCache = await (redis.ConnectionMultiplexerFactory ?? throw new InvalidOperationException("Expected non-null value."))();
+        var fromCache = await redis.ConnectionMultiplexerFactory();
         var fromBackplane = await (backplane.ConnectionMultiplexerFactory ?? throw new InvalidOperationException("Expected non-null value."))();
         var fromLocker = await (locker.ConnectionMultiplexerFactory ?? throw new InvalidOperationException("Expected non-null value."))();
 
@@ -225,7 +224,7 @@ public sealed class BifrostFusionCacheTests
     }
 
     /// <remarks>
-    /// Consumers close or dispose what their factory returned (RedisCache on dispose and forced
+    /// Consumers close or dispose what their factory returned (L2 on dispose and forced
     /// reconnect, the backplane on disconnect); the view they receive must not pass that on.
     /// </remarks>
     [Test]
@@ -240,9 +239,9 @@ public sealed class BifrostFusionCacheTests
 
         var provider = services.BuildServiceProvider();
 
-        var redis = provider.GetRequiredService<IOptions<RedisCacheOptions>>().Value;
+        var redis = provider.GetRequiredService<BifrostRedisBufferDistributedCache>();
         var backplane = provider.GetRequiredService<IOptions<RedisBackplaneOptions>>().Value;
-        var fromCache = await redis.ConnectionMultiplexerFactory!();
+        var fromCache = await redis.ConnectionMultiplexerFactory();
         var fromBackplane = await backplane.ConnectionMultiplexerFactory!();
         fromCache.Close();
         await fromCache.CloseAsync();
@@ -277,12 +276,12 @@ public sealed class BifrostFusionCacheTests
         }
 
         await using var provider = services.BuildServiceProvider();
-        var redis = provider.GetRequiredService<IOptions<RedisCacheOptions>>().Value;
+        var redis = provider.GetRequiredService<BifrostRedisBufferDistributedCache>();
 
-        var before = await (redis.ConnectionMultiplexerFactory ?? throw new InvalidOperationException("Expected non-null value."))();
+        var before = await redis.ConnectionMultiplexerFactory();
         before.Close();
         await before.DisposeAsync();
-        var after = await (redis.ConnectionMultiplexerFactory ?? throw new InvalidOperationException("Expected non-null value."))();
+        var after = await redis.ConnectionMultiplexerFactory();
 
         await Assert.That(Unwrap(before)).IsSameReferenceAs(first);
         await Assert.That(Unwrap(after)).IsSameReferenceAs(replacement);
@@ -458,12 +457,70 @@ public sealed class BifrostFusionCacheTests
         });
 
         var distributedDescriptor = services.LastOrDefault(d => d.ServiceType == typeof(IDistributedCache));
+        var bufferDescriptor = services.LastOrDefault(d => d.ServiceType == typeof(Microsoft.Extensions.Caching.Distributed.IBufferDistributedCache));
         var backplaneDescriptor = services.LastOrDefault(d => d.ServiceType == typeof(IFusionCacheBackplane));
 
         await Assert.That(distributedDescriptor).IsNotNull();
-        await Assert.That(typeof(RedisCache).IsAssignableFrom(distributedDescriptor!.ImplementationType)).IsTrue();
+        await Assert.That(bufferDescriptor).IsNotNull();
+        using var provider = services.BuildServiceProvider();
+        var distributedCache = provider.GetRequiredService<IDistributedCache>();
+        var bufferCache = provider.GetRequiredService<Microsoft.Extensions.Caching.Distributed.IBufferDistributedCache>();
+        await Assert.That(distributedCache).IsTypeOf<BifrostRedisBufferDistributedCache>();
+        await Assert.That(ReferenceEquals(distributedCache, bufferCache)).IsTrue();
         await Assert.That(backplaneDescriptor).IsNotNull();
         await Assert.That(backplaneDescriptor!.ImplementationType).IsEqualTo(typeof(RedisBackplane));
+    }
+
+    [Test]
+    public async Task BifrostRedisBufferDistributedCache_RetainsSingleAsyncFactoryTaskAndAllowsSyncAfterAsyncOpen()
+    {
+        int factoryCalls = 0;
+        var pending = new TaskCompletionSource<IConnectionMultiplexer>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var fakeMultiplexer = Substitute.For<IConnectionMultiplexer>();
+        var fakeDatabase = Substitute.For<IDatabase>();
+        fakeMultiplexer.IsConnected.Returns(true);
+        fakeMultiplexer.GetDatabase(Arg.Any<int>(), Arg.Any<object>()).Returns(fakeDatabase);
+
+        Task<IConnectionMultiplexer> HostFactory()
+        {
+            Interlocked.Increment(ref factoryCalls);
+            return pending.Task.WaitAsync(CancellationToken.None);
+        }
+
+        await using var shared = new SharedRedisConnection(HostFactory, owned: false);
+        using var cache = BifrostRedisBufferDistributedCache.CreateShared(shared, "p:");
+
+        await Assert.That(() => cache.Get("k")).Throws<InvalidOperationException>();
+        await Assert.That(() => cache.Get("k")).Throws<InvalidOperationException>();
+        await Assert.That(factoryCalls).IsEqualTo(1);
+
+        var asyncRead = cache.GetAsync("k");
+        pending.SetResult(fakeMultiplexer);
+        await Assert.That(await asyncRead).IsNull();
+
+        await Assert.That(cache.Get("k")).IsNull();
+        await Assert.That(factoryCalls).IsEqualTo(1);
+
+        Expiration capturedExpiration = default;
+        fakeDatabase
+            .When(db => db.StringSet(
+                Arg.Any<RedisKey>(),
+                Arg.Any<RedisValue>(),
+                Arg.Any<Expiration>(),
+                Arg.Any<ValueCondition>(),
+                Arg.Any<CommandFlags>()))
+            .Do(call => capturedExpiration = call.Arg<Expiration>());
+
+        cache.Set(
+            "ttl-key",
+            [1, 2, 3],
+            new DistributedCacheEntryOptions
+            {
+                AbsoluteExpirationRelativeToNow = TimeSpan.FromHours(1),
+                SlidingExpiration = TimeSpan.FromMinutes(1),
+            });
+
+        await Assert.That(capturedExpiration).IsEqualTo(new Expiration(TimeSpan.FromMinutes(1)));
     }
 
     [Test]
@@ -744,7 +801,7 @@ public sealed class BifrostFusionCacheTests
         await Assert.That(options.BackplaneCircuitBreakerDuration).IsEqualTo(TimeSpan.FromSeconds(2));
         await Assert.That(options.AutoRecoveryMaxItems).IsEqualTo(10_000);
         await Assert.That(options.AutoRecoveryDelay).IsEqualTo(TimeSpan.FromMilliseconds(2500));
-        await Assert.That(options.DisableTagging).IsFalse();
+        await Assert.That(options.DisableTagging).IsTrue();
 
         await Assert.That(captured).IsNotNull();
         await Assert.That(captured!.CacheKeyPrefix).IsNull();
@@ -754,8 +811,52 @@ public sealed class BifrostFusionCacheTests
         await Assert.That(captured.BackplaneCircuitBreakerDuration).IsEqualTo(TimeSpan.FromSeconds(2));
         await Assert.That(captured.AutoRecoveryMaxItems).IsEqualTo(10_000);
         await Assert.That(captured.AutoRecoveryDelay).IsEqualTo(TimeSpan.FromMilliseconds(2500));
-        await Assert.That(captured.DisableTagging).IsFalse();
+        await Assert.That(captured.DisableTagging).IsTrue();
         await Assert.That(captured.DefaultEntryOptionsProvider).IsNotNull();
+    }
+
+    [Test]
+    public async Task AddBifrostFusionCache_WhenDisableTaggingOptedOut_SupportsRemoveByTag()
+    {
+        var services = new ServiceCollection();
+        services.AddBifrostFusionCache(options => options.DisableTagging = false);
+
+        using var provider = services.BuildServiceProvider();
+        var fusionCache = provider.GetRequiredService<IFusionCache>();
+
+        await fusionCache.SetAsync("tagged:1", "alpha", tags: ["group-a"]);
+        await fusionCache.RemoveByTagAsync("group-a");
+        var afterRemove = await fusionCache.TryGetAsync<string>("tagged:1");
+
+        await Assert.That(afterRemove.HasValue).IsFalse();
+    }
+
+    [Test]
+    public async Task PeerReplicaReadOnlyProbes_PromoteL2HitsIntoL1WithoutNegativeCachingMisses()
+    {
+        var store = new CountingBufferDistributedCache();
+        using var replicaA = BuildWithBufferCache(store);
+        using var replicaB = BuildWithBufferCache(store);
+
+        var ledgerA = new HybridStepExecutionLedger(replicaA.GetRequiredService<HybridCache>(), NullLogger<HybridStepExecutionLedger>.Instance);
+        var ledgerB = new HybridStepExecutionLedger(replicaB.GetRequiredService<HybridCache>(), NullLogger<HybridStepExecutionLedger>.Instance);
+        var hash = ledgerA.ComputeInputHash(new SamplePayload("peer-input", 42));
+
+        var initialMiss = await ledgerB.TryGetCachedResultAsync<SamplePayload>("step-peer", hash, CancellationToken.None);
+        await Assert.That(initialMiss).IsNull();
+
+        await ledgerA.CacheResultAsync("step-peer", hash, new SamplePayload("peer-output", 42), TimeSpan.FromMinutes(5), CancellationToken.None);
+
+        int l2GetsBeforeFirstPeerHit = store.BufferTryGetCalls;
+        var firstPeerHit = await ledgerB.TryGetCachedResultAsync<SamplePayload>("step-peer", hash, CancellationToken.None);
+        int l2GetsAfterFirstPeerHit = store.BufferTryGetCalls;
+        var secondPeerHit = await ledgerB.TryGetCachedResultAsync<SamplePayload>("step-peer", hash, CancellationToken.None);
+        int l2GetsAfterSecondPeerHit = store.BufferTryGetCalls;
+
+        await Assert.That(firstPeerHit).IsEqualTo(new SamplePayload("peer-output", 42));
+        await Assert.That(secondPeerHit).IsEqualTo(new SamplePayload("peer-output", 42));
+        await Assert.That(l2GetsAfterFirstPeerHit).IsEqualTo(l2GetsBeforeFirstPeerHit + 1);
+        await Assert.That(l2GetsAfterSecondPeerHit).IsEqualTo(l2GetsAfterFirstPeerHit);
     }
 
     [Test]
@@ -886,6 +987,14 @@ public sealed class BifrostFusionCacheTests
 
         var stepKey = store.Keys.Single(static k => k.Contains("step-mp:", StringComparison.Ordinal));
         await Assert.That(store.GetRawWire(stepKey)[0]).IsEqualTo(BifrostBufferFusionCacheSerializer.LaneRawBinary);
+
+        using var beliefStore1 = new HybridBeliefStore(cache1, NullLogger<HybridBeliefStore>.Instance);
+        using var beliefStore2 = new HybridBeliefStore(cache2, NullLogger<HybridBeliefStore>.Instance);
+        await beliefStore1.UpdateBeliefAsync("agent-mp", "Planning", success: true);
+        var restoredBeliefs = await beliefStore2.GetBeliefsForAgentAsync("agent-mp");
+        await Assert.That(restoredBeliefs.Value.Count).IsEqualTo(1);
+        await Assert.That(store.GetRawWire("belief:idx:agent:")[0]).IsEqualTo(BifrostBufferFusionCacheSerializer.LaneMemoryPack);
+        await Assert.That(store.GetRawWire("belief:idx:cat:")[0]).IsEqualTo(BifrostBufferFusionCacheSerializer.LaneMemoryPack);
     }
 
     [Test]

@@ -999,6 +999,99 @@ public sealed class CanonicalJsonBufferRuleTests
         }
         """;
 
+    [Test]
+    public async Task AllocatedEncodingGetBytesFeedingJsonReadersOrParsersFailsOutsideUtf16ParseOwners()
+    {
+        var scope = AnalyzerHarness.Scope(BfiCatalog.Bfi022, """
+            "lists": {
+              "writerOwners": ["Fixture.PooledJsonWriterScope"],
+              "sortOwners": ["Fixture.CanonicalJsonDigest"],
+              "detachOwners": ["Fixture.DetachedJson"],
+              "utf16ParseOwners": ["Fixture.AuthoringLoader"]
+            }
+            """);
+
+        const string source = """
+            using System;
+            using System.Text;
+            using System.Text.Json;
+
+            namespace Fixture;
+
+            public static class DetachedJson
+            {
+                public static JsonElement ParseElement(ReadOnlySpan<byte> utf8) => default;
+            }
+
+            public static class HotMemoizer
+            {
+                public static JsonTokenType DirectReader(string json)
+                {
+                    var reader = new Utf8JsonReader(Encoding.UTF8.GetBytes(json));
+                    reader.Read();
+                    return reader.TokenType;
+                }
+
+                public static JsonElement LocalReader(string json)
+                {
+                    byte[] utf8 = Encoding.UTF8.GetBytes(json);
+                    var reader = new Utf8JsonReader(utf8);
+                    return JsonElement.ParseValue(ref reader);
+                }
+
+                public static JsonDocument DirectDocParse(string json) =>
+                    JsonDocument.Parse(Encoding.UTF8.GetBytes(json));
+
+                public static JsonElement LocalDetachedParse(string json)
+                {
+                    var bytes = Encoding.UTF8.GetBytes(json);
+                    return DetachedJson.ParseElement(bytes.AsSpan());
+                }
+
+                public static JsonTokenType AliasedSpanReader(string json)
+                {
+                    var bytes = Encoding.UTF8.GetBytes(json);
+                    var span = bytes.AsSpan();
+                    var reader = new Utf8JsonReader(span);
+                    reader.Read();
+                    return reader.TokenType;
+                }
+
+                public static (byte[] Stored, JsonElement Parsed) LegalSharedBytes(string json)
+                {
+                    byte[] payload = Encoding.UTF8.GetBytes(json);
+                    return (payload, DetachedJson.ParseElement(payload));
+                }
+
+                public static JsonTokenType LegalStackSpanReader(string json)
+                {
+                    Span<byte> buffer = stackalloc byte[256];
+                    int written = Encoding.UTF8.GetBytes(json.AsSpan(), buffer);
+                    var reader = new Utf8JsonReader(buffer[..written]);
+                    reader.Read();
+                    return reader.TokenType;
+                }
+            }
+
+            public static class AuthoringLoader
+            {
+                public static JsonDocument Allowed(string json) =>
+                    JsonDocument.Parse(Encoding.UTF8.GetBytes(json));
+            }
+            """;
+
+        var result = await AnalyzerHarness.RunAsync(source, scope);
+
+        await Assert.That(result.CompilerErrors).IsEmpty();
+        await Assert.That(result.Ids).IsEquivalentTo([
+            BfiCatalog.Bfi022,
+            BfiCatalog.Bfi022,
+            BfiCatalog.Bfi022,
+            BfiCatalog.Bfi022,
+            BfiCatalog.Bfi022,
+        ]);
+    }
+
     private static async Task<Reported> SingleAsync(string source, string at)
     {
         var result = await AnalyzerHarness.RunAsync(source, Scope);

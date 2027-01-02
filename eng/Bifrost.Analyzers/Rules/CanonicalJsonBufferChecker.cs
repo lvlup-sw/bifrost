@@ -117,6 +117,16 @@ internal sealed partial class CanonicalJsonBufferChecker
             return;
         }
 
+        if (this.types.IsReader(creation.Type)
+            && this.utf16ParseOwners.Count > 0
+            && TypeNames.EnclosingIn(context.ContainingSymbol, this.utf16ParseOwners) is null
+            && TypeNames.EnclosingIn(context.ContainingSymbol, this.detachOwners) is null
+            && this.IsAllocatedEncodingBytesInput(FirstArgument(creation.Arguments), MaxHops))
+        {
+            this.ReportTarget(context, "new Utf8JsonReader(Encoding.GetBytes(...))", this.utf16ParseEntryPoint);
+            return;
+        }
+
         if (creation.Type is INamedTypeSymbol created
             && IsSortedCollection(created)
             && this.IsDerived(FirstArgument(creation.Arguments), creation, MaxHops))
@@ -136,7 +146,8 @@ internal sealed partial class CanonicalJsonBufferChecker
             return;
         }
 
-        if (method.Name is "Parse" or "ParseElement" && this.CheckParseInvocation(context, invocation, method))
+        if (method.Name is "Parse" or "ParseValue" or "TryParseValue" or "ParseElement" or "TryParseElement"
+            && this.CheckParseInvocation(context, invocation, method))
         {
             return;
         }
@@ -322,15 +333,16 @@ internal sealed partial class CanonicalJsonBufferChecker
 
     private bool CheckParseInvocation(OperationAnalysisContext context, IInvocationOperation invocation, IMethodSymbol method)
     {
-        bool isJsonDocParse = method.Name == "Parse" && this.types.IsDocument(method.ContainingType);
-        bool isDetachedParse = method.Name == "ParseElement" && method.ContainingType is { Name: "DetachedJson" };
+        bool isJsonDocParse = method.Name is "Parse" or "ParseValue" or "TryParseValue" && this.types.IsDocument(method.ContainingType);
+        bool isDetachedParse = method.Name is "ParseElement" or "TryParseElement" && method.ContainingType is { Name: "DetachedJson" };
         if (!isJsonDocParse && !isDetachedParse)
         {
             return false;
         }
 
+        var firstArg = FirstArgument(invocation.Arguments);
         if (TypeNames.EnclosingIn(context.ContainingSymbol, this.detachOwners) is null
-            && this.IsRawJsonInput(FirstArgument(invocation.Arguments), MaxHops))
+            && this.IsRawJsonInput(firstArg, MaxHops))
         {
             this.ReportTarget(
                 context,
@@ -346,7 +358,15 @@ internal sealed partial class CanonicalJsonBufferChecker
             return false;
         }
 
-        var firstArg = FirstArgument(invocation.Arguments);
+        if (this.IsAllocatedEncodingBytesInput(firstArg, MaxHops))
+        {
+            this.ReportTarget(
+                context,
+                method.ContainingType.Name + "." + method.Name + "(Encoding.GetBytes(...))",
+                this.utf16ParseEntryPoint);
+            return true;
+        }
+
         if (firstArg is null || !IsUtf16InputType(firstArg.Type))
         {
             return false;
@@ -365,6 +385,108 @@ internal sealed partial class CanonicalJsonBufferChecker
 
         this.ReportTarget(context, "DetachedJson.ParseElement(string)", this.utf16ParseEntryPoint);
         return true;
+    }
+
+    private bool IsAllocatedEncodingBytesInput(IOperation? input, int hops)
+    {
+        var value = RoslynUnwrap.AllConversions(input);
+        if (value is ILocalReferenceOperation local && hops > 0)
+        {
+            return this.LocalContainsAllocatedEncodingBytes(local, hops - 1)
+                && this.OnlyUsedForJsonParseOrRead(Root(local), local.Local, hops - 1);
+        }
+
+        if (value is not IInvocationOperation call)
+        {
+            return false;
+        }
+
+        var method = call.TargetMethod;
+        if (method.Name == "GetBytes"
+            && call.Type is IArrayTypeSymbol { ElementType.SpecialType: SpecialType.System_Byte }
+            && BoundedBufferNames.IsEncoding(method.ContainingType))
+        {
+            return true;
+        }
+
+        return method.Name is "AsMemory" or "AsSpan"
+            && this.IsAllocatedEncodingBytesInput(call.Instance ?? FirstArgument(call.Arguments), hops);
+    }
+
+    private bool LocalContainsAllocatedEncodingBytes(ILocalReferenceOperation local, int hops)
+    {
+        foreach (var value in ReachingLocalValues.At(local))
+        {
+            if (this.IsAllocatedEncodingBytesInput(value, hops))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private bool OnlyUsedForJsonParseOrRead(IOperation root, ILocalSymbol local, int hops)
+    {
+        foreach (var operation in root.Descendants())
+        {
+            if (operation is ILocalReferenceOperation localRef
+                && SymbolEqualityComparer.Default.Equals(localRef.Local, local)
+                && !this.IsJsonParseOrReadConsumer(root, localRef, hops))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private bool IsJsonParseOrReadConsumer(IOperation root, ILocalReferenceOperation localRef, int hops)
+    {
+        var consumer = RoslynUnwrap.FirstConsumingParent(localRef, includeExplicitConversions: true);
+        if (consumer is ISimpleAssignmentOperation assignment)
+        {
+            if (RoslynUnwrap.AllConversions(assignment.Target) == localRef)
+            {
+                return true;
+            }
+
+            return hops > 0
+                && RoslynUnwrap.AllConversions(assignment.Target) is ILocalReferenceOperation assignedLocal
+                && this.OnlyUsedForJsonParseOrRead(root, assignedLocal.Local, hops - 1);
+        }
+
+        if (consumer is IVariableInitializerOperation { Parent: IVariableDeclaratorOperation alias } && hops > 0)
+        {
+            return this.OnlyUsedForJsonParseOrRead(root, alias.Symbol, hops - 1);
+        }
+
+        if (consumer is IArgumentOperation { Parent: IObjectCreationOperation creation })
+        {
+            return this.types.IsReader(creation.Type);
+        }
+
+        if (consumer is IInvocationOperation { TargetMethod.Name: "AsSpan" or "AsMemory" } sliceCall)
+        {
+            consumer = RoslynUnwrap.FirstConsumingParent(sliceCall, includeExplicitConversions: true);
+        }
+        else if (consumer is IArgumentOperation { Parent: IInvocationOperation { TargetMethod.Name: "AsSpan" or "AsMemory" } extSlice })
+        {
+            consumer = RoslynUnwrap.FirstConsumingParent(extSlice, includeExplicitConversions: true);
+        }
+
+        return consumer switch
+        {
+            IVariableInitializerOperation { Parent: IVariableDeclaratorOperation sliceAlias } when hops > 0 =>
+                this.OnlyUsedForJsonParseOrRead(root, sliceAlias.Symbol, hops - 1),
+            ISimpleAssignmentOperation sliceAssign when hops > 0 && RoslynUnwrap.AllConversions(sliceAssign.Target) is ILocalReferenceOperation sliceTarget =>
+                this.OnlyUsedForJsonParseOrRead(root, sliceTarget.Local, hops - 1),
+            IArgumentOperation { Parent: IObjectCreationOperation readerCreation } => this.types.IsReader(readerCreation.Type),
+            IArgumentOperation { Parent: IInvocationOperation parseCall } =>
+                (parseCall.TargetMethod.Name is "Parse" or "ParseValue" or "TryParseValue" && this.types.IsDocument(parseCall.TargetMethod.ContainingType))
+                || (parseCall.TargetMethod.Name is "ParseElement" or "TryParseElement" && parseCall.TargetMethod.ContainingType is { Name: "DetachedJson" }),
+            _ => false,
+        };
     }
 
     private static bool IsUtf16InputType(ITypeSymbol? type)

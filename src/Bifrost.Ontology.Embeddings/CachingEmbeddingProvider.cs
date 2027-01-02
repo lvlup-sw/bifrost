@@ -136,7 +136,7 @@ public sealed class CachingEmbeddingProvider : IEmbeddingProvider
     public int Dimensions => _inner.Dimensions;
 
     /// <inheritdoc />
-    public async Task<float[]> EmbedAsync(string text, CancellationToken cancellationToken = default)
+    public Task<float[]> EmbedAsync(string text, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(text);
 
@@ -146,19 +146,61 @@ public sealed class CachingEmbeddingProvider : IEmbeddingProvider
         var normalizedText = NormalizeInput(text);
         var key = ComputeKey(normalizedText);
 
-        if (_l1Cache.TryGet(key, out var cached))
+        return _l1Cache.TryGet(key, out var cached)
+            ? Task.FromResult(ConvertToSingle(cached))
+            : EmbedMissAsync(key, normalizedText, cancellationToken);
+    }
+
+    /// <inheritdoc />
+    public Task<IReadOnlyList<float[]>> EmbedBatchAsync(
+        IReadOnlyList<string> texts,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(texts);
+
+        int count = texts.Count;
+        for (var i = 0; i < count; i++)
         {
-            return ConvertToSingle(cached);
+            EmbeddingInput.ThrowIfTooLong(texts[i], nameof(texts));
         }
 
+        cancellationToken.ThrowIfCancellationRequested();
+
+        if (count == 0)
+        {
+            return Task.FromResult<IReadOnlyList<float[]>>(Array.Empty<float[]>());
+        }
+
+        var results = new float[count][];
+        for (var i = 0; i < count; i++)
+        {
+            var normalizedText = NormalizeInput(texts[i]);
+            var key = ComputeKey(normalizedText);
+            if (_l1Cache.TryGet(key, out var cached))
+            {
+                results[i] = ConvertToSingle(cached);
+                continue;
+            }
+
+            return EmbedBatchMissAsync(texts, results, i, key, normalizedText, cancellationToken);
+        }
+
+        return Task.FromResult<IReadOnlyList<float[]>>(results);
+    }
+
+    private async Task<float[]> EmbedMissAsync(
+        EmbeddingCacheKey key,
+        string normalizedText,
+        CancellationToken cancellationToken)
+    {
         while (true)
         {
-            if (_l1Cache.TryGet(key, out cached))
+            if (_l1Cache.TryGet(key, out var cached))
             {
                 return ConvertToSingle(cached);
             }
 
-            if (TryStartFlight(key, out var newEntry))
+            if (TryStartSingleFlight(key, cancellationToken.CanBeCanceled, out var newEntry))
             {
                 _ = RunSingleInflightAsync(key, normalizedText, newEntry);
                 return await AwaitSingleWaiterAsync(key, newEntry, cancellationToken);
@@ -173,77 +215,61 @@ public sealed class CachingEmbeddingProvider : IEmbeddingProvider
         }
     }
 
-    /// <inheritdoc />
-    public async Task<IReadOnlyList<float[]>> EmbedBatchAsync(
+    private async Task<IReadOnlyList<float[]>> EmbedBatchMissAsync(
         IReadOnlyList<string> texts,
-        CancellationToken cancellationToken = default)
+        float[][] results,
+        int firstMissIndex,
+        EmbeddingCacheKey firstKey,
+        string firstNormalizedText,
+        CancellationToken cancellationToken)
     {
-        ArgumentNullException.ThrowIfNull(texts);
-
-        for (var i = 0; i < texts.Count; i++)
-        {
-            EmbeddingInput.ThrowIfTooLong(texts[i], nameof(texts));
-        }
-
-        cancellationToken.ThrowIfCancellationRequested();
-
-        if (texts.Count == 0)
-        {
-            return Array.Empty<float[]>();
-        }
-
-        var results = new float[texts.Count][];
-        Dictionary<EmbeddingCacheKey, InflightEntry>? batchEntries = null;
-        List<(int Index, InflightEntry Entry)>? waitSlots = null;
+        int remaining = texts.Count - firstMissIndex;
+        var batchEntries = new Dictionary<EmbeddingCacheKey, InflightEntry>(remaining);
+        var waitSlots = new List<(int Index, InflightEntry Entry)>(remaining);
         List<OwnedBatchMiss>? ownedMisses = null;
 
-        for (var i = 0; i < texts.Count; i++)
+        AcquireOrPopulateBatchSlot(
+            firstMissIndex,
+            firstKey,
+            firstNormalizedText,
+            results,
+            batchEntries,
+            waitSlots,
+            ref ownedMisses);
+
+        for (var i = firstMissIndex + 1; i < texts.Count; i++)
         {
             var normalizedText = NormalizeInput(texts[i]);
             var key = ComputeKey(normalizedText);
-
             if (_l1Cache.TryGet(key, out var cached))
             {
                 results[i] = ConvertToSingle(cached);
                 continue;
             }
 
-            batchEntries ??= new Dictionary<EmbeddingCacheKey, InflightEntry>();
-            waitSlots ??= new List<(int Index, InflightEntry Entry)>();
-
-            if (batchEntries.TryGetValue(key, out var batchEntry))
-            {
-                waitSlots.Add((i, batchEntry));
-                continue;
-            }
-
-            if (!TryAcquireBatchEntry(key, normalizedText, ref ownedMisses, out var resolved, out var cachedFromRace))
-            {
-                results[i] = ConvertToSingle(cachedFromRace);
-                continue;
-            }
-
-            batchEntries[key] = resolved;
-            waitSlots.Add((i, resolved));
+            AcquireOrPopulateBatchSlot(i, key, normalizedText, results, batchEntries, waitSlots, ref ownedMisses);
         }
 
-        if (waitSlots is null || waitSlots.Count == 0 || batchEntries is null)
+        if (waitSlots.Count == 0)
         {
             return results;
         }
 
+        int ownedCount = ownedMisses?.Count ?? 0;
+        bool hasForeignFlights = batchEntries.Count != ownedCount;
         if (ownedMisses is { Count: > 0 })
         {
-            _ = RunBatchInflightAsync(ownedMisses);
+            _ = RunBatchInflightAsync(ownedMisses, cancellationToken.CanBeCanceled || hasForeignFlights);
         }
 
         try
         {
-            await WhenAllOrFirstFailureAsync(batchEntries, cancellationToken);
+            await AwaitBatchEntriesAsync(batchEntries, hasForeignFlights, cancellationToken);
             for (var i = 0; i < waitSlots.Count; i++)
             {
                 var (index, entry) = waitSlots[i];
-                results[index] = CopyVector(await entry.Completion.Task.WaitAsync(cancellationToken));
+                var vector = await WaitEntryAsync(entry, cancellationToken);
+                results[index] = entry.MaterializeForCaller(vector);
             }
         }
         catch (Exception)
@@ -259,14 +285,45 @@ public sealed class CachingEmbeddingProvider : IEmbeddingProvider
         return results;
     }
 
-    /// <summary>
-    /// Waits for every slot, but surfaces the first faulted or cancelled slot as soon as it
-    /// completes instead of waiting behind earlier, slower slots.
-    /// </summary>
-    private static async Task WhenAllOrFirstFailureAsync(
+    private void AcquireOrPopulateBatchSlot(
+        int slotIndex,
+        EmbeddingCacheKey key,
+        string normalizedText,
+        float[][] results,
+        Dictionary<EmbeddingCacheKey, InflightEntry> batchEntries,
+        List<(int Index, InflightEntry Entry)> waitSlots,
+        ref List<OwnedBatchMiss>? ownedMisses)
+    {
+        if (batchEntries.TryGetValue(key, out var batchEntry))
+        {
+            batchEntry.MarkShared();
+            waitSlots.Add((slotIndex, batchEntry));
+            return;
+        }
+
+        if (!TryAcquireBatchEntry(key, normalizedText, ref ownedMisses, out var resolved, out var cachedFromRace))
+        {
+            results[slotIndex] = ConvertToSingle(cachedFromRace);
+            return;
+        }
+
+        batchEntries[key] = resolved;
+        waitSlots.Add((slotIndex, resolved));
+    }
+
+    private static Task AwaitBatchEntriesAsync(
         Dictionary<EmbeddingCacheKey, InflightEntry> entries,
+        bool hasForeignFlights,
         CancellationToken cancellationToken)
     {
+        if (entries.Count == 1)
+        {
+            foreach (var single in entries.Values)
+            {
+                return WaitEntryAsync(single, cancellationToken);
+            }
+        }
+
         var tasks = new Task<float[]>[entries.Count];
         var n = 0;
         foreach (var entry in entries.Values)
@@ -274,10 +331,37 @@ public sealed class CachingEmbeddingProvider : IEmbeddingProvider
             tasks[n++] = entry.Completion.Task;
         }
 
+        if (!hasForeignFlights)
+        {
+            var all = Task.WhenAll(tasks);
+            return all.IsCompleted || !cancellationToken.CanBeCanceled
+                ? all
+                : all.WaitAsync(cancellationToken);
+        }
+
+        return WhenAllOrFirstFailureSlowAsync(tasks, cancellationToken);
+    }
+
+    /// <summary>
+    /// Waits for every slot when mixed with pre-existing flights, surfacing the first faulted or
+    /// cancelled slot immediately instead of waiting behind earlier, slower slots.
+    /// </summary>
+    private static async Task WhenAllOrFirstFailureSlowAsync(
+        Task<float[]>[] tasks,
+        CancellationToken cancellationToken)
+    {
         await foreach (var completed in Task.WhenEach(tasks).WithCancellation(cancellationToken))
         {
             await completed;
         }
+    }
+
+    private static Task<float[]> WaitEntryAsync(InflightEntry entry, CancellationToken cancellationToken)
+    {
+        var task = entry.Completion.Task;
+        return task.IsCompleted || !cancellationToken.CanBeCanceled
+            ? task
+            : task.WaitAsync(cancellationToken);
     }
 
     private static float[] CopyVector(float[] source) =>
@@ -290,6 +374,34 @@ public sealed class CachingEmbeddingProvider : IEmbeddingProvider
     internal static bool TryConvertToHalf(float[] source, out Half[] destination)
     {
         destination = ConvertToHalf(source);
+        if (source.Length == 0 || AllFiniteAndNonZero(destination))
+        {
+            return true;
+        }
+
+        return ValidateHalfConversionFallback(source, destination);
+    }
+
+    private static bool AllFiniteAndNonZero(Half[] converted)
+    {
+        var bits = MemoryMarshal.Cast<Half, ushort>(converted.AsSpan());
+        ushort anyMagnitude = 0;
+        for (var i = 0; i < bits.Length; i++)
+        {
+            ushort magnitude = (ushort)(bits[i] & 0x7FFFu);
+            if (magnitude >= 0x7C00u)
+            {
+                return false;
+            }
+
+            anyMagnitude |= magnitude;
+        }
+
+        return anyMagnitude != 0;
+    }
+
+    private static bool ValidateHalfConversionFallback(float[] source, Half[] destination)
+    {
         var sourceNonZero = false;
         var destinationNonZero = false;
         for (var i = 0; i < source.Length; i++)
@@ -332,9 +444,22 @@ public sealed class CachingEmbeddingProvider : IEmbeddingProvider
         return destination;
     }
 
-    private bool TryStartFlight(EmbeddingCacheKey key, out InflightEntry entry)
+    private bool TryStartSingleFlight(EmbeddingCacheKey key, bool canCancel, out InflightEntry entry)
     {
-        using var candidate = ResourceAcquisition.Own(new InflightEntry());
+        using var candidate = ResourceAcquisition.Own(new InflightEntry(canCancel));
+        if (!_inflight.TryAdd(key, candidate.Value))
+        {
+            entry = null!;
+            return false;
+        }
+
+        entry = candidate.Transfer();
+        return true;
+    }
+
+    private bool TryStartBatchFlight(EmbeddingCacheKey key, out InflightEntry entry)
+    {
+        using var candidate = ResourceAcquisition.Own(new InflightEntry(allocateOwnCts: false));
         if (!_inflight.TryAdd(key, candidate.Value))
         {
             entry = null!;
@@ -361,7 +486,7 @@ public sealed class CachingEmbeddingProvider : IEmbeddingProvider
                 return false;
             }
 
-            if (TryStartFlight(key, out var newEntry))
+            if (TryStartBatchFlight(key, out var newEntry))
             {
                 ownedMisses ??= new List<OwnedBatchMiss>();
                 ownedMisses.Add(new OwnedBatchMiss(key, normalizedText, newEntry));
@@ -388,8 +513,8 @@ public sealed class CachingEmbeddingProvider : IEmbeddingProvider
     {
         try
         {
-            var vector = await entry.Completion.Task.WaitAsync(cancellationToken);
-            return CopyVector(vector);
+            var vector = await WaitEntryAsync(entry, cancellationToken);
+            return entry.MaterializeForCaller(vector);
         }
         catch (Exception)
         {
@@ -445,23 +570,24 @@ public sealed class CachingEmbeddingProvider : IEmbeddingProvider
         }
     }
 
-    private async Task RunBatchInflightAsync(List<OwnedBatchMiss> ownedMisses)
+    private async Task RunBatchInflightAsync(List<OwnedBatchMiss> ownedMisses, bool canCancel)
     {
-        await using var batchScope = new BatchInflightScope(this, ownedMisses);
+        using var batchScope = new BatchInflightScope(this, ownedMisses, canCancel);
+        var batchToken = batchScope.Token;
         try
         {
             if (_hybridCache is not { } hybridCache)
             {
-                await ExecuteBatchWithoutL2Async(ownedMisses, batchScope.Token);
+                await ExecuteBatchWithoutL2Async(ownedMisses, batchToken);
             }
             else
             {
-                await ExecuteBatchWithL2Async(hybridCache, ownedMisses, batchScope.Token);
+                await ExecuteBatchWithL2Async(hybridCache, ownedMisses, batchToken);
             }
         }
         catch (Exception ex)
         {
-            var failure = DeadlineScope.ProviderTimeout(ex, batchScope.Token) ?? ex;
+            var failure = DeadlineScope.ProviderTimeout(ex, batchToken) ?? ex;
             if (failure is OperationCanceledException canceled)
             {
                 CancelOwnedMisses(ownedMisses, canceled.CancellationToken);
@@ -629,96 +755,43 @@ public sealed class CachingEmbeddingProvider : IEmbeddingProvider
 
     [MustScopeResource]
     [ResourcePrimitive]
-    private readonly struct BatchInflightScope : IAsyncDisposable
+    private readonly struct BatchInflightScope : IDisposable
     {
         private readonly CachingEmbeddingProvider owner;
         private readonly List<OwnedBatchMiss> ownedMisses;
-        private readonly CancellationTokenSource? cts;
-        private readonly CancellationTokenRegistration[]? registrations;
+        private readonly BatchCancellationHub? batchHub;
 
-        public BatchInflightScope(CachingEmbeddingProvider owner, List<OwnedBatchMiss> ownedMisses)
+        public BatchInflightScope(
+            CachingEmbeddingProvider owner,
+            List<OwnedBatchMiss> ownedMisses,
+            bool canCancel)
         {
             this.owner = owner;
             this.ownedMisses = ownedMisses;
-            if (ownedMisses.Count == 1)
+            if (!canCancel)
             {
-                this.Token = ownedMisses[0].Entry.Token;
+                this.Token = CancellationToken.None;
                 return;
             }
 
-            this.registrations = new CancellationTokenRegistration[ownedMisses.Count];
-            this.cts = new CancellationTokenSource();
-            this.Token = this.cts.Token;
-            try
+            this.batchHub = new BatchCancellationHub(ownedMisses.Count);
+            this.Token = this.batchHub.Token;
+            for (var i = 0; i < ownedMisses.Count; i++)
             {
-                var callbackState = (ownedMisses, this.cts);
-                for (var i = 0; i < ownedMisses.Count; i++)
-                {
-                    this.registrations[i] = ownedMisses[i].Entry.Token.Register(OnBatchEntryCanceled, callbackState);
-                }
-            }
-            catch
-            {
-                foreach (var registration in this.registrations)
-                {
-                    registration.Dispose();
-                }
-
-                this.cts.Dispose();
-                throw;
+                ownedMisses[i].Entry.AttachBatchHub(this.batchHub);
             }
         }
 
         public CancellationToken Token { get; }
 
-        public async ValueTask DisposeAsync()
+        public void Dispose()
         {
-            if (this.registrations is { } activeRegistrations)
-            {
-                for (var i = 0; i < activeRegistrations.Length; i++)
-                {
-                    await activeRegistrations[i].DisposeAsync();
-                }
-            }
-
-            this.cts?.Dispose();
-
+            this.batchHub?.Dispose();
             for (var i = 0; i < this.ownedMisses.Count; i++)
             {
                 var miss = this.ownedMisses[i];
                 this.owner.Detach(miss.Key, miss.Entry);
                 miss.Entry.Dispose();
-            }
-        }
-
-        private static void OnBatchEntryCanceled(object? state)
-        {
-            if (state is not (List<OwnedBatchMiss> misses, CancellationTokenSource targetCts))
-            {
-                return;
-            }
-
-            for (var j = 0; j < misses.Count; j++)
-            {
-                var candidate = misses[j].Entry;
-                if (!candidate.Token.IsCancellationRequested && !candidate.Completion.Task.IsCompleted)
-                {
-                    return;
-                }
-            }
-
-            CancelQuietly(targetCts);
-        }
-
-        [ExpectedTransientException(Reason = "Batch cancellation callback can race with batch scope disposal.")]
-        private static void CancelQuietly(CancellationTokenSource targetCts)
-        {
-            try
-            {
-                targetCts.Cancel();
-            }
-            catch (ObjectDisposedException)
-            {
             }
         }
     }
@@ -947,41 +1020,22 @@ public sealed class CachingEmbeddingProvider : IEmbeddingProvider
         string NormalizedText,
         InflightEntry Entry);
 
-    internal sealed class InflightEntry : IDisposable
+    internal sealed class BatchCancellationHub(int liveEntries) : IDisposable
     {
         private readonly Lock _gate = new();
         private readonly CancellationTokenSource _cts = new();
-        private int _waiters = 1;
+        private int _liveEntries = liveEntries;
         private bool _disposed;
-
-        public TaskCompletionSource<float[]> Completion { get; } =
-            new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         public CancellationToken Token => _cts.Token;
 
-        public bool TryAcquireWaiter()
+        public void NotifyEntryAbandoned()
         {
-            while (true)
+            if (Interlocked.Decrement(ref _liveEntries) != 0)
             {
-                var current = Volatile.Read(ref _waiters);
-                if (current <= 0)
-                {
-                    return false;
-                }
-
-                if (Interlocked.CompareExchange(ref _waiters, current + 1, current) == current)
-                {
-                    return true;
-                }
+                return;
             }
-        }
 
-        /// <summary>Releases one waiter and reports whether it was the last one.</summary>
-        public bool ReleaseWaiter() => Interlocked.Decrement(ref _waiters) == 0;
-
-        /// <summary>Cancels the upstream work; call after the flight has been detached.</summary>
-        public void CancelUpstream()
-        {
             lock (_gate)
             {
                 if (!_disposed)
@@ -993,6 +1047,128 @@ public sealed class CachingEmbeddingProvider : IEmbeddingProvider
 
         public void Dispose()
         {
+            lock (_gate)
+            {
+                if (_disposed)
+                {
+                    return;
+                }
+
+                _disposed = true;
+                _cts.Dispose();
+            }
+        }
+    }
+
+    internal sealed class InflightEntry(bool allocateOwnCts) : IDisposable
+    {
+        private const int ClaimUnclaimedSole = 0;
+        private const int ClaimSoleOwner = 1;
+        private const int ClaimSharedCopy = 2;
+
+        private readonly Lock? _gate = allocateOwnCts ? new Lock() : null;
+        private readonly CancellationTokenSource? _cts = allocateOwnCts ? new CancellationTokenSource() : null;
+        private BatchCancellationHub? _batchHub;
+        private int _waiters = 1;
+        private int _claimState;
+        private int _abandoned;
+        private bool _disposed;
+
+        public TaskCompletionSource<float[]> Completion { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public CancellationToken Token => _cts?.Token ?? CancellationToken.None;
+
+        public void MarkShared() =>
+            Interlocked.CompareExchange(ref _claimState, ClaimSharedCopy, ClaimUnclaimedSole);
+
+        public float[] MaterializeForCaller(float[] vector) =>
+            Interlocked.CompareExchange(ref _claimState, ClaimSoleOwner, ClaimUnclaimedSole) == ClaimUnclaimedSole
+                ? vector
+                : CopyVector(vector);
+
+        public void AttachBatchHub(BatchCancellationHub hub)
+        {
+            Volatile.Write(ref _batchHub, hub);
+            if (Volatile.Read(ref _abandoned) == 1)
+            {
+                hub.NotifyEntryAbandoned();
+            }
+        }
+
+        public bool TryAcquireWaiter()
+        {
+            while (true)
+            {
+                var current = Volatile.Read(ref _waiters);
+                if (current <= 0 || !this.TryTransitionToShared())
+                {
+                    return false;
+                }
+
+                if (Interlocked.CompareExchange(ref _waiters, current + 1, current) != current)
+                {
+                    continue;
+                }
+
+                return true;
+            }
+        }
+
+        private bool TryTransitionToShared()
+        {
+            var state = Volatile.Read(ref _claimState);
+            if (state == ClaimSoleOwner)
+            {
+                return false;
+            }
+
+            if (state == ClaimSharedCopy)
+            {
+                return true;
+            }
+
+            return Interlocked.CompareExchange(ref _claimState, ClaimSharedCopy, ClaimUnclaimedSole) != ClaimSoleOwner;
+        }
+
+        /// <summary>Releases one waiter and reports whether it was the last one.</summary>
+        public bool ReleaseWaiter() => Interlocked.Decrement(ref _waiters) == 0;
+
+        /// <summary>Cancels the upstream work; call after the flight has been detached.</summary>
+        public void CancelUpstream()
+        {
+            if (_cts is not null && _gate is not null)
+            {
+                this.CancelOwnedCts(_gate, _cts);
+                return;
+            }
+
+            if (Interlocked.Exchange(ref _abandoned, 1) == 0)
+            {
+                Volatile.Read(ref _batchHub)?.NotifyEntryAbandoned();
+            }
+        }
+
+        private void CancelOwnedCts(Lock gate, CancellationTokenSource cts)
+        {
+            lock (gate)
+            {
+                if (_disposed)
+                {
+                    return;
+                }
+
+                cts.Cancel();
+            }
+        }
+
+        public void Dispose()
+        {
+            if (_cts is null || _gate is null)
+            {
+                return;
+            }
+
             lock (_gate)
             {
                 if (_disposed)

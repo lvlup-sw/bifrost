@@ -81,7 +81,7 @@ internal readonly record struct ProgramDigest
     /// <summary>Computes the digest of bytes.</summary>
     /// <param name="bytes">The exact bytes.</param>
     /// <returns>The digest.</returns>
-    internal static ProgramDigest Of(byte[] bytes) => new(PortablePlatform.Sha256Hex(bytes));
+    internal static ProgramDigest Of(ReadOnlySpan<byte> bytes) => new(PortablePlatform.Sha256Hex(bytes));
 
     /// <inheritdoc/>
     public override string ToString() => this.Value;
@@ -377,7 +377,7 @@ internal sealed record ProgramCatalogView(long Epoch, ImmutableArray<ProgramCata
 /// <summary>A stored schema adapter.</summary>
 /// <param name="Digest">The digest of the adapter document.</param>
 /// <param name="Document">The exact bytes of the <c>ServiceSchemaAdapterV4</c> document.</param>
-internal sealed record StoredSchemaAdapter(ProgramDigest Digest, byte[] Document);
+internal sealed record StoredSchemaAdapter(ProgramDigest Digest, ReadOnlyMemory<byte> Document);
 
 /// <summary>
 /// The program registry (DR-9): the typed commands over the registry functions of the <c>workflow</c> store. Each
@@ -812,7 +812,7 @@ internal sealed class ProgramRegistry
         if (this.artifactCache is { } cache
             && await cache.TryGetAdapterBytesAsync(tenant, sourceSchemaDigest, targetSchemaDigest, cancellationToken) is { } cachedBytes)
         {
-            return new StoredSchemaAdapter(ProgramDigest.Of(cachedBytes), cachedBytes);
+            return new StoredSchemaAdapter(ProgramDigest.Of(cachedBytes.Span), cachedBytes);
         }
 
         await using var command = this.dataSource.CreateCommand(ReadAdapterSql);
@@ -862,7 +862,7 @@ internal sealed class ProgramRegistry
     /// <summary>Compiles the bytes of a program. Null when they are not a format 4 program whose digest is the hash of the bytes.</summary>
     /// <param name="document">The exact UTF-8 bytes.</param>
     /// <returns>The compiled program, or null.</returns>
-    internal static CompiledService? CompileProgram(byte[] document)
+    internal static CompiledService? CompileProgram(ReadOnlySpan<byte> document)
     {
         string text;
         try

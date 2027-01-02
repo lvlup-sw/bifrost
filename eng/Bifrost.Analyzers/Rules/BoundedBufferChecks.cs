@@ -51,7 +51,15 @@ internal sealed class BoundedBufferChecks
 
     private const string ThreadScratchDropIn = "BoundedCache.Lru/Lfu<TKey, TValue> or a canonical threadScratchOwner";
 
+    private const string StaticMapDropIn =
+        "BoundedCache.Lru/Lfu<TKey, TValue>(capacity) or ConditionalWeakTable<Type, FrozenDictionary<...>>";
+
+    private const string PooledJsonDigestDropIn =
+        "using var writer = PooledJsonWriterScope.RentDefaultEscaping() with Utf8Sha256.HexLower(writer.WrittenSpan)";
+
     private const string OverTextConversion = " over Encoding.GetBytes";
+
+    private const string OverJsonUtf8Bytes = " over JsonSerializer.SerializeToUtf8Bytes";
 
     private readonly RuleReporter reporter;
     private readonly HashSet<string> arrayPoolOwners;
@@ -64,6 +72,7 @@ internal sealed class BoundedBufferChecks
     private readonly HashSet<string> fusionCacheOwners;
     private readonly HashSet<string> httpBodyOwners;
     private readonly HashSet<string> threadScratchOwners;
+    private readonly HashSet<string> staticMapOwners;
     private readonly bool checksHttpBody;
 
     /// <summary>Initializes a new instance of the <see cref="BoundedBufferChecks"/> class.</summary>
@@ -83,6 +92,7 @@ internal sealed class BoundedBufferChecks
         this.fusionCacheOwners = Owners(scope, BoundedBufferAndArrayPoolRule.FusionCacheOwners);
         this.httpBodyOwners = Owners(scope, BoundedBufferAndArrayPoolRule.HttpBodyOwners);
         this.threadScratchOwners = Owners(scope, BoundedBufferAndArrayPoolRule.ThreadScratchOwners);
+        this.staticMapOwners = Owners(scope, BoundedBufferAndArrayPoolRule.StaticMapOwners);
         this.checksHttpBody = scope.List(BoundedBufferAndArrayPoolRule.HttpBodyProjects).Contains(project, StringComparer.Ordinal);
     }
 
@@ -106,6 +116,8 @@ internal sealed class BoundedBufferChecks
                 return;
             case "Sha256Hex":
             case "HexLower":
+            case "WriteDigest":
+            case "DeterministicGuid":
                 this.CheckByteDigest(context, invocation, method);
                 return;
             case "HashData":
@@ -121,6 +133,7 @@ internal sealed class BoundedBufferChecks
                 this.CheckCosine(context, method);
                 return;
             case "AddMemoryCache":
+            case "AddStackExchangeRedisCache":
             case "AddFusionCache":
             case "WithSystemTextJsonSerializer":
                 this.CheckManagedCacheWiring(context, method);
@@ -171,6 +184,7 @@ internal sealed class BoundedBufferChecks
                 this.CheckCosine(context, method);
                 return;
             case "AddMemoryCache":
+            case "AddStackExchangeRedisCache":
             case "AddFusionCache":
             case "WithSystemTextJsonSerializer":
                 this.CheckManagedCacheWiring(context, method);
@@ -259,23 +273,29 @@ internal sealed class BoundedBufferChecks
             BufferWriterDropIn);
     }
 
-    /// <summary>Checks one declared field for a Ring 1 <c>[ThreadStatic]</c> or <c>ThreadLocal&lt;T&gt;</c> memoization field outside <c>threadScratchOwners</c>.</summary>
+    /// <summary>Checks one declared field for a Ring 1 <c>[ThreadStatic]</c>/<c>ThreadLocal&lt;T&gt;</c> memoization field or unbounded static <c>ConcurrentDictionary</c> type/string cache.</summary>
     /// <param name="context">The symbol context of an <see cref="IFieldSymbol"/>.</param>
     public void CheckField(SymbolAnalysisContext context)
     {
-        if (!this.checksHttpBody || this.threadScratchOwners.Count == 0)
+        if (!this.checksHttpBody)
         {
             return;
         }
 
-        this.CheckThreadScratchField(context, (IFieldSymbol)context.Symbol, context.Symbol);
+        var field = (IFieldSymbol)context.Symbol;
+        if (this.threadScratchOwners.Count > 0)
+        {
+            this.CheckThreadScratchField(context, field, field);
+        }
+
+        this.CheckStaticConcurrentMap(context, field, field);
     }
 
-    /// <summary>Checks auto-property backing fields for <c>[field: ThreadStatic]</c> or <c>ThreadLocal&lt;T&gt;</c>.</summary>
+    /// <summary>Checks auto-property backing fields for <c>[field: ThreadStatic]</c>, <c>ThreadLocal&lt;T&gt;</c>, or static <c>ConcurrentDictionary</c> type/string caches.</summary>
     /// <param name="context">The symbol context of an <see cref="IPropertySymbol"/>.</param>
     public void CheckProperty(SymbolAnalysisContext context)
     {
-        if (!this.checksHttpBody || this.threadScratchOwners.Count == 0)
+        if (!this.checksHttpBody)
         {
             return;
         }
@@ -293,9 +313,63 @@ internal sealed class BoundedBufferChecks
                 continue;
             }
 
-            this.CheckThreadScratchField(context, backing, property);
+            if (this.threadScratchOwners.Count > 0)
+            {
+                this.CheckThreadScratchField(context, backing, property);
+            }
+
+            this.CheckStaticConcurrentMap(context, backing, property);
             return;
         }
+    }
+
+    private void CheckStaticConcurrentMap(SymbolAnalysisContext context, IFieldSymbol field, ISymbol declared)
+    {
+        if (!field.IsStatic
+            || !BoundedBufferNames.IsConcurrentDictionary(field.Type)
+            || field.Type is not INamedTypeSymbol { TypeArguments.Length: 2 } mapType
+            || !HasTypeOrStringMapKey(mapType.TypeArguments[0]))
+        {
+            return;
+        }
+
+        if (TypeNames.EnclosingIn(declared, this.staticMapOwners) is not null
+            || TypeNames.EnclosingIn(declared, this.cacheOwners) is not null)
+        {
+            return;
+        }
+
+        string keyDisplay = mapType.TypeArguments[0].ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat);
+        this.reporter.Report(
+            context.ReportDiagnostic,
+            BfiCatalog.BoundedBufferAndArrayPool,
+            RoslynSymbols.SourceLocationOrNone(declared),
+            "static ConcurrentDictionary<" + keyDisplay + ", ...> '" + declared.Name + "'",
+            Place(declared),
+            StaticMapDropIn);
+    }
+
+    private static bool HasTypeOrStringMapKey(ITypeSymbol type)
+    {
+        if (type.SpecialType == SpecialType.System_String || RoslynSymbols.HasFullName(type, "System.Type"))
+        {
+            return true;
+        }
+
+        if (!type.IsTupleType || type is not INamedTypeSymbol tuple)
+        {
+            return false;
+        }
+
+        foreach (var element in tuple.TupleElements)
+        {
+            if (HasTypeOrStringMapKey(element.Type))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private void CheckThreadScratchField(SymbolAnalysisContext context, IFieldSymbol field, ISymbol declared)
@@ -582,28 +656,46 @@ internal sealed class BoundedBufferChecks
 
     private void CheckByteDigest(OperationAnalysisContext context, IInvocationOperation invocation, IMethodSymbol method)
     {
-        if (!BoundedBufferNames.IsByteDigest(method)
-            || IsOwner(context, this.utf8HashOwners)
-            || !BoundedBufferShapes.IsTextBytes(FirstArgument(invocation), allocatedUtf8Only: true))
+        if (!BoundedBufferNames.IsByteDigest(method) || IsOwner(context, this.utf8HashOwners))
         {
             return;
         }
 
+        var firstArg = FirstArgument(invocation);
         var name = method.ContainingType.Name + "." + method.Name;
-        this.ReportBuffer(context, invocation.Syntax.GetLocation(), name + OverTextConversion, Utf8HashDropIn);
+        if (BoundedBufferShapes.IsTextBytes(firstArg, allocatedUtf8Only: true))
+        {
+            this.ReportBuffer(context, invocation.Syntax.GetLocation(), name + OverTextConversion, Utf8HashDropIn);
+            return;
+        }
+
+        if (!BoundedBufferNames.IsGeneratorPolyfillDigest(method)
+            && BoundedBufferShapes.IsSerializedJsonDigestBytes(firstArg))
+        {
+            this.ReportBuffer(context, invocation.Syntax.GetLocation(), name + OverJsonUtf8Bytes, PooledJsonDigestDropIn);
+        }
     }
 
     private void CheckHashData(OperationAnalysisContext context, IInvocationOperation invocation, IMethodSymbol method)
     {
         if (!method.IsStatic
             || !BoundedBufferNames.IsSha256(method.ContainingType)
-            || IsOwner(context, this.utf8HashOwners)
-            || !BoundedBufferShapes.IsTextBytes(FirstArgument(invocation)))
+            || IsOwner(context, this.utf8HashOwners))
         {
             return;
         }
 
-        this.ReportBuffer(context, invocation.Syntax.GetLocation(), "SHA256." + method.Name + OverTextConversion, Utf8HashDropIn);
+        var firstArg = FirstArgument(invocation);
+        if (BoundedBufferShapes.IsTextBytes(firstArg))
+        {
+            this.ReportBuffer(context, invocation.Syntax.GetLocation(), "SHA256." + method.Name + OverTextConversion, Utf8HashDropIn);
+            return;
+        }
+
+        if (BoundedBufferShapes.IsSerializedJsonDigestBytes(firstArg))
+        {
+            this.ReportBuffer(context, invocation.Syntax.GetLocation(), "SHA256." + method.Name + OverJsonUtf8Bytes, PooledJsonDigestDropIn);
+        }
     }
 
     private void CheckComputeHash(OperationAnalysisContext context, IInvocationOperation invocation)

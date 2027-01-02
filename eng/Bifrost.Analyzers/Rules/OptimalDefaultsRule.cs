@@ -81,6 +81,7 @@ internal static class OptimalDefaultsRule
         start.RegisterSymbolAction(checks.CheckMethodSymbol, SymbolKind.Method);
         start.RegisterOperationAction(checks.CheckPropertyInitializer, OperationKind.PropertyInitializer);
         start.RegisterOperationAction(checks.CheckObjectCreation, OperationKind.ObjectCreation);
+        start.RegisterOperationAction(checks.CheckInvocation, OperationKind.Invocation);
     }
 
     private static bool IsConfigurationType(INamedTypeSymbol? type) =>
@@ -89,6 +90,32 @@ internal static class OptimalDefaultsRule
             || type.Name.EndsWith("Settings", StringComparison.Ordinal)
             || type.Name.EndsWith("Policy", StringComparison.Ordinal)
             || type.Name.EndsWith("Configuration", StringComparison.Ordinal));
+
+    private static bool IsBifrostFusionCacheOptions(INamedTypeSymbol? type) =>
+        type is { Name: "BifrostFusionCacheOptions" };
+
+    private static bool IsBoundedCacheType(INamedTypeSymbol? type) =>
+        RoslynSymbols.HasFullName(type, "Bifrost.Caching.BoundedCache");
+
+    private static bool HasPropertySyntaxInitializer(IPropertySymbol property, System.Threading.CancellationToken cancellationToken) =>
+        RoslynSymbols.TryGetFirstSyntax<Microsoft.CodeAnalysis.CSharp.Syntax.PropertyDeclarationSyntax>(property, cancellationToken, out var syntax)
+        && syntax.Initializer is not null;
+
+    private static bool IsBooleanTrueInitializer(IOperation operation) =>
+        RoslynUnwrap.ImplicitConversions(operation) is { ConstantValue: { HasValue: true, Value: true } };
+
+    private static bool IsForegroundMaintenanceArgument(IOperation operation)
+    {
+        var unwrapped = RoslynUnwrap.ImplicitConversions(operation);
+        if (unwrapped is IFieldReferenceOperation { Field.Name: "Foreground" })
+        {
+            return true;
+        }
+
+        return unwrapped is { ConstantValue.HasValue: true }
+            && TryConvertToInt64(unwrapped.ConstantValue.Value, out long raw)
+            && raw == 0;
+    }
 
     private static bool IsBooleanOrNullableBoolean(ITypeSymbol type) =>
         (RoslynSymbols.NullableValueType(type) ?? type).SpecialType == SpecialType.System_Boolean;
@@ -137,6 +164,20 @@ internal static class OptimalDefaultsRule
         {
             var property = properties[i];
             if (IsConfigurationType(property.ContainingType) && IsCacheCapacityPropertyName(property.Name))
+            {
+                return property;
+            }
+        }
+
+        return null;
+    }
+
+    private static IPropertySymbol? FirstFusionDisableTaggingProperty(ImmutableArray<IPropertySymbol> properties)
+    {
+        for (int i = 0; i < properties.Length; i++)
+        {
+            var property = properties[i];
+            if (property.Name == "DisableTagging" && IsBifrostFusionCacheOptions(property.ContainingType))
             {
                 return property;
             }
@@ -321,6 +362,19 @@ internal static class OptimalDefaultsRule
                 return;
             }
 
+            if (property.Name == "DisableTagging"
+                && IsBifrostFusionCacheOptions(property.ContainingType)
+                && !HasPropertySyntaxInitializer(property, context.CancellationToken))
+            {
+                this.reporter.Report(
+                    context.ReportDiagnostic,
+                    BfiCatalog.OptimalDefaults,
+                    RoslynSymbols.SourceLocationOrNone(property),
+                    "BifrostFusionCacheOptions.DisableTagging missing '= true' default",
+                    Place(property),
+                    this.entryPoint);
+            }
+
             if (IsBooleanOrNullableBoolean(property.Type) && IsForbiddenOptOutToggleName(property.Name))
             {
                 this.reporter.Report(
@@ -353,6 +407,21 @@ internal static class OptimalDefaultsRule
                 return;
             }
 
+            var disableTagging = FirstFusionDisableTaggingProperty(initializer.InitializedProperties);
+            if (disableTagging is not null
+                && TypeNames.EnclosingIn(disableTagging, this.owners) is null
+                && !IsBooleanTrueInitializer(initializer.Value))
+            {
+                this.reporter.Report(
+                    context.ReportDiagnostic,
+                    BfiCatalog.OptimalDefaults,
+                    initializer.Value.Syntax.GetLocation(),
+                    "BifrostFusionCacheOptions.DisableTagging default != true",
+                    Place(disableTagging),
+                    this.entryPoint);
+                return;
+            }
+
             var property = FirstConfigCacheCapacityProperty(initializer.InitializedProperties);
             if (property is null
                 || TypeNames.EnclosingIn(property, this.owners) is not null
@@ -374,9 +443,18 @@ internal static class OptimalDefaultsRule
         {
             if (context.Symbol is not IMethodSymbol method
                 || method.IsImplicitlyDeclared
-                || method.MethodKind != MethodKind.Constructor
-                || !IsGroupCommitLaneType(method.ContainingType)
                 || TypeNames.EnclosingIn(method, this.owners) is not null)
+            {
+                return;
+            }
+
+            if (method.Name == "Lfu" && IsBoundedCacheType(method.ContainingType))
+            {
+                this.CheckBoundedCacheLfuParameters(context, method);
+                return;
+            }
+
+            if (method.MethodKind != MethodKind.Constructor || !IsGroupCommitLaneType(method.ContainingType))
             {
                 return;
             }
@@ -402,6 +480,63 @@ internal static class OptimalDefaultsRule
             {
                 this.CheckLaneCreationArgument(context, arguments[i]);
             }
+        }
+
+        public void CheckInvocation(OperationAnalysisContext context)
+        {
+            if (context.Operation is not IInvocationOperation invocation
+                || invocation.TargetMethod.Name != "Lfu"
+                || !IsBoundedCacheType(invocation.TargetMethod.ContainingType)
+                || TypeNames.EnclosingIn(context.ContainingSymbol, this.owners) is not null)
+            {
+                return;
+            }
+
+            var arguments = invocation.Arguments;
+            for (int i = 0; i < arguments.Length; i++)
+            {
+                this.CheckBoundedCacheLfuArgument(context, arguments[i]);
+            }
+        }
+
+        private void CheckBoundedCacheLfuParameters(SymbolAnalysisContext context, IMethodSymbol method)
+        {
+            var parameters = method.Parameters;
+            for (int i = 0; i < parameters.Length; i++)
+            {
+                var parameter = parameters[i];
+                if (parameter.Name == "maintenance"
+                    && parameter.HasExplicitDefaultValue
+                    && TryConvertToInt64(parameter.ExplicitDefaultValue, out long raw)
+                    && raw == 0)
+                {
+                    this.reporter.Report(
+                        context.ReportDiagnostic,
+                        BfiCatalog.OptimalDefaults,
+                        RoslynSymbols.SourceLocationOrNone(parameter),
+                        "BoundedCache.Lfu default CacheMaintenance.Foreground",
+                        Place(method),
+                        this.entryPoint);
+                }
+            }
+        }
+
+        private void CheckBoundedCacheLfuArgument(OperationAnalysisContext context, IArgumentOperation argument)
+        {
+            if (argument.ArgumentKind != ArgumentKind.Explicit
+                || argument.Parameter is not { Name: "maintenance" }
+                || !IsForegroundMaintenanceArgument(argument.Value))
+            {
+                return;
+            }
+
+            this.reporter.Report(
+                context.ReportDiagnostic,
+                BfiCatalog.OptimalDefaults,
+                argument.Syntax.GetLocation(),
+                "BoundedCache.Lfu(..., CacheMaintenance.Foreground)",
+                Place(context.ContainingSymbol),
+                this.entryPoint);
         }
 
         private void CheckLaneConstructorParameter(

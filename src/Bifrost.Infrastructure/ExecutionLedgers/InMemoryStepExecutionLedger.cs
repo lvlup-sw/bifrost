@@ -335,10 +335,18 @@ public sealed class InMemoryStepExecutionLedger : IStepExecutionLedger
             _cache = BoundedCache.Lfu<(string StepName, string InputHash), CacheEntry>(
                 capacity,
                 StepCacheKeyComparer.Instance,
-                expireAfterWrite);
+                expireAfterWrite,
+                CacheMaintenance.ThreadPool);
         }
 
-        public int Count => _cache.Count;
+        public int Count
+        {
+            get
+            {
+                (_cache as BitFaster.Caching.Lfu.ConcurrentLfu<(string StepName, string InputHash), CacheEntry>)?.DoMaintenance();
+                return _cache.Count;
+            }
+        }
 
         public bool TryGetValue((string StepName, string InputHash) key, out CacheEntry entry)
         {

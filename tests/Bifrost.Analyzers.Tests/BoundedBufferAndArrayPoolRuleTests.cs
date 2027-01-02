@@ -1463,8 +1463,11 @@ public sealed class BoundedBufferAndArrayPoolRuleTests
         "src/Shared",
         "src/Bifrost",
         "src/Bifrost.Caching.Fusion",
+        "src/Bifrost.Durable",
+        "src/Bifrost.Durable.EntityFrameworkCore",
         "src/Bifrost.Generators",
         "src/Bifrost.Infrastructure",
+        "src/Bifrost.Schema",
         "src/Bifrost.Server",
     ];
 
@@ -2254,6 +2257,101 @@ public sealed class BoundedBufferAndArrayPoolRuleTests
         await Assert.That(product.Ids).IsEquivalentTo([Buffer, Http]);
         await Assert.That(tool.Ids).IsEquivalentTo([Buffer]);
         await Assert.That(test.Ids).IsEmpty();
+    }
+
+    [Test]
+    public async Task AddStackExchangeRedisCacheAndSerializeToUtf8BytesDigestRoundTripsAndStaticTypeStringCachesAreRejected()
+    {
+        const string source = """
+            namespace Microsoft.Extensions.DependencyInjection
+            {
+                using System;
+
+                public interface IServiceCollection { }
+
+                public static class StackExchangeRedisCacheServiceCollectionExtensions
+                {
+                    public static IServiceCollection AddStackExchangeRedisCache(
+                        this IServiceCollection services,
+                        Action<object> setupAction) => services;
+                }
+            }
+
+            namespace Bifrost.Buffers
+            {
+                using System;
+
+                internal static class Utf8Sha256
+                {
+                    public static string HexLower(ReadOnlySpan<byte> utf8) => utf8.Length.ToString();
+                }
+            }
+
+            namespace Fixture
+            {
+                using System;
+                using System.Collections.Concurrent;
+                using System.Security.Cryptography;
+                using System.Text.Json;
+                using Bifrost.Buffers;
+                using Microsoft.Extensions.DependencyInjection;
+
+                public sealed class BrokenConsumer
+                {
+                    private static readonly ConcurrentDictionary<Type, string> BrokenTypeMap = new();
+                    private static readonly ConcurrentDictionary<(Type Owner, string Name), int> BrokenTupleMap = new();
+                    private static readonly ConcurrentDictionary<Guid, int> LegalInFlightGuidMap = new();
+                    private readonly ConcurrentDictionary<string, int> legalInstanceMap = new();
+
+                    public static IServiceCollection Wire(IServiceCollection services) =>
+                        services.AddStackExchangeRedisCache(static _ => { });
+
+                    public static string DirectJsonDigest(object value) =>
+                        Utf8Sha256.HexLower(JsonSerializer.SerializeToUtf8Bytes(value));
+
+                    public static string LocalJsonDigest(object value)
+                    {
+                        byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(value);
+                        return Utf8Sha256.HexLower(bytes);
+                    }
+
+                    public static byte[] LocalSha256Digest(object value)
+                    {
+                        var bytes = JsonSerializer.SerializeToUtf8Bytes(value);
+                        return SHA256.HashData(bytes);
+                    }
+
+                    public static (byte[] Payload, string Digest) LegalPersistedAndHashed(object value)
+                    {
+                        byte[] raw = JsonSerializer.SerializeToUtf8Bytes(value);
+                        return (raw, Utf8Sha256.HexLower(raw));
+                    }
+
+                    public int Touch() =>
+                        BrokenTypeMap.Count + BrokenTupleMap.Count + LegalInFlightGuidMap.Count + this.legalInstanceMap.Count;
+                }
+
+                public static class DeclaredRegistryOwner
+                {
+                    private static readonly ConcurrentDictionary<string, int> AllowedRegistry = new();
+
+                    public static int Count => AllowedRegistry.Count;
+                }
+            }
+            """;
+
+        var scope = HttpScope((BoundedBufferAndArrayPoolRule.StaticMapOwners, ["Fixture.DeclaredRegistryOwner"]));
+        var result = await AnalyzerHarness.RunAsync(source, scope);
+
+        await Assert.That(result.CompilerErrors).IsEmpty();
+        await Assert.That(result.Ids).IsEquivalentTo([
+            Buffer,
+            Buffer,
+            Buffer,
+            Buffer,
+            Buffer,
+            Buffer,
+        ]);
     }
 
     private static string Scope(params (string List, string[] Entries)[] lists) =>

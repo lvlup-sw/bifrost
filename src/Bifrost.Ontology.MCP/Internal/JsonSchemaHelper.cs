@@ -1,5 +1,5 @@
-using System.Collections.Concurrent;
 using System.Diagnostics.CodeAnalysis;
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Schema;
@@ -16,8 +16,8 @@ namespace Bifrost.Ontology.MCP.Internal;
 /// </summary>
 internal static class JsonSchemaHelper
 {
-    private static readonly ConcurrentDictionary<Type, JsonElement> SchemaCache = new();
-    private static readonly ConcurrentDictionary<Type, JsonElement> UnionSchemaCache = new();
+    private static readonly ConditionalWeakTable<Type, CachedSchema> SchemaCache = new();
+    private static readonly ConditionalWeakTable<Type, CachedSchema> UnionSchemaCache = new();
     private static CachedSchema? s_answerUnionSchema;
 
     /// <summary>
@@ -38,7 +38,7 @@ internal static class JsonSchemaHelper
     {
         if (SchemaCache.TryGetValue(typeof(T), out var cached))
         {
-            return cached;
+            return cached.Element;
         }
 
         var node = JsonSchemaExporter.GetJsonSchemaAsNode(
@@ -47,7 +47,7 @@ internal static class JsonSchemaHelper
             CreateWireContractExporterOptions());
 
         var schema = JsonSerializer.SerializeToElement(node);
-        SchemaCache.TryAdd(typeof(T), schema);
+        _ = SchemaCache.TryAdd(typeof(T), new CachedSchema(schema));
         return schema;
     }
 
@@ -77,7 +77,7 @@ internal static class JsonSchemaHelper
     {
         if (UnionSchemaCache.TryGetValue(typeof(T), out var cached))
         {
-            return cached;
+            return cached.Element;
         }
 
         if (typeof(T).GetCustomAttributes(typeof(JsonPolymorphicAttribute), inherit: false).Length == 0)
@@ -95,7 +95,7 @@ internal static class JsonSchemaHelper
         RewriteRootAnyOfToOneOf(node, typeof(T).Name);
 
         var schema = JsonSerializer.SerializeToElement(node);
-        UnionSchemaCache.TryAdd(typeof(T), schema);
+        _ = UnionSchemaCache.TryAdd(typeof(T), new CachedSchema(schema));
         return schema;
     }
 

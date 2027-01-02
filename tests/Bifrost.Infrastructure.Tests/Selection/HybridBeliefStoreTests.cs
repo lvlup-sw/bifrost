@@ -177,6 +177,72 @@ public sealed class HybridBeliefStoreTests
         }
     }
 
+    [Test]
+    public async Task HybridBeliefStore_RefreshesExistingIndexTtlOnFirstProcessWriteAndSkipsWithinWindow()
+    {
+        var sharedL2 = new SharedBytesDistributedCache();
+
+        var initialServices = new ServiceCollection();
+        initialServices.AddSingleton<Microsoft.Extensions.Caching.Distributed.IDistributedCache>(sharedL2);
+        initialServices.AddHybridCache();
+        using (var initialSp = initialServices.BuildServiceProvider())
+        {
+            using var initialStore = new HybridBeliefStore(
+                initialSp.GetRequiredService<HybridCache>(),
+                NullLogger<HybridBeliefStore>.Instance);
+            await initialStore.UpdateBeliefAsync("agent-restart", "Planning", success: true);
+        }
+
+        var restartedServices = new ServiceCollection();
+        restartedServices.AddSingleton<Microsoft.Extensions.Caching.Distributed.IDistributedCache>(sharedL2);
+        restartedServices.AddHybridCache();
+        using var restartedSp = restartedServices.BuildServiceProvider();
+        var recording = new RecordingHybridCache(restartedSp.GetRequiredService<HybridCache>());
+        using var restartedStore = new HybridBeliefStore(recording, NullLogger<HybridBeliefStore>.Instance);
+
+        await restartedStore.UpdateBeliefAsync("agent-restart", "Planning", success: true);
+        await Assert.That(recording.Writes.Count(static w => w.Key.StartsWith("belief:idx:", StringComparison.Ordinal))).IsEqualTo(2);
+
+        await restartedStore.UpdateBeliefAsync("agent-restart", "Planning", success: false);
+        await Assert.That(recording.Writes.Count(static w => w.Key.StartsWith("belief:idx:", StringComparison.Ordinal))).IsEqualTo(2);
+
+        await restartedStore.UpdateBeliefAsync("agent-restart", "Review", success: true);
+        var byAgent = (await restartedStore.GetBeliefsForAgentAsync("agent-restart")).Value;
+        await Assert.That(byAgent.Select(static b => b.TaskCategory)).IsEquivalentTo(["Planning", "Review"]);
+    }
+
+    private sealed class SharedBytesDistributedCache : Microsoft.Extensions.Caching.Distributed.IDistributedCache
+    {
+        private readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte[]> entries = new(StringComparer.Ordinal);
+
+        public byte[]? Get(string key) => this.entries.TryGetValue(key, out var bytes) ? bytes : null;
+
+        public Task<byte[]?> GetAsync(string key, CancellationToken token = default) => Task.FromResult(this.Get(key));
+
+        public void Refresh(string key)
+        {
+        }
+
+        public Task RefreshAsync(string key, CancellationToken token = default) => Task.CompletedTask;
+
+        public void Remove(string key) => this.entries.TryRemove(key, out _);
+
+        public Task RemoveAsync(string key, CancellationToken token = default)
+        {
+            this.Remove(key);
+            return Task.CompletedTask;
+        }
+
+        public void Set(string key, byte[] value, Microsoft.Extensions.Caching.Distributed.DistributedCacheEntryOptions options) =>
+            this.entries[key] = value.ToArray();
+
+        public Task SetAsync(string key, byte[] value, Microsoft.Extensions.Caching.Distributed.DistributedCacheEntryOptions options, CancellationToken token = default)
+        {
+            this.Set(key, value, options);
+            return Task.CompletedTask;
+        }
+    }
+
     private sealed class RecordingHybridCache(HybridCache inner) : HybridCache
     {
         public List<(string Key, HybridCacheEntryOptions? Options)> Writes { get; } = [];

@@ -238,7 +238,7 @@ public sealed class PostgresAttemptStepMemoizer : IAttemptStepMemoizer
         string json = reader.GetString(0);
         string? storedSchema = PgRowReader.Over(reader).StringOrNull(1);
         ValidateSchema(key, storedSchema, expectedSchemaId);
-        return DurableCoordinator.ParseSingleJsonValue(Encoding.UTF8.GetBytes(json));
+        return DurableCoordinator.ParseSingleJsonValue(json);
     }
 
     /// <inheritdoc />
@@ -272,7 +272,7 @@ public sealed class PostgresAttemptStepMemoizer : IAttemptStepMemoizer
 
         string winnerJson = outcome.Json ?? throw new InvalidOperationException("Failed to persist or read the memoized step row.");
         ValidateSchema(key, outcome.SchemaId, schemaId);
-        return DurableCoordinator.ParseSingleJsonValue(Encoding.UTF8.GetBytes(winnerJson));
+        return DurableCoordinator.ParseSingleJsonValue(winnerJson);
     }
 
     internal static async ValueTask<PostgresMemoWriteLane.MemoWriteOutcome> ExecuteSingleMemoWriteAsync(
@@ -410,7 +410,7 @@ public sealed class PostgresAttemptStepMemoizer : IAttemptStepMemoizer
         var inserted = row is not null;
         row ??= await ReadRowAsync(connection, transaction, SelectSql, resultKey, token);
         if (row is not { } stored) return null;
-        var result = DurableCoordinator.ParseSingleJsonValue(Encoding.UTF8.GetBytes(stored.Json));
+        var result = DurableCoordinator.ParseSingleJsonValue(stored.Json);
         if (stored.SchemaId != schema) throw new InvalidOperationException("Conflicting operation schema.");
         if (!inserted && value is { } supplied && !JsonElement.DeepEquals(result, supplied))
         {

@@ -4,6 +4,8 @@
 // </copyright>
 // =============================================================================
 
+using System.ComponentModel;
+
 namespace Bifrost.Selection;
 
 /// <summary>
@@ -28,6 +30,7 @@ namespace Bifrost.Selection;
 /// avoiding extreme initial estimates.
 /// </para>
 /// </remarks>
+[ImmutableObject(true)]
 public sealed record AgentBelief
 {
     /// <summary>

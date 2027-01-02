@@ -450,7 +450,12 @@ public class DurableRecoveryAndEffectsBenchmarks
             processedCount = 128,
             summary = new string('r', 1200),
         };
-        string resultDigest = Utf8Sha256.HexLower(JsonSerializer.SerializeToUtf8Bytes(resultBody));
+        string resultDigest;
+        using (var digestWriter = Bifrost.Buffers.PooledJsonWriterScope.RentDefaultEscaping())
+        {
+            JsonSerializer.Serialize(digestWriter.Writer, resultBody);
+            resultDigest = Utf8Sha256.HexLower(digestWriter.WrittenSpan);
+        }
 
         for (int i = 0; i < 500; i++)
         {

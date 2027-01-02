@@ -383,5 +383,10 @@ public sealed class PortableScheduleHandoverInstaller(PostgresWorkflowScheduleJo
         }
     }
 
-    private static string Digest(string[] parts) => Convert.ToHexStringLower(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(parts)));
+    private static string Digest(string[] parts)
+    {
+        using var writer = Bifrost.Buffers.PooledJsonWriterScope.RentDefaultEscaping();
+        JsonSerializer.Serialize(writer.Writer, parts);
+        return Bifrost.Buffers.Utf8Sha256.HexLower(writer.WrittenSpan);
+    }
 }

@@ -376,6 +376,13 @@ internal sealed class PortableProgramCache
             }
         }
 
-        public void Touch() => Volatile.Write(ref this.Stamp, Environment.TickCount64);
+        public void Touch()
+        {
+            long now = Environment.TickCount64;
+            if (now - Volatile.Read(ref this.Stamp) >= 1_000L)
+            {
+                Volatile.Write(ref this.Stamp, now);
+            }
+        }
     }
 }

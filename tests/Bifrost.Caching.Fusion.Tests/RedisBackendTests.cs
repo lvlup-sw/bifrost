@@ -132,12 +132,12 @@ public abstract class RedisBackendTests
 
         await using (node)
         {
-            var redis = node.GetRequiredService<Microsoft.Extensions.Options.IOptions<Microsoft.Extensions.Caching.StackExchangeRedis.RedisCacheOptions>>().Value;
+            var redis = node.GetRequiredService<BifrostRedisBufferDistributedCache>();
             var backplane = node.GetRequiredService<Microsoft.Extensions.Options.IOptions<ZiggyCreatures.Caching.Fusion.Backplane.StackExchangeRedis.RedisBackplaneOptions>>().Value;
 
-            await using var first = await redis.ConnectionMultiplexerFactory!();
+            await using var first = await redis.ConnectionMultiplexerFactory();
             first.Close();
-            await using var second = await redis.ConnectionMultiplexerFactory!();
+            await using var second = await redis.ConnectionMultiplexerFactory();
             var shared = await backplane.ConnectionMultiplexerFactory!();
 
             await Assert.That(first).IsNotSameReferenceAs(second);
@@ -154,7 +154,7 @@ public abstract class RedisBackendTests
     [Test]
     [Arguments(false)]
     [Arguments(true)]
-    public async Task L2Entries_AreHashesWithTheRequestedTimeToLive(bool failSafe)
+    public async Task L2Entries_AreStringsWithTheRequestedTimeToLive(bool failSafe)
     {
         var service = NewService();
         await using var node = BuildNode(service, options =>
@@ -172,10 +172,11 @@ public abstract class RedisBackendTests
         await Assert.That(redisKey.HasValue).IsTrue();
         var db = admin.GetDatabase();
         var type = await db.KeyTypeAsync(redisKey!.Value);
+        var length = await db.StringLengthAsync(redisKey.Value);
         var ttl = await db.KeyTimeToLiveAsync(redisKey.Value);
 
-        await Assert.That(type).IsEqualTo(RedisType.Hash);
-        await Assert.That(await db.HashExistsAsync(redisKey.Value, "data")).IsTrue();
+        await Assert.That(type).IsEqualTo(RedisType.String);
+        await Assert.That(length).IsGreaterThan(0L);
         await Assert.That(ttl).IsNotNull();
 
         var physical = failSafe ? TimeSpan.FromHours(1) : TimeSpan.FromMinutes(10);

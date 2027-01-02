@@ -38,7 +38,7 @@ internal sealed class WorkflowCensus
         this.targets = target.Workflows.ToDictionary(static item => (item.Tenant, item.DeploymentId, item.Name, item.Version));
         this.sampleIds = sampleIds;
         this.targetDigest = target.Hash();
-        this.sourceDigest = Utf8Sha256.HexLower(JsonSerializer.SerializeToUtf8Bytes(plan));
+        this.sourceDigest = Utf8Sha256.HexLower(JsonSerializer.Serialize(plan));
     }
 
     internal int ExitCode => this.unknown > 0 ? 3 : this.blocked > 0 ? 2 : 0;

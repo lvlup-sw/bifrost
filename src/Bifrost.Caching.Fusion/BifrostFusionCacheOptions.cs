@@ -368,9 +368,9 @@ public sealed class BifrostFusionCacheOptions
 
     /// <summary>
     /// Gets or sets a value indicating whether FusionCache disables tagging (<c>RemoveByTag</c> and <c>Clear</c>)
-    /// to eliminate global tag checks on reads. Defaults to <c>false</c>.
+    /// to eliminate global tag checks on reads. Defaults to <c>true</c>.
     /// </summary>
-    public bool DisableTagging { get; set; }
+    public bool DisableTagging { get; set; } = true;
 
     /// <summary>
     /// Gets or sets a value indicating whether the cache waits for the initial backplane subscription

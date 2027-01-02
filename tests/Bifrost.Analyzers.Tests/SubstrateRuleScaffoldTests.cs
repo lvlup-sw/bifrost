@@ -37,6 +37,7 @@ public sealed class SubstrateRuleScaffoldTests
         (BfiCatalog.Bfi029, LookupAndIdentifierSubstrateRule.ListNames, LookupAndIdentifierSubstrateRule.SettingNames),
         (BfiCatalog.Bfi030, HotPathAsyncAndTelemetryRule.ListNames, HotPathAsyncAndTelemetryRule.SettingNames),
         (BfiCatalog.Bfi031, DigestMatchAndValidatedIdentityRule.ListNames, DigestMatchAndValidatedIdentityRule.SettingNames),
+        (BfiCatalog.Bfi036, HybridCacheConservationRule.ListNames, HybridCacheConservationRule.SettingNames),
     ];
 
     /// <summary>

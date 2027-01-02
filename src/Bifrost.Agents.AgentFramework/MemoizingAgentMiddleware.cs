@@ -215,17 +215,13 @@ public sealed class MemoizingAgentChatClient : DelegatingChatClient
         var attemptKey = new AttemptStepKey(scope.Context.Tenant, scope.Context.EffectId.ToString("N"), stepKey);
         try
         {
-            if (await memoizer.TryReadAsync(attemptKey, ChatStepSchemaId, cancellationToken) is null)
+            if (await memoizer.TryReadAsync(attemptKey, ChatStepSchemaId, cancellationToken) is not { } cached)
             {
                 return null;
             }
 
-            var replayed = await scope.Context.RunAsync(
-                stepKey,
-                ChatResponseTypeInfo,
-                ReloadExpectedMemoizedResponseAsync,
-                ChatStepSchemaId,
-                cancellationToken);
+            var replayed = cached.Deserialize(ChatResponseTypeInfo)
+                ?? throw new InvalidOperationException("The memoized step value could not be deserialized as 'ChatResponse'.");
             scope.MarkChatReplayed();
             activity?.SetTag("bifrost.memo.replayed", true);
             return PrepareReplayedUpdates(replayed);
@@ -236,9 +232,6 @@ public sealed class MemoizingAgentChatClient : DelegatingChatClient
             throw;
         }
     }
-
-    private static ValueTask<ChatResponse> ReloadExpectedMemoizedResponseAsync(CancellationToken cancellationToken) =>
-        throw new InvalidOperationException("Expected memoized chat response.");
 
     private static ChatResponseUpdate[] PrepareReplayedUpdates(ChatResponse replayed)
     {
@@ -305,10 +298,12 @@ public sealed class MemoizingAgentChatClient : DelegatingChatClient
         }
     }
 
-    private static string ComputePromptDigest(ChatMessage[] messages)
+    internal static string ComputePromptDigest(ChatMessage[] messages)
     {
-        byte[] utf8 = JsonSerializer.SerializeToUtf8Bytes(messages, ChatMessagesTypeInfo);
-        return Utf8Sha256.HexLower(utf8);
+        using var writerScope = PooledJsonWriterScope.RentDefaultEscaping();
+        JsonSerializer.Serialize(writerScope.Writer, messages, ChatMessagesTypeInfo);
+        writerScope.Writer.Flush();
+        return Utf8Sha256.HexLower(writerScope.WrittenSpan);
     }
 }
 
@@ -322,6 +317,8 @@ public sealed class MemoizingAIFunction : DelegatingAIFunction
 
     private static readonly JsonElement NullJsonElement = DetachedJson.ParseElement("null"u8);
     private static readonly string EmptyObjectSha256 = Utf8Sha256.HexLower("{}"u8);
+    private static readonly Comparison<KeyValuePair<string, object?>> CompareArgumentsByKeyOrdinal =
+        static (left, right) => string.CompareOrdinal(left.Key, right.Key);
 
     private static readonly JsonTypeInfo<JsonElement> JsonElementTypeInfo =
         (JsonTypeInfo<JsonElement>)AIJsonUtilities.DefaultOptions.GetTypeInfo(typeof(JsonElement));
@@ -410,23 +407,45 @@ public sealed class MemoizingAIFunction : DelegatingAIFunction
             return EmptyObjectSha256;
         }
 
-        var ordered = new SortedDictionary<string, JsonElement>(StringComparer.Ordinal);
+        using var pairs = PooledArrayLease<KeyValuePair<string, object?>>.Rent(arguments.Count);
+        int count = 0;
         foreach (var pair in arguments)
         {
-            ordered[pair.Key] = SerializeToolResult(pair.Value, options);
+            pairs[count++] = pair;
         }
 
+        var slice = pairs.Span[..count];
+        slice.Sort(CompareArgumentsByKeyOrdinal);
+
+        var runtimeOptions = options.TypeInfoResolver is not null ? options : AIJsonUtilities.DefaultOptions;
         using var writerScope = PooledJsonWriterScope.RentDefaultEscaping();
         var writer = writerScope.Writer;
         writer.WriteStartObject();
-        foreach (var pair in ordered)
+        for (int i = 0; i < slice.Length; i++)
         {
-            writer.WritePropertyName(pair.Key);
-            pair.Value.WriteTo(writer);
+            writer.WritePropertyName(slice[i].Key);
+            WriteArgumentValue(writer, slice[i].Value, runtimeOptions);
         }
 
         writer.WriteEndObject();
         writer.Flush();
         return Utf8Sha256.HexLower(writerScope.WrittenSpan);
+    }
+
+    private static void WriteArgumentValue(Utf8JsonWriter writer, object? value, JsonSerializerOptions runtimeOptions)
+    {
+        if (value is null)
+        {
+            writer.WriteNullValue();
+            return;
+        }
+
+        if (value is JsonElement element)
+        {
+            element.WriteTo(writer);
+            return;
+        }
+
+        JsonSerializer.Serialize(writer, value, value.GetType(), runtimeOptions);
     }
 }

@@ -119,7 +119,7 @@ public sealed class ServerCachingSeamsTests
 
         var readAdapter = await registry2.ReadAdapterAsync("tenant-cache", RouteSchemaDigest, OrderSchemaDigest, CancellationToken.None);
         await Assert.That(readAdapter).IsNotNull();
-        await Assert.That(readAdapter!.Document.SequenceEqual(adapterBytes)).IsTrue();
+        await Assert.That(readAdapter!.Document.Span.SequenceEqual(adapterBytes)).IsTrue();
 
         var compiled1 = ProgramRegistry.CompileProgram(fixture1.Canonical)!;
         var compiled2 = ProgramRegistry.CompileProgram(fixture2.Canonical)!;
@@ -378,7 +378,7 @@ public sealed class ServerCachingSeamsTests
         await cache2.SetWorkflowOwnerAsync("tenant-epoch", "parent", owner: null, epoch: 1, CancellationToken.None);
         await cache2.SetServicePointerAsync("tenant-epoch", service, new CachedServicePointer("stale-digest", "act-1", Retired: false, Epoch: 1), CancellationToken.None);
 
-        var (ownerFound, _) = await cache2.TryGetWorkflowOwnerAsync("tenant-epoch", "parent", CancellationToken.None);
+        var (ownerFound, _, _) = await cache2.TryGetWorkflowOwnerAsync("tenant-epoch", "parent", CancellationToken.None);
         var pointer = await cache2.TryGetServicePointerAsync("tenant-epoch", service, CancellationToken.None);
         await Assert.That(ownerFound).IsFalse();
         await Assert.That(pointer).IsNull();
@@ -386,7 +386,7 @@ public sealed class ServerCachingSeamsTests
         await cache2.SetWorkflowOwnerAsync("tenant-epoch", "parent", service, epoch: 2, CancellationToken.None);
         await cache2.SetServicePointerAsync("tenant-epoch", service, new CachedServicePointer("fresh-digest", "act-2", Retired: false, Epoch: 2), CancellationToken.None);
 
-        var (freshOwnerFound, freshOwner) = await cache2.TryGetWorkflowOwnerAsync("tenant-epoch", "parent", CancellationToken.None);
+        var (freshOwnerFound, freshOwner, _) = await cache2.TryGetWorkflowOwnerAsync("tenant-epoch", "parent", CancellationToken.None);
         var freshPointer = await cache2.TryGetServicePointerAsync("tenant-epoch", service, CancellationToken.None);
         await Assert.That(freshOwnerFound).IsTrue();
         await Assert.That(freshOwner).IsEqualTo(service);
@@ -446,6 +446,29 @@ public sealed class ServerCachingSeamsTests
 
         var paused = await runtime.PauseWorkflowAsync("tenant-throw", workflow.Name, workflow.Version, "scope-throw-1");
         await Assert.That(paused.Status).IsEqualTo(ServerWorkflowRunStatus.Paused);
+    }
+
+    [Test]
+    public async Task BindStartContent_UsesCanonicalDefaultEscapedDigest()
+    {
+        var request = new ServerWorkflowStartRequest
+        {
+            WorkflowName = "orders",
+            WorkflowVersion = 1,
+            Scope = "order-é+café",
+            OperationKey = "op-key-1",
+            InitialState = MakeOrderStateEnvelope("tenant-é", count: 3),
+        };
+
+        var canonicalOptions = new JsonSerializerOptions(ServerWireJson.Options)
+        {
+            Encoder = System.Text.Encodings.Web.JavaScriptEncoder.Default,
+        };
+        string canonicalJson = JsonSerializer.Serialize(request with { OperationKey = null }, canonicalOptions);
+        string expectedKey = "op-key-1" + ServerWorkflowRuntime.StartContentMark + Bifrost.Buffers.Utf8Sha256.HexLower(canonicalJson);
+
+        var bound = ServerWorkflowRuntime.BindStartContent(request);
+        await Assert.That(bound.OperationKey).IsEqualTo(expectedKey);
     }
 
     private static string RequirePostgresConnection() =>

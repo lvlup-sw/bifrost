@@ -297,6 +297,15 @@ public sealed partial class DurableCoordinator(
         return a.Length == b.Length && Unsafe.AreSame(ref MemoryMarshal.GetReference(a), ref MemoryMarshal.GetReference(b));
     }
 
+    internal static JsonElement ParseSingleJsonValue(string json)
+    {
+        ArgumentNullException.ThrowIfNull(json);
+        Span<byte> scratch = stackalloc byte[512];
+        using var buffer = Bifrost.Buffers.ValueByteBuffer.Acquire(scratch, System.Text.Encoding.UTF8.GetMaxByteCount(json.Length));
+        int written = System.Text.Encoding.UTF8.GetBytes(json, buffer.RawSpan);
+        return ParseSingleJsonValue(buffer.RawSpan[..written]);
+    }
+
     internal static JsonElement ParseSingleJsonValue(ReadOnlySpan<byte> utf8Json)
     {
         var reader = new Utf8JsonReader(utf8Json);

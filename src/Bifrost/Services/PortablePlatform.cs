@@ -32,15 +32,16 @@ internal static class PortablePlatform
 #endif
     }
 
+#if BIFROST_ANALYZER
     internal static string Sha256Hex(byte[] bytes)
     {
-#if BIFROST_ANALYZER
         using var hash = SHA256.Create();
         return BitConverter.ToString(hash.ComputeHash(bytes)).Replace("-", string.Empty).ToLowerInvariant();
-#else
-        return Convert.ToHexStringLower(SHA256.HashData(bytes));
-#endif
     }
+#else
+    internal static string Sha256Hex(ReadOnlySpan<byte> bytes) =>
+        Convert.ToHexStringLower(SHA256.HashData(bytes));
+#endif
 
     internal static bool IsIanaTimeZone(string id)
     {

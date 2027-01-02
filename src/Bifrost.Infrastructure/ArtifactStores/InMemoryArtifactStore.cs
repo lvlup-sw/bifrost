@@ -94,18 +94,12 @@ public sealed class InMemoryArtifactStore : IArtifactStore
         ArtifactCategory.ThrowIfInvalid(category, nameof(category));
 
         var id = Interlocked.Increment(ref _counter);
-        byte[] storedBytes;
-        if (_compression.Enabled)
-        {
-            using var writerScope = PooledJsonWriterScope.RentValidatedRelaxed();
-            JsonSerializer.Serialize(writerScope.Writer, artifact);
-            writerScope.Writer.Flush();
-            storedBytes = VersionedBlobCodec.Encode(writerScope.WrittenSpan, _compression);
-        }
-        else
-        {
-            storedBytes = JsonSerializer.SerializeToUtf8Bytes(artifact);
-        }
+        using var writerScope = PooledJsonWriterScope.RentValidatedRelaxed();
+        JsonSerializer.Serialize(writerScope.Writer, artifact);
+        writerScope.Writer.Flush();
+        byte[] storedBytes = _compression.Enabled
+            ? VersionedBlobCodec.Encode(writerScope.WrittenSpan, _compression)
+            : writerScope.WrittenSpan.ToArray();
 
         if (id > _capacity && Interlocked.Exchange(ref _capacityWarned, 1) == 0)
         {
@@ -207,15 +201,20 @@ public sealed class InMemoryArtifactStore : IArtifactStore
     {
         key = default;
 
-        if (!reference.IsAbsoluteUri
-            || reference.Query.Length != 0
-            || reference.Fragment.Length != 0
-            || reference.OriginalString.AsSpan().IndexOfAny('?', '#') >= 0)
+        if (!reference.IsAbsoluteUri)
         {
             return false;
         }
 
-        var path = reference.AbsolutePath.AsSpan();
+        var original = reference.OriginalString.AsSpan();
+        if (original.IndexOfAny('?', '#') >= 0)
+        {
+            return false;
+        }
+
+        var path = TryExtractRawPathSpan(original, out var rawPath)
+            ? rawPath
+            : reference.AbsolutePath.AsSpan();
         if (path.Length < 4 || path[0] != '/')
         {
             return false;
@@ -241,6 +240,31 @@ public sealed class InMemoryArtifactStore : IArtifactStore
         }
 
         key = (categorySpan.ToString(), id);
+        return true;
+    }
+
+    private static bool TryExtractRawPathSpan(ReadOnlySpan<char> original, out ReadOnlySpan<char> path)
+    {
+        path = default;
+        if (original.IndexOfAny('%', '\\') >= 0)
+        {
+            return false;
+        }
+
+        int schemeSeparator = original.IndexOf("://", StringComparison.Ordinal);
+        if (schemeSeparator <= 0)
+        {
+            return false;
+        }
+
+        var afterAuthorityStart = original[(schemeSeparator + 3)..];
+        int pathSlash = afterAuthorityStart.IndexOf('/');
+        if (pathSlash <= 0)
+        {
+            return false;
+        }
+
+        path = afterAuthorityStart[pathSlash..];
         return true;
     }
 }

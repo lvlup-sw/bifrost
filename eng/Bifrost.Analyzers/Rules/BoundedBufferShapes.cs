@@ -161,6 +161,44 @@ internal static class BoundedBufferShapes
             && (!allocatedUtf8Only || OnlyUsedForDigests(root, source));
     }
 
+    /// <summary>
+    /// Tells whether the input of a digest call holds a heap-allocated <c>JsonSerializer.SerializeToUtf8Bytes</c>
+    /// buffer used solely to compute a SHA-256 digest.
+    /// </summary>
+    /// <param name="source">The input argument of the digest call.</param>
+    /// <returns><see langword="true"/> when the buffer comes from <c>SerializeToUtf8Bytes</c> for digesting only.</returns>
+    public static bool IsSerializedJsonDigestBytes(IOperation? source)
+    {
+        if (source is null)
+        {
+            return false;
+        }
+
+        var unwrapped = RoslynUnwrap.AllConversions(source);
+        if (unwrapped is IInvocationOperation direct)
+        {
+            return BoundedBufferNames.IsJsonUtf8BytesSerialization(direct.TargetMethod);
+        }
+
+        return unwrapped is ILocalReferenceOperation local
+            && AnyReachingJsonUtf8Bytes(local)
+            && OnlyUsedForDigests(Root(source), source);
+    }
+
+    private static bool AnyReachingJsonUtf8Bytes(ILocalReferenceOperation local)
+    {
+        foreach (var value in ReachingLocalValues.At(local))
+        {
+            if (RoslynUnwrap.AllConversions(value) is IInvocationOperation call
+                && BoundedBufferNames.IsJsonUtf8BytesSerialization(call.TargetMethod))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     /// <summary>A payload that is also returned, sent or decoded would still need its bytes after the hash.</summary>
     private static bool OnlyUsedForDigests(IOperation root, IOperation source)
     {
@@ -186,7 +224,8 @@ internal static class BoundedBufferShapes
         return RoslynUnwrap.FirstConsumingParent(operation, includeExplicitConversions: true) switch
         {
             ISimpleAssignmentOperation assignment => RoslynUnwrap.AllConversions(assignment.Target) == operation,
-            IArgumentOperation { Parent: IInvocationOperation call } => BoundedBufferNames.IsByteDigest(call.TargetMethod),
+            IArgumentOperation { Parent: IInvocationOperation call } =>
+                BoundedBufferNames.IsByteDigest(call.TargetMethod) || BoundedBufferNames.IsStaticSha256Hash(call.TargetMethod),
             _ => false,
         };
     }

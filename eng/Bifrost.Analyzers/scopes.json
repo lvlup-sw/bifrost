@@ -1472,6 +1472,12 @@
           "Bifrost.Execution.Portable.PortableInputCheck",
           "Bifrost.Infrastructure.Ledgers.TaskLedger",
           "Bifrost.Schema.Buffers.PooledLeaseToken"
+        ],
+        "staticMapOwners": [
+          "Bifrost.Durable.EntityFrameworkCore.ProducerStore",
+          "Bifrost.Durable.Workflow.EmbeddedWorkflowKernelStore",
+          "Bifrost.Execution.Scheduling.LocalScheduleBindings",
+          "Bifrost.Schema.SchemaMigrator"
         ]
       },
       "entryPoint": "PooledArrayLease<T>, ValueByteBuffer, PooledByteBufferWriter, BoundedStreamReader, NdjsonPipeReader, Utf8Sha256, VectorMath, BoundedCache, or services.AddBifrostFusionCache()"
@@ -2270,6 +2276,54 @@
         "Bifrost.Tests.Shared.InMemoryCompilationHost"
       ],
       "entryPoint": "InMemoryCompilationHost or a declared verification owner with AsyncResourceStack.RunProcessAsync"
+    },
+
+    "BFI036": {
+      "projects": [
+        "Bifrost",
+        "Bifrost.Agents",
+        "Bifrost.Agents.AgentFramework",
+        "Bifrost.Agents.AgentFramework.Npgsql",
+        "Bifrost.Agents.Mcp",
+        "Bifrost.AspNetCore",
+        "Bifrost.Aspire",
+        "Bifrost.Caching.Fusion",
+        "Bifrost.Client",
+        "Bifrost.Contracts",
+        "Bifrost.Contracts.Codegen",
+        "Bifrost.Durable",
+        "Bifrost.Durable.EntityFrameworkCore",
+        "Bifrost.Durable.RabbitMQ",
+        "Bifrost.Durable.Redis",
+        "Bifrost.Durable.Wolverine",
+        "Bifrost.Generators",
+        "Bifrost.Infrastructure",
+        "Bifrost.Inspector",
+        "Bifrost.Ontology",
+        "Bifrost.Ontology.Embeddings",
+        "Bifrost.Ontology.Generators",
+        "Bifrost.Ontology.MCP",
+        "Bifrost.Ontology.MCP.Hosting",
+        "Bifrost.Ontology.Npgsql",
+        "Bifrost.Platform.Contracts",
+        "Bifrost.Quartz",
+        "Bifrost.Schema",
+        "Bifrost.Schema.Tool",
+        "Bifrost.Server",
+        "Bifrost.Server.Sdk",
+        "Bifrost.Testing",
+        "Bifrost.WorkerRunner.Docker",
+        "Bifrost.WorkerRunner.Hosting",
+        "Bifrost.WorkerRunner.Testing"
+      ],
+      "lists": {
+        "dualL1Owners": [
+          "Bifrost.Infrastructure.ExecutionLedgers.InMemoryStepExecutionLedger",
+          "Bifrost.Infrastructure.Selection.InMemoryBeliefStore",
+          "Bifrost.Ontology.Embeddings.CachingEmbeddingProvider"
+        ]
+      },
+      "entryPoint": "a sealed [ImmutableObject(true)] class/record or L1-populating probe options without DisableLocalCacheWrite"
     }
   }
 }

@@ -270,7 +270,7 @@ public sealed class DurableRuntimeOptimizationTests
     }
 
     private static string ReferenceDestinationKey(string d, string a, string v) =>
-        Convert.ToHexStringLower(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new[] { d, a, v })));
+        Bifrost.Buffers.Utf8Sha256.HexLower(JsonSerializer.Serialize(new[] { d, a, v }));
 
     private static Guid ReferenceEffectIdentity(DispatchAddress address, WorkflowEffectKey? key)
     {

@@ -193,8 +193,9 @@ internal sealed record InferenceCompletion(
     }
 
     private const int MaxCachedManifestSets = 256;
+    private static readonly ConditionalWeakTable<string, FrozenSet<VersionedKey>> IdentityManifestInferenceJobs = new();
     private static readonly ICache<string, FrozenSet<VersionedKey>> ManifestInferenceJobs =
-        BoundedCache.Lfu<string, FrozenSet<VersionedKey>>(MaxCachedManifestSets, StringComparer.Ordinal);
+        BoundedCache.Lru<string, FrozenSet<VersionedKey>>(MaxCachedManifestSets, StringComparer.Ordinal);
     private static readonly ConditionalWeakTable<ActivationManifest, FrozenSet<VersionedKey>> CompiledManifestInferenceJobs = new();
 
     internal static bool RequiresEvidence(ActivationManifest manifest, VersionedKey job) =>
@@ -206,7 +207,9 @@ internal sealed record InferenceCompletion(
     internal static bool RequiresEvidence(WorkflowRunDocument run, VersionedKey job) => RequiresEvidence(run.ActivationManifest, job);
 
     internal static bool RequiresEvidence(string manifestJson, VersionedKey job) =>
-        ManifestInferenceJobs.GetOrAdd(manifestJson, static json => ParseInferenceJobs(json)).Contains(job);
+        IdentityManifestInferenceJobs.GetValue(
+            manifestJson,
+            static json => ManifestInferenceJobs.GetOrAdd(json, static text => ParseInferenceJobs(text))).Contains(job);
 
     private static FrozenSet<VersionedKey> ParseInferenceJobs(string manifestJson)
     {

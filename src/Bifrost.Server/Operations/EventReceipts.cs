@@ -62,7 +62,9 @@ public sealed partial class OperationsStore
             throw new ArgumentException("Invalid event identity or routing table.");
         }
 
-        var fingerprint = SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new string[] { eventName, payloadDigest }, EventJson.Default.StringArray));
+        using var fingerprintWriter = Bifrost.Buffers.PooledJsonWriterScope.RentDefaultEscaping();
+        JsonSerializer.Serialize(fingerprintWriter.Writer, new string[] { eventName, payloadDigest }, EventJson.Default.StringArray);
+        var fingerprint = Bifrost.Buffers.Utf8Sha256.Digest(fingerprintWriter.WrittenSpan);
         await using var connectionScope = await WorkflowConnectionScope.OpenAsync(this.source, cancellationToken);
         var connection = connectionScope.Connection;
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
