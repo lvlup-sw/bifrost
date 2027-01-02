@@ -1,8 +1,16 @@
 // Each workload states its input, its Inngest function and the exact records that one run must leave.
 import { NonRetriableError } from "inngest";
-import { setTimeout as sleep } from "node:timers/promises";
+import { setTimeout as rawSleep } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
 import { checksum, payload } from "./contract.mjs";
+
+/** Libuv schedules timers from its cached loop tick (`uv_now`), so `setTimeout` can wake >1 ms early on `hrtime`. */
+async function sleep(ms) {
+  const deadline = process.hrtime.bigint() + BigInt(ms) * 1_000_000n;
+  for (let left = ms; left > 0; left = Number(deadline - process.hrtime.bigint()) / 1e6) {
+    await rawSleep(Math.ceil(left));
+  }
+}
 
 const range = (count, make) => Array.from({ length: count }, (_, i) => make(i));
 const step = (name, output, status = "Completed") => ({ name, output: String(output), status, entries: 1 });
