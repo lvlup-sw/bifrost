@@ -100,12 +100,18 @@ public sealed partial class ManagedRecoveryRuntimeGate : IRecoveryRuntimeGate
 
     private async ValueTask VerifyFloorAsync(RecoveryEpoch epoch, bool worker, CancellationToken cancellationToken)
     {
-        if ((this.options.RequireSharedHighWater || worker) &&
-            (this.CurrentEpoch != epoch || await this.highWater.ReadAsync(epoch.Installation, cancellationToken) != epoch.Value))
+        if (!this.options.RequireSharedHighWater && !worker)
         {
-            Refusals.Add(1);
-            throw new RecoveryGateException("The independent recovery epoch must match the active workload epoch.");
+            return;
         }
+
+        if (this.CurrentEpoch == epoch && await this.highWater.ReadAsync(epoch.Installation, cancellationToken) == epoch.Value)
+        {
+            return;
+        }
+
+        Refusals.Add(1);
+        throw new RecoveryGateException("The independent recovery epoch must match the active workload epoch.");
     }
 
     private async ValueTask<IRecoveryMutationPermit> EnterCheckedAsync(RecoveryEpoch epoch, bool worker, CancellationToken cancellationToken)
