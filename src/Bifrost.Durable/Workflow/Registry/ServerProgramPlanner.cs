@@ -4,19 +4,20 @@
 // </copyright>
 // =============================================================================
 
-using System.Collections.Concurrent;
 using System.Collections.Immutable;
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
-using Bifrost.Collections;
 using Bifrost.Buffers;
+using Bifrost.Caching;
+using Bifrost.Collections;
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow.Kernel;
 using Bifrost.Execution.Continuation;
 using Bifrost.Execution.Portable;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
+using BitFaster.Caching;
 
 namespace Bifrost.Durable.Workflow.Registry;
 
@@ -43,10 +44,14 @@ internal sealed class ServerProgramPlanner
     /// <summary>The prefix of the deployment id of a run of a published program.</summary>
     internal const string DeploymentPrefix = "program:";
 
+    private const int ProgramCacheCapacity = 4_096;
+
     private readonly ProgramRegistry registry;
     private readonly TimeProvider clock;
-    private readonly ConcurrentDictionary<(string Tenant, string Digest), ServerProgram> programs = new();
-    private readonly ConcurrentDictionary<(string Tenant, string Workflow), OwnerView> owners = new();
+    private readonly ICache<(string Tenant, string Digest), ServerProgram> programs =
+        BoundedCache.Lru<(string Tenant, string Digest), ServerProgram>(ProgramCacheCapacity);
+    private readonly ICache<(string Tenant, string Workflow), OwnerView> owners =
+        BoundedCache.Lru<(string Tenant, string Workflow), OwnerView>(ProgramCacheCapacity);
 
     /// <summary>Initializes a new instance of the <see cref="ServerProgramPlanner"/> class.</summary>
     /// <param name="registry">The program registry of the server.</param>
@@ -108,21 +113,41 @@ internal sealed class ServerProgramPlanner
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(tenant);
         ArgumentException.ThrowIfNullOrWhiteSpace(workflowName);
+
+        if (this.registry.ArtifactCache is { } artifactCache)
+        {
+            var cachedOwner = await this.ResolveOwnerThroughArtifactCacheAsync(tenant, workflowName, artifactCache, cancellationToken);
+            return cachedOwner is { } cachedService
+                ? await this.Resolver.ResolveStartAsync(tenant, cachedService, cancellationToken)
+                : new ProgramStartResolution.NoProgram();
+        }
+
         var key = (tenant, workflowName);
-        if (!this.owners.TryGetValue(key, out var owner) || this.clock.GetElapsedTime(owner.ReadAt) >= WorkflowProgramResolver.StartRefreshWindow)
+        if (!this.owners.TryGet(key, out var owner) || this.clock.GetElapsedTime(owner.ReadAt) >= WorkflowProgramResolver.StartRefreshWindow)
         {
             var stampBefore = this.Resolver.ReadInvalidationStamp(tenant);
             Interlocked.Increment(ref this.ownerReads);
             owner = new OwnerView(this.clock.GetTimestamp(), await this.registry.ReadOwnerAsync(tenant, workflowName, cancellationToken));
-            if (this.Resolver.ReadInvalidationStamp(tenant) == stampBefore)
-            {
-                this.owners[key] = owner;
-            }
+            this.TryCacheOwnerView(key, tenant, stampBefore, owner);
         }
 
         return owner.Service is { } service
             ? await this.Resolver.ResolveStartAsync(tenant, service, cancellationToken)
             : new ProgramStartResolution.NoProgram();
+    }
+
+    private void TryCacheOwnerView((string Tenant, string Workflow) key, string tenant, (long All, long Tenant) stampBefore, OwnerView owner)
+    {
+        if (this.Resolver.ReadInvalidationStamp(tenant) != stampBefore)
+        {
+            return;
+        }
+
+        this.owners.AddOrUpdate(key, owner);
+        if (this.Resolver.ReadInvalidationStamp(tenant) != stampBefore)
+        {
+            _ = this.owners.TryRemove(KeyValuePair.Create(key, owner));
+        }
     }
 
     /// <summary>Gives the program of a published program that the resolver found.</summary>
@@ -132,7 +157,7 @@ internal sealed class ServerProgramPlanner
     {
         ArgumentNullException.ThrowIfNull(published);
         var key = (published.Tenant, published.GraphDigest);
-        return this.programs.TryGetValue(key, out var held)
+        return this.programs.TryGet(key, out var held)
             ? held
             : this.programs.GetOrAdd(key, static (_, source) => ServerProgram.Create(source), published);
     }
@@ -149,7 +174,7 @@ internal sealed class ServerProgramPlanner
     internal bool TryGetPinned(string tenant, string? deploymentId, string graphDigest, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out ServerProgram? program)
     {
         program = null;
-        return IsProgramDeployment(deploymentId) && this.programs.TryGetValue((tenant, graphDigest), out program);
+        return IsProgramDeployment(deploymentId) && this.programs.TryGet((tenant, graphDigest), out program);
     }
 
     /// <summary>
@@ -168,13 +193,38 @@ internal sealed class ServerProgramPlanner
             return null;
         }
 
-        if (this.programs.TryGetValue((tenant, graphDigest), out var held))
+        if (this.programs.TryGet((tenant, graphDigest), out var held))
         {
             return held;
         }
 
         var resolved = await this.Resolver.ResolvePinnedAsync(tenant, deploymentId![DeploymentPrefix.Length..], graphDigest, cancellationToken);
         return resolved?.Match<ServerProgram?>(static _ => null, this.Program);
+    }
+
+    private async ValueTask<ProgramService?> ResolveOwnerThroughArtifactCacheAsync(
+        string tenant,
+        string workflowName,
+        IProgramArtifactCache artifactCache,
+        CancellationToken cancellationToken)
+    {
+        var (found, cachedOwner) = await artifactCache.TryGetWorkflowOwnerAsync(tenant, workflowName, cancellationToken);
+        if (found)
+        {
+            return cachedOwner;
+        }
+
+        var localStamp = this.Resolver.ReadInvalidationStamp(tenant);
+        long epochBefore = await artifactCache.TryGetTenantEpochAsync(tenant, cancellationToken);
+        Interlocked.Increment(ref this.ownerReads);
+        var loaded = await this.registry.ReadOwnerAsync(tenant, workflowName, cancellationToken);
+        long epochAfter = await artifactCache.TryGetTenantEpochAsync(tenant, cancellationToken);
+        if (this.Resolver.ReadInvalidationStamp(tenant) == localStamp && epochAfter == epochBefore)
+        {
+            await artifactCache.SetWorkflowOwnerAsync(tenant, workflowName, loaded, epochBefore, cancellationToken);
+        }
+
+        return loaded;
     }
 
     private sealed record OwnerView(long ReadAt, ProgramService? Service);

@@ -25,6 +25,7 @@ using Bifrost.Postgres;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
 using BitFaster.Caching;
+using Microsoft.Extensions.Caching.Hybrid;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Npgsql;
@@ -256,6 +257,12 @@ public sealed class ServerDeploymentRegistry : IDisposable
         new EventId(5401, "DeploymentQuarantined"),
         "Stored deployment '{DeploymentId}' of tenant '{Tenant}' does not compile and is quarantined; it serves no start and no step: {Reason}");
 
+    private static readonly Action<ILogger, string, string, Exception?> DeploymentPointerInvalidationFailed =
+        LoggerMessage.Define<string, string>(
+            LogLevel.Warning,
+            new EventId(3103, nameof(DeploymentPointerInvalidationFailed)),
+            "Best-effort post-commit deployment pointer invalidation failed for tenant '{Tenant}', deployment '{DeploymentId}'.");
+
     private static JsonSerializerOptions WireOptions => ServerWireJson.Options;
 
     private readonly NpgsqlDataSource dataSource;
@@ -308,6 +315,17 @@ public sealed class ServerDeploymentRegistry : IDisposable
 
     /// <summary>Gets the planner of published format 4 programs, or null when not wired by DI.</summary>
     internal ServerProgramPlanner? Programs { get; init; }
+
+    /// <summary>Gets the optional <see cref="HybridCache"/> for Class D.1 <c>ptr:deploy:</c> post-commit invalidation.</summary>
+    internal HybridCache? Cache { get; init; }
+
+    /// <summary>Formats the Class D.1 pointer cache key for a single tenant deployment.</summary>
+    internal static string DeploymentPointerKey(string tenant, string deploymentId) =>
+        $"ptr:deploy:v1:{tenant.Length}:{tenant}:{deploymentId}";
+
+    /// <summary>Formats the Class D.1 pointer cache key for a tenant deployment catalog.</summary>
+    internal static string TenantDeploymentsPointerKey(string tenant) =>
+        $"ptr:deploy:v1:{tenant.Length}:{tenant}:catalog";
 
     /// <summary>Initializes a new instance of the <see cref="ServerDeploymentRegistry"/> class.</summary>
     /// <param name="dataSource">The PostgreSQL data source.</param>
@@ -566,6 +584,7 @@ public sealed class ServerDeploymentRegistry : IDisposable
         }
 
         this.wakeNotifier?.PulseLocal(GetDeploymentWakeKey(tenant));
+        await this.InvalidateDeploymentPointersAsync(tenant, deploymentId);
         return (await this.GetDeploymentStatusAsync(tenant, deploymentId, cancellationToken))!;
 
         static async ValueTask<StoredDeployment?> ReadDeploymentAsync(NpgsqlCommand command, CancellationToken token)
@@ -660,9 +679,28 @@ public sealed class ServerDeploymentRegistry : IDisposable
         }
 
         this.wakeNotifier?.PulseLocal(GetDeploymentWakeKey(tenant));
+        await this.InvalidateDeploymentPointersAsync(tenant, deploymentId);
 
         this.RebuildTenantActiveJobEndpoints(tenant);
         return await this.GetDeploymentStatusAsync(tenant, deploymentId, cancellationToken);
+    }
+
+    private async ValueTask InvalidateDeploymentPointersAsync(string tenant, string deploymentId)
+    {
+        if (this.Cache is not { } cache)
+        {
+            return;
+        }
+
+        try
+        {
+            await cache.RemoveAsync(DeploymentPointerKey(tenant, deploymentId), CancellationToken.None);
+            await cache.RemoveAsync(TenantDeploymentsPointerKey(tenant), CancellationToken.None);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            DeploymentPointerInvalidationFailed(this.Logger, tenant, deploymentId, ex);
+        }
     }
 
     /// <summary>Reads the status and live PostgreSQL drain counters for <paramref name="deploymentId"/>.</summary>

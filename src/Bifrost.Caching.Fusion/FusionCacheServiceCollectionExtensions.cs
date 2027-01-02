@@ -90,9 +90,14 @@ public static class FusionCacheServiceCollectionExtensions
         services.Replace(ServiceDescriptor.Singleton<IOptions<BifrostFusionCacheOptions>>(Options.Create(options)));
 
         long limit = options.MemoryCacheSizeLimit;
+        double compaction = options.MemoryCacheCompactionPercentage;
         services.AddKeyedSingleton<IMemoryCache>(
             SizeLimitedMemoryCacheKey,
-            (_, _) => new MemoryCache(new MemoryCacheOptions { SizeLimit = limit }));
+            (_, _) => new MemoryCache(new MemoryCacheOptions
+            {
+                SizeLimit = limit,
+                CompactionPercentage = compaction,
+            }));
 
         object? cacheConnectionKey = null;
         if (options.HasRedisL2)
@@ -125,7 +130,15 @@ public static class FusionCacheServiceCollectionExtensions
 
                 fc.BackplaneChannelPrefix = options.ResolvedBackplaneChannelPrefix;
                 fc.EnableAutoRecovery = options.EnableAutoRecovery;
+                fc.AutoRecoveryMaxItems = options.AutoRecoveryMaxItems;
+                fc.AutoRecoveryDelay = options.AutoRecoveryDelay;
                 fc.WaitForInitialBackplaneSubscribe = options.WaitForInitialBackplaneSubscribe;
+                fc.DistributedCacheCircuitBreakerDuration = options.DistributedCacheCircuitBreakerDuration ?? TimeSpan.Zero;
+                fc.BackplaneCircuitBreakerDuration = options.BackplaneCircuitBreakerDuration ?? TimeSpan.Zero;
+                fc.PreferSyncSerialization = true;
+                fc.SkipAutoCloneForImmutableObjects = true;
+                fc.DisableTagging = options.DisableTagging;
+                fc.DefaultEntryOptionsProvider = new PrefixRoutedEntryOptionsProvider();
 
                 options.ConfigureFusionCache?.Invoke(fc);
             })
@@ -148,7 +161,7 @@ public static class FusionCacheServiceCollectionExtensions
 
                 options.ConfigureDefaultEntryOptions?.Invoke(entry);
             })
-            .WithSystemTextJsonSerializer(options.JsonSerializerOptions)
+            .WithSerializer(new BifrostBufferFusionCacheSerializer(options.JsonSerializerOptions))
             .TryWithRegisteredLogger()
             .TryWithRegisteredMemoryCache()
             .TryWithRegisteredDistributedCache(ignoreMemoryDistributedCache: !options.AllowMemoryDistributedCache)
@@ -269,4 +282,70 @@ public static class FusionCacheServiceCollectionExtensions
 
     private static Func<Task<IConnectionMultiplexer>> ResolveConnectionFactory(IServiceProvider services, object key) =>
         services.GetRequiredKeyedService<SharedRedisConnection>(key).GetSharedAsync;
+
+    private sealed class PrefixRoutedEntryOptionsProvider : FusionCacheEntryOptionsProvider
+    {
+        private FusionCacheEntryOptions? immutableOptions;
+        private FusionCacheEntryOptions? pointerOptions;
+        private FusionCacheEntryOptions? queryOptions;
+
+        public override FusionCacheEntryOptions? GetEntryOptions(
+            FusionCacheEntryOptionsProviderContext ctx,
+            string key,
+            out bool canMutate)
+        {
+            canMutate = false;
+            var logicalKey = key.AsSpan();
+            if (IsImmutablePrefix(logicalKey))
+            {
+                return Volatile.Read(ref this.immutableOptions) ?? this.CreateImmutableOptions(ctx);
+            }
+
+            if (logicalKey.StartsWith("ptr:", StringComparison.Ordinal))
+            {
+                return Volatile.Read(ref this.pointerOptions) ?? this.CreatePointerOptions(ctx);
+            }
+
+            if (!logicalKey.StartsWith("qry:", StringComparison.Ordinal))
+            {
+                return null;
+            }
+
+            return Volatile.Read(ref this.queryOptions) ?? this.CreateQueryOptions(ctx);
+        }
+
+        private FusionCacheEntryOptions CreateImmutableOptions(FusionCacheEntryOptionsProviderContext ctx)
+        {
+            var options = ctx.DuplicateDefaultEntryOptions();
+            options.SkipBackplaneNotifications = true;
+            return Interlocked.CompareExchange(ref this.immutableOptions, options, null) ?? options;
+        }
+
+        private FusionCacheEntryOptions CreatePointerOptions(FusionCacheEntryOptionsProviderContext ctx)
+        {
+            var options = ctx.DuplicateDefaultEntryOptions();
+            options.IsFailSafeEnabled = false;
+            options.DistributedCacheSoftTimeout = Timeout.InfiniteTimeSpan;
+            options.DistributedCacheHardTimeout = TimeSpan.FromMilliseconds(250);
+            return Interlocked.CompareExchange(ref this.pointerOptions, options, null) ?? options;
+        }
+
+        private FusionCacheEntryOptions CreateQueryOptions(FusionCacheEntryOptionsProviderContext ctx)
+        {
+            var options = ctx.DuplicateDefaultEntryOptions();
+            options.IsFailSafeEnabled = false;
+            options.SkipDistributedCacheRead = true;
+            options.SkipDistributedCacheWrite = true;
+            options.SkipBackplaneNotifications = false;
+            options.MemoryCacheDuration = TimeSpan.FromSeconds(10);
+            options.JitterMaxDuration = TimeSpan.FromMilliseconds(500);
+            return Interlocked.CompareExchange(ref this.queryOptions, options, null) ?? options;
+        }
+
+        private static bool IsImmutablePrefix(ReadOnlySpan<char> key) =>
+            key.StartsWith("imm:", StringComparison.Ordinal)
+            || key.StartsWith("emb:", StringComparison.Ordinal)
+            || key.StartsWith("step-json:", StringComparison.Ordinal)
+            || key.StartsWith("step-mp:", StringComparison.Ordinal);
+    }
 }

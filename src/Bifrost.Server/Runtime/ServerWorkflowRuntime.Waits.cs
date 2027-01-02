@@ -460,6 +460,7 @@ public sealed partial class ServerWorkflowRuntime
         }
 
         var run = decided.Run;
+        await this.EvictObservedSnapshotAsync(decided.Tenant, run.WorkflowName, run.WorkflowVersion, run.Scope);
         var transition = decided.Transition;
         if (transition.HasDispatch && transition.NextNode is { } dispatchNode)
         {
@@ -1462,6 +1463,8 @@ public sealed partial class ServerWorkflowRuntime
             {
                 if (item.Started)
                 {
+                    var run = item.Decided.Run;
+                    await owner.EvictObservedSnapshotAsync(item.Decided.Tenant, run.WorkflowName, run.WorkflowVersion, run.Scope);
                     await item.ReleaseUnusedLeaseAsync();
                     return;
                 }

@@ -14,6 +14,7 @@ using Bifrost.Durable.Workflow.Registry;
 using Bifrost.Execution;
 using Bifrost.Postgres;
 using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.Caching.Hybrid;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
@@ -150,7 +151,12 @@ public static partial class BifrostServerRegistration
         public ProgramRegistry Programs(IServiceProvider provider) => new(
             ServerDatabase(provider),
             ProgramPolicyOf(options, provider.GetRequiredService<IHttpContextAccessor>()),
-            provider.GetService<ProgramPublicationLimits>());
+            provider.GetService<ProgramPublicationLimits>(),
+            provider.GetService<HybridCache>() is { } hybridCache
+                ? new HybridProgramArtifactCache(
+                    hybridCache,
+                    provider.GetService<ILoggerFactory>()?.CreateLogger<HybridProgramArtifactCache>() ?? (ILogger)NullLogger.Instance)
+                : null);
 
         public HttpStepExecutor StepExecutor(IServiceProvider provider)
         {
@@ -200,6 +206,7 @@ public static partial class BifrostServerRegistration
                 DiscoveryClock = clock ?? TimeProvider.System,
                 Logger = provider.GetService<ILoggerFactory>()?.CreateLogger<ServerDeploymentRegistry>() ?? (ILogger)NullLogger.Instance,
                 Programs = provider.GetRequiredService<ServerProgramPlanner>(),
+                Cache = provider.GetService<HybridCache>(),
             });
         }
 
@@ -273,6 +280,7 @@ public static partial class BifrostServerRegistration
             {
                 Drain = provider.GetService<DurableWorkerDrain>(),
                 Programs = provider.GetRequiredService<ServerProgramPlanner>(),
+                QueryCache = provider.GetService<HybridCache>(),
                 Logger = provider.GetService<ILoggerFactory>()?.CreateLogger<ServerWorkflowRuntime>() ?? (ILogger)NullLogger.Instance,
             };
             runtime.AttachBucketDirectoryCache(provider.GetRequiredService<BucketEpochDirectoryCache>());

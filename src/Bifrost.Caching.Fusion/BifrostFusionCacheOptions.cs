@@ -27,9 +27,16 @@ public sealed class BifrostFusionCacheOptions
     /// <summary>The default L1 memory cache size limit (10,000 entries).</summary>
     public const long DefaultMemoryCacheSizeLimit = 10_000L;
 
+    /// <summary>The default fraction of L1 memory cache entries compacted when the size limit is exceeded (10%).</summary>
+    public const double DefaultMemoryCacheCompactionPercentage = 0.10;
+
+    /// <summary>The default maximum number of queued auto-recovery items kept during prolonged Redis outages.</summary>
+    public const int DefaultAutoRecoveryMaxItems = 10_000;
+
     private TimeSpan _defaultDuration = TimeSpan.FromMinutes(15);
     private TimeSpan? _localCacheDuration;
     private long _memoryCacheSizeLimit = DefaultMemoryCacheSizeLimit;
+    private double _memoryCacheCompactionPercentage = DefaultMemoryCacheCompactionPercentage;
     private TimeSpan _jitterMaxDuration = TimeSpan.FromSeconds(5);
     private TimeSpan _failSafeMaxDuration = TimeSpan.FromHours(2);
     private TimeSpan _failSafeThrottleDuration = TimeSpan.FromSeconds(30);
@@ -37,7 +44,11 @@ public sealed class BifrostFusionCacheOptions
     private TimeSpan? _factoryHardTimeout = TimeSpan.FromSeconds(30);
     private TimeSpan? _distributedCacheSoftTimeout = TimeSpan.FromMilliseconds(100);
     private TimeSpan? _distributedCacheHardTimeout = TimeSpan.FromSeconds(1);
+    private TimeSpan? _distributedCacheCircuitBreakerDuration = TimeSpan.FromSeconds(2);
+    private TimeSpan? _backplaneCircuitBreakerDuration = TimeSpan.FromSeconds(2);
     private TimeSpan _distributedLockTimeout = TimeSpan.FromSeconds(2);
+    private int _autoRecoveryMaxItems = DefaultAutoRecoveryMaxItems;
+    private TimeSpan _autoRecoveryDelay = TimeSpan.FromMilliseconds(2500);
 
     /// <summary>
     /// Gets or sets the default entry expiration duration. Defaults to 15 minutes.
@@ -85,6 +96,28 @@ public sealed class BifrostFusionCacheOptions
         {
             ArgumentOutOfRangeException.ThrowIfNegativeOrZero(value);
             _memoryCacheSizeLimit = value;
+        }
+    }
+
+    /// <summary>
+    /// Gets or sets the fraction of the L1 <see cref="Microsoft.Extensions.Caching.Memory.MemoryCache"/>
+    /// compacted when <see cref="MemoryCacheSizeLimit"/> is exceeded. Defaults to <see cref="DefaultMemoryCacheCompactionPercentage"/> (0.10).
+    /// </summary>
+    /// <exception cref="ArgumentOutOfRangeException">Thrown when value is not finite or not strictly between 0 and 1.</exception>
+    public double MemoryCacheCompactionPercentage
+    {
+        get => _memoryCacheCompactionPercentage;
+        set
+        {
+            if (!double.IsFinite(value) || value <= 0.0 || value >= 1.0)
+            {
+                throw new ArgumentOutOfRangeException(
+                    nameof(value),
+                    value,
+                    "MemoryCacheCompactionPercentage must be strictly between 0.0 and 1.0.");
+            }
+
+            _memoryCacheCompactionPercentage = value;
         }
     }
 
@@ -217,6 +250,44 @@ public sealed class BifrostFusionCacheOptions
     }
 
     /// <summary>
+    /// Gets or sets the circuit-breaker duration for L2 distributed cache failures.
+    /// Defaults to 2 seconds. Set to <c>null</c> or <see cref="TimeSpan.Zero"/> to disable.
+    /// </summary>
+    /// <exception cref="ArgumentOutOfRangeException">Thrown when non-null value is negative.</exception>
+    public TimeSpan? DistributedCacheCircuitBreakerDuration
+    {
+        get => _distributedCacheCircuitBreakerDuration;
+        set
+        {
+            if (value.HasValue)
+            {
+                ArgumentOutOfRangeException.ThrowIfLessThan(value.GetValueOrDefault(), TimeSpan.Zero);
+            }
+
+            _distributedCacheCircuitBreakerDuration = value;
+        }
+    }
+
+    /// <summary>
+    /// Gets or sets the circuit-breaker duration for backplane pub/sub failures.
+    /// Defaults to 2 seconds. Set to <c>null</c> or <see cref="TimeSpan.Zero"/> to disable.
+    /// </summary>
+    /// <exception cref="ArgumentOutOfRangeException">Thrown when non-null value is negative.</exception>
+    public TimeSpan? BackplaneCircuitBreakerDuration
+    {
+        get => _backplaneCircuitBreakerDuration;
+        set
+        {
+            if (value.HasValue)
+            {
+                ArgumentOutOfRangeException.ThrowIfLessThan(value.GetValueOrDefault(), TimeSpan.Zero);
+            }
+
+            _backplaneCircuitBreakerDuration = value;
+        }
+    }
+
+    /// <summary>
     /// Gets or sets a value indicating whether L2 writes may complete in the background, so a
     /// <c>SetAsync</c> or factory result returns once L1 holds the value. Defaults to <c>true</c>.
     /// </summary>
@@ -266,6 +337,42 @@ public sealed class BifrostFusionCacheOptions
     public bool EnableAutoRecovery { get; set; } = true;
 
     /// <summary>
+    /// Gets or sets the maximum number of failed L2 and backplane items buffered for auto-recovery.
+    /// Defaults to <see cref="DefaultAutoRecoveryMaxItems"/> (10,000).
+    /// </summary>
+    /// <exception cref="ArgumentOutOfRangeException">Thrown when value is zero or negative.</exception>
+    public int AutoRecoveryMaxItems
+    {
+        get => _autoRecoveryMaxItems;
+        set
+        {
+            ArgumentOutOfRangeException.ThrowIfNegativeOrZero(value);
+            _autoRecoveryMaxItems = value;
+        }
+    }
+
+    /// <summary>
+    /// Gets or sets the delay before FusionCache drains queued auto-recovery items after reconnection.
+    /// Defaults to 2.5 seconds.
+    /// </summary>
+    /// <exception cref="ArgumentOutOfRangeException">Thrown when value is negative.</exception>
+    public TimeSpan AutoRecoveryDelay
+    {
+        get => _autoRecoveryDelay;
+        set
+        {
+            ArgumentOutOfRangeException.ThrowIfLessThan(value, TimeSpan.Zero);
+            _autoRecoveryDelay = value;
+        }
+    }
+
+    /// <summary>
+    /// Gets or sets a value indicating whether FusionCache disables tagging (<c>RemoveByTag</c> and <c>Clear</c>)
+    /// to eliminate global tag checks on reads. Defaults to <c>false</c>.
+    /// </summary>
+    public bool DisableTagging { get; set; }
+
+    /// <summary>
     /// Gets or sets a value indicating whether the cache waits for the initial backplane subscription
     /// before it serves, so a node never misses invalidations sent right after start-up.
     /// Defaults to <c>true</c>.
@@ -289,9 +396,10 @@ public sealed class BifrostFusionCacheOptions
 
     /// <summary>
     /// Gets or sets an optional cache key prefix applied to all FusionCache keys.
-    /// Defaults to <c>"bifrost:"</c>.
+    /// Defaults to <c>null</c> because L1 uses an isolated cache instance and Redis L2 applies
+    /// <see cref="RedisInstanceName"/> directly in the socket buffer without string concatenation.
     /// </summary>
-    public string? CacheKeyPrefix { get; set; } = "bifrost:";
+    public string? CacheKeyPrefix { get; set; }
 
     /// <summary>
     /// Gets or sets the optional StackExchange.Redis connection string for L2 distributed caching.
@@ -359,7 +467,7 @@ public sealed class BifrostFusionCacheOptions
 
     /// <summary>
     /// Gets or sets optional <see cref="System.Text.Json.JsonSerializerOptions"/> passed to
-    /// <c>WithSystemTextJsonSerializer</c>.
+    /// the <see cref="System.Text.Json"/> fallback lane of Bifrost's three-lane buffer serializer.
     /// </summary>
     public JsonSerializerOptions? JsonSerializerOptions { get; set; }
 

@@ -9,11 +9,13 @@ using System.Collections.Frozen;
 using System.Collections.Immutable;
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
-using Bifrost.Concurrency;
+using Bifrost.Caching;
 using Bifrost.Collections;
+using Bifrost.Concurrency;
 using Bifrost.Execution.Continuation;
 using Bifrost.Execution.Portable;
 using Bifrost.Services.Compilation;
+using BitFaster.Caching;
 
 namespace Bifrost.Durable.Workflow.Registry;
 
@@ -139,6 +141,8 @@ internal sealed class WorkflowProgramResolver
     /// <summary>The tenant key of the compiled programs of the host in the cache. No tenant name is empty.</summary>
     private const string CompiledTenant = "";
 
+    private const int ProgramCacheCapacity = 4_096;
+
     private static readonly ConditionalWeakTable<WorkflowActivationCatalog, WorkflowProgramResolver> ByCatalog = new();
     private static readonly ProgramStartResolution.NoProgram NoCompiledProgram = new();
 
@@ -147,9 +151,12 @@ internal sealed class WorkflowProgramResolver
     private readonly TimeProvider clock;
     private readonly FrozenDictionary<string, ResolvedProgram.Compiled> compiledById;
     private readonly ProgramStartResolution.Ready? compiledStart;
-    private readonly ConcurrentDictionary<(string Tenant, string Digest), ResolvedProgram.Published> published = new();
-    private readonly ConcurrentDictionary<(string Tenant, ProgramService Service), StartView> pointers = new();
-    private readonly ConcurrentDictionary<(string Tenant, string Digest), StartView> retirements = new();
+    private readonly ICache<(string Tenant, string Digest), ResolvedProgram.Published> published =
+        BoundedCache.Lru<(string Tenant, string Digest), ResolvedProgram.Published>(ProgramCacheCapacity);
+    private readonly ICache<(string Tenant, ProgramService Service), StartView> pointers =
+        BoundedCache.Lru<(string Tenant, ProgramService Service), StartView>(ProgramCacheCapacity);
+    private readonly ICache<(string Tenant, string Digest), StartView> retirements =
+        BoundedCache.Lru<(string Tenant, string Digest), StartView>(ProgramCacheCapacity);
     private readonly PortableProgramCache programs = new(PortableProgramCacheLimits.Default);
     private readonly ConcurrentDictionary<string, PortableProgramCache.Lease> compiledFunctions = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, long> tenantInvalidations = new(StringComparer.Ordinal);
@@ -287,7 +294,7 @@ internal sealed class WorkflowProgramResolver
             return true;
         }
 
-        if (this.published.TryGetValue((tenant, graphDigest), out var held))
+        if (this.published.TryGet((tenant, graphDigest), out var held))
         {
             program = held;
             return true;
@@ -309,7 +316,7 @@ internal sealed class WorkflowProgramResolver
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(tenant);
         ArgumentNullException.ThrowIfNull(bytes);
-        if (this.published.TryGetValue((tenant, graphDigest), out var held))
+        if (this.published.TryGet((tenant, graphDigest), out var held))
         {
             return held;
         }
@@ -319,18 +326,18 @@ internal sealed class WorkflowProgramResolver
             return null;
         }
 
-        return this.published.GetOrAdd((tenant, graphDigest), new ResolvedProgram.Published(tenant, service));
+        return this.published.GetOrAdd((tenant, graphDigest), static (key, compiled) => new ResolvedProgram.Published(key.Tenant, compiled), service);
     }
 
     /// <summary>Gives the digests of the published programs that the host holds for a tenant, for the held-digest argument of a read.</summary>
     /// <param name="tenant">The tenant.</param>
     /// <returns>The digests.</returns>
     internal string[] HeldDigests(string tenant) =>
-        [.. this.published.Keys.Where(tenant, static (tenant, key) => string.Equals(key.Tenant, tenant, StringComparison.Ordinal)).Select(static key => key.Digest)];
+        [.. this.published.Where(tenant, static (tenant, entry) => string.Equals(entry.Key.Tenant, tenant, StringComparison.Ordinal)).Select(static entry => entry.Key.Digest)];
 
     /// <summary>
-    /// Finds the program of a pinned run, and on a miss reads the bytes of that digest from the catalog in one exchange.
-    /// It never returns another program than the pinned one.
+    /// Finds the program of a pinned run, and on a miss checks the optional shared artifact cache before reading
+    /// the bytes of that digest from the catalog in one exchange. It never returns another program than the pinned one.
     /// </summary>
     /// <param name="tenant">The tenant of the run.</param>
     /// <param name="activationId">The activation id that the run pinned.</param>
@@ -347,6 +354,13 @@ internal sealed class WorkflowProgramResolver
         if (this.registry is null || !IsDigest(graphDigest))
         {
             return null;
+        }
+
+        if (this.registry.ArtifactCache is { } artifactCache
+            && await artifactCache.TryGetProgramBytesAsync(tenant, graphDigest, cancellationToken) is { } cachedBytes
+            && this.Admit(tenant, graphDigest, cachedBytes) is { } admittedFromCache)
+        {
+            return admittedFromCache;
         }
 
         var view = await this.ReadAsync(tenant, new ProgramService(string.Empty, string.Empty), [graphDigest], cancellationToken);
@@ -378,18 +392,21 @@ internal sealed class WorkflowProgramResolver
             return new ProgramStartResolution.NoProgram();
         }
 
+        if (this.registry.ArtifactCache is { } artifactCache)
+        {
+            return await this.ResolveStartThroughArtifactCacheAsync(tenant, service, artifactCache, cancellationToken);
+        }
+
         var key = (tenant, service);
-        if (!this.pointers.TryGetValue(key, out var view) || this.IsStale(view))
+        if (!this.pointers.TryGet(key, out var view) || this.IsStale(view))
         {
             var stamp = this.ReadInvalidationStamp(tenant);
             var catalog = await this.ReadAsync(tenant, service, null, cancellationToken);
-            view = catalog.Active is { } active
-                ? new StartView(this.clock.GetTimestamp(), active.Digest.Value, active.ActivationId, active.Retired, active.Bytes)
-                : new StartView(this.clock.GetTimestamp(), null, null, false, null);
+            view = await this.BuildStartViewAsync(tenant, catalog.Active, activationIdOverride: null, cancellationToken);
             this.TryCacheStartView(this.pointers, key, tenant, stamp, view);
         }
 
-        return this.Ready(tenant, view);
+        return await this.ReadyAsync(tenant, view, activationIdOverride: null, cancellationToken);
     }
 
     /// <summary>
@@ -410,18 +427,17 @@ internal sealed class WorkflowProgramResolver
         }
 
         var key = (tenant, digest.Value);
-        if (!this.retirements.TryGetValue(key, out var view) || this.IsStale(view))
+        if (!this.retirements.TryGet(key, out var view) || this.IsStale(view))
         {
             var stamp = this.ReadInvalidationStamp(tenant);
-            string[] held = this.published.ContainsKey(key) ? [digest.Value] : [];
+            string[] held = this.published.TryGet(key, out _) ? [digest.Value] : [];
             var catalog = await this.ReadAsync(tenant, new ProgramService(string.Empty, string.Empty), [digest.Value], cancellationToken, held);
-            view = catalog.Programs.FirstOrDefault(digest, static (digest, entry) => entry.Digest == digest) is { } entry
-                ? new StartView(this.clock.GetTimestamp(), entry.Digest.Value, null, entry.Retired, entry.Bytes)
-                : new StartView(this.clock.GetTimestamp(), null, null, false, null);
+            var entry = catalog.Programs.FirstOrDefault(digest, static (digest, entry) => entry.Digest == digest);
+            view = await this.BuildStartViewAsync(tenant, entry, activationId, cancellationToken);
             this.TryCacheStartView(this.retirements, key, tenant, stamp, view);
         }
 
-        return this.Ready(tenant, view, activationId);
+        return await this.ReadyAsync(tenant, view, activationId, cancellationToken);
     }
 
     /// <summary>
@@ -432,19 +448,19 @@ internal sealed class WorkflowProgramResolver
     internal void Invalidate(string tenant)
     {
         this.tenantInvalidations.AddOrUpdate(tenant, 1L, static (_, current) => current + 1);
-        foreach (var key in this.pointers.Keys)
+        foreach (var entry in this.pointers)
         {
-            if (string.Equals(key.Tenant, tenant, StringComparison.Ordinal))
+            if (string.Equals(entry.Key.Tenant, tenant, StringComparison.Ordinal))
             {
-                this.pointers.TryRemove(key, out _);
+                _ = this.pointers.TryRemove(entry);
             }
         }
 
-        foreach (var key in this.retirements.Keys)
+        foreach (var entry in this.retirements)
         {
-            if (string.Equals(key.Tenant, tenant, StringComparison.Ordinal))
+            if (string.Equals(entry.Key.Tenant, tenant, StringComparison.Ordinal))
             {
-                this.retirements.TryRemove(key, out _);
+                _ = this.retirements.TryRemove(entry);
             }
         }
     }
@@ -460,6 +476,82 @@ internal sealed class WorkflowProgramResolver
         this.retirements.Clear();
     }
 
+    private async ValueTask<ProgramStartResolution> ResolveStartThroughArtifactCacheAsync(
+        string tenant,
+        ProgramService service,
+        IProgramArtifactCache artifactCache,
+        CancellationToken cancellationToken)
+    {
+        var pointer = await artifactCache.TryGetServicePointerAsync(tenant, service, cancellationToken);
+        if (pointer is null)
+        {
+            pointer = await this.LoadAndCacheServicePointerAsync(tenant, service, artifactCache, cancellationToken);
+        }
+
+        if (pointer.Digest is not { } digest)
+        {
+            return new ProgramStartResolution.NoProgram();
+        }
+
+        if (pointer.Retired)
+        {
+            return new ProgramStartResolution.Retired();
+        }
+
+        var resolved = await this.ResolvePinnedAsync(tenant, pointer.ActivationId ?? string.Empty, digest, cancellationToken);
+        return resolved is not null && pointer.ActivationId is not null
+            ? new ProgramStartResolution.Ready(resolved, pointer.ActivationId)
+            : new ProgramStartResolution.NoProgram();
+    }
+
+    private async ValueTask<CachedServicePointer> LoadAndCacheServicePointerAsync(
+        string tenant,
+        ProgramService service,
+        IProgramArtifactCache artifactCache,
+        CancellationToken cancellationToken)
+    {
+        var localStamp = this.ReadInvalidationStamp(tenant);
+        long epochBefore = await artifactCache.TryGetTenantEpochAsync(tenant, cancellationToken);
+        var catalog = await this.ReadAsync(tenant, service, null, cancellationToken);
+        long effectiveEpoch = Math.Max(catalog.Epoch, epochBefore);
+        var pointer = catalog.Active is { } active
+            ? new CachedServicePointer(active.Digest.Value, active.ActivationId, active.Retired, effectiveEpoch)
+            : new CachedServicePointer(null, null, false, effectiveEpoch);
+        if (catalog.Active is { Bytes: { } bytes } activeEntry)
+        {
+            _ = this.Admit(tenant, activeEntry.Digest.Value, bytes);
+        }
+
+        long epochAfter = await artifactCache.TryGetTenantEpochAsync(tenant, cancellationToken);
+        if (this.ReadInvalidationStamp(tenant) == localStamp && epochAfter <= effectiveEpoch)
+        {
+            await artifactCache.SetServicePointerAsync(tenant, service, pointer, cancellationToken);
+        }
+
+        return pointer;
+    }
+
+    private async ValueTask<StartView> BuildStartViewAsync(
+        string tenant,
+        ProgramCatalogEntry? entry,
+        string? activationIdOverride,
+        CancellationToken cancellationToken)
+    {
+        long readAt = this.clock.GetTimestamp();
+        if (entry is null)
+        {
+            return new StartView(readAt, null, null, false, null);
+        }
+
+        string digest = entry.Digest.Value;
+        string? activationId = activationIdOverride is null ? entry.ActivationId : null;
+        ResolvedProgram? program = entry.Retired
+            ? null
+            : this.ResolveViewProgram(tenant, digest, entry.Bytes)
+                ?? await this.ResolvePinnedAsync(tenant, activationIdOverride ?? entry.ActivationId ?? string.Empty, digest, cancellationToken);
+        return new StartView(readAt, digest, activationId, entry.Retired, program);
+    }
+
     private static bool IsDigest(string value) =>
         value is { Length: 64 } && value.All(static c => c is (>= '0' and <= '9') or (>= 'a' and <= 'f'));
 
@@ -467,7 +559,7 @@ internal sealed class WorkflowProgramResolver
         (Volatile.Read(ref this.allInvalidations), this.tenantInvalidations.GetValueOrDefault(tenant));
 
     private void TryCacheStartView<TKey>(
-        ConcurrentDictionary<TKey, StartView> cache,
+        ICache<TKey, StartView> cache,
         TKey key,
         string tenant,
         (long All, long Tenant) stamp,
@@ -479,14 +571,18 @@ internal sealed class WorkflowProgramResolver
             return;
         }
 
-        cache[key] = view;
+        cache.AddOrUpdate(key, view);
         if (this.ReadInvalidationStamp(tenant) != stamp)
         {
-            ((ICollection<KeyValuePair<TKey, StartView>>)cache).Remove(KeyValuePair.Create(key, view));
+            _ = cache.TryRemove(KeyValuePair.Create(key, view));
         }
     }
 
-    private ProgramStartResolution Ready(string tenant, StartView view, string? activationIdOverride = null)
+    private async ValueTask<ProgramStartResolution> ReadyAsync(
+        string tenant,
+        StartView view,
+        string? activationIdOverride,
+        CancellationToken cancellationToken)
     {
         if (view.Digest is not { } digest)
         {
@@ -498,16 +594,22 @@ internal sealed class WorkflowProgramResolver
             return new ProgramStartResolution.Retired();
         }
 
-        ResolvedProgram? program = this.ResolveViewProgram(tenant, digest, view.Bytes);
         string? effectiveActivationId = activationIdOverride ?? view.ActivationId;
-        return program is not null && effectiveActivationId is not null
+        if (effectiveActivationId is null)
+        {
+            return new ProgramStartResolution.NoProgram();
+        }
+
+        ResolvedProgram? program = view.Program
+            ?? await this.ResolvePinnedAsync(tenant, effectiveActivationId, digest, cancellationToken);
+        return program is not null
             ? new ProgramStartResolution.Ready(program, effectiveActivationId)
             : new ProgramStartResolution.NoProgram();
     }
 
     private ResolvedProgram? ResolveViewProgram(string tenant, string digest, byte[]? bytes)
     {
-        if (this.published.TryGetValue((tenant, digest), out var held))
+        if (this.published.TryGet((tenant, digest), out var held))
         {
             return held;
         }
@@ -525,5 +627,5 @@ internal sealed class WorkflowProgramResolver
     }
 
     /// <summary>A start view of the catalog: the program that a start would use, and when the view was read.</summary>
-    private sealed record StartView(long ReadAt, string? Digest, string? ActivationId, bool Retired, byte[]? Bytes);
+    private sealed record StartView(long ReadAt, string? Digest, string? ActivationId, bool Retired, ResolvedProgram? Program);
 }

@@ -40,6 +40,12 @@ internal static class BoundedBufferNames
 
     private static readonly string[] AspNetCoreHttp = { "Microsoft", "AspNetCore", "Http" };
 
+    private static readonly string[] ExtensionsCachingMemory = { "Microsoft", "Extensions", "Caching", "Memory" };
+
+    private static readonly string[] ExtensionsDependencyInjection = { "Microsoft", "Extensions", "DependencyInjection" };
+
+    private static readonly string[] FusionCaching = { "ZiggyCreatures", "Caching", "Fusion" };
+
     /// <summary>Tells whether a type is <c>System.Buffers.ArrayPool&lt;T&gt;</c> or derives from it.</summary>
     /// <param name="type">The type that declares the member in use.</param>
     /// <returns><see langword="true"/> for an array pool.</returns>
@@ -92,6 +98,35 @@ internal static class BoundedBufferNames
         }
 
         return top is { Name: "BitFaster", IsGlobalNamespace: false } && second is { Name: "Caching" };
+    }
+
+    /// <summary>
+    /// Tells whether a type is <c>Microsoft.Extensions.Caching.Memory.MemoryCache</c> or
+    /// <c>ZiggyCreatures.Caching.Fusion.FusionCache</c> (or derives from either).
+    /// </summary>
+    /// <param name="type">The type that an expression creates.</param>
+    /// <returns><see langword="true"/> for a raw MemoryCache or FusionCache construction.</returns>
+    public static bool IsRawMemoryOrFusionCache(ITypeSymbol? type) =>
+        DerivesFrom(type, "MemoryCache", ExtensionsCachingMemory)
+        || DerivesFrom(type, "FusionCache", FusionCaching);
+
+    /// <summary>
+    /// Tells whether a method is a raw DI registration or serializer bypass for <c>MemoryCache</c> or
+    /// <c>FusionCache</c> (<c>AddMemoryCache</c>, <c>AddFusionCache</c>, or <c>WithSystemTextJsonSerializer</c>).
+    /// </summary>
+    /// <param name="method">The called or referenced method.</param>
+    /// <returns><see langword="true"/> when the method bypasses <c>AddBifrostFusionCache</c>.</returns>
+    public static bool IsRawManagedCacheWiring(IMethodSymbol method)
+    {
+        var owner = method.ContainingType;
+        return method.Name switch
+        {
+            "AddMemoryCache" => Is(owner, "MemoryCacheServiceCollectionExtensions", ExtensionsDependencyInjection),
+            "AddFusionCache" => HasNamespace(owner?.ContainingNamespace, ExtensionsDependencyInjection)
+                || HasNamespacePrefix(owner?.ContainingNamespace, FusionCaching),
+            "WithSystemTextJsonSerializer" => HasNamespacePrefix(owner?.ContainingNamespace, FusionCaching),
+            _ => false,
+        };
     }
 
     /// <summary>Tells whether a type is <c>System.Net.Http.HttpContent</c> or derives from it.</summary>
@@ -173,14 +208,13 @@ internal static class BoundedBufferNames
         return false;
     }
 
-    private static bool Is(ITypeSymbol? type, string metadataName, string[] spaces)
-    {
-        if (type is null || type.ContainingType is not null || type.OriginalDefinition.MetadataName != metadataName)
-        {
-            return false;
-        }
+    private static bool Is(ITypeSymbol? type, string metadataName, string[] spaces) =>
+        type is { ContainingType: null }
+        && type.OriginalDefinition.MetadataName == metadataName
+        && HasNamespace(type.ContainingNamespace, spaces);
 
-        var space = type.ContainingNamespace;
+    private static bool HasNamespace(INamespaceSymbol? space, string[] spaces)
+    {
         for (var index = spaces.Length - 1; index >= 0; index--)
         {
             if (space is null || space.Name != spaces[index])
@@ -192,5 +226,18 @@ internal static class BoundedBufferNames
         }
 
         return space is { IsGlobalNamespace: true };
+    }
+
+    private static bool HasNamespacePrefix(INamespaceSymbol? space, string[] prefix)
+    {
+        for (var current = space; current is { IsGlobalNamespace: false }; current = current.ContainingNamespace)
+        {
+            if (HasNamespace(current, prefix))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 }

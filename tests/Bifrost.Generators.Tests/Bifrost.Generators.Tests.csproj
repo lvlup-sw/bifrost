@@ -7,7 +7,6 @@
 
   <ItemGroup>
     <PackageReference Include="TUnit" />
-    <PackageReference Include="NSubstitute" />
     <PackageReference Include="Microsoft.CodeAnalysis.CSharp" />
     <PackageReference Include="NJsonSchema" />
     <PackageReference Include="Verify.SourceGenerators" />

@@ -4,7 +4,10 @@
 // </copyright>
 // =============================================================================
 
+using System.Buffers;
 using System.Collections.Concurrent;
+
+using MemoryPack;
 
 using Microsoft.Extensions.Caching.Distributed;
 using Microsoft.Extensions.Caching.Hybrid;
@@ -434,6 +437,13 @@ public sealed class BifrostFusionCacheTests
         await Assert.That(() => options.DistributedCacheSoftTimeout = TimeSpan.Zero).Throws<ArgumentOutOfRangeException>();
         await Assert.That(() => options.DistributedCacheHardTimeout = TimeSpan.Zero).Throws<ArgumentOutOfRangeException>();
         await Assert.That(() => options.DistributedLockTimeout = TimeSpan.Zero).Throws<ArgumentOutOfRangeException>();
+        await Assert.That(() => options.MemoryCacheCompactionPercentage = 0.0).Throws<ArgumentOutOfRangeException>();
+        await Assert.That(() => options.MemoryCacheCompactionPercentage = 1.0).Throws<ArgumentOutOfRangeException>();
+        await Assert.That(() => options.MemoryCacheCompactionPercentage = double.NaN).Throws<ArgumentOutOfRangeException>();
+        await Assert.That(() => options.DistributedCacheCircuitBreakerDuration = TimeSpan.FromMilliseconds(-1)).Throws<ArgumentOutOfRangeException>();
+        await Assert.That(() => options.BackplaneCircuitBreakerDuration = TimeSpan.FromMilliseconds(-1)).Throws<ArgumentOutOfRangeException>();
+        await Assert.That(() => options.AutoRecoveryMaxItems = 0).Throws<ArgumentOutOfRangeException>();
+        await Assert.That(() => options.AutoRecoveryDelay = TimeSpan.FromMilliseconds(-1)).Throws<ArgumentOutOfRangeException>();
     }
 
     [Test]
@@ -716,7 +726,492 @@ public sealed class BifrostFusionCacheTests
         await Assert.That(beliefResult.Value.Alpha).IsEqualTo(AgentBelief.DefaultPriorAlpha + 1.0);
     }
 
+    [Test]
+    public async Task AddBifrostFusionCache_AppliesFusionCache211OptimalDefaults()
+    {
+        FusionCacheOptions? captured = null;
+        var services = new ServiceCollection();
+        services.AddBifrostFusionCache(options => options.ConfigureFusionCache = fc => captured = fc);
+
+        using var provider = services.BuildServiceProvider();
+        var options = provider.GetRequiredService<IOptions<BifrostFusionCacheOptions>>().Value;
+        _ = provider.GetRequiredService<IFusionCache>();
+
+        await Assert.That(options.CacheKeyPrefix).IsNull();
+        await Assert.That(options.RedisInstanceName).IsEqualTo("bifrost:");
+        await Assert.That(options.MemoryCacheCompactionPercentage).IsEqualTo(0.10);
+        await Assert.That(options.DistributedCacheCircuitBreakerDuration).IsEqualTo(TimeSpan.FromSeconds(2));
+        await Assert.That(options.BackplaneCircuitBreakerDuration).IsEqualTo(TimeSpan.FromSeconds(2));
+        await Assert.That(options.AutoRecoveryMaxItems).IsEqualTo(10_000);
+        await Assert.That(options.AutoRecoveryDelay).IsEqualTo(TimeSpan.FromMilliseconds(2500));
+        await Assert.That(options.DisableTagging).IsFalse();
+
+        await Assert.That(captured).IsNotNull();
+        await Assert.That(captured!.CacheKeyPrefix).IsNull();
+        await Assert.That(captured.PreferSyncSerialization).IsTrue();
+        await Assert.That(captured.SkipAutoCloneForImmutableObjects).IsTrue();
+        await Assert.That(captured.DistributedCacheCircuitBreakerDuration).IsEqualTo(TimeSpan.FromSeconds(2));
+        await Assert.That(captured.BackplaneCircuitBreakerDuration).IsEqualTo(TimeSpan.FromSeconds(2));
+        await Assert.That(captured.AutoRecoveryMaxItems).IsEqualTo(10_000);
+        await Assert.That(captured.AutoRecoveryDelay).IsEqualTo(TimeSpan.FromMilliseconds(2500));
+        await Assert.That(captured.DisableTagging).IsFalse();
+        await Assert.That(captured.DefaultEntryOptionsProvider).IsNotNull();
+    }
+
+    [Test]
+    public async Task BufferSerializer_UsesIBufferDistributedCacheWithZeroBase64AndZeroL1CloneForImmutableCacheBytes()
+    {
+        var store = new CountingBufferDistributedCache();
+        using var sp1 = BuildWithBufferCache(store);
+        using var sp2 = BuildWithBufferCache(store);
+        var cache1 = sp1.GetRequiredService<HybridCache>();
+        var cache2 = sp2.GetRequiredService<HybridCache>();
+
+        var raw = new byte[3072];
+        for (int i = 0; i < raw.Length; i++)
+        {
+            raw[i] = (byte)(i * 31);
+        }
+
+        var original = ImmutableCacheBytes.CopyFrom(raw);
+        await cache1.SetAsync("imm:blob:1", original);
+
+        var l1Hit = await cache1.GetOrCreateAsync(
+            "imm:blob:1",
+            static _ => ValueTask.FromResult(ImmutableCacheBytes.Empty));
+        await Assert.That(l1Hit).IsSameReferenceAs(original);
+
+        var l2Hit = await cache2.GetOrCreateAsync(
+            "imm:blob:1",
+            static _ => ValueTask.FromResult(ImmutableCacheBytes.Empty));
+        await Assert.That(l2Hit.Bytes.ToArray()).IsEquivalentTo(raw);
+
+        await cache1.SetAsync("imm:raw:1", raw);
+        var l2RawHit = await cache2.GetOrCreateAsync(
+            "imm:raw:1",
+            static _ => ValueTask.FromResult(Array.Empty<byte>()));
+        await Assert.That(l2RawHit).IsEquivalentTo(raw);
+
+        await cache1.SetAsync("imm:str:1", "canonical-utf8-payload");
+        var l2StrHit = await cache2.GetOrCreateAsync(
+            "imm:str:1",
+            static _ => ValueTask.FromResult(string.Empty));
+        await Assert.That(l2StrHit).IsEqualTo("canonical-utf8-payload");
+
+        await Assert.That(store.BufferSetCalls).IsGreaterThan(0);
+        await Assert.That(store.BufferTryGetCalls).IsGreaterThan(0);
+        await Assert.That(store.LegacySetCalls).IsEqualTo(0);
+        await Assert.That(store.LegacyGetCalls).IsEqualTo(0);
+
+        byte[] immutableWire = store.GetRawWire("imm:blob:1");
+        byte[] rawArrayWire = store.GetRawWire("imm:raw:1");
+        byte[] stringWire = store.GetRawWire("imm:str:1");
+
+        await Assert.That(immutableWire[0]).IsEqualTo(BifrostBufferFusionCacheSerializer.LaneRawBinary);
+        await Assert.That(immutableWire.Length).IsLessThan(3130);
+        await Assert.That(rawArrayWire[0]).IsEqualTo(BifrostBufferFusionCacheSerializer.LaneRawBinary);
+        await Assert.That(rawArrayWire.Length).IsLessThan(3130);
+        await Assert.That(stringWire[0]).IsEqualTo(BifrostBufferFusionCacheSerializer.LaneRawBinary);
+    }
+
+    [Test]
+    public async Task BufferSerializer_RoutesMemoryPackAndJsonLanesCorrectlyWithoutGenericFalsePositives()
+    {
+        var store = new CountingBufferDistributedCache();
+        using var sp1 = BuildWithBufferCache(store);
+        using var sp2 = BuildWithBufferCache(store);
+        var cache1 = sp1.GetRequiredService<HybridCache>();
+        var cache2 = sp2.GetRequiredService<HybridCache>();
+
+        var packed = new MemoryPackedPayload("fast-lane", 77);
+        await cache1.SetAsync("mp:custom", packed);
+        var packedHit = await cache2.GetOrCreateAsync(
+            "mp:custom",
+            static _ => ValueTask.FromResult(new MemoryPackedPayload("miss", 0)));
+        await Assert.That(packedHit).IsEqualTo(packed);
+        await Assert.That(store.GetRawWire("mp:custom")[0]).IsEqualTo(BifrostBufferFusionCacheSerializer.LaneMemoryPack);
+
+        var ints = new[] { 1, 2, 3, 4 };
+        await cache1.SetAsync("mp:ints", ints);
+        var intsHit = await cache2.GetOrCreateAsync("mp:ints", static _ => ValueTask.FromResult(Array.Empty<int>()));
+        await Assert.That(intsHit).IsEquivalentTo(ints);
+        await Assert.That(store.GetRawWire("mp:ints")[0]).IsEqualTo(BifrostBufferFusionCacheSerializer.LaneMemoryPack);
+
+        var record = new SamplePayload("json-lane", 13);
+        await cache1.SetAsync("json:record", record);
+        var recordHit = await cache2.GetOrCreateAsync(
+            "json:record",
+            static _ => ValueTask.FromResult(new SamplePayload("miss", 0)));
+        await Assert.That(recordHit).IsEqualTo(record);
+        await Assert.That(store.GetRawWire("json:record")[0]).IsEqualTo(BifrostBufferFusionCacheSerializer.LaneSystemTextJson);
+
+        var list = new List<SamplePayload> { new("first", 1), new("second", 2) };
+        await cache1.SetAsync("json:list", list);
+        var listHit = await cache2.GetOrCreateAsync(
+            "json:list",
+            static _ => ValueTask.FromResult(new List<SamplePayload>()));
+        await Assert.That(listHit).IsEquivalentTo(list);
+        await Assert.That(store.GetRawWire("json:list")[0]).IsEqualTo(BifrostBufferFusionCacheSerializer.LaneSystemTextJson);
+    }
+
+    [Test]
+    public async Task EmbeddingAndLedgerSeams_StoreRawLaneABytesThroughFusionCache()
+    {
+        var store = new CountingBufferDistributedCache();
+        using var sp1 = BuildWithBufferCache(store);
+        using var sp2 = BuildWithBufferCache(store);
+        var cache1 = sp1.GetRequiredService<HybridCache>();
+        var cache2 = sp2.GetRequiredService<HybridCache>();
+
+        var inner = new DelegateEmbeddingProvider(
+            dimensions: 16,
+            embedAsync: static (_, _) => Task.FromResult(Enumerable.Range(0, 16).Select(static i => i * 0.25f).ToArray()));
+        var embedOptions = new CachingEmbeddingOptions { Capacity = 16, Model = "raw-lane-test", L2Expiration = TimeSpan.FromMinutes(5) };
+        var embedder1 = new CachingEmbeddingProvider(inner, embedOptions, cache1);
+        var embedder2 = new CachingEmbeddingProvider(inner, embedOptions, cache2);
+
+        var v1 = await embedder1.EmbedAsync("vector-text");
+        var v2 = await embedder2.EmbedAsync("vector-text");
+        await Assert.That(v2).IsEquivalentTo(v1);
+
+        var embKey = store.Keys.Single(static k => k.Contains("emb:", StringComparison.Ordinal));
+        await Assert.That(store.GetRawWire(embKey)[0]).IsEqualTo(BifrostBufferFusionCacheSerializer.LaneRawBinary);
+
+        var ledger1 = new InMemoryStepExecutionLedger(TimeProvider.System, options: null, NullLogger<InMemoryStepExecutionLedger>.Instance, cache1);
+        var ledger2 = new InMemoryStepExecutionLedger(TimeProvider.System, options: null, NullLogger<InMemoryStepExecutionLedger>.Instance, cache2);
+        var inputHash = ledger1.ComputeInputHash("input-value");
+        await ledger1.CacheResultAsync("step-raw", inputHash, "cached-step-output", TimeSpan.FromMinutes(5), CancellationToken.None);
+        var restored = await ledger2.TryGetCachedResultAsync<string>("step-raw", inputHash, CancellationToken.None);
+        await Assert.That(restored).IsEqualTo("cached-step-output");
+
+        var stepKey = store.Keys.Single(static k => k.Contains("step-mp:", StringComparison.Ordinal));
+        await Assert.That(store.GetRawWire(stepKey)[0]).IsEqualTo(BifrostBufferFusionCacheSerializer.LaneRawBinary);
+    }
+
+    [Test]
+    public async Task DefaultEntryOptionsProvider_RoutesImmutablePointerAndQueryPrefixes()
+    {
+        var store = new CountingBufferDistributedCache();
+        var backplane = new RecordingBackplane();
+        var services = new ServiceCollection();
+        services.AddSingleton<IDistributedCache>(store);
+        services.AddSingleton<IFusionCacheBackplane>(backplane);
+        services.AddBifrostFusionCache(options =>
+        {
+            options.JitterMaxDuration = TimeSpan.Zero;
+            options.AllowBackgroundDistributedCacheOperations = false;
+            options.AllowBackgroundBackplaneOperations = false;
+            options.EnableFailSafe = true;
+        });
+
+        using var provider = services.BuildServiceProvider();
+        var hybridCache = provider.GetRequiredService<HybridCache>();
+        var fusionCache = provider.GetRequiredService<IFusionCache>();
+
+        await hybridCache.SetAsync("imm:digest:1", ImmutableCacheBytes.CopyFrom("abc"u8));
+        await hybridCache.SetAsync("emb:00000000000000000000000000000001", ImmutableCacheBytes.CopyFrom("def"u8));
+        await hybridCache.SetAsync("step-json:v1:4:step:hash", new SamplePayload("a", 1));
+        await hybridCache.SetAsync("step-mp:v1:4:step:hash", ImmutableCacheBytes.CopyFrom("ghi"u8));
+        await Assert.That(backplane.PublishedKeys).IsEmpty();
+
+        await hybridCache.SetAsync("ptr:deploy:1", "v2");
+        await hybridCache.SetAsync("regular:key", "v1");
+        await Assert.That(backplane.PublishedKeys).Contains(static k => k.Contains("ptr:deploy:1", StringComparison.Ordinal));
+        await Assert.That(backplane.PublishedKeys).Contains(static k => k.Contains("regular:key", StringComparison.Ordinal));
+
+        await fusionCache.ExpireAsync("ptr:deploy:1");
+        await Assert.That(async () => await hybridCache.GetOrCreateAsync<string>(
+            "ptr:deploy:1",
+            static _ => ValueTask.FromException<string>(new InvalidOperationException("pointer read failed"))))
+            .Throws<InvalidOperationException>();
+
+        int setsBeforeQuery = store.BufferSetCalls;
+        int publishesBeforeQuery = backplane.PublishedKeys.Count;
+        await hybridCache.SetAsync("qry:run:t1:r1", "snapshot-v1");
+        await Assert.That(store.BufferSetCalls).IsEqualTo(setsBeforeQuery);
+        await Assert.That(backplane.PublishedKeys.Count).IsGreaterThan(publishesBeforeQuery);
+
+        int publishesBeforeRemove = backplane.PublishedKeys.Count;
+        await hybridCache.RemoveAsync("qry:run:t1:r1");
+        await Assert.That(backplane.PublishedKeys.Count).IsGreaterThan(publishesBeforeRemove);
+    }
+
+    [Test]
+    public async Task DefaultEntryOptionsProvider_PreservesQueryRouteWhenCacheKeyPrefixOverlaps()
+    {
+        var store = new CountingBufferDistributedCache();
+        var services = new ServiceCollection();
+        services.AddSingleton<IDistributedCache>(store);
+        services.AddBifrostFusionCache(options =>
+        {
+            options.CacheKeyPrefix = "qry:";
+            options.JitterMaxDuration = TimeSpan.Zero;
+            options.AllowBackgroundDistributedCacheOperations = false;
+            options.AllowBackgroundBackplaneOperations = false;
+        });
+
+        using var provider = services.BuildServiceProvider();
+        var hybridCache = provider.GetRequiredService<HybridCache>();
+
+        int setsBefore = store.BufferSetCalls;
+        await hybridCache.SetAsync("qry:run:t1:r1", "snapshot-v1");
+        await Assert.That(store.BufferSetCalls).IsEqualTo(setsBefore);
+    }
+
+    [Test]
+    public async Task DefaultEntryOptionsProvider_CachesReadOnlyPrefixOptionsAndIsolatesPerCallOverrides()
+    {
+        var store = new CountingBufferDistributedCache();
+        var backplane = new RecordingBackplane();
+        ObservingEntryOptionsProvider? observer = null;
+        var services = new ServiceCollection();
+        services.AddSingleton<IDistributedCache>(store);
+        services.AddSingleton<IFusionCacheBackplane>(backplane);
+        services.AddBifrostFusionCache(options =>
+        {
+            options.JitterMaxDuration = TimeSpan.Zero;
+            options.AllowBackgroundDistributedCacheOperations = false;
+            options.AllowBackgroundBackplaneOperations = false;
+            options.ConfigureFusionCache = fc =>
+            {
+                var inner = fc.DefaultEntryOptionsProvider
+                    ?? throw new InvalidOperationException("Expected default entry options provider.");
+                observer = new ObservingEntryOptionsProvider(inner);
+                fc.DefaultEntryOptionsProvider = observer;
+            };
+        });
+
+        using var provider = services.BuildServiceProvider();
+        var fusionCache = provider.GetRequiredService<IFusionCache>();
+        var hybridCache = provider.GetRequiredService<HybridCache>();
+
+        await hybridCache.SetAsync("imm:digest:1", ImmutableCacheBytes.CopyFrom("a"u8));
+        await hybridCache.SetAsync("imm:digest:2", ImmutableCacheBytes.CopyFrom("b"u8));
+        await hybridCache.SetAsync("ptr:deploy:1", "v1");
+        await hybridCache.SetAsync("ptr:deploy:2", "v2");
+        await hybridCache.SetAsync("qry:run:t1:r1", "snap-1");
+        await hybridCache.SetAsync("qry:run:t1:r2", "snap-2");
+
+        await Assert.That(observer).IsNotNull();
+        var recorded = observer ?? throw new InvalidOperationException("Expected observer to be configured.");
+        await Assert.That(recorded.Records["imm:digest:1"].CanMutate).IsFalse();
+        await Assert.That(recorded.Records["imm:digest:2"].CanMutate).IsFalse();
+        await Assert.That(ReferenceEquals(recorded.Records["imm:digest:1"].Options, recorded.Records["imm:digest:2"].Options)).IsTrue();
+        await Assert.That(recorded.Records["ptr:deploy:1"].CanMutate).IsFalse();
+        await Assert.That(ReferenceEquals(recorded.Records["ptr:deploy:1"].Options, recorded.Records["ptr:deploy:2"].Options)).IsTrue();
+        await Assert.That(recorded.Records["qry:run:t1:r1"].CanMutate).IsFalse();
+        await Assert.That(ReferenceEquals(recorded.Records["qry:run:t1:r1"].Options, recorded.Records["qry:run:t1:r2"].Options)).IsTrue();
+
+        int setsBeforeOverride = store.BufferSetCalls;
+        await fusionCache.SetAsync("qry:run:t1:override", "snap-override", static o => o.SkipDistributedCacheWrite = false);
+        await Assert.That(store.BufferSetCalls).IsEqualTo(setsBeforeOverride + 1);
+
+        await hybridCache.SetAsync("qry:run:t1:after", "snap-after");
+        await Assert.That(store.BufferSetCalls).IsEqualTo(setsBeforeOverride + 1);
+
+        int publishesBeforeOverride = backplane.PublishedKeys.Count;
+        await fusionCache.SetAsync("imm:digest:override", ImmutableCacheBytes.CopyFrom("c"u8), static o => o.SkipBackplaneNotifications = false);
+        await Assert.That(backplane.PublishedKeys.Count).IsGreaterThan(publishesBeforeOverride);
+
+        int publishesAfterOverride = backplane.PublishedKeys.Count;
+        await hybridCache.SetAsync("imm:digest:after", ImmutableCacheBytes.CopyFrom("d"u8));
+        await Assert.That(backplane.PublishedKeys.Count).IsEqualTo(publishesAfterOverride);
+    }
+
+    private sealed class ObservingEntryOptionsProvider(FusionCacheEntryOptionsProvider inner) : FusionCacheEntryOptionsProvider
+    {
+        public Dictionary<string, (FusionCacheEntryOptions? Options, bool CanMutate)> Records { get; } = new(StringComparer.Ordinal);
+
+        public override FusionCacheEntryOptions? GetEntryOptions(
+            FusionCacheEntryOptionsProviderContext ctx,
+            string key,
+            out bool canMutate)
+        {
+            var options = inner.GetEntryOptions(ctx, key, out canMutate);
+            this.Records[key] = (options, canMutate);
+            return options;
+        }
+    }
+
+    private static ServiceProvider BuildWithBufferCache(CountingBufferDistributedCache store)
+    {
+        var services = new ServiceCollection();
+        services.AddSingleton<IDistributedCache>(store);
+        services.AddBifrostFusionCache(options =>
+        {
+            options.JitterMaxDuration = TimeSpan.Zero;
+            options.AllowBackgroundDistributedCacheOperations = false;
+        });
+        return services.BuildServiceProvider();
+    }
+
     private sealed record SamplePayload(string Name, int Count);
+
+    private sealed record MemoryPackedPayload(string Label, int Value) : IMemoryPackFormatterRegister
+    {
+        static MemoryPackedPayload() => RegisterFormatter();
+
+        public static void RegisterFormatter()
+        {
+            if (!MemoryPackFormatterProvider.IsRegistered<MemoryPackedPayload>())
+            {
+                MemoryPackFormatterProvider.Register(new Formatter());
+            }
+        }
+
+        private sealed class Formatter : MemoryPackFormatter<MemoryPackedPayload>
+        {
+            public override void Serialize<TBufferWriter>(
+                ref MemoryPackWriter<TBufferWriter> writer,
+                scoped ref MemoryPackedPayload? value)
+            {
+                if (value is null)
+                {
+                    writer.WriteNullObjectHeader();
+                    return;
+                }
+
+                writer.WriteObjectHeader(2);
+                writer.WriteString(value.Label);
+                writer.WriteUnmanaged(value.Value);
+            }
+
+            public override void Deserialize(ref MemoryPackReader reader, scoped ref MemoryPackedPayload? value)
+            {
+                if (!reader.TryReadObjectHeader(out byte count))
+                {
+                    value = null;
+                    return;
+                }
+
+                if (count != 2)
+                {
+                    MemoryPackSerializationException.ThrowInvalidPropertyCount(typeof(MemoryPackedPayload), 2, count);
+                }
+
+                string label = reader.ReadString() ?? string.Empty;
+                int number = reader.ReadUnmanaged<int>();
+                value = new MemoryPackedPayload(label, number);
+            }
+        }
+    }
+
+    private sealed class CountingBufferDistributedCache : IBufferDistributedCache
+    {
+        private readonly ConcurrentDictionary<string, byte[]> entries = new(StringComparer.Ordinal);
+        private int bufferSetCalls;
+        private int bufferTryGetCalls;
+        private int legacySetCalls;
+        private int legacyGetCalls;
+
+        public int BufferSetCalls => Volatile.Read(ref this.bufferSetCalls);
+
+        public int BufferTryGetCalls => Volatile.Read(ref this.bufferTryGetCalls);
+
+        public int LegacySetCalls => Volatile.Read(ref this.legacySetCalls);
+
+        public int LegacyGetCalls => Volatile.Read(ref this.legacyGetCalls);
+
+        public ICollection<string> Keys => this.entries.Keys;
+
+        public byte[] GetRawWire(string keyFragment) =>
+            this.entries.First(kv => kv.Key.Contains(keyFragment, StringComparison.Ordinal)).Value;
+
+        public bool TryGet(string key, IBufferWriter<byte> destination)
+        {
+            Interlocked.Increment(ref this.bufferTryGetCalls);
+            if (!this.entries.TryGetValue(key, out byte[]? value))
+            {
+                return false;
+            }
+
+            destination.Write(value);
+            return true;
+        }
+
+        public ValueTask<bool> TryGetAsync(string key, IBufferWriter<byte> destination, CancellationToken token = default) =>
+            ValueTask.FromResult(this.TryGet(key, destination));
+
+        public void Set(string key, ReadOnlySequence<byte> value, DistributedCacheEntryOptions options)
+        {
+            Interlocked.Increment(ref this.bufferSetCalls);
+            this.entries[key] = value.ToArray();
+        }
+
+        public ValueTask SetAsync(string key, ReadOnlySequence<byte> value, DistributedCacheEntryOptions options, CancellationToken token = default)
+        {
+            this.Set(key, value, options);
+            return ValueTask.CompletedTask;
+        }
+
+        public byte[]? Get(string key)
+        {
+            Interlocked.Increment(ref this.legacyGetCalls);
+            return this.entries.TryGetValue(key, out byte[]? value) ? value : null;
+        }
+
+        public Task<byte[]?> GetAsync(string key, CancellationToken token = default) =>
+            Task.FromResult(this.Get(key));
+
+        public void Refresh(string key)
+        {
+        }
+
+        public Task RefreshAsync(string key, CancellationToken token = default) => Task.CompletedTask;
+
+        public void Remove(string key) => this.entries.TryRemove(key, out _);
+
+        public Task RemoveAsync(string key, CancellationToken token = default)
+        {
+            this.Remove(key);
+            return Task.CompletedTask;
+        }
+
+        public void Set(string key, byte[] value, DistributedCacheEntryOptions options)
+        {
+            Interlocked.Increment(ref this.legacySetCalls);
+            this.entries[key] = value;
+        }
+
+        public Task SetAsync(string key, byte[] value, DistributedCacheEntryOptions options, CancellationToken token = default)
+        {
+            this.Set(key, value, options);
+            return Task.CompletedTask;
+        }
+    }
+
+    private sealed class RecordingBackplane : IFusionCacheBackplane
+    {
+        private readonly ConcurrentQueue<string> publishedKeys = new();
+
+        public IReadOnlyCollection<string> PublishedKeys => this.publishedKeys;
+
+        public void Subscribe(BackplaneSubscriptionOptions options)
+        {
+        }
+
+        public ValueTask SubscribeAsync(BackplaneSubscriptionOptions options) => ValueTask.CompletedTask;
+
+        public void Unsubscribe()
+        {
+        }
+
+        public ValueTask UnsubscribeAsync() => ValueTask.CompletedTask;
+
+        public void Publish(BackplaneMessage message, FusionCacheEntryOptions options, CancellationToken token = default)
+        {
+            if (message.CacheKey is { } key)
+            {
+                this.publishedKeys.Enqueue(key);
+            }
+        }
+
+        public ValueTask PublishAsync(BackplaneMessage message, FusionCacheEntryOptions options, CancellationToken token = default)
+        {
+            this.Publish(message, options, token);
+            return ValueTask.CompletedTask;
+        }
+    }
 
     private static IConnectionMultiplexer Unwrap(IConnectionMultiplexer view) =>
         ((NonOwningConnectionMultiplexer)(object)view).Inner;
