@@ -339,6 +339,7 @@ public sealed partial class ServerWorkflowRuntime
         }
 
         await FencedCommit.CommitOnceAsync(transaction, cancellationToken);
+        await this.EvictObservedSnapshotAsync(input.Run.Tenant, input.Run.WorkflowName, input.Run.WorkflowVersion, input.Run.Scope);
         return (followed.Code, applied.Facts.Now, followed.Committed);
     }
 

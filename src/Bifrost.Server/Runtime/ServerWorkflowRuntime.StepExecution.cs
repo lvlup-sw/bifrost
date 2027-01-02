@@ -504,11 +504,13 @@ public sealed partial class ServerWorkflowRuntime
             if (canFuse && speculative is { NextNode: { Length: > 0 }, NextDispatch: { } dispatch } &&
                 string.IsNullOrEmpty(dispatch.FairnessKey) && !IsStagedDeadlinePassed(dispatch, DateTimeOffset.UtcNow))
             {
+                var run = DescribeRun(this.currentPayload);
                 var next = await lane.Kernel.EnqueueFusedStepHandoffAsync(
-                    this.currentGrant, this.currentLease, DescribeRun(this.currentPayload),
+                    this.currentGrant, this.currentLease, run,
                     ServerTransition.FromContinuation(owner, speculative, validated), cancellationToken);
                 if (next is not null)
                 {
+                    await owner.EvictObservedSnapshotAsync(this.currentGrant.Tenant, run.WorkflowName, run.WorkflowVersion, run.Scope);
                     this.Advance(next);
                     this.omitSpeculativeEchoOnContinue = this.openSession is not null;
                     return null;

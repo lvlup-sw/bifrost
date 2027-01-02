@@ -86,6 +86,10 @@ A run in `ReviewRequired` ends in one of two ways.
 
 Both calls need the operator policy, take the operator from the principal, and return the first receipt when the same command is sent again. `POST /bifrost/v1/adapters:publish` stores a schema adapter that signal admission uses. The TypeScript client has `migrateRun`, `abandonRun` and `publishAdapter`.
 
+## Optional distributed cache
+
+When a server host registers `AddBifrostFusionCache` (or another `HybridCache`) in DI, `Bifrost.Server` binds to it automatically with no feature toggle. Published Format-4 program and schema-adapter bytes (`imm:prog:`, `imm:adpt:`) share across replicas through L2, activation and deployment updates (`ptr:`) invalidate peer L1 caches post-commit over the backplane, and external `:query` polls (`qry:`) coalesce in L1 with post-commit eviction on every run mutation while internal runtime reads still hit PostgreSQL directly.
+
 ## Watch the server
 
 The rules in [portable-alerts.json](https://github.com/lvlup-sw/bifrost/blob/main/docs/operations/portable-alerts.json) cover seven faults. Five are SQL queries for the workflow database: the age of the oldest ready queue row, an overdue timer or approval timeout, a live run whose program is missing, a run in review, and a terminal message that the relay has not sent. Two read counters of the meter `Bifrost.Dispatch.PostgreSql`: `bifrost.workflow.stale_results` and `bifrost.workflow.program_cache.evictions`. Each rule has a threshold, a window, a meaning and a first step. No rule has a label with a tenant, a lease or a payload.

@@ -450,6 +450,7 @@ public sealed partial class ServerWorkflowRuntime
             return;
         }
 
+        this.EvictObservedSnapshotDetached(tenant, run.WorkflowName, run.WorkflowVersion, run.Scope);
         var target = this.LaneOf(pool);
         if (wakeAt is not null)
         {

@@ -426,19 +426,29 @@ internal sealed class ProgramRegistry
     private readonly NpgsqlDataSource dataSource;
     private readonly AuthorizeProgramOperation? policy;
     private readonly ProgramPublicationLimits limits;
+    private readonly IProgramArtifactCache? artifactCache;
 
     /// <summary>Initializes a new instance of the <see cref="ProgramRegistry"/> class.</summary>
     /// <param name="dataSource">The database of the <c>workflow</c> store.</param>
     /// <param name="policy">The publication policy, or null. Without one, every write is <c>Forbidden</c>.</param>
     /// <param name="limits">The limits of each tenant, or null for <see cref="ProgramPublicationLimits.Default"/>.</param>
-    internal ProgramRegistry(NpgsqlDataSource dataSource, AuthorizeProgramOperation? policy, ProgramPublicationLimits? limits = null)
+    /// <param name="artifactCache">Optional shared cache seam for Class C artifacts and Class D.1 pointers.</param>
+    internal ProgramRegistry(
+        NpgsqlDataSource dataSource,
+        AuthorizeProgramOperation? policy,
+        ProgramPublicationLimits? limits = null,
+        IProgramArtifactCache? artifactCache = null)
     {
         ArgumentNullException.ThrowIfNull(dataSource);
         this.dataSource = dataSource;
         this.policy = policy;
         this.limits = limits ?? ProgramPublicationLimits.Default;
         this.limits.Validate();
+        this.artifactCache = artifactCache;
     }
+
+    /// <summary>Gets the optional shared cache seam for Class C artifacts and Class D.1 activation pointers.</summary>
+    internal IProgramArtifactCache? ArtifactCache => this.artifactCache;
 
     /// <summary>
     /// Gives the ontology action references of a program, as <c>domain/object/action</c>, that have no build-time proof.
@@ -508,6 +518,11 @@ internal sealed class ProgramRegistry
         object?[] row = ReadRow(reader);
         short code = (short)row[0]!;
         long stored = row[2] as long? ?? 0;
+        if (code is 1 or 2 && this.artifactCache is { } cache)
+        {
+            await cache.SetProgramBytesAsync(principal.TenantId, program.Digest, document, cancellationToken);
+        }
+
         return code switch
         {
             1 => new ProgramPublishOutcome.Published(Stored(row, program.Digest, stored)),
@@ -562,6 +577,15 @@ internal sealed class ProgramRegistry
         ProgramActivationOutcome.Pointer? pointer = row[2] is string active && row[3] is string activationId
             ? new(ProgramDigest.From(active), activationId, epoch)
             : null;
+        if (code == 1 && this.artifactCache is { } cache)
+        {
+            await cache.InvalidateActivationPointersAsync(
+                principal.TenantId,
+                activation.Service,
+                activation.WorkflowNames.AsMemory(),
+                CancellationToken.None);
+        }
+
         return code switch
         {
             1 => new ProgramActivationOutcome.Activated(pointer ?? throw Missing("activate_program_v1")),
@@ -634,6 +658,11 @@ internal sealed class ProgramRegistry
         object?[] row = ReadRow(reader);
         short code = (short)row[0]!;
         long epoch = row[1] as long? ?? 0;
+        if (code == 1 && this.artifactCache is { } cache)
+        {
+            await cache.InvalidateProgramRetirementAsync(principal.TenantId, digest.Value, CancellationToken.None);
+        }
+
         return code switch
         {
             1 => new ProgramRetireOutcome.Retired(epoch),
@@ -683,6 +712,16 @@ internal sealed class ProgramRegistry
         }
 
         short code = (short)ReadRow(reader)[0]!;
+        if (code is 1 or 2 && this.artifactCache is { } cache)
+        {
+            await cache.SetAdapterBytesAsync(
+                principal.TenantId,
+                adapter.SourceDigest,
+                adapter.TargetDigest,
+                document,
+                cancellationToken);
+        }
+
         return code switch
         {
             1 => new SchemaAdapterPublishOutcome.Published(adapter.Digest),
@@ -732,7 +771,28 @@ internal sealed class ProgramRegistry
                 row[8] as byte[]));
         }
 
-        return new ProgramCatalogView(epoch, programs.ToImmutable());
+        var list = programs.ToImmutable();
+        if (this.artifactCache is { } cache)
+        {
+            await CacheLoadedProgramsAsync(cache, tenant, list, cancellationToken);
+        }
+
+        return new ProgramCatalogView(epoch, list);
+    }
+
+    private static async ValueTask CacheLoadedProgramsAsync(
+        IProgramArtifactCache cache,
+        string tenant,
+        ImmutableArray<ProgramCatalogEntry> entries,
+        CancellationToken cancellationToken)
+    {
+        for (int i = 0; i < entries.Length; i++)
+        {
+            if (entries[i].Bytes is { } bytes)
+            {
+                await cache.SetProgramBytesAsync(tenant, entries[i].Digest.Value, bytes, cancellationToken);
+            }
+        }
     }
 
     /// <summary>Reads the adapter of a tenant from one schema to another, by the digests of the two schemas.</summary>
@@ -744,6 +804,12 @@ internal sealed class ProgramRegistry
     internal async ValueTask<StoredSchemaAdapter?> ReadAdapterAsync(
         string tenant, string sourceSchemaDigest, string targetSchemaDigest, CancellationToken cancellationToken)
     {
+        if (this.artifactCache is { } cache
+            && await cache.TryGetAdapterBytesAsync(tenant, sourceSchemaDigest, targetSchemaDigest, cancellationToken) is { } cachedBytes)
+        {
+            return new StoredSchemaAdapter(ProgramDigest.Of(cachedBytes), cachedBytes);
+        }
+
         await using var command = this.dataSource.CreateCommand(ReadAdapterSql);
         PgParamBuilder.For(command.Parameters)
             .Text(tenant)
@@ -756,7 +822,13 @@ internal sealed class ProgramRegistry
         }
 
         object?[] row = ReadRow(reader);
-        return new StoredSchemaAdapter(ProgramDigest.From((string)row[0]!), (byte[])row[1]!);
+        byte[] document = (byte[])row[1]!;
+        if (this.artifactCache is { } writeCache)
+        {
+            await writeCache.SetAdapterBytesAsync(tenant, sourceSchemaDigest, targetSchemaDigest, document, cancellationToken);
+        }
+
+        return new StoredSchemaAdapter(ProgramDigest.From((string)row[0]!), document);
     }
 
     /// <summary>Reads the service that owns a workflow name of a tenant, by the primary key of the owner table.</summary>

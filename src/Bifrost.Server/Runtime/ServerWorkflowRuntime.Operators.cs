@@ -109,6 +109,7 @@ public sealed partial class ServerWorkflowRuntime
         }
 
         _ = this.stepExecutor.CancelActiveStreams(tenant, allocatorScope, priorGeneration);
+        await this.EvictObservedSnapshotAsync(tenant, workflowName, workflowVersion, scope);
         return (await this.QueryWorkflowStateAsync(tenant, workflowName, workflowVersion, scope, cancellationToken))!;
     }
 
@@ -337,6 +338,7 @@ public sealed partial class ServerWorkflowRuntime
             await FencedCommit.CommitOnceAsync(tx, cancellationToken);
         }
 
+        await this.EvictObservedSnapshotAsync(tenant, workflowName, workflowVersion, scope);
         if (nextDispatch is not null && !string.IsNullOrWhiteSpace(nextNode))
         {
             await this.EnqueueWorkflowDispatchAsync(
@@ -624,6 +626,7 @@ public sealed partial class ServerWorkflowRuntime
         }
 
         _ = this.stepExecutor.CancelActiveStreams(tenant, allocatorScope, priorGeneration);
+        await this.EvictObservedSnapshotAsync(tenant, workflowName, workflowVersion, scope);
 
         if (restoredDispatch is not null)
         {
@@ -852,9 +855,10 @@ public sealed partial class ServerWorkflowRuntime
             actor,
             target.Digest,
             result,
-            (owner: this, lane, row.RunId, target.Digest, plan.Node),
+            (owner: this, lane, key, row.RunId, target.Digest, plan.Node),
             static (state, resolved) =>
             {
+                state.owner.EvictObservedSnapshotDetached(state.key.Tenant, state.key.WorkflowName, state.key.WorkflowVersion, state.key.Scope);
                 state.lane.Kernel.RecordQueuedWaiterAdded();
                 state.owner.ArmLocalWakeTimer(state.owner.clock.GetUtcNow(), notifyPeers: true, state.lane.Name);
                 return new DurableReviewResolved(state.RunId, resolved.Generation.Value, state.Digest, state.Node, false, false);
