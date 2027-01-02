@@ -58,7 +58,7 @@ public static class WorkerPlacementRegistration
         ArgumentNullException.ThrowIfNull(placements);
         ArgumentNullException.ThrowIfNull(serializers);
         ArgumentNullException.ThrowIfNull(polling);
-        if (services.Any(static descriptor => descriptor.ServiceType == typeof(PlacementPlan) ||
+        if (services.Any(static descriptor => descriptor.ServiceType == typeof(PlacementPlan) || descriptor.ServiceType == typeof(IStepExecutor) ||
             descriptor.ServiceType == typeof(IsolatedWorkerLauncherRoute) || descriptor.ServiceType == typeof(IsolatedWorkerLaunchers) ||
             descriptor.ServiceType == typeof(IIsolatedWorkerLauncher) || descriptor.ServiceType == typeof(DurableWorkerHandlers)))
         {
@@ -81,7 +81,7 @@ public static class WorkerPlacementRegistration
             var builder = services.AddBifrostDurableWorker(service.Worker, activation, activation.Workers, serializers);
             builder.TrustedJobs = plan.Trusted;
             bindTrusted(builder);
-            services.AddBifrostInProcessWorker();
+            InProcessWorkerRegistration.RegisterInProcessWorker(services, directSteps: false);
             foreach (var name in plan.IsolatedNames)
             {
                 services.AddBifrostIsolatedWorkerLauncher(name, ResolveRunner);
@@ -152,6 +152,11 @@ internal sealed class PlacementPlan
     internal async Task ValidateAsync(IServiceProvider services, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        if (services.GetRequiredService<IServiceProviderIsService>().IsService(typeof(IStepExecutor)))
+        {
+            throw new InvalidOperationException("Do not register a direct executor alongside the supervised placement plan.");
+        }
+
         var routes = services.GetRequiredService<DurableDispatchRoutes>();
         foreach (var (route, _) in routes.JobRoutes)
         {

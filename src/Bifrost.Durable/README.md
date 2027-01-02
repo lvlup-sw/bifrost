@@ -260,6 +260,8 @@ builder.Services.AddBifrostWorkerPlacements(service, activation,
     polling);
 ```
 
+Every placement goes through the supervisor, even a trusted job that could run as a direct step. The registration refuses a second direct executor. This keeps epoch checks and the on-demand dispatcher on the same execution path.
+
 For all-local execution mark every job trusted and bind every handler. For all-isolated execution mark every job isolated and pass null for the callback. Only explicitly trusted handlers enter the host. Do not register other worker launchers or a second supervisor. This API accepts one activation. Every version of a given job name must share its launcher because the supervisor routes by name.
 
 For any isolated job, register a singleton `TrustedWorkerRunner` with the workload store, a separately provisioned ledger, a backend and `PinnedWorkerIsolationDeployments.LoadAsync` using the operator-approved manifest SHA-256. Register a separate `IWorkerArtifactVerifier`. The host verifies the placement, routes, activation, executable, restricted identity and recovery session before polling. Managed local execution uses the existing managed gate. A protected session requires exclusively isolated handlers and an independent runner cluster. A missing pin or an incompatible recovery profile stops startup. A replacement needs the same activation, approved manifest and durable stores. Reconcile the restore mark and independent floor before resuming intake.

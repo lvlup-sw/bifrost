@@ -59,12 +59,30 @@ public sealed partial class WorkflowCoordinatorTests
             FixtureFairnessJson.Default.Options, BindAll, PlacementPolling());
         await using var provider = services.BuildServiceProvider();
         await ValidatePlacementsAsync(provider);
+        await Assert.That(provider.GetService<IStepExecutor>()).IsNull();
         await Assert.That(provider.GetRequiredService<IIsolatedWorkerLauncher>()).IsTypeOf<InProcessWorkerLauncher>();
         await Assert.That(provider.GetService<IsolatedWorkerLaunchers>()).IsNull();
         await Assert.That(provider.GetService<TrustedWorkerRunner>()).IsNull();
         await using var scope = provider.CreateAsyncScope();
         await Assert.That(scope.ServiceProvider.GetService<PlacedExecuteHandler>()).IsNotNull();
         await Assert.That(scope.ServiceProvider.GetService<PlacedPolicyHandler>()).IsNotNull();
+    }
+
+    [Test]
+    public async Task PlacementsRefuseAnIndependentDirectExecutorBeforeAndAfterRegistration()
+    {
+        var service = CompilePlacedJobs();
+        var activation = FixtureActivation(service, (_, _, _) => throw new InvalidOperationException()).Manifest;
+        WorkerPlacement[] placements = [WorkerPlacement.Trusted(ExecuteKey), WorkerPlacement.Trusted(PolicyKey)];
+        var early = PlacementServices(service).AddSingleton<IStepExecutor>(static _ => throw new NotSupportedException());
+        await Assert.ThrowsAsync<InvalidOperationException>(() => Task.FromResult(early.AddBifrostWorkerPlacements(
+            service, activation, placements, FixtureFairnessJson.Default.Options, BindAll, PlacementPolling())));
+
+        var late = PlacementServices(service);
+        late.AddBifrostWorkerPlacements(service, activation, placements, FixtureFairnessJson.Default.Options, BindAll, PlacementPolling());
+        late.AddSingleton<IStepExecutor>(static _ => throw new NotSupportedException());
+        await using var provider = late.BuildServiceProvider();
+        await Assert.ThrowsAsync<InvalidOperationException>(() => ValidatePlacementsAsync(provider));
     }
 
     [Test]

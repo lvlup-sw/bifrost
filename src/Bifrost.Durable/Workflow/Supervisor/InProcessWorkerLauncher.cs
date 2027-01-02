@@ -619,7 +619,10 @@ public static class InProcessWorkerRegistration
     /// own launcher when that launcher implements <see cref="IWorkerArtifactVerifier"/>, and otherwise by a host verifier that
     /// you can register before or after this call.
     /// </remarks>
-    public static IServiceCollection AddBifrostInProcessWorker(this IServiceCollection services)
+    public static IServiceCollection AddBifrostInProcessWorker(this IServiceCollection services) =>
+        RegisterInProcessWorker(services, directSteps: true);
+
+    internal static IServiceCollection RegisterInProcessWorker(IServiceCollection services, bool directSteps)
     {
         ArgumentNullException.ThrowIfNull(services);
         if (services.Any(service => service.ServiceType == typeof(InProcessWorkerHosting)))
@@ -641,12 +644,16 @@ public static class InProcessWorkerRegistration
         });
         services.AddSingleton<IIsolatedWorkerLauncher>(provider => provider.GetRequiredService<InProcessWorkerLauncher>());
         services.TryAddSingleton<IWorkerArtifactVerifier>(provider => provider.GetRequiredService<InProcessWorkerLauncher>());
-        services.TryAddSingleton(provider => new InProcessStepExecutor(
-            provider.GetRequiredService<DurableWorkerHandlers>(),
-            provider.GetService<TimeProvider>(),
-            provider.GetService<ILogger<InProcessStepExecutor>>(),
-            provider.GetService<Hosting.DurableWorkerDrain>()));
-        services.TryAddSingleton<IStepExecutor>(provider => provider.GetRequiredService<InProcessStepExecutor>());
+        if (directSteps)
+        {
+            services.TryAddSingleton(provider => new InProcessStepExecutor(
+                provider.GetRequiredService<DurableWorkerHandlers>(),
+                provider.GetService<TimeProvider>(),
+                provider.GetService<ILogger<InProcessStepExecutor>>(),
+                provider.GetService<Hosting.DurableWorkerDrain>()));
+            services.TryAddSingleton<IStepExecutor>(provider => provider.GetRequiredService<InProcessStepExecutor>());
+        }
+
         services.AddSingleton<InProcessWorkerHosting>();
         return services;
     }
