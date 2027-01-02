@@ -189,10 +189,9 @@ public sealed class ProofCatalogWireTests
 
     private static OntologyActionCatalog BuildLocalCatalog(string source)
     {
-        var compilation = CSharpCompilation.Create(
+        var compilation = Bifrost.Tests.Shared.InMemoryCompilationHost.CreateFromHost(
             assemblyName: "WireProbe",
             syntaxTrees: [CSharpSyntaxTree.ParseText(source)],
-            references: GeneratorTestHelper.GetCompileGraphReferences(),
             options: new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
 
         var errors = compilation.GetDiagnostics()

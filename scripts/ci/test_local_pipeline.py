@@ -172,7 +172,6 @@ class BenchDriverTests(unittest.TestCase):
         self.assertIn('\n    bash scripts/ci/dispatch-benchmarks.sh drivers', branch.partition('\n  else\n')[0])
 
 
-@unittest.skipUnless(HAS_YAML, 'PyYAML is not installed')
 class RepositoryPipelineTests(unittest.TestCase):
     """The local-CI parity guard: every Buildkite PR step has a local twin that local.sh runs in the step's own image."""
 
@@ -285,6 +284,89 @@ class RepositoryPipelineTests(unittest.TestCase):
             visit(step)
         planned = [step['key'] for step in lp.plan(lp.parse(text, []), run_all=True)]
         self.assertEqual(sorted(source), sorted(planned))
+
+
+class PipelineCostGuardTests(unittest.TestCase):
+    """Check 24.5 (U-24): canary PR vCPU-budget matrix, narrowed pr-large globs, shared compilation, and ratcheted timeouts."""
+
+    QUEUE_VCPUS = {
+        'pr-small': 2,
+        'pr-medium': 8,
+        'pr-large': 16,
+    }
+
+    def _active_steps(self, changed):
+        text = (ROOT / '.buildkite/pipeline.yml').read_text(encoding='utf-8')
+        return [s for s in lp.plan(lp.parse(text, changed)) if not s['skip']]
+
+    def test_docs_pr_triggers_zero_pr_large_and_at_most_four_vcpus(self):
+        active = self._active_steps(['docs/operations/local-ci.md'])
+        pr_large = [s['key'] for s in active if s['queue'] == 'pr-large']
+        total_vcpus = sum(self.QUEUE_VCPUS.get(s['queue'], 2) for s in active)
+        self.assertEqual(pr_large, [], f'docs PR must trigger 0 pr-large jobs, got {pr_large}')
+        self.assertLessEqual(total_vcpus, 4, f'docs PR exceeded 4 vCPUs: {[(s["key"], s["queue"]) for s in active]}')
+
+    def test_release_metadata_pr_skips_coverage_package_consumers_and_samples(self):
+        active = {s['key'] for s in self._active_steps(['eng/release/candidate.json', 'CHANGELOG.md'])}
+        for forbidden in ('coverage', 'package-consumers', 'samples'):
+            self.assertNotIn(forbidden, active, f'release metadata PR must not trigger {forbidden}')
+
+    def test_ontology_pr_skips_durable_and_release_heavy_lanes(self):
+        active = {s['key'] for s in self._active_steps(['src/Bifrost.Ontology/OntologyGraph.cs'])}
+        for forbidden in ('schema-migrations', 'dispatch-benchmarks', 'queue-mutations', 'release-dry-run'):
+            self.assertNotIn(forbidden, active, f'ontology PR must not trigger {forbidden}')
+
+    def test_no_pr_large_step_has_bare_eng_docs_or_scripts_glob_without_exclude(self):
+        text = (ROOT / '.buildkite/pipeline.yml').read_text(encoding='utf-8')
+        doc = lp.yaml_document(text)
+        bare_forbidden = {'eng/**', 'docs/**', 'scripts/**'}
+        for step in doc['steps']:
+            if not isinstance(step, dict) or lp.queue_of(step) != 'pr-large':
+                continue
+            rule = step.get('if_changed')
+            if isinstance(rule, dict):
+                include = set(lp.as_list(rule.get('include')))
+                exclude = lp.as_list(rule.get('exclude'))
+                if include & bare_forbidden:
+                    self.assertTrue(exclude, f'{step.get("key")}: broad glob requires explicit exclude list')
+            else:
+                include = set(lp.as_list(rule))
+                self.assertFalse(include & bare_forbidden, f'{step.get("key")}: bare broad glob without exclude: {include & bare_forbidden}')
+
+    def test_zero_use_shared_compilation_false_in_scripts_and_buildkite(self):
+        hits = []
+        for root_name in ('scripts', '.buildkite'):
+            for path in (ROOT / root_name).rglob('*'):
+                if not path.is_file() or path.name == 'test_local_pipeline.py':
+                    continue
+                try:
+                    content = path.read_text(encoding='utf-8')
+                except UnicodeDecodeError:
+                    continue
+                if 'UseSharedCompilation=false' in content:
+                    hits.append(str(path.relative_to(ROOT)))
+        self.assertEqual(hits, [], f'UseSharedCompilation=false is forbidden under U-24: {hits}')
+
+    def test_ratcheted_step_timeouts(self):
+        text = (ROOT / '.buildkite/pipeline.yml').read_text(encoding='utf-8')
+        steps = {
+            s['key']: s
+            for s in lp.yaml_document(text)['steps']
+            if isinstance(s, dict) and 'key' in s
+        }
+        expected_max = {
+            'coverage': 22,
+            'package-consumers': 18,
+            'release-dry-run': 18,
+            'builder-api': 5,
+            'samples': 10,
+        }
+        for key, ceiling in expected_max.items():
+            self.assertLessEqual(
+                steps[key]['timeout_in_minutes'],
+                ceiling,
+                f'{key} timeout {steps[key]["timeout_in_minutes"]}m exceeds ceiling {ceiling}m',
+            )
 
 
 if __name__ == '__main__':

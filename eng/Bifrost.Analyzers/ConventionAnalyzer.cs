@@ -277,6 +277,12 @@ public sealed class ConventionAnalyzer : DiagnosticAnalyzer
                 OptimalDefaultsRule.Register(start, optimalDefaults, reporter, ruleProblems);
             }
 
+            if (configuration.ActiveFor(BfiCatalog.Bfi035, project) is { } verificationCost)
+            {
+                active = true;
+                VerificationCostRule.Register(start, verificationCost, reporter, configuration.RepositoryRoot, ruleProblems);
+            }
+
             foreach (var problem in ruleProblems)
             {
                 problems.Add((ScopeFile.RelativePath, problem));

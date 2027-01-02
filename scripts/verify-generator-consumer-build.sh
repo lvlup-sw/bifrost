@@ -332,7 +332,8 @@ public sealed class InvalidAuthoredInverseOntology : DomainOntology
 #endif
 EOF
 
-PROBE_GLOBAL_PACKAGES="$PROBE_DIR/.nuget-packages"
+PROBE_GLOBAL_PACKAGES="${BIFROST_PROBE_PACKAGES_DIR:+$BIFROST_PROBE_PACKAGES_DIR/generator-consumer}"
+PROBE_GLOBAL_PACKAGES="${PROBE_GLOBAL_PACKAGES:-$PROBE_DIR/.nuget-packages}"
 mkdir -p "$PROBE_GLOBAL_PACKAGES"
 
 if ! dotnet restore "$PROBE_DIR/ConsumerProbe.csproj" \

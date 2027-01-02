@@ -90,7 +90,7 @@ public sealed partial class ProducerTests
             using var client = new HttpClient { BaseAddress = new Uri(api.Urls.Single()) };
             using var response = await client.PostAsync(new Uri("/orders", UriKind.Relative), null);
             response.EnsureSuccessStatusCode();
-            await api.StopAsync();
+            await Bifrost.Tests.Shared.AsyncResourceStack.StopWebApplicationAsync(api);
         }));
         await Assert.That(await AttemptsAsync(red)).IsEqualTo(0L);
         await Assert.That(await AttemptsAsync(blue)).IsEqualTo(0L);

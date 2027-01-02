@@ -131,10 +131,10 @@ public sealed class RepositoryEnrollmentInventoryTests
         await Assert.That(report.StaleExclusions).IsEmpty()
             .Because("stale Ring 4 exclusions must be removed immediately:\n" + string.Join("\n", report.StaleExclusions));
         await Assert.That(report.Ring1.Count).IsEqualTo(35);
-        await Assert.That(report.Ring2.Count).IsEqualTo(42);
+        await Assert.That(report.Ring2.Count).IsEqualTo(43);
         await Assert.That(report.Ring3.Count).IsEqualTo(33);
         await Assert.That(report.Ring4.Count).IsEqualTo(21);
-        await Assert.That(tracked.Count).IsEqualTo(131);
+        await Assert.That(tracked.Count).IsEqualTo(132);
     }
 
     /// <summary>Broken controls: an unclassified .csproj and a stale Ring 4 exclusion both fail classification.</summary>
@@ -280,6 +280,10 @@ public sealed class RepositoryEnrollmentInventoryTests
         {
             await Assert.That(Projects(rules, id)).IsEquivalentTo(products).Because(id + " covers every Ring 1 assembly");
         }
+
+        var testsAndTools = report.Ring2.Concat(report.Ring3).Select(AssemblyName).Distinct(StringComparer.Ordinal).ToList();
+        await Assert.That(Projects(rules, "BFI035")).IsEquivalentTo(testsAndTools)
+            .Because("BFI035 covers every Ring 2 and Ring 3 assembly");
 
         var postgres = Projects(rules, "BFI020");
         var consumers = tracked.Except(report.Ring4).Where(ReferencesNpgsql).Select(AssemblyName);

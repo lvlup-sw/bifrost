@@ -320,6 +320,7 @@ public sealed partial class ServerDeploymentRegistryTests
         string connectionString, ExchangeCounter? counter, TimeProvider? clock = null, Action<BifrostServerOptions>? configure = null)
     {
         var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions { EnvironmentName = "Development" });
+        Bifrost.Tests.Shared.AsyncResourceStack.ConfigureBoundedShutdown(builder);
         builder.Logging.ClearProviders();
         builder.WebHost.ConfigureKestrel(static kestrel => kestrel.Listen(IPAddress.Loopback, 0, static listen => listen.Protocols = HttpProtocols.Http2));
         builder.Services

@@ -163,7 +163,44 @@ internal static class TestDeterminismRule
                 "WebApplication.StartAsync",
                 place,
                 "AsyncResourceStack (" + entryPoint + ")");
+            return;
         }
+
+        if (target.Name == "StopAsync"
+            && IsWebApplicationStop(invocation)
+            && !IsInsideAsyncResourceStack(context.ContainingSymbol))
+        {
+            reporter.Report(
+                context.ReportDiagnostic,
+                BfiCatalog.TestDeterminism,
+                invocation.Syntax.GetLocation(),
+                "WebApplication.StopAsync",
+                place,
+                "AsyncResourceStack.StopWebApplicationAsync (" + entryPoint + ")");
+        }
+    }
+
+    private static bool IsWebApplicationStop(IInvocationOperation invocation)
+    {
+        var target = invocation.TargetMethod;
+        if (target.ContainingType.Name == "WebApplication")
+        {
+            return true;
+        }
+
+        var receiver = invocation.Instance;
+        if (receiver is null && target.IsExtensionMethod && invocation.Arguments.Length > 0)
+        {
+            receiver = invocation.Arguments[0].Value;
+        }
+
+        return receiver is not null && IsWebApplicationReceiver(receiver);
+    }
+
+    private static bool IsWebApplicationReceiver(IOperation receiver)
+    {
+        var unwrapped = Bifrost.Analyzers.Shared.RoslynUnwrap.AllConversions(receiver);
+        return unwrapped?.Type?.Name == "WebApplication";
     }
 
     private static void CheckLiteral(

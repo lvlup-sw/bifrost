@@ -1,18 +1,29 @@
-using System.Text.Json.Nodes;
+// =============================================================================
+// <copyright file="WorkflowSymbolTests.cs" company="Levelup Software">
+// Copyright (c) Levelup Software. All rights reserved.
+// </copyright>
+// =============================================================================
 
+using System.Text.Json.Nodes;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 
-namespace Bifrost.Durable.Tests;
+namespace Bifrost.Durable.Net11.Tests;
 
 /// <summary>Check compiled overloads alongside the architecture suite's shipped API inventories.</summary>
 public sealed class WorkflowSymbolTests
 {
     private static readonly JsonNode Rules = JsonNode.Parse(
-        File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "workflow-vocabulary.yml")))!;
+        File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "workflow-vocabulary.yml")))
+        ?? throw new InvalidOperationException("workflow-vocabulary.yml could not be parsed.");
 
-    private static readonly Dictionary<(string Receiver, string Member), string> Operations = Rules["operations"]!.AsArray()
-        .ToDictionary(row => (row!["receiver"]!.ToString(), row["member"]!.ToString()), row => row!["returns"]!.ToString());
+    private static readonly Dictionary<(string Receiver, string Member), string> Operations =
+        (Rules["operations"]?.AsArray() ?? throw new InvalidOperationException("Missing operations table."))
+            .ToDictionary(
+                static row => (
+                    row?["receiver"]?.ToString() ?? throw new InvalidOperationException("Missing receiver."),
+                    row["member"]?.ToString() ?? throw new InvalidOperationException("Missing member.")),
+                static row => row?["returns"]?.ToString() ?? throw new InvalidOperationException("Missing returns."));
 
     private static readonly SymbolDisplayFormat ReceiverFormat = new(
         typeQualificationStyle: SymbolDisplayTypeQualificationStyle.NameAndContainingTypesAndNamespaces);
@@ -25,16 +36,18 @@ public sealed class WorkflowSymbolTests
     [Test]
     public async Task PublicWorkflowSymbolsFollowVocabulary()
     {
-        var compilation = CreateCompilation();
+        var compilation = InMemoryCompilationHost.CreateFromHost("WorkflowVocabulary");
+        var selfName = typeof(WorkflowSymbolTests).Assembly.GetName().Name;
         var methods = compilation.SourceModule.ReferencedAssemblySymbols
             .Where(assembly => assembly.Name.StartsWith("Bifrost", StringComparison.Ordinal) &&
-                assembly.Name != typeof(WorkflowSymbolTests).Assembly.GetName().Name)
-            .SelectMany(assembly => Methods(assembly.GlobalNamespace)).ToArray();
-        var identities = methods.Select(method => (Receiver(method), method.Name)).ToHashSet();
+                assembly.Name != selfName)
+            .SelectMany(static assembly => Methods(assembly.GlobalNamespace))
+            .ToArray();
+        var identities = methods.Select(static method => (Receiver(method), method.Name)).ToHashSet();
         await Assert.That(Operations.Keys.Except(identities)).IsEmpty();
         await Assert.That(identities.Contains(("Bifrost.Services.Workflow", "Dispatch"))).IsTrue();
         await Assert.That(identities.Contains(("Microsoft.Extensions.DependencyInjection.IServiceCollection", "AddBifrost"))).IsTrue();
-        await Assert.That(methods.Where(Violates).Select(method => method.ToDisplayString())).IsEmpty();
+        await Assert.That(methods.Where(Violates).Select(static method => method.ToDisplayString())).IsEmpty();
     }
 
     [Test]
@@ -57,16 +70,13 @@ public sealed class WorkflowSymbolTests
                 public static void Signal(this string unrelated) { }
             }
             """;
-        var compilation = CreateCompilation().AddSyntaxTrees(CSharpSyntaxTree.ParseText(source));
-        await Assert.That(compilation.GetDiagnostics().Where(item => item.Severity == DiagnosticSeverity.Error)).IsEmpty();
-        await Assert.That(Methods(compilation.Assembly.GlobalNamespace).Where(Violates).Select(method => method.Name))
+        var compilation = InMemoryCompilationHost.CreateFromHost(
+            "WorkflowVocabulary",
+            [CSharpSyntaxTree.ParseText(source)]);
+        await Assert.That(compilation.GetDiagnostics().Where(static item => item.Severity == DiagnosticSeverity.Error)).IsEmpty();
+        await Assert.That(Methods(compilation.Assembly.GlobalNamespace).Where(Violates).Select(static method => method.Name))
             .IsEquivalentTo(["WatchAsync", "Signal", "StageAsync", "RunAsync", "Register"]);
     }
-
-    private static CSharpCompilation CreateCompilation() => CSharpCompilation.Create("WorkflowVocabulary",
-        references: ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!).Split(Path.PathSeparator)
-            .Select(path => MetadataReference.CreateFromFile(path)),
-        options: new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
 
     private static IEnumerable<IMethodSymbol> Methods(INamespaceOrTypeSymbol parent)
     {
@@ -115,34 +125,39 @@ public sealed class WorkflowSymbolTests
         if (route || receiver is "Bifrost.Services.Workflow" or "Bifrost.Services.WorkflowPlan" or "Bifrost.Services.WorkflowFlowItem")
         {
             var key = route ? "Routes.*Route" : "Workflow<TState>";
-            var declaration = Rules["declarations"]!.AsArray().Single(row => row!["receiver"]!.ToString() == key)!;
+            var declaration = (Rules["declarations"]?.AsArray() ?? throw new InvalidOperationException("Missing declarations."))
+                .Single(row => row?["receiver"]?.ToString() == key)
+                ?? throw new InvalidOperationException($"Missing declaration rule for {key}.");
             return asyncResult || name.EndsWith("Async", StringComparison.Ordinal) ||
-                Rules["forbiddenTerms"]!.AsArray().Any(term => name.Contains(term!.ToString(), StringComparison.Ordinal)) ||
+                (Rules["forbiddenTerms"]?.AsArray() ?? []).Any(term => term is not null && name.Contains(term.ToString(), StringComparison.Ordinal)) ||
                 (!method.IsExtensionMethod && (route || receiver == "Bifrost.Services.Workflow") &&
-                    !declaration["members"]!.AsArray().Any(item => item!.ToString() == name));
+                    !(declaration["members"]?.AsArray() ?? []).Any(item => item?.ToString() == name));
         }
 
-        var host = Rules["registration"]!["receivers"]!.AsArray().Any(item => item!.ToString() == receiver);
+        var registration = Rules["registration"] ?? throw new InvalidOperationException("Missing registration.");
+        var host = (registration["receivers"]?.AsArray() ?? []).Any(item => item?.ToString() == receiver);
         if (!host && receiver != "Bifrost.Execution.LocalWorkflowRunner" &&
-            !Operations.Keys.Any(key => key.Receiver == receiver)) return false;
-
-        if (method.Parameters.Any(parameter => parameter.Type.ToDisplayString() == "System.Threading.CancellationToken" &&
-            (parameter.Name != "cancellationToken" || parameter.Ordinal != method.Parameters.Length - 1))) return true;
-
-        if (!method.IsExtensionMethod && method.ContainingType.AllInterfaces.Any(contract =>
-            contract.OriginalDefinition.ToDisplayString() is "System.IAsyncDisposable" or "System.Collections.Generic.IAsyncEnumerable<T>" &&
-            contract.GetMembers(name).Any(member => SymbolEqualityComparer.Default.Equals(
-                method.ContainingType.FindImplementationForInterfaceMember(member), method))))
+            !Operations.Keys.Any(key => key.Receiver == receiver))
         {
             return false;
         }
 
-        var legacy = Rules["exceptions"]!.AsArray().Any(row => row!["receiver"]!.ToString() == receiver &&
-            row["members"]!.AsArray().Any(item => item!.ToString() == name));
+        if (HasMisplacedCancellationToken(method))
+        {
+            return true;
+        }
+
+        if (ImplementsExcludedBclContract(method, name))
+        {
+            return false;
+        }
+
+        var legacy = (Rules["exceptions"]?.AsArray() ?? []).Any(row => row?["receiver"]?.ToString() == receiver &&
+            (row["members"]?.AsArray() ?? []).Any(item => item?.ToString() == name));
         if (host)
         {
-            var prefix = Rules["registration"]!["prefixes"]!.AsArray()
-                .Any(item => name.StartsWith(item!.ToString(), StringComparison.Ordinal));
+            var prefix = (registration["prefixes"]?.AsArray() ?? [])
+                .Any(item => item is not null && name.StartsWith(item.ToString(), StringComparison.Ordinal));
             var builder = method.ReturnType.ToDisplayString(ReceiverFormat) == receiver ||
                 method.ReturnType.Name.EndsWith("Builder", StringComparison.Ordinal);
             return asyncResult || name.EndsWith("Async", StringComparison.Ordinal) || !(legacy || (prefix && builder));
@@ -150,5 +165,61 @@ public sealed class WorkflowSymbolTests
 
         return !asyncResult || !name.EndsWith("Async", StringComparison.Ordinal) ||
             (!legacy && (!Operations.TryGetValue((receiver, name), out var expected) || result != expected));
+    }
+
+    private static bool HasMisplacedCancellationToken(IMethodSymbol method)
+    {
+        for (var index = 0; index < method.Parameters.Length; index++)
+        {
+            var parameter = method.Parameters[index];
+            if (parameter.Type.ToDisplayString() != "System.Threading.CancellationToken")
+            {
+                continue;
+            }
+
+            if (parameter.Name != "cancellationToken" || index != method.Parameters.Length - 1)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool ImplementsExcludedBclContract(IMethodSymbol method, string name)
+    {
+        if (method.IsExtensionMethod)
+        {
+            return false;
+        }
+
+        foreach (var contract in method.ContainingType.AllInterfaces)
+        {
+            var contractName = contract.OriginalDefinition.ToDisplayString();
+            if (contractName is not ("System.IAsyncDisposable" or "System.Collections.Generic.IAsyncEnumerable<T>"))
+            {
+                continue;
+            }
+
+            if (ContractMapsToMethod(contract, method, name))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool ContractMapsToMethod(INamedTypeSymbol contract, IMethodSymbol method, string name)
+    {
+        foreach (var member in contract.GetMembers(name))
+        {
+            if (SymbolEqualityComparer.Default.Equals(method.ContainingType.FindImplementationForInterfaceMember(member), method))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 }

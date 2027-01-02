@@ -21,9 +21,12 @@ export BIFROST_PRIMITIVE_FEED="$archives"
 export BIFROST_PRIMITIVE_DEPENDENCIES="${BIFROST_NUGET_SOURCE:-https://api.nuget.org/v3/index.json}"
 cd "$probe"
 rid=${BIFROST_NATIVE_RID:-linux-x64}
-dotnet restore QueueConsumer.csproj --runtime "$rid" --packages "$probe/packages" \
+probe_packages="${BIFROST_PROBE_PACKAGES_DIR:+$BIFROST_PROBE_PACKAGES_DIR/queue-native}"
+probe_packages="${probe_packages:-$probe/packages}"
+mkdir -p "$probe_packages"
+dotnet restore QueueConsumer.csproj --runtime "$rid" --packages "$probe_packages" \
   -p:BifrostPackageVersion="$version" --configfile NuGet.Config
-cmp -- "${packages[0]}" "$probe/packages/levelup.bifrost/${version,,}/${filename,,}"
+cmp -- "${packages[0]}" "$probe_packages/levelup.bifrost/${version,,}/${filename,,}"
 dotnet publish QueueConsumer.csproj --no-restore -c Release -r "$rid" \
   -p:BifrostPackageVersion="$version" -o "$probe/native"
 "$probe/native/QueueConsumer"

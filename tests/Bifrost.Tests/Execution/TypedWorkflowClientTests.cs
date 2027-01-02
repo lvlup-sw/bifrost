@@ -78,7 +78,10 @@ public sealed class TypedWorkflowClientTests
                     }
                 }
                 """;
-            var compilation = CSharpCompilation.Create("Consumer", [CSharpSyntaxTree.ParseText(source)], references,
+            var compilation = Bifrost.Tests.Shared.InMemoryCompilationHost.CreateWithReferences(
+                "Consumer",
+                [CSharpSyntaxTree.ParseText(source)],
+                references,
                 new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
             return compilation.GetDiagnostics().Where(d => d.Severity == DiagnosticSeverity.Error).ToArray();
         }

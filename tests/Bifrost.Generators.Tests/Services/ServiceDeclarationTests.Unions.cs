@@ -167,21 +167,32 @@ public sealed partial class ServiceDeclarationTests
                   </PropertyGroup>
                   <ItemGroup>
                     <CompilerVisibleProperty Include="BifrostServiceRole" />
-                    <!-- The API gate mutates the baseline concurrently. Only the nested library build skips analyzers. -->
-                    <ProjectReference Include="$(Repo)/src/Bifrost/Bifrost.csproj" AdditionalProperties="RunAnalyzers=false" />
-                    <ProjectReference Include="$(Repo)/src/Bifrost.Contracts/Bifrost.Contracts.csproj" AdditionalProperties="RunAnalyzers=false" />
-                    <ProjectReference Include="$(Repo)/src/Bifrost.Platform.Contracts/Bifrost.Platform.Contracts.csproj" AdditionalProperties="RunAnalyzers=false" />
-                    <ProjectReference Include="$(Repo)/src/Bifrost.Generators/Bifrost.Generators.csproj"
-                                      OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
+                    <Reference Include="$(Repo)/src/Bifrost/bin/$(Configuration)/$(TargetFramework)/Bifrost.dll" />
+                    <Reference Include="$(Repo)/src/Bifrost.Contracts/bin/$(Configuration)/$(TargetFramework)/Bifrost.Contracts.dll" />
+                    <Reference Include="$(Repo)/src/Bifrost.Platform.Contracts/bin/$(Configuration)/$(TargetFramework)/Bifrost.Platform.Contracts.dll" />
+                    <Reference Include="$(RuntimeDepsDir)/BitFaster.Caching.dll" />
+                    <Reference Include="$(RuntimeDepsDir)/Cronos.dll" />
+                    <Reference Include="$(RuntimeDepsDir)/Microsoft.Extensions.Hosting.Abstractions.dll" />
+                    <Reference Include="$(RuntimeDepsDir)/Microsoft.Extensions.DependencyInjection.Abstractions.dll" />
+                    <Reference Include="$(RuntimeDepsDir)/Microsoft.Extensions.Logging.Abstractions.dll" />
+                    <Reference Include="$(RuntimeDepsDir)/Microsoft.Extensions.Configuration.Abstractions.dll" />
+                    <Reference Include="$(RuntimeDepsDir)/Microsoft.Extensions.Diagnostics.Abstractions.dll" />
+                    <Reference Include="$(RuntimeDepsDir)/Microsoft.Extensions.FileProviders.Abstractions.dll" />
+                    <Reference Include="$(RuntimeDepsDir)/Microsoft.Extensions.Options.dll" />
+                    <Reference Include="$(RuntimeDepsDir)/Microsoft.Extensions.Primitives.dll" />
+                    <Analyzer Include="$(Repo)/src/Bifrost.Generators/bin/$(Configuration)/netstandard2.0/Bifrost.Generators.dll" />
+                    <Analyzer Include="$(Repo)/src/Bifrost.Generators/bin/$(Configuration)/netstandard2.0/Cronos.dll"
+                              Condition="Exists('$(Repo)/src/Bifrost.Generators/bin/$(Configuration)/netstandard2.0/Cronos.dll')" />
                   </ItemGroup>
                 </Project>
                 """);
             await File.WriteAllTextAsync(program, PaymentProgram);
             File.Copy(sample, Path.Combine(temp.FullName, "Cases.cs"));
             var repo = "-p:Repo=" + root.FullName;
+            var runtimeDeps = "-p:RuntimeDepsDir=" + AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar);
             var configuration = (typeof(ServiceDeclarationTests).Assembly.GetCustomAttribute<AssemblyConfigurationAttribute>() ?? throw new InvalidOperationException("Expected non-null value.")).Configuration;
             var artifacts = "-p:ArtifactsPath=" + Path.Combine(temp.FullName, "artifacts");
-            var build = await RunPaymentProbe(root.FullName, "build", project, repo, artifacts, "-c", configuration, "--nologo");
+            var build = await RunPaymentProbe(root.FullName, "build", project, repo, runtimeDeps, artifacts, "-c", configuration, "--nologo");
             await Assert.That(build.Exit).IsEqualTo(0).Because(build.Text);
             string Binary(string target) => Path.Combine(
                 temp.FullName, "artifacts", "bin", "Probe", configuration.ToLowerInvariant() + "_" + target, "Probe.dll");
@@ -272,7 +283,7 @@ public sealed partial class ServiceDeclarationTests
                     """, StringComparison.Ordinal));
             foreach (var role in new[] { "Coordinator", "Dispatcher", "Worker" })
             {
-                var rejected = await RunPaymentProbe(root.FullName, "build", project, repo, artifacts, "-c", configuration,
+                var rejected = await RunPaymentProbe(root.FullName, "build", project, repo, runtimeDeps, artifacts, "-c", configuration,
                     "--no-restore", "-f", "net11.0", "-p:BifrostServiceRole=" + role);
                 await Assert.That(rejected.Exit).IsNotEqualTo(0);
                 await Assert.That(rejected.Text).Contains("BF119").Because(rejected.Text);
@@ -323,31 +334,15 @@ public sealed partial class ServiceDeclarationTests
         var start = new ProcessStartInfo("dotnet")
         {
             WorkingDirectory = root,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            UseShellExecute = false,
         };
         foreach (var arg in args)
         {
             start.ArgumentList.Add(arg);
         }
 
-        using var process = Bifrost.Tests.Shared.AsyncResourceStack.StartTrackedProcess(start) ?? throw new InvalidOperationException("Expected non-null value.");
-        var output = process.StandardOutput.ReadToEndAsync();
-        var errors = process.StandardError.ReadToEndAsync();
-        using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(4));
-        try
-        {
-            await process.WaitForExitAsync(timeout.Token);
-            return (process.ExitCode, await output + await errors);
-        }
-        finally
-        {
-            if (!process.HasExited)
-            {
-                process.Kill(true);
-                await process.WaitForExitAsync();
-            }
-        }
+        var (exitCode, stdout, stderr) = await Bifrost.Tests.Shared.AsyncResourceStack.RunProcessAsync(
+            start,
+            TimeSpan.FromMinutes(2));
+        return (exitCode, stdout + stderr);
     }
 }

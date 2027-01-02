@@ -714,3 +714,43 @@ Expected: exit 0 with zero unwired Ring 1 methods, zero unreachable SQL function
 `BfiCatalog.cs` registers `BFI034` bound to `U-23`, `eng/Bifrost.Analyzers/scopes.json` activates `BFI034` across every Ring 1 product assembly, and `DefaultConfigurationParityTests` verifies bounded caches, batched durable dispatcher/route defaults, HNSW + `StrictOrder` iterative pgvector defaults, Kestrel HTTP/2 stream limits (`>= 1024`), `BifrostClient.CreateHttp2Client`, and zero opt-out toggle assignments or sub-1024 HTTP/2 caps in `benchmarks/`.
 
 Expected: exit 0 from `Bifrost.Analyzers.Tests` and `Bifrost.Architecture.Tests`.
+
+## U-24: Bounded verification cost and amortized CI
+
+The build, pipeline, coverage, and test-substrate invariants of U-24 are enforced by Roslyn rule `BFI035`, tightened `BFI013`, `VerificationCostArchitectureTests`, `CoverageGateTests`, and `PipelineCostGuardTests`.
+
+### Check 24.1: Analyzer and MSBuild target roster
+
+Representative Ring 1 (`src/Bifrost.Durable`) and Ring 2 (`tests/Bifrost.Server.Tests`) MSBuild evaluations confirm: (a) `VSTHRD010`, `VSTHRD108`, `VSTHRD109`, and `VSTHRD012` resolve to `none` via `eng/analyzers/vs-ide-threading.globalconfig`, (b) `LvlupConfigureAwait` is `true` on Ring 1 and `false` on Rings 2–3, (c) `MinVerSkip` is `true` whenever `IsPackable == false`, and (d) `.editorconfig` contains zero file-glob `dotnet_diagnostic.*.severity = none` entries.
+
+Expected: exit 0 from `VerificationCostArchitectureTests`.
+
+### Check 24.2: `AnalyzerTelemetryInfo` CPU budget
+
+Running `CompilationWithAnalyzers.GetAnalysisResultAsync(logAnalyzerExecutionTime: true)` over a fixed representative C# syntax tree with the repository's active analyzer set and globalconfigs confirms `VSTHRD010MainThreadUsageAnalyzer` records zero actions and zero execution time, and no single analyzer exceeds the pinned budget share.
+
+Expected: exit 0 from `VerificationCostArchitectureTests`.
+
+### Check 24.3: `pack.slnf` closed-world equality
+
+`eng/release/pack.slnf` equals the exact set of `.csproj` files in `bifrost.slnx` with `IsPackable != false`, covers every package in `eng/release/roster.json`, contains zero `tests/`, `samples/`, or `benchmarks/` projects, and zero scripts in `scripts/` or `eng/` contain `dotnet pack bifrost.slnx`.
+
+Expected: exit 0 from `VerificationCostArchitectureTests`.
+
+### Check 24.4: Test-suite sharding and LOC ceiling
+
+No single Ring 2 test project exceeds the pinned source-line ratchet ceiling in `VerificationCostArchitectureTests`.
+
+Expected: exit 0 from `VerificationCostArchitectureTests`.
+
+### Check 24.5: Canary PR vCPU-budget matrix and script invariants
+
+`PipelineCostGuardTests` in `scripts/ci/test_local_pipeline.py` (run with stdlib-only YAML parsing even when `PyYAML` is absent) verifies: `docs/operations/local-ci.md` triggers 0 `pr-large` jobs and at most 4 vCPUs; `eng/release/candidate.json` and `CHANGELOG.md` trigger 0 `coverage`, `package-consumers`, or `samples` jobs; `src/Bifrost.Ontology/OntologyGraph.cs` triggers 0 `schema-migrations`, `dispatch-benchmarks`, `queue-mutations`, or `release-dry-run` jobs; no `queue: pr-large` step contains bare `"eng/**"`, `"docs/**"`, or `"scripts/**"` without an `exclude` list; zero `UseSharedCompilation=false` occurrences exist in `scripts/` or `.buildkite/`; and Buildkite step timeouts match their ratcheted ceilings.
+
+Expected: exit 0 from `python3 -m unittest scripts/ci/test_local_pipeline.py`.
+
+### Check 24.6: Cobertura module boundary and per-test duration ceiling
+
+`eng/Bifrost.Coverage` rejects any Cobertura `<package name="...">` outside shipping `src/` assemblies, supports `TRX_ONLY` meta-suites without `--allow-empty`, prints the top 5 slowest tests per project, and fails closed if any test exceeds 10.0s (or 25.0s for exact allowlisted entries in `scripts/ci/slow-test-cases.tsv`, failing on stale allowlist entries). `CoverageGateTests` exercises both gates and broken controls.
+
+Expected: exit 0 from `CoverageGateTests` and `scripts/ci/coverage.sh`.

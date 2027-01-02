@@ -84,14 +84,9 @@ public class RoslynSymbolKeyIntegrationTests
     public async Task RoslynSymbolKey_RoundTripThroughBuilder_PreservesIdentity()
     {
         var syntaxTree = CSharpSyntaxTree.ParseText(TradeOrderSource);
-        var compilation = CSharpCompilation.Create(
+        var compilation = Bifrost.Tests.Shared.InMemoryCompilationHost.CreateFromCore(
             assemblyName: "RoslynSymbolKeyRoundTrip",
-            syntaxTrees: new[] { syntaxTree },
-            references: new[]
-            {
-                MetadataReference.CreateFromFile(typeof(object).Assembly.Location),
-            },
-            options: new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+            syntaxTrees: [syntaxTree]);
 
         var symbol = compilation.GetTypeByMetadataName("Trading.Polyglot.TradeOrder");
         await Assert.That(symbol).IsNotNull();

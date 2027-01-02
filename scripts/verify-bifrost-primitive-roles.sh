@@ -29,14 +29,17 @@ cp "$root"/tests/Shared/{AsyncResourceStack,AsyncResourceStack.Postgres,Determin
 cp "$root"/tests/Bifrost.Quartz.Tests/*.cs "$probe/consumer/"
 cp -r "$root/tests/Bifrost.Quartz.Tests/Fixtures" "$probe/consumer/"
 cd "$probe/consumer"
-dotnet restore --packages "$probe/packages" -p:PrimitiveVersion="$version" \
+probe_packages="${BIFROST_PROBE_PACKAGES_DIR:+$BIFROST_PROBE_PACKAGES_DIR/primitive-roles}"
+probe_packages="${probe_packages:-$probe/packages}"
+mkdir -p "$probe_packages"
+dotnet restore --packages "$probe_packages" -p:PrimitiveVersion="$version" \
   --configfile NuGet.Config
 
 # Fixed-version contracts can also reside in another package feed. Compare the
 # restored bytes for each transitive product archive with the candidate feed.
 for role in LevelUp.Bifrost.Testing LevelUp.Bifrost.Quartz LevelUp.Bifrost.Durable \
             LevelUp.Bifrost.Contracts LevelUp.Bifrost; do
-  restored=("$probe/packages/${role,,}"/*/*.nupkg)
+  restored=("$probe_packages/${role,,}"/*/*.nupkg)
   if (( ${#restored[@]} != 1 )); then
     echo "Expected one installed package for $role." >&2
     exit 1

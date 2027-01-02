@@ -69,10 +69,11 @@ internal sealed class ScopeFile
             [BfiCatalog.Bfi032] = SubstrateKeys,
             [BfiCatalog.Bfi033] = SubstrateKeys,
             [BfiCatalog.Bfi034] = SubstrateKeys,
+            [BfiCatalog.Bfi035] = SubstrateKeys,
         }.ToImmutableDictionary(StringComparer.Ordinal);
 
     /// <summary>
-    /// The names that <c>lists</c> and <c>settings</c> may carry for each rule of BFI019 to BFI034. Each rule declares
+    /// The names that <c>lists</c> and <c>settings</c> may carry for each rule of BFI019 to BFI035. Each rule declares
     /// its names beside its code, in <c>ListNames</c> and <c>SettingNames</c>, and the parser rejects every other name.
     /// So a misspelled name fails the file; it cannot leave a list silently empty.
     /// </summary>
@@ -94,6 +95,7 @@ internal sealed class ScopeFile
             [BfiCatalog.Bfi032] = new DeclaredNames(CleanBreakRule.ListNames, CleanBreakRule.SettingNames),
             [BfiCatalog.Bfi033] = new DeclaredNames(LiveProductionWiringRule.ListNames, LiveProductionWiringRule.SettingNames),
             [BfiCatalog.Bfi034] = new DeclaredNames(OptimalDefaultsRule.ListNames, OptimalDefaultsRule.SettingNames),
+            [BfiCatalog.Bfi035] = new DeclaredNames(VerificationCostRule.ListNames, VerificationCostRule.SettingNames),
         }.ToImmutableDictionary(StringComparer.Ordinal);
 
     private static readonly ImmutableArray<string> RestrictionKeys = ImmutableArray.Create("symbols", "owners", "receipts", "tables", "entryPoint");

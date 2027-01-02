@@ -101,18 +101,10 @@ public sealed class DurableBodyInvocationAnalyzerTests
     private static async Task<ImmutableArray<Diagnostic>> RunAnalyzerAsync(string source)
     {
         var syntaxTree = CSharpSyntaxTree.ParseText(source);
-        var references = ((string)(AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES") ?? throw new InvalidOperationException("Expected non-null value.")))
-            .Split(Path.PathSeparator)
-            .Select(path => MetadataReference.CreateFromFile(path))
-            .Cast<MetadataReference>()
-            .Append(MetadataReference.CreateFromFile(typeof(DurableBodyAttribute).Assembly.Location))
-            .ToArray();
-
-        var compilation = CSharpCompilation.Create(
+        var compilation = Bifrost.Tests.Shared.InMemoryCompilationHost.CreateFromHost(
             "AnalyzerProbe",
             [syntaxTree],
-            references,
-            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+            options: new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
 
         var withAnalyzers = compilation.WithAnalyzers([new DurableBodyInvocationAnalyzer()]);
         return await withAnalyzers.GetAnalyzerDiagnosticsAsync();

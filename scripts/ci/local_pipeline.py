@@ -110,10 +110,247 @@ def apply_if_changed(steps, changed):
             apply_if_changed(step.get('steps') or [], changed)
 
 
-def yaml_document(pipeline_text):
-    import yaml  # only the fallback parser needs it
+def _strip_yaml_comment(line):
+    in_single = False
+    in_double = False
+    i = 0
+    while i < len(line):
+        ch = line[i]
+        if ch == '\\' and in_double:
+            i += 2
+            continue
+        if ch == "'" and not in_double:
+            in_single = not in_single
+        elif ch == '"' and not in_single:
+            in_double = not in_double
+        elif ch == '#' and not in_single and not in_double and (i == 0 or line[i - 1].isspace()):
+            return line[:i].rstrip()
+        i += 1
+    return line.rstrip()
 
-    document = yaml.safe_load(pipeline_text)
+
+def _parse_yaml_scalar(raw):
+    text = raw.strip()
+    if text == '':
+        return None
+    if text.startswith("'") and text.endswith("'") and len(text) >= 2:
+        return text[1:-1].replace("''", "'")
+    if text.startswith('"') and text.endswith('"') and len(text) >= 2:
+        return json.loads(text)
+    if text in ('true', 'True', 'TRUE'):
+        return True
+    if text in ('false', 'False', 'FALSE'):
+        return False
+    if text in ('null', 'Null', 'NULL', '~'):
+        return None
+    if re.fullmatch(r'-?[0-9]+', text):
+        return int(text)
+    if text.startswith('[') and text.endswith(']'):
+        inner = text[1:-1].strip()
+        if not inner:
+            return []
+        return [_parse_yaml_scalar(part) for part in _split_inline_yaml(inner)]
+    if text.startswith('{') and text.endswith('}'):
+        inner = text[1:-1].strip()
+        if not inner:
+            return {}
+        mapping = {}
+        for part in _split_inline_yaml(inner):
+            key, val = _split_yaml_key_value(part)
+            mapping[key] = _parse_yaml_scalar(val)
+        return mapping
+    return text
+
+
+def _split_inline_yaml(text):
+    parts = []
+    cur = []
+    depth = 0
+    in_single = False
+    in_double = False
+    i = 0
+    while i < len(text):
+        ch = text[i]
+        if ch == '\\' and in_double and i + 1 < len(text):
+            cur.append(ch)
+            cur.append(text[i + 1])
+            i += 2
+            continue
+        if ch == "'" and not in_double:
+            in_single = not in_single
+        elif ch == '"' and not in_single:
+            in_double = not in_double
+        elif not in_single and not in_double:
+            if ch in '[{':
+                depth += 1
+            elif ch in ']}':
+                depth -= 1
+            elif ch == ',' and depth == 0:
+                parts.append(''.join(cur).strip())
+                cur = []
+                i += 1
+                continue
+        cur.append(ch)
+        i += 1
+    if cur:
+        parts.append(''.join(cur).strip())
+    return parts
+
+
+def _split_yaml_key_value(text):
+    in_single = False
+    in_double = False
+    i = 0
+    while i < len(text):
+        ch = text[i]
+        if ch == '\\' and in_double:
+            i += 2
+            continue
+        if ch == "'" and not in_double:
+            in_single = not in_single
+        elif ch == '"' and not in_single:
+            in_double = not in_double
+        elif ch == ':' and not in_single and not in_double and (i + 1 == len(text) or text[i + 1].isspace()):
+            key = _parse_yaml_scalar(text[:i])
+            return str(key), text[i + 1:].strip()
+        i += 1
+    return None
+
+
+def _parse_yaml_stdlib(text):
+    raw_lines = text.splitlines()
+    tokens = []
+    anchors = {}
+    for idx, raw in enumerate(raw_lines):
+        cleaned = _strip_yaml_comment(raw)
+        if not cleaned.strip():
+            continue
+        indent = len(cleaned) - len(cleaned.lstrip(' '))
+        tokens.append((indent, cleaned.lstrip(' '), idx))
+
+    def split_anchor(val_text):
+        if val_text.startswith('&'):
+            parts = val_text.split(None, 1)
+            return parts[0][1:], (parts[1] if len(parts) > 1 else '')
+        return None, val_text
+
+    def resolve_scalar_or_alias(val_text):
+        if val_text.startswith('*'):
+            name = val_text[1:].strip()
+            if name in anchors:
+                return json.loads(json.dumps(anchors[name]))
+        return _parse_yaml_scalar(val_text)
+
+    def parse_block(pos, min_indent):
+        if pos >= len(tokens):
+            return None, pos
+        indent, content, _ = tokens[pos]
+        if indent < min_indent:
+            return None, pos
+        if content == '-' or content.startswith('- '):
+            return parse_list(pos, indent)
+        if _split_yaml_key_value(content) is not None:
+            return parse_dict(pos, indent)
+        return resolve_scalar_or_alias(content), pos + 1
+
+    def parse_block_scalar(start_idx, parent_indent, style):
+        collected = []
+        base_indent = None
+        i = start_idx + 1
+        while i < len(raw_lines):
+            line = raw_lines[i]
+            if not line.strip():
+                collected.append('')
+                i += 1
+                continue
+            lead = len(line) - len(line.lstrip(' '))
+            if lead <= parent_indent:
+                break
+            if base_indent is None:
+                base_indent = lead
+            collected.append(line[min(lead, base_indent):])
+            i += 1
+        while collected and collected[-1] == '':
+            collected.pop()
+        joined = '\n'.join(collected) if style.startswith('|') else ' '.join(collected)
+        if style.endswith('-'):
+            return joined, i
+        return (joined + '\n') if collected else '', i
+
+    def skip_to_raw_line(pos, raw_limit):
+        while pos < len(tokens) and tokens[pos][2] < raw_limit:
+            pos += 1
+        return pos
+
+    def parse_value(val_text, pos, raw_idx, parent_indent, allow_same_indent_list):
+        anchor, rest = split_anchor(val_text)
+        if rest in ('|', '|-', '>', '>-'):
+            val, next_raw = parse_block_scalar(raw_idx, parent_indent, rest)
+            next_pos = skip_to_raw_line(pos + 1, next_raw)
+        elif rest == '':
+            if pos + 1 < len(tokens) and (
+                tokens[pos + 1][0] > parent_indent
+                or (allow_same_indent_list and tokens[pos + 1][0] == parent_indent and tokens[pos + 1][1].startswith('- '))
+            ):
+                val, next_pos = parse_block(pos + 1, tokens[pos + 1][0])
+            else:
+                val, next_pos = None, pos + 1
+        else:
+            val, next_pos = resolve_scalar_or_alias(rest), pos + 1
+        if anchor is not None:
+            anchors[anchor] = val
+        return val, next_pos
+
+    def parse_list(pos, base_indent):
+        items = []
+        while pos < len(tokens):
+            indent, content, raw_idx = tokens[pos]
+            if indent != base_indent or not (content == '-' or content.startswith('- ')):
+                break
+            rest = content[1:].lstrip(' ') if content.startswith('- ') else ''
+            if rest == '':
+                val, pos = parse_block(pos + 1, base_indent + 1)
+                items.append(val)
+                continue
+            kv = _split_yaml_key_value(rest)
+            if kv is not None:
+                key, val_text = kv
+                entry = {}
+                item_indent = indent + 2
+                entry[key], pos = parse_value(val_text, pos, raw_idx, item_indent, allow_same_indent_list=False)
+                if pos < len(tokens) and tokens[pos][0] >= item_indent:
+                    extra, pos = parse_dict(pos, tokens[pos][0])
+                    entry.update(extra)
+                items.append(entry)
+                continue
+            items.append(resolve_scalar_or_alias(rest))
+            pos += 1
+        return items, pos
+
+    def parse_dict(pos, base_indent):
+        mapping = {}
+        while pos < len(tokens):
+            indent, content, raw_idx = tokens[pos]
+            if indent != base_indent:
+                break
+            kv = _split_yaml_key_value(content)
+            if kv is None:
+                break
+            key, val_text = kv
+            mapping[key], pos = parse_value(val_text, pos, raw_idx, base_indent, allow_same_indent_list=True)
+        return mapping, pos
+
+    result, _ = parse_block(0, 0)
+    return result
+
+
+def yaml_document(pipeline_text):
+    try:
+        import yaml  # use PyYAML when available, otherwise stdlib fallback
+        document = yaml.safe_load(pipeline_text)
+    except ModuleNotFoundError:
+        document = _parse_yaml_stdlib(pipeline_text)
+
     if not isinstance(document, dict) or not isinstance(document.get('steps'), list):
         raise ValueError('the pipeline file has no top-level steps list')
     return document

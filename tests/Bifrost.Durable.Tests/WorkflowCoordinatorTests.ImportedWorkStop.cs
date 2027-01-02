@@ -135,7 +135,7 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That((await Stop(2, actor)).Status).IsEqualTo(RemoteJobWorkStopStatus.Conflict);
         var stopped = await Stop(0, actor);
         await Assert.That(stopped.Status).IsEqualTo(RemoteJobWorkStopStatus.Recorded);
-        await originalApi.StopAsync(ct);
+        await Bifrost.Tests.Shared.AsyncResourceStack.StopWebApplicationAsync(originalApi);
         await using var restartedScope = fixture.OpenEffectScope();
         await using var restartedApi = await StartHandoffApiAsync(restartedScope.ServiceProvider.GetRequiredService<IImportedWorkStop>());
         using var restartedHttp = new HttpClient { BaseAddress = new Uri(restartedApi.Urls.Single()) };

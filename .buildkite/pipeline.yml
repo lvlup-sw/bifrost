@@ -20,38 +20,51 @@ steps:
     key: coverage
     command: scripts/ci/durable-validation.sh source-with-coverage
     agents: { queue: pr-large }
-    timeout_in_minutes: 45
+    timeout_in_minutes: 22
     cancel_on_build_failing: true
     artifact_paths:
       - "ci-out/coverage/Cobertura.xml"
       - "ci-out/coverage/project-*/tests.trx"
     if_changed:
-      - "contracts/**"
-      - "src/**"
-      - "tests/**"
-      - "benchmarks/engines/postgres-dispatch/Shared/**"
-      - "benchmarks/engines/postgres-dispatch/testdata/**"
-      - "benchmarks/engines/postgres-dispatch/CONTRACT.md"
-      - "benchmarks/engines/postgres-grant-next/HostedGrantExperiment.cs"
-      - "samples/Bifrost.ManagedWork/**"
-      - "samples/Bifrost.RuntimeParity/**"
-      - "eng/**"
-      - "scripts/**"
-      - "benchmarks/micro/**"
-      - "benchmarks/probes/**"
-      - ".buildkite/pipeline.yml"
-      - ".github/workflows/durable-source.yml"
-      - "Directory.Build.*"
-      - "Directory.Packages.props"
-      - "global.json"
-      - "bifrost.slnx"
-      - "NuGet.Config"
-      - "nuget.config"
-      - ".editorconfig"
-      - ".github/workflows/ci.yml"
-      - "docs/architecture/invariants/**"
-      - ".remit/**"
-      - ".remit.yml"
+      include:
+        - "contracts/**"
+        - "src/**"
+        - "tests/**"
+        - "benchmarks/engines/postgres-dispatch/Shared/**"
+        - "benchmarks/engines/postgres-dispatch/testdata/**"
+        - "benchmarks/engines/postgres-dispatch/CONTRACT.md"
+        - "benchmarks/engines/postgres-grant-next/HostedGrantExperiment.cs"
+        - "samples/Bifrost.ManagedWork/**"
+        - "samples/Bifrost.RuntimeParity/**"
+        - "eng/**"
+        - "scripts/**"
+        - "benchmarks/micro/**"
+        - "benchmarks/probes/**"
+        - ".buildkite/pipeline.yml"
+        - ".github/workflows/durable-source.yml"
+        - "Directory.Build.*"
+        - "Directory.Packages.props"
+        - "global.json"
+        - "bifrost.slnx"
+        - "NuGet.Config"
+        - "nuget.config"
+        - ".editorconfig"
+        - ".github/workflows/ci.yml"
+        - "docs/architecture/invariants/**"
+        - ".remit/**"
+        - ".remit.yml"
+      exclude:
+        - "eng/release/**"
+        - "eng/licenses/**"
+        - "eng/api/**"
+        - "src/**/*.md"
+        - "scripts/ship-public-api.py"
+        - "scripts/check-public-api-rolled.sh"
+        - "scripts/check-unshipped-against-tag.sh"
+        - "scripts/check-prose.sh"
+        - "scripts/check-licenses.py"
+        - "scripts/ci/release-dry-run.sh"
+        - "scripts/ci/docs.sh"
 
   - label: "Schema migration upgrade matrix"
     key: schema-migrations
@@ -100,7 +113,7 @@ steps:
     # release control's rehearsal tool. That repository's check-enrolled.sh keeps this digest equal to the pin.
     image: ghcr.io/lvlup-sw/ci-worker-validation:7784fc0ffbd811149b112d57b06578d7f7d1c43f@sha256:70e1a5c4a414660147d0a76cd1858dc6faf109692ecbd3409b9d6e00b2c8ddf6
     agents: { queue: pr-large }
-    timeout_in_minutes: 30
+    timeout_in_minutes: 18
     cancel_on_build_failing: true
     if_changed:
       - "eng/release/**"
@@ -129,72 +142,89 @@ steps:
     key: samples
     command: scripts/ci/samples.sh
     agents: { queue: pr-small }
-    timeout_in_minutes: 15
+    timeout_in_minutes: 10
     cancel_on_build_failing: true
     if_changed:
-      - "samples/**"
-      - "src/**"
-      - "tests/Bifrost.SampleCatalogs.Tests/**"
-      - "Directory.Build.*"
-      - "Directory.Packages.props"
-      - "global.json"
-      - "NuGet.Config"
-      - "nuget.config"
-      - ".editorconfig"
-      - ".buildkite/pipeline.yml"
-      - "scripts/ci/samples.sh"
-      - "scripts/ci/lib.sh"
+      include:
+        - "samples/**"
+        - "src/**"
+        - "tests/Bifrost.SampleCatalogs.Tests/**"
+        - "Directory.Build.*"
+        - "Directory.Packages.props"
+        - "global.json"
+        - "NuGet.Config"
+        - "nuget.config"
+        - ".editorconfig"
+        - ".buildkite/pipeline.yml"
+        - "scripts/ci/samples.sh"
+        - "scripts/ci/lib.sh"
+      exclude:
+        - "src/**/PublicAPI/**"
+        - "src/**/*.md"
 
   - label: "Installed dispatch, scheduling, recovery and package consumers"
     key: package-consumers
     command: scripts/ci/durable-validation.sh installed-with-consumers
     agents: { queue: pr-large }
-    timeout_in_minutes: 30
+    timeout_in_minutes: 18
     cancel_on_build_failing: true
     if_changed:
-      - "contracts/**"
-      - "src/**"
-      - "benchmarks/micro/*.csproj"
-      - "eng/**"
-      - "scripts/**"
-      - "samples/OrderExport/**"
-      - "samples/Bifrost.PrAssurance/**"
-      - "tests/Bifrost.Release.Verification/**"
-      - "tests/Bifrost.Recovery.Rehearsal/**"
-      - "tests/Bifrost.Durable.Tests/RecoveryInventoryAssemblyTests.cs"
-      - "tests/Bifrost.Durable.Tests/WorkflowCoordinatorTests.Archive.cs"
-      - "tests/Bifrost.Durable.Tests/WorkflowCoordinatorTests.ArchiveNative.cs"
-      - "tests/Bifrost.Durable.Tests/WorkflowCoordinatorTests.ArchiveSupport.cs"
-      - "tests/Bifrost.Durable.Tests/WorkflowCoordinatorTests.ScheduleDiscovery.cs"
-      - "tests/Bifrost.Durable.Tests/WorkflowCoordinatorTests.ScheduleOperator.cs"
-      - "tests/Bifrost.Durable.Tests/Fixtures/ArchivedPortableJournal.sql"
-      - "tests/Bifrost.Quartz.Tests/**"
-      - "tests/Bifrost.Services.Tests/LocalSchedulerHarnessTests.cs"
-      - "tests/Shared/AsyncResourceStack*.cs"
-      - "tests/Shared/DeterministicLatch.cs"
-      - "tests/Shared/TestTiming.cs"
-      - "tests/Bifrost.Concurrency.Tests/HistoryTools.cs"
-      - "tests/Bifrost.Generators.Tests/Services/RouteFixtures/**"
-      - "tests/Bifrost.Contracts.Tests/PaymentUnionTests.cs"
-      - "samples/Bifrost.SleepAndSignals/InvoiceReminderWorkflow.cs"
-      - "tests/basileus-smoke/**"
-      - "tests/bifrost-*/**"
-      - "tests/installed-*/**"
-      - "tests/package-consumers/**"
-      - "templates/**"
-      - "Directory.*"
-      - "global.json"
-      - "bifrost.slnx"
-      - "NuGet.Config"
-      - "nuget.config"
-      - ".editorconfig"
-      - ".buildkite/pipeline.yml"
-      - ".github/workflows/ci.yml"
-      - ".github/workflows/durable-source.yml"
-      - "LICENSE"
-      - "LICENSE-APACHE"
-      - "NOTICE"
-      - "THIRD-PARTY-NOTICES.txt"
+      include:
+        - "contracts/**"
+        - "src/**"
+        - "benchmarks/micro/*.csproj"
+        - "eng/**"
+        - "scripts/**"
+        - "samples/OrderExport/**"
+        - "samples/Bifrost.PrAssurance/**"
+        - "tests/Bifrost.Release.Verification/**"
+        - "tests/Bifrost.Recovery.Rehearsal/**"
+        - "tests/Bifrost.Durable.Tests/RecoveryInventoryAssemblyTests.cs"
+        - "tests/Bifrost.Durable.Tests/WorkflowCoordinatorTests.Archive.cs"
+        - "tests/Bifrost.Durable.Tests/WorkflowCoordinatorTests.ArchiveNative.cs"
+        - "tests/Bifrost.Durable.Tests/WorkflowCoordinatorTests.ArchiveSupport.cs"
+        - "tests/Bifrost.Durable.Tests/WorkflowCoordinatorTests.ScheduleDiscovery.cs"
+        - "tests/Bifrost.Durable.Tests/WorkflowCoordinatorTests.ScheduleOperator.cs"
+        - "tests/Bifrost.Durable.Tests/Fixtures/ArchivedPortableJournal.sql"
+        - "tests/Bifrost.Quartz.Tests/**"
+        - "tests/Bifrost.Services.Tests/LocalSchedulerHarnessTests.cs"
+        - "tests/Shared/AsyncResourceStack*.cs"
+        - "tests/Shared/DeterministicLatch.cs"
+        - "tests/Shared/TestTiming.cs"
+        - "tests/Bifrost.Concurrency.Tests/HistoryTools.cs"
+        - "tests/Bifrost.Generators.Tests/Services/RouteFixtures/**"
+        - "tests/Bifrost.Contracts.Tests/PaymentUnionTests.cs"
+        - "samples/Bifrost.SleepAndSignals/InvoiceReminderWorkflow.cs"
+        - "tests/basileus-smoke/**"
+        - "tests/bifrost-*/**"
+        - "tests/installed-*/**"
+        - "tests/package-consumers/**"
+        - "templates/**"
+        - "Directory.*"
+        - "global.json"
+        - "bifrost.slnx"
+        - "NuGet.Config"
+        - "nuget.config"
+        - ".editorconfig"
+        - ".buildkite/pipeline.yml"
+        - ".github/workflows/ci.yml"
+        - ".github/workflows/durable-source.yml"
+        - "LICENSE"
+        - "LICENSE-APACHE"
+        - "NOTICE"
+        - "THIRD-PARTY-NOTICES.txt"
+      exclude:
+        - "eng/release/**"
+        - "eng/licenses/**"
+        - "eng/api/**"
+        - "src/**/*.md"
+        - "scripts/ship-public-api.py"
+        - "scripts/check-public-api-rolled.sh"
+        - "scripts/check-unshipped-against-tag.sh"
+        - "scripts/check-prose.sh"
+        - "scripts/check-licenses.py"
+        - "scripts/ci/release-dry-run.sh"
+        - "scripts/ci/docs.sh"
 
   - label: "Repository conventions"
     key: conventions
@@ -229,7 +259,7 @@ steps:
     key: builder-api
     command: scripts/ci/builder-api.sh
     agents: { queue: pr-small }
-    timeout_in_minutes: 20
+    timeout_in_minutes: 5
     cancel_on_build_failing: true
     if_changed:
       - "contracts/**"

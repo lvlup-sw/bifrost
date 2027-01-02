@@ -129,7 +129,7 @@ public sealed class PrDeliveryFenceTests
         await Assert.That(advanced).IsTrue();
         await Assert.That(repository.Git("rev-parse", "pr/7^")).IsEqualTo(pushed);
         await Assert.That(repository.Git("show", "pr/7:README.md")).IsEqualTo("pushed");
-        await app.StopAsync();
+        await Bifrost.Tests.Shared.AsyncResourceStack.StopWebApplicationAsync(app);
     }
 
     private static async Task<DeliveryReceipt> PostAsync(HttpClient http, DeliveryRequest request)

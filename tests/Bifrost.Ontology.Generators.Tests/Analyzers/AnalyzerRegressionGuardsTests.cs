@@ -229,28 +229,9 @@ public sealed class AnalyzerRegressionGuardsTests
         return await compilation.WithAnalyzers(analyzers).GetAnalyzerDiagnosticsAsync();
     }
 
-    private static CSharpCompilation CreateCompilation(IEnumerable<SyntaxTree> trees, OutputKind outputKind)
-    {
-        var ontologyAssembly = typeof(Bifrost.Ontology.OntologyGraph).Assembly;
-        var references = new List<MetadataReference>
-        {
-            MetadataReference.CreateFromFile(typeof(object).Assembly.Location),
-            MetadataReference.CreateFromFile(typeof(Console).Assembly.Location),
-            MetadataReference.CreateFromFile(typeof(Enumerable).Assembly.Location),
-            MetadataReference.CreateFromFile(typeof(System.Numerics.BigInteger).Assembly.Location),
-            MetadataReference.CreateFromFile(typeof(ImmutableArray<>).Assembly.Location),
-            MetadataReference.CreateFromFile(ontologyAssembly.Location),
-        };
-
-        var runtimeDir = Path.GetDirectoryName(typeof(object).Assembly.Location)!;
-        references.Add(MetadataReference.CreateFromFile(Path.Combine(runtimeDir, "System.Runtime.dll")));
-        references.Add(MetadataReference.CreateFromFile(Path.Combine(runtimeDir, "System.Collections.dll")));
-        references.Add(MetadataReference.CreateFromFile(Path.Combine(runtimeDir, "System.Linq.Expressions.dll")));
-
-        return CSharpCompilation.Create(
+    private static CSharpCompilation CreateCompilation(IEnumerable<SyntaxTree> trees, OutputKind outputKind) =>
+        Bifrost.Tests.Shared.InMemoryCompilationHost.CreateFromHost(
             "RegressionGuardCompilation",
-            trees,
-            references,
-            new CSharpCompilationOptions(outputKind));
-    }
+            syntaxTrees: trees,
+            options: new CSharpCompilationOptions(outputKind));
 }

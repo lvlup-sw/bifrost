@@ -31,9 +31,8 @@ public sealed partial class PlPgSqlProtocolChecksTests
 
     private const string RunTable = "workflow_run";
 
-    private static readonly CSharpCompilation FixtureStrings = CSharpCompilation.Create(
-        "FixtureStrings",
-        references: [MetadataReference.CreateFromFile(typeof(string).Assembly.Location)]);
+    private static readonly CSharpCompilation FixtureStrings =
+        Bifrost.Tests.Shared.InMemoryCompilationHost.CreateFromCore("FixtureStrings");
 
     /// <summary>
     /// PG008: no SQL string outside the owner writes rows of two or more run-gated tables, or the run row after a row of

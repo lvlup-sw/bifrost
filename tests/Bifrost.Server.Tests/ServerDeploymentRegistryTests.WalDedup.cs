@@ -154,14 +154,7 @@ public sealed partial class ServerDeploymentRegistryTests
         }
         finally
         {
-            using var abortStop = new CancellationTokenSource(TimeSpan.FromMilliseconds(50));
-            try
-            {
-                await hostA.App.StopAsync(abortStop.Token);
-            }
-            catch (OperationCanceledException)
-            {
-            }
+            await Bifrost.Tests.Shared.AsyncResourceStack.StopWebApplicationAsync(hostA.App, ShutdownMode.SimulatedCrash);
 
             releaseSecondStep.Release();
             await hostA.App.DisposeAsync();

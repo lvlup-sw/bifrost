@@ -132,7 +132,7 @@ public sealed partial class WorkflowCoordinatorTests
         var history = (int[])((await verify.ExecuteScalarAsync()) ?? throw new InvalidOperationException("Expected non-null value."));
         await Assert.That(history.Length).IsEqualTo(2);
         await Assert.That(history[1]).IsEqualTo(winner);
-        await host.StopAsync();
+        await Bifrost.Tests.Shared.AsyncResourceStack.StopWebApplicationAsync(host);
     }
 
     private sealed class VersionConflict : Exception;

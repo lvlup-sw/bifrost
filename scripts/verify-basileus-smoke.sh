@@ -155,10 +155,10 @@ PYTHON
 
 for target in net10.0 net11.0; do
   root="$SMOKE_WORK_DIR/$target"
-  SMOKE_GLOBAL_PACKAGES="$root/global-packages"
+  SMOKE_GLOBAL_PACKAGES="${BIFROST_PROBE_PACKAGES_DIR:+$BIFROST_PROBE_PACKAGES_DIR/basileus-$target}"
+  SMOKE_GLOBAL_PACKAGES="${SMOKE_GLOBAL_PACKAGES:-$root/global-packages}"
   output="$root/bin/Release/$target"
-  mkdir -p "$root"
-  mkdir "$SMOKE_GLOBAL_PACKAGES"
+  mkdir -p "$root" "$SMOKE_GLOBAL_PACKAGES"
   props=(
     "-p:BasileusSmokeTargetFramework=$target"
     "-p:BasileusSmokeAgentsVersion=$agents_version"

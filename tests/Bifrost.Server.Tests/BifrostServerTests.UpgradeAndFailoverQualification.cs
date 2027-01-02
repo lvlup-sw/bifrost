@@ -74,9 +74,14 @@ public sealed partial class BifrostServerTests
         {
             string lsnBefore = await ScalarOfAsync<string>(direct, "SELECT pg_current_wal_lsn()::text");
             var sw = Stopwatch.StartNew();
-            var (code, output) = await RunSchemaToolAsync(direct, "apply", store, SchemaMigrator.CurrentTarget(store));
+            await using (var connScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(direct))
+            {
+                await using var tx = await connScope.Connection.BeginTransactionAsync(IsolationLevel.ReadCommitted);
+                await SchemaMigrator.ApplyAsync(store, SchemaMigrator.CurrentTarget(store), tx);
+                await FencedCommit.CommitOnceAsync(tx);
+            }
+
             sw.Stop();
-            await Assert.That(code).IsEqualTo(0).Because(output);
             await Assert.That((await PlanStoreAsync(direct, store)).State).IsEqualTo("current");
             long walBytes = await ScalarOfAsync<long>(direct, $"SELECT pg_wal_lsn_diff(pg_current_wal_lsn(), '{lsnBefore}'::pg_lsn)::bigint");
             migrationMetrics[store] = (sw.ElapsedMilliseconds, walBytes);

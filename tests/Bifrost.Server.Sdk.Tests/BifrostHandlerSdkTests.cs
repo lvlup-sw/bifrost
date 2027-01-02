@@ -1383,7 +1383,7 @@ public sealed class BifrostHandlerSdkTests
     {
         public async ValueTask DisposeAsync()
         {
-            await this.App.StopAsync();
+            await Bifrost.Tests.Shared.AsyncResourceStack.StopWebApplicationAsync(this.App);
             await this.App.DisposeAsync();
         }
     }

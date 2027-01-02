@@ -24,7 +24,7 @@ Each class of plumbing has one canonical owner, and each callable stays flat (U-
    - A JavaScript or TypeScript script: `tools/conventions/script-enrollment.json`. A source of `contracts/typescript/`: `tools/conventions/enrollment.json`.
 6. **Add a new class of plumbing as one unit:** the owner, its unit tests, and its rule with rule tests, before a second copy exists.
 
-The rules are `BFI000`–`BFI034` for C# (`eng/Bifrost.Analyzers/`, and its `README.md` explains `scopes.json`), `BFT000`–`BFT009` for TypeScript (`tools/conventions/bifrost-ts-rules/`) and `PG001`–`PG018` for SQL (`PlPgSqlProtocolChecksTests`). `BFI019` and `BFI032` cover every ring, `BFI020` each project that references Npgsql, `BFI013` the test projects, and most other `BFI` rules Ring 1 only. The full substrate and cutover contracts are `docs/architecture/invariants/U-21-canonical-substrate-and-zero-arrow.md`, `docs/architecture/invariants/U-22-representation-conservation-and-amortized-execution.md`, and `docs/architecture/invariants/U-23-single-path-cutover-live-wiring-and-optimal-defaults.md`.
+The rules are `BFI000`–`BFI035` for C# (`eng/Bifrost.Analyzers/`, and its `README.md` explains `scopes.json`), `BFT000`–`BFT009` for TypeScript (`tools/conventions/bifrost-ts-rules/`) and `PG001`–`PG018` for SQL (`PlPgSqlProtocolChecksTests`). `BFI019` and `BFI032` cover every ring, `BFI035` Rings 2–3, `BFI020` each project that references Npgsql, `BFI013` the test projects, and most other `BFI` rules Ring 1 only. The full substrate and cutover contracts are `docs/architecture/invariants/U-21-canonical-substrate-and-zero-arrow.md`, `docs/architecture/invariants/U-22-representation-conservation-and-amortized-execution.md`, `docs/architecture/invariants/U-23-single-path-cutover-live-wiring-and-optimal-defaults.md`, and `docs/architecture/invariants/U-24-bounded-verification-cost-and-amortized-ci.md`.
 
 ### Canonical owners
 
@@ -41,7 +41,7 @@ Most C# owners are in `src/Shared/`, test owners in `tests/Shared/`, and TypeScr
 - **Gates and wakes:** `AsyncMutex`, `KeyedAsyncMutex<TKey>`, `AsyncPermitGate`, `AsyncMonotonicWakeSignal`.
 - **Bits and graphs:** `BitMask64`, `BoundedGraphWalk`, `WorkflowGraphWalk`, `DirectedCycleDetector`.
 - **Roslyn:** `RoslynUnwrap`, `RoslynSymbols`.
-- **Tests:** wait or poll with `DeterministicLatch`, own a database, role, process or web application with `AsyncResourceStack`, and use `RunScopedExchangeCounter` and `StrictSequenceAssert`. No raw `Task.Delay`, `Process.Start`, `CREATE DATABASE`, `CREATE ROLE`, `WebApplication.StartAsync` or `.Zip`.
+- **Tests:** wait or poll with `DeterministicLatch`, own a database, role, process or web application with `AsyncResourceStack` (including `StopWebApplicationAsync` and `RunProcessAsync`), share Roslyn compilations via `InMemoryCompilationHost`, lease pre-migrated databases via `PostgresTestTemplateDatabase.LeaseFromTemplateAsync`, and use `RunScopedExchangeCounter` and `StrictSequenceAssert`. No raw `Task.Delay`, `Process.Start`, `CREATE DATABASE`, `CREATE ROLE`, `WebApplication.StartAsync`, `WebApplication.StopAsync`, `CSharpCompilation.Create`, nested `dotnet build`/`test`, or `.Zip`.
 - **Fixture SQL:** write wait or queue rows of a running host only through `RunGatedFixtureWrite` (`tests/Shared/`, `PG008`), which locks the run rows first. Never retry a deadlock.
 - **TypeScript:** `BoundedUtf8StreamReader`, `NdjsonFrameEncoder`, `bindSessionListener`, `Http2Responder`, `AttemptController.runFenced`, `bindAbort`, `linkAbortController`, `verifyFetchTransport`, `ExpiryIndexKey`.
 
@@ -146,6 +146,7 @@ The catalog is `docs/architecture/invariants/` and its machine-readable twin `.r
 21. **U-21** Canonical owners and flat control flow: see [How to work](#how-to-work).
 22. **U-22** Hot-path payloads conserve one canonical UTF-8 or typed representation, topology and digests are precomputed once, and PostgreSQL OLTP writes amortize shared contention rows under generic plans.
 23. **U-23** Single-path cutovers with zero `[Obsolete]`, `@deprecated`, unowned `Legacy*`, coexisting `V1`/`V2` contracts or SQL generations, or forwarding shims; every new path and SQL function is wired in production across hosts, and optimizations run in out-of-the-box defaults.
+24. **U-24** Verification cost scales with the real work under test: IDE-only analyzers disabled globally, Ring-1-only `LvlupConfigureAwait`, `pack.slnf` closed-world packing, dynamic shipping-only coverage, shared `InMemoryCompilationHost`, bounded `AsyncResourceStack.StopWebApplicationAsync`, pooled `TRUNCATE`-reset database leasing, and enforced CI/test duration budgets (`BFI035`, tightened `BFI013`, Checks `24.1`–`24.6`).
 
 A shape that two runtimes share lives in the contracts and nowhere else.
 

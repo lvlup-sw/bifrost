@@ -13,7 +13,18 @@ source "$(dirname "$0")/lib.sh"
 unset BifrostAllowNet10OnlyPack
 
 root=$PWD
+profile=product
 tag="v0.0.0-dryrun.${BUILDKITE_BUILD_NUMBER:-1}"
+if changed=$(changed_files 2>/dev/null) \
+  && printf '%s\n' "$changed" | grep -qx 'eng/release/candidate.json' \
+  && ! printf '%s\n' "$changed" | grep -qE '^(src/[^/]+/[^/]+\.csproj|Directory\.|bifrost\.slnx|eng/release/pack\.(sh|slnf)|eng/Bifrost\.Release/|scripts/ci/release-dry-run\.sh)'; then
+  candidate_tag=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1], encoding="utf-8")).get("tag", ""))' eng/release/candidate.json)
+  if [[ "$candidate_tag" == bifrost-contracts-v* ]]; then
+    profile=bifrost-contracts
+    tag="$candidate_tag"
+  fi
+fi
+
 work=$(mktemp -d)
 created=false
 cleanup() {
@@ -33,13 +44,17 @@ dotnet --list-sdks
 # A release tags the commit of its release PR, which rolls every PublicAPI baseline
 # (eng/release/release.sh). Build that commit on top of HEAD, as release.sh would, and tag it.
 git worktree add --detach "$work/src" HEAD
-(cd "$work/src" && python3 scripts/ship-public-api.py --all)
-git -C "$work/src" -c user.name='release dry run' -c user.email='release-dry-run@bifrost.invalid' \
-  commit --quiet --no-verify --allow-empty -m "release: Roll PublicAPI baselines for $tag" -- src
-git tag "$tag" "$(git -C "$work/src" rev-parse HEAD)"
-created=true
-bash "$work/src/eng/release/pack.sh" product "$tag" "$work/archives"
-echo "--- Release archives for $tag"
+if [[ "$profile" == product ]]; then
+  (cd "$work/src" && python3 scripts/ship-public-api.py --all)
+  git -C "$work/src" -c user.name='release dry run' -c user.email='release-dry-run@bifrost.invalid' \
+    commit --quiet --no-verify --allow-empty -m "release: Roll PublicAPI baselines for $tag" -- src
+fi
+if ! git rev-parse --verify --quiet "refs/tags/$tag^{commit}" >/dev/null; then
+  git tag "$tag" "$(git -C "$work/src" rev-parse HEAD)"
+  created=true
+fi
+bash "$work/src/eng/release/pack.sh" "$profile" "$tag" "$work/archives"
+echo "--- Release archives for $tag ($profile)"
 ls -1 "$work/archives"
 
 # The release control's own checks and handoff (lvlup-sw/.github ci/Bifrost.Certification, baked into the image):
@@ -50,6 +65,6 @@ certification=/opt/pilot/bifrost-certification/Bifrost.Certification.dll
 image=$(sed -n 's/^    image: \(ghcr\.io\/lvlup-sw\/ci-worker-validation:[0-9a-f]\{40\}@sha256:[0-9a-f]\{64\}\)$/\1/p' .buildkite/pipeline.yml | head -n 1)
 [[ -n "$image" ]] || die "the release dry run step does not pin the release image"
 echo "--- Release control rehearsal"
-dotnet "$certification" rehearse "$work/src" product "$work/rehearsal" --packed "$work/archives" --tag "$tag" --image "ghcr.io/lvlup-sw/ci-worker-validation@${image##*@}"
+dotnet "$certification" rehearse "$work/src" "$profile" "$work/rehearsal" --packed "$work/archives" --tag "$tag" --image "ghcr.io/lvlup-sw/ci-worker-validation@${image##*@}"
 echo "--- Offline handoff verification"
-dotnet "$work/src/eng/Bifrost.Release/bin/Release/net10.0/Bifrost.Release.dll" verify-offline product "$work/rehearsal"
+dotnet "$work/src/eng/Bifrost.Release/bin/Release/net10.0/Bifrost.Release.dll" verify-offline "$profile" "$work/rehearsal"

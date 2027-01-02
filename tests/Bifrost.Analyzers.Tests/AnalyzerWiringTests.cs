@@ -96,30 +96,19 @@ public sealed class AnalyzerWiringTests
     [Test]
     public async Task EveryProductProjectEvaluatesTheAnalyzerReferenceAndTheConfiguration()
     {
-        var projects = Directory.EnumerateFiles(Path.Combine(RepoRoot.Path, "src"), "*.csproj", SearchOption.AllDirectories).Order(StringComparer.Ordinal).ToList();
-        using var gate = new SemaphoreSlim(4);
-        var results = await Task.WhenAll(projects.Select(async project =>
-        {
-            await gate.WaitAsync();
-            try
-            {
-                var run = await Cli.RunAsync("dotnet", $"msbuild \"{project}\" {EvaluateArguments}");
-                return (Project: Path.GetRelativePath(RepoRoot.Path, project), run.ExitCode, run.Output);
-            }
-            finally
-            {
-                gate.Release();
-            }
-        }));
-
+        var projects = Directory.EnumerateFiles(Path.Combine(RepoRoot.Path, "src"), "*.csproj", SearchOption.AllDirectories)
+            .Order(StringComparer.Ordinal)
+            .ToList();
         await Assert.That(projects).IsNotEmpty();
-        var missing = results
-            .Where(result => result.ExitCode != 0
-                || !result.Output.Contains("Bifrost.Analyzers.csproj", StringComparison.Ordinal)
-                || !result.Output.Contains("scopes.json", StringComparison.Ordinal)
-                || !result.Output.Contains("exceptions.json", StringComparison.Ordinal)
-                || AnalyzersOff.IsMatch(result.Output))
-            .Select(result => result.Project)
+
+        var inspected = await EvaluateBatchAsync(projects);
+        var missing = projects
+            .Where(project => !inspected.TryGetValue(Path.GetFullPath(project), out var record)
+                || !record.HasAnalyzer
+                || !record.HasScopes
+                || !record.HasExceptions
+                || record.AnalyzersDisabled)
+            .Select(project => Path.GetRelativePath(RepoRoot.Path, project))
             .ToList();
         await Assert.That(missing).IsEmpty().Because("every product project loads the analyzer with its scope file and exception list, and runs analyzers in the build");
     }
@@ -137,14 +126,98 @@ public sealed class AnalyzerWiringTests
             ("benchmarks/engines/postgres-dispatch/BifrostBench/BifrostBench.csproj", "Tool"),
         };
 
+        var paths = samples.Select(static s => RepoRoot.File(s.Path)).ToList();
+        var inspected = await EvaluateBatchAsync(paths);
         foreach (var (rel, expectedRing) in samples)
         {
-            var run = await Cli.RunAsync("dotnet", $"msbuild \"{RepoRoot.File(rel)}\" {EvaluateArguments} -getProperty:BifrostConventionRing");
-            await Assert.That(run.ExitCode).IsEqualTo(0).Because(rel + ": " + run.Output);
-            await Assert.That(run.Output).Contains("Bifrost.Analyzers.csproj").Because(rel);
-            await Assert.That(run.Output).Contains("scopes.json").Because(rel);
-            await Assert.That(run.Output).Contains("exceptions.json").Because(rel);
-            await Assert.That(run.Output).Contains($"\"BifrostConventionRing\": \"{expectedRing}\"").Because(rel + ": " + run.Output);
+            var full = Path.GetFullPath(RepoRoot.File(rel));
+            await Assert.That(inspected.ContainsKey(full)).IsTrue().Because(rel);
+            var record = inspected[full];
+            await Assert.That(record.HasAnalyzer).IsTrue().Because(rel);
+            await Assert.That(record.HasScopes).IsTrue().Because(rel);
+            await Assert.That(record.HasExceptions).IsTrue().Because(rel);
+            await Assert.That(record.Ring).IsEqualTo(expectedRing).Because(rel);
+        }
+    }
+
+    private sealed record ProjectWiringRecord(
+        string Ring,
+        bool HasAnalyzer,
+        bool HasScopes,
+        bool HasExceptions,
+        bool AnalyzersDisabled);
+
+    private static async Task<Dictionary<string, ProjectWiringRecord>> EvaluateBatchAsync(IReadOnlyList<string> projectPaths)
+    {
+        var tempDir = Directory.CreateTempSubdirectory("bifrost-wiring-batch-").FullName;
+        try
+        {
+            var targetsFile = Path.Combine(tempDir, "Inspect.targets");
+            var batchProj = Path.Combine(tempDir, "InspectBatch.proj");
+            await File.WriteAllTextAsync(targetsFile, """
+                <Project>
+                  <Target Name="_BifrostInspectWiring">
+                    <Message Importance="High" Text="BIFROST_WIRING|$(MSBuildProjectFullPath)|$(BifrostConventionRing)|$(RunAnalyzers)|$(RunAnalyzersDuringBuild)|@(ProjectReference->'%(FullPath)')|@(AdditionalFiles->'%(FullPath)')" />
+                  </Target>
+                </Project>
+                """);
+
+            var items = string.Join(
+                Environment.NewLine,
+                projectPaths.Select(static p => $"    <TargetProject Include=\"{System.Security.SecurityElement.Escape(Path.GetFullPath(p))}\" />"));
+            await File.WriteAllTextAsync(batchProj, $$"""
+                <Project>
+                  <ItemGroup>
+                {{items}}
+                  </ItemGroup>
+                  <Target Name="InspectAll">
+                    <MSBuild Projects="@(TargetProject)"
+                             Targets="_BifrostInspectWiring"
+                             BuildInParallel="true"
+                             Properties="CustomAfterMicrosoftCommonTargets={{System.Security.SecurityElement.Escape(targetsFile)}}" />
+                  </Target>
+                </Project>
+                """);
+
+            var run = await Cli.RunAsync("dotnet", $"msbuild \"{batchProj}\" -m -nologo -v:m");
+            await Assert.That(run.ExitCode).IsEqualTo(0).Because(run.Output);
+
+            var records = new Dictionary<string, ProjectWiringRecord>(StringComparer.Ordinal);
+            foreach (var rawLine in run.Output.Split('\n'))
+            {
+                var markerIndex = rawLine.IndexOf("BIFROST_WIRING|", StringComparison.Ordinal);
+                if (markerIndex < 0)
+                {
+                    continue;
+                }
+
+                var fields = rawLine[(markerIndex + "BIFROST_WIRING|".Length)..].Trim().Split('|');
+                if (fields.Length < 6)
+                {
+                    continue;
+                }
+
+                var projectFullPath = Path.GetFullPath(fields[0]);
+                var ring = fields[1];
+                var runAnalyzers = fields[2];
+                var runDuringBuild = fields[3];
+                var projectRefs = fields[4];
+                var additionalFiles = fields[5];
+                var disabled = string.Equals(runAnalyzers, "false", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(runDuringBuild, "false", StringComparison.OrdinalIgnoreCase);
+                records[projectFullPath] = new ProjectWiringRecord(
+                    ring,
+                    projectRefs.Contains("Bifrost.Analyzers.csproj", StringComparison.Ordinal),
+                    additionalFiles.Contains("scopes.json", StringComparison.Ordinal),
+                    additionalFiles.Contains("exceptions.json", StringComparison.Ordinal),
+                    disabled);
+            }
+
+            return records;
+        }
+        finally
+        {
+            Directory.Delete(tempDir, recursive: true);
         }
     }
 
@@ -211,11 +284,14 @@ public sealed class AnalyzerWiringTests
                 """);
             await File.WriteAllTextAsync(Path.Combine(directory, "silence.globalconfig"), "is_global = true\ndotnet_diagnostic.BFI001.severity = none\n");
 
-            var intactEvaluation = await Cli.RunAsync("dotnet", $"msbuild Probe.csproj {EvaluateArguments}", directory);
-            var offEvaluation = await Cli.RunAsync("dotnet", $"msbuild Probe.csproj {EvaluateArguments} -p:RunAnalyzers=false", directory);
+            var intactEvalTask = Cli.RunAsync("dotnet", $"msbuild Probe.csproj {EvaluateArguments}", directory);
+            var offEvalTask = Cli.RunAsync("dotnet", $"msbuild Probe.csproj {EvaluateArguments} -p:RunAnalyzers=false", directory);
+            var evalResults = await Task.WhenAll(intactEvalTask, offEvalTask);
+            var intactEvaluation = evalResults[0];
+            var offEvaluation = evalResults[1];
             var intact = await Cli.RunAsync("dotnet", ProbeBuild, directory);
-            var noWarn = await Cli.RunAsync("dotnet", $"{ProbeBuild} --no-incremental -p:NoWarn=BFI005", directory);
-            var config = await Cli.RunAsync("dotnet", $"{ProbeBuild} --no-incremental -p:SilenceByConfig=true", directory);
+            var noWarn = await Cli.RunAsync("dotnet", $"{ProbeBuild} --no-restore --no-incremental -p:BuildProjectReferences=false -p:NoWarn=BFI005", directory);
+            var config = await Cli.RunAsync("dotnet", $"{ProbeBuild} --no-restore --no-incremental -p:BuildProjectReferences=false -p:SilenceByConfig=true", directory);
 
             await Assert.That(intactEvaluation.ExitCode).IsEqualTo(0).Because(intactEvaluation.Output);
             await Assert.That(AnalyzersOff.IsMatch(intactEvaluation.Output)).IsFalse().Because(intactEvaluation.Output);
@@ -238,7 +314,10 @@ public sealed class AnalyzerWiringTests
         var output = Directory.CreateTempSubdirectory("bifrost-analyzer-pack-").FullName;
         try
         {
-            var pack = await Cli.RunAsync("dotnet", $"pack \"{RepoRoot.File("src/Bifrost.Ontology/Bifrost.Ontology.csproj")}\" -c Release -o \"{output}\" -p:BifrostAllowNet10OnlyPack=true");
+            var project = RepoRoot.File("src/Bifrost.Ontology/Bifrost.Ontology.csproj");
+            var prebuilt = File.Exists(RepoRoot.File("src/Bifrost.Ontology/bin/Release/net10.0/Bifrost.Ontology.dll"));
+            var fastFlags = prebuilt ? "--no-restore" : string.Empty;
+            var pack = await Cli.RunAsync("dotnet", $"pack \"{project}\" -c Release {fastFlags} -o \"{output}\" -p:BifrostAllowNet10OnlyPack=true");
             await Assert.That(pack.ExitCode).IsEqualTo(0).Because(pack.Output);
 
             var packages = Directory.GetFiles(output, "*.nupkg");
@@ -288,7 +367,7 @@ public sealed class AnalyzerWiringTests
                 """);
 
             var intact = await Cli.RunAsync("dotnet", $"{ProbeBuild} -p:BreakAnalyzer=false", directory);
-            var broken = await Cli.RunAsync("dotnet", $"{ProbeBuild} -p:BreakAnalyzer=true --no-incremental", directory);
+            var broken = await Cli.RunAsync("dotnet", $"{ProbeBuild} --no-restore -p:BuildProjectReferences=false -p:BreakAnalyzer=true --no-incremental", directory);
 
             await Assert.That(intact.ExitCode).IsEqualTo(0).Because(intact.Output);
             await Assert.That(broken.ExitCode).IsNotEqualTo(0).Because("a failed analyzer load must fail the build");

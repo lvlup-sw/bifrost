@@ -19,10 +19,12 @@ namespace Bifrost.Generators.Proof;
 /// </summary>
 internal sealed class EquatableOntologyProofInputs : IEquatable<EquatableOntologyProofInputs>
 {
-    private const int MaxAssemblyMemoEntries = 32;
+    private const int MaxAssemblyMemoEntries = 128;
     private static readonly object MemoSync = new();
-    private static readonly Dictionary<string, LocalCatalogMemoEntry> s_localCatalogByAssembly = new(StringComparer.Ordinal);
-    private static readonly Dictionary<string, ReferencedCatalogMemoEntry> s_referencedCatalogsByAssembly = new(StringComparer.Ordinal);
+    private static readonly Dictionary<(string AssemblyName, ulong ReferenceHash), LocalCatalogMemoEntry> s_localCatalogByAssembly = new();
+    private static readonly Queue<(string AssemblyName, ulong ReferenceHash)> s_localCatalogOrder = new();
+    private static readonly Dictionary<(string AssemblyName, ulong ReferenceHash), ReferencedCatalogMemoEntry> s_referencedCatalogsByAssembly = new();
+    private static readonly Queue<(string AssemblyName, ulong ReferenceHash)> s_referencedCatalogOrder = new();
     private static OntologyActionCatalog? s_emptyCatalog;
 
     private readonly int _hashCode;
@@ -197,11 +199,11 @@ internal sealed class EquatableOntologyProofInputs : IEquatable<EquatableOntolog
         CancellationToken ct)
     {
         var normalizedTrees = NormalizeDistinctTrees(ontologyTrees);
-        var assemblyKey = stamp.AssemblyName;
+        var cacheKey = (stamp.AssemblyName, stamp.ReferenceHash);
 
         lock (MemoSync)
         {
-            if (s_localCatalogByAssembly.TryGetValue(assemblyKey, out var entry)
+            if (s_localCatalogByAssembly.TryGetValue(cacheKey, out var entry)
                 && entry.Stamp.Equals(stamp)
                 && TreeArraysReferenceEqual(entry.OntologyTrees, normalizedTrees)
                 && AllActionSourceTreesLive(compilation, entry.Catalog))
@@ -214,13 +216,7 @@ internal sealed class EquatableOntologyProofInputs : IEquatable<EquatableOntolog
 
         lock (MemoSync)
         {
-            if (s_localCatalogByAssembly.Count >= MaxAssemblyMemoEntries
-                && !s_localCatalogByAssembly.ContainsKey(assemblyKey))
-            {
-                s_localCatalogByAssembly.Clear();
-            }
-
-            s_localCatalogByAssembly[assemblyKey] = new LocalCatalogMemoEntry(stamp, normalizedTrees, built);
+            StoreBounded(s_localCatalogByAssembly, s_localCatalogOrder, cacheKey, new LocalCatalogMemoEntry(stamp, normalizedTrees, built));
         }
 
         return built;
@@ -297,11 +293,11 @@ internal sealed class EquatableOntologyProofInputs : IEquatable<EquatableOntolog
         CompilationDeclarationStamp stamp,
         CancellationToken ct)
     {
-        var assemblyKey = stamp.AssemblyName;
+        var cacheKey = (stamp.AssemblyName, stamp.ReferenceHash);
 
         lock (MemoSync)
         {
-            if (s_referencedCatalogsByAssembly.TryGetValue(assemblyKey, out var entry)
+            if (s_referencedCatalogsByAssembly.TryGetValue(cacheKey, out var entry)
                 && entry.Stamp.ReferencesEqual(stamp))
             {
                 return entry.Catalogs;
@@ -312,16 +308,31 @@ internal sealed class EquatableOntologyProofInputs : IEquatable<EquatableOntolog
 
         lock (MemoSync)
         {
-            if (s_referencedCatalogsByAssembly.Count >= MaxAssemblyMemoEntries
-                && !s_referencedCatalogsByAssembly.ContainsKey(assemblyKey))
-            {
-                s_referencedCatalogsByAssembly.Clear();
-            }
-
-            s_referencedCatalogsByAssembly[assemblyKey] = new ReferencedCatalogMemoEntry(stamp, loaded);
+            StoreBounded(s_referencedCatalogsByAssembly, s_referencedCatalogOrder, cacheKey, new ReferencedCatalogMemoEntry(stamp, loaded));
         }
 
         return loaded;
+    }
+
+    private static void StoreBounded<TEntry>(
+        Dictionary<(string AssemblyName, ulong ReferenceHash), TEntry> map,
+        Queue<(string AssemblyName, ulong ReferenceHash)> order,
+        (string AssemblyName, ulong ReferenceHash) key,
+        TEntry value)
+    {
+        if (map.ContainsKey(key))
+        {
+            map[key] = value;
+            return;
+        }
+
+        while (map.Count >= MaxAssemblyMemoEntries && order.Count > 0)
+        {
+            map.Remove(order.Dequeue());
+        }
+
+        map[key] = value;
+        order.Enqueue(key);
     }
 
     private static int ComputeHash(

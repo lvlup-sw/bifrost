@@ -872,4 +872,57 @@ invariants:
         function with zero production callers, or an opt-in/opt-out boolean flag
         or benchmark-only override that leaves src/ defaults suboptimal? Cite
         the offending file + line.
+
+  - id: U-24
+    dimension: bounded-verification-cost
+    axis: substrate
+    cost-of-load: always-load
+    integrity-class: user
+    applies-to:
+      - Directory.Build.*
+      - .editorconfig
+      - .buildkite/**
+      - eng/**
+      - scripts/**
+      - tests/**
+    summary: >
+      Owner: Build, pipeline, coverage, and test-substrate owners across
+      Directory.Build.*, .buildkite/, eng/, scripts/, and tests/Shared/.
+      Verification cost scales with the real work under test, never with
+      IDE-only analyzers, nested full-solution builds inside tests, static
+      Mono.Cecil coverage rewriting, unpooled database creation, or unbounded
+      30-second test host teardown. Enforced by BFI035, tightened BFI013,
+      VerificationCostArchitectureTests, CoverageGateTests, and
+      PipelineCostGuardTests (Checks 24.1 to 24.6), with
+      eng/conventions/exceptions.json kept empty.
+    references:
+      - docs/architecture/invariants/U-24-bounded-verification-cost-and-amortized-ci.md
+      - docs/architecture/invariants/deterministic-checks.md
+      - eng/analyzers/vs-ide-threading.globalconfig
+      - eng/release/pack.slnf
+      - eng/Bifrost.Analyzers/BfiCatalog.cs
+      - eng/Bifrost.Analyzers/scopes.json
+      - eng/Bifrost.Coverage/Program.cs
+      - scripts/ci/coverage-settings.xml
+      - scripts/ci/slow-test-cases.tsv
+      - scripts/ci/test_local_pipeline.py
+      - tests/Shared/InMemoryCompilationHost.cs
+      - tests/Shared/AsyncResourceStack.WebApp.cs
+      - tests/Shared/PostgresTestTemplateDatabase.cs
+      - tests/Bifrost.Architecture.Tests/VerificationCostArchitectureTests.cs
+      - tests/Bifrost.Architecture.Tests/CoverageGateTests.cs
+      - tests/Bifrost.Architecture.Tests/DeterministicChecksTests.cs
+    severity:
+      default: blocking
+    enforcement:
+      mode: audit
+      audit-prompt: >
+        Does the diff re-enable VSTHRD010/108/109/012 or file-glob none
+        severities in .editorconfig, enable LvlupConfigureAwait on Rings 2-3,
+        use dotnet pack bifrost.slnx or UseSharedCompilation=false, widen
+        pr-large if_changed globs without excludes, call CSharpCompilation.Create
+        outside InMemoryCompilationHost, spawn nested dotnet build/msbuild/pack/
+        publish/run/test outside declared owners, call raw WebApplication.StopAsync
+        outside AsyncResourceStack, or collect coverage over non-shipping modules?
+        Cite the offending file + line.
 ---

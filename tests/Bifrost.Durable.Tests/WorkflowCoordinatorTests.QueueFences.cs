@@ -42,7 +42,7 @@ public sealed partial class WorkflowCoordinatorTests
         var query = CommandFor(dev, "Remove") with { Scope = "import" };
         var result = await ConfirmAsync(new BifrostClient(http), query);
         await Assert.That(result.Items.Single().WorkId).IsEqualTo(inactive.ToString());
-        await host.StopAsync();
+        await Bifrost.Tests.Shared.AsyncResourceStack.StopWebApplicationAsync(host);
         await using var restarted = await QueueHostAsync(fixture, dev);
         using var again = QueueHttp(restarted);
         await Assert.That((await ConfirmAsync(new BifrostClient(again), query)).Succeeded).IsEqualTo(1);
@@ -71,7 +71,7 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.ThrowsAsync<HttpRequestException>(() => client.ManageQueueAsync(CommandFor(queue, "Remove")));
         var query = CommandFor(queue, "Purge");
         var preview = await client.ManageQueueAsync(query);
-        await host.StopAsync();
+        await Bifrost.Tests.Shared.AsyncResourceStack.StopWebApplicationAsync(host);
         var late = await EnqueueAsync(fixture, queue);
         await using var restarted = await QueueHostAsync(fixture, queue);
         using var again = QueueHttp(restarted);
@@ -139,7 +139,7 @@ public sealed partial class WorkflowCoordinatorTests
         var enqueue = EnqueueAsync(fixture, queue);
         await Task.WhenAll(ConfirmAsync(client, pause), ConfirmAsync(peer, pause));
         await Assert.That((await peer.ManageQueueAsync(CommandFor(queue))).Revision).IsEqualTo(2);
-        await host.StopAsync();
+        await Bifrost.Tests.Shared.AsyncResourceStack.StopWebApplicationAsync(host);
         await using var dbScope = await WorkflowConnectionScope.OpenAsync(fixture.Database);
         var db = dbScope.Connection;
         var allocator = new PostgresAllocator();

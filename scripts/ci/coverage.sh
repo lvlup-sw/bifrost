@@ -24,6 +24,7 @@
 # server for recovery when no independent control connection was supplied.
 # As root, the server runs as the postgres user.
 source "$(dirname "$0")/lib.sh"
+export DOTNET_HOSTBUILDER__RELOADCONFIGONCHANGE=false
 
 coverage_dll=eng/Bifrost.Coverage/bin/Release/net10.0/Bifrost.Coverage.dll
 if [[ ! -f "$coverage_dll" ]]; then
@@ -60,6 +61,7 @@ PROJECTS=(
   tests/Bifrost.Architecture.Tests/Bifrost.Architecture.Tests.csproj
   tests/Bifrost.Caching.Fusion.Tests/Bifrost.Caching.Fusion.Tests.csproj
   tests/Bifrost.Transport.Tests/Bifrost.Transport.Tests.csproj
+  tests/Bifrost.Durable.Net11.Tests/Bifrost.Durable.Net11.Tests.csproj
   tests/Bifrost.Durable.Tests/Bifrost.Durable.Tests.csproj
   tests/Bifrost.Durable.Redis.Tests/Bifrost.Durable.Redis.Tests.csproj
   tests/Bifrost.Durable.Wolverine.Tests/Bifrost.Durable.Wolverine.Tests.csproj
@@ -243,9 +245,18 @@ run_project() {
       environment=("BIFROST_LOCK_WAIT_LEDGER=$output/lock-wait-ledger.tsv")
       ;;
   esac
+  local coverage_args=()
+  case "$project" in
+    */Bifrost.Architecture.Tests.csproj|*/Bifrost.Analyzers.Tests.csproj) ;;
+    *)
+      coverage_args=(
+        --coverage --coverage-settings "$PWD/scripts/ci/coverage-settings.xml"
+        --coverage-output-format cobertura --coverage-output "$output/coverage.cobertura.xml"
+      )
+      ;;
+  esac
   env "${environment[@]}" dotnet "$assembly" \
-    --coverage --coverage-settings "$PWD/scripts/ci/coverage-settings.xml" \
-    --coverage-output-format cobertura --coverage-output "$output/coverage.cobertura.xml" \
+    "${coverage_args[@]}" \
     --report-trx --report-trx-filename tests.trx --results-directory "$output" \
     --timeout "${BIFROST_COVERAGE_PROJECT_TIMEOUT:-$project_timeout}" --fail-fast "${parallel[@]}" || return
   if (( ${#environment[@]} > 0 )); then
@@ -290,7 +301,7 @@ project_index() {
 # - core: the remaining larger suites.
 # Every roster project must be in exactly one lane; run_tests checks that.
 SOLO=(Bifrost.Concurrency.Tests Bifrost.Transport.Tests)
-LANE_DURABLE=(Bifrost.Durable.Tests Bifrost.Durable.Wolverine.Tests Bifrost.Quartz.Tests Bifrost.Templates.Tests)
+LANE_DURABLE=(Bifrost.Durable.Net11.Tests Bifrost.Durable.Tests Bifrost.Durable.Wolverine.Tests Bifrost.Quartz.Tests Bifrost.Templates.Tests)
 LANE_ROSLYN=(Bifrost.Generators.Tests Bifrost.Analyzers.Tests)
 LANE_BEHAVIORAL=(Bifrost.Agents.AgentFramework.Npgsql.Tests Bifrost.Agents.AgentFramework.Tests Bifrost.Agents.Mcp.Tests Bifrost.Agents.Tests
   Bifrost.Architecture.Tests Bifrost.Caching.Fusion.Tests Bifrost.Durable.Redis.Tests Bifrost.EnumJson.SourceGeneration.Tests
@@ -417,13 +428,17 @@ main() {
   local idx output entry
   for idx in "${!PROJECTS[@]}"; do
     output=$(printf '%s/project-%02d' "$results" "$idx")
-    entry="$output/tests.trx|$output/coverage.cobertura.xml"
-    if [[ "${PROJECTS[$idx]}" == */Bifrost.Architecture.Tests.csproj ]]; then
-      entry="$entry|--allow-empty"
-    fi
+    case "${PROJECTS[$idx]}" in
+      */Bifrost.Architecture.Tests.csproj|*/Bifrost.Analyzers.Tests.csproj)
+        entry="$output/tests.trx|TRX_ONLY"
+        ;;
+      *)
+        entry="$output/tests.trx|$output/coverage.cobertura.xml"
+        ;;
+    esac
     batch_entries+=("$entry")
   done
-  "${coverage_gate[@]}" batch "${batch_entries[@]}"
+  "${coverage_gate[@]}" batch --slow-allowlist "$PWD/scripts/ci/slow-test-cases.tsv" "${batch_entries[@]}"
 
   echo '--- Merging coverage'
   reportgenerator "-reports:$results/project-*/coverage.cobertura.xml" "-targetdir:$results" \

@@ -315,7 +315,7 @@ public sealed partial class ServerDeploymentRegistryTests
             }
             finally
             {
-                await app.StopAsync();
+                await Bifrost.Tests.Shared.AsyncResourceStack.StopWebApplicationAsync(app);
             }
         }
 

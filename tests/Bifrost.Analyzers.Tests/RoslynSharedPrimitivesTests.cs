@@ -28,11 +28,7 @@ public sealed class RoslynSharedPrimitivesTests
                 public static object Wrap(string? s) => checked((object)((s!)));
             }
             """);
-        var compilation = CSharpCompilation.Create(
-            "TestAsm",
-            [tree],
-            [MetadataReference.CreateFromFile(typeof(object).Assembly.Location)],
-            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+        var compilation = Bifrost.Tests.Shared.InMemoryCompilationHost.CreateFromCore("TestAsm", [tree]);
 
         var root = await tree.GetRootAsync();
         var method = root.DescendantNodes().OfType<MethodDeclarationSyntax>().Single();
@@ -88,11 +84,7 @@ public sealed class RoslynSharedPrimitivesTests
                 public int? Count { get; set; }
             }
             """);
-        var compilation = CSharpCompilation.Create(
-            "TestAsm",
-            [tree],
-            [MetadataReference.CreateFromFile(typeof(object).Assembly.Location)],
-            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+        var compilation = Bifrost.Tests.Shared.InMemoryCompilationHost.CreateFromCore("TestAsm", [tree]);
 
         var objectSymbol = compilation.GetSpecialType(SpecialType.System_Object);
         await Assert.That(RoslynSymbols.SourceLocationOrNone(objectSymbol)).IsEqualTo(Location.None);

@@ -1,0 +1,37 @@
+{
+  "solution": {
+    "path": "../../bifrost.slnx",
+    "projects": [
+      "eng/Bifrost.Recovery/Bifrost.Recovery.csproj",
+      "src/Bifrost.Agents.AgentFramework.Npgsql/Bifrost.Agents.AgentFramework.Npgsql.csproj",
+      "src/Bifrost.Agents.AgentFramework/Bifrost.Agents.AgentFramework.csproj",
+      "src/Bifrost.Agents/Bifrost.Agents.csproj",
+      "src/Bifrost.Aspire/Bifrost.Aspire.csproj",
+      "src/Bifrost.AspNetCore/Bifrost.AspNetCore.csproj",
+      "src/Bifrost.Caching.Fusion/Bifrost.Caching.Fusion.csproj",
+      "src/Bifrost.Client/Bifrost.Client.csproj",
+      "src/Bifrost.Contracts/Bifrost.Contracts.csproj",
+      "src/Bifrost.Durable.EntityFrameworkCore/Bifrost.Durable.EntityFrameworkCore.csproj",
+      "src/Bifrost.Durable.RabbitMQ/Bifrost.Durable.RabbitMQ.csproj",
+      "src/Bifrost.Durable.Redis/Bifrost.Durable.Redis.csproj",
+      "src/Bifrost.Durable.Wolverine/Bifrost.Durable.Wolverine.csproj",
+      "src/Bifrost.Durable/Bifrost.Durable.csproj",
+      "src/Bifrost.Inspector/Bifrost.Inspector.csproj",
+      "src/Bifrost.Ontology.Embeddings/Bifrost.Ontology.Embeddings.csproj",
+      "src/Bifrost.Ontology.MCP.Hosting/Bifrost.Ontology.MCP.Hosting.csproj",
+      "src/Bifrost.Ontology.Npgsql/Bifrost.Ontology.Npgsql.csproj",
+      "src/Bifrost.Ontology/Bifrost.Ontology.csproj",
+      "src/Bifrost.Quartz/Bifrost.Quartz.csproj",
+      "src/Bifrost.Schema.Tool/Bifrost.Schema.Tool.csproj",
+      "src/Bifrost.Schema/Bifrost.Schema.csproj",
+      "src/Bifrost.Server.Sdk/Bifrost.Server.Sdk.csproj",
+      "src/Bifrost.Server/Bifrost.Server.csproj",
+      "src/Bifrost.Testing/Bifrost.Testing.csproj",
+      "src/Bifrost.WorkerRunner.Docker/Bifrost.WorkerRunner.Docker.csproj",
+      "src/Bifrost.WorkerRunner.Hosting/Bifrost.WorkerRunner.Hosting.csproj",
+      "src/Bifrost.WorkerRunner.Testing/Bifrost.WorkerRunner.Testing.csproj",
+      "src/Bifrost/Bifrost.csproj",
+      "templates/Bifrost.Templates/Bifrost.Templates.csproj"
+    ]
+  }
+}

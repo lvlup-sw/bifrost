@@ -25,13 +25,17 @@ dotnet run -c Release --project tests/Bifrost.Platform.Contracts.Tests/Bifrost.P
 # The SDK (DR-13) runs on Node 22 and 24. The CI image has Node 24 as its default
 # and Node 22 in /opt/node22; BIFROST_NODE22_BIN names another Node 22 directory.
 sdk_test() {
-  local want=$1 bin=$2 have
+  local want=$1 bin=$2 mode=$3 have
   have=$(PATH="$bin:$PATH" node --version)
   [[ "$have" == "v$want."* ]] || die "the SDK needs Node $want for this run, found $have in $bin"
-  echo "--- SDK tests on Node $have"
-  (cd contracts/sdk && PATH="$bin:$PATH" npm test)
+  echo "--- SDK tests on Node $have ($mode)"
+  if [[ "$mode" == full ]]; then
+    (cd contracts/sdk && PATH="$bin:$PATH" npm test)
+  else
+    (cd contracts/sdk && PATH="$bin:$PATH" node --test test/*.test.mjs)
+  fi
 }
 (cd contracts/sdk && npm ci)
-sdk_test 24 "$(dirname "$(command -v node)")"
-sdk_test 22 "${BIFROST_NODE22_BIN:-/opt/node22/bin}"
+sdk_test 24 "$(dirname "$(command -v node)")" full
+sdk_test 22 "${BIFROST_NODE22_BIN:-/opt/node22/bin}" runtime-only
 dotnet run -c Release --project tests/Bifrost.Contracts.Tests/Bifrost.Contracts.Tests.csproj

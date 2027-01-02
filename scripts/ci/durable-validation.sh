@@ -25,6 +25,7 @@ cleanup() {
   if (( ${#containers[@]} > 0 )); then
     "$engine" rm -f "${containers[@]}" >/dev/null || true
   fi
+  dotnet build-server shutdown >/dev/null 2>&1 || true
   rm -rf -- "$work"
 }
 trap cleanup EXIT
@@ -215,12 +216,10 @@ if [[ "$mode" == source || "$mode" == source-with-coverage ]]; then
   # when the change touches authoring, contracts, generators, durable runtime or build config.
   if [[ $(dotnet --version) == 11.* ]] && {
     [[ "$mode" != source-with-coverage ]] ||
-    touches '^(src/(Bifrost|Bifrost\.Contracts|Bifrost\.Generators|Bifrost\.Durable|Bifrost\.Schema)/|tests/Bifrost\.Durable\.Tests/(Authoring|PublicWorkflowSymbols|CompiledExtensions)|Directory\.(Build|Packages)|global\.json)'
+    touches '^(src/(Bifrost|Bifrost\.Contracts|Bifrost\.Generators|Bifrost\.Durable|Bifrost\.Schema)/|tests/Bifrost\.Durable\.Net11\.Tests/|Directory\.(Build|Packages)|global\.json)'
   }; then
     echo "--- Verifying C# 15 payment decisions on PostgreSQL"
-    dotnet build tests/Bifrost.Durable.Tests -c Release -p:BifrostMultiTarget=true -f net11.0
-    dotnet tests/Bifrost.Durable.Tests/bin/Release/net11.0/Bifrost.Durable.Tests.dll \
-      --treenode-filter '/*/*/*/(Authoring*|PublicWorkflowSymbols*|CompiledExtensions*)'
+    dotnet tests/Bifrost.Durable.Net11.Tests/bin/Release/net11.0/Bifrost.Durable.Net11.Tests.dll
   fi
 
   echo "--- Verifying PostgreSQL runtimes"
@@ -255,7 +254,7 @@ else
   echo "--- Verifying the installed package consumers"
   commit=$(git rev-parse --short=12 HEAD)
   packages="$work/bifrost-native-packages"
-  dotnet pack bifrost.slnx -c Release -p:MinVerVersionOverride="3.0.0-r3.g$commit" -o "$packages"
+  dotnet pack eng/release/pack.slnf -c Release -p:MinVerVersionOverride="3.0.0-r3.g$commit" -o "$packages"
   stage_external_nuget_fallback "$work/external-nuget-fallback"
   export NUGET_HTTP_CACHE_PATH="$work/nuget-http-cache"
   for database in order_export pr_assurance schedule_roles primitive_roles schema_archives durable_worker; do
@@ -284,8 +283,9 @@ else
       bash scripts/ci/installed-durable-worker.sh "$packages" "3.0.0-r3.g$commit"
   }
 
-  # Roslyn's shared server can retain analyzer paths after a probe deletes its package directory.
-  export UseSharedCompilation=false
+  # Keep probe package directories alive for the full job so shared VBCSCompiler stays warm across all lanes.
+  export BIFROST_PROBE_PACKAGES_DIR="$work/shared-probe-packages"
+  mkdir -p "$BIFROST_PROBE_PACKAGES_DIR"
 
   # Each lane reads the same immutable archives and uses its own probe directories and databases.
   checks=(physical-recovery public-consumers role-pilots installed-recovery)

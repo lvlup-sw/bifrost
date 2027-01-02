@@ -272,15 +272,9 @@ public sealed class ActivationCatalogTests
         }
     }
 
-    private static CSharpCompilation CreateCompilation(string source)
-    {
-        var files = ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!).Split(Path.PathSeparator)
-            .Append(typeof(Bifrost.Services.ServiceDefinition).Assembly.Location)
-            .Distinct(StringComparer.Ordinal);
-        return CSharpCompilation.Create(
+    private static CSharpCompilation CreateCompilation(string source) =>
+        Bifrost.Tests.Shared.InMemoryCompilationHost.CreateFromHost(
             "Bifrost.ActivationFixture",
             [CSharpSyntaxTree.ParseText("global using System;\n" + source)],
-            files.Select(path => MetadataReference.CreateFromFile(path)),
-            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
-    }
+            options: new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
 }

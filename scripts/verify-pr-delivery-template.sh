@@ -10,7 +10,7 @@
 # the clean solution, with the feed copied into the build context.
 #
 # The feed holds the packed product packages, for example from
-#   dotnet pack bifrost.slnx -c Release -p:MinVerVersionOverride=<version> -o ./packages
+#   dotnet pack eng/release/pack.slnf -c Release -p:MinVerVersionOverride=<version> -o ./packages
 # LevelUp.Bifrost.Contracts restores from the feed or from nuget.org.
 #
 # Usage:

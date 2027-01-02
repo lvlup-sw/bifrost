@@ -50,6 +50,10 @@
     <!-- Enable new Microsoft Testing Platform integration for .NET 10+ -->
     <TestingPlatformDotnetTestSupport>true</TestingPlatformDotnetTestSupport>
   </PropertyGroup>
+  <!-- U-24: skip Visual Studio VSIX COM STA UI-thread analyzers (VSTHRD010/012/108/109) globally across all projects. -->
+  <ItemGroup>
+    <GlobalAnalyzerConfigFiles Include="$(MSBuildThisFileDirectory)eng/analyzers/vs-ide-threading.globalconfig" />
+  </ItemGroup>
   <!-- U-9: the package owns the public API profile. Keep only Bifrost policy here. -->
   <ItemGroup Condition="'$(IsPackable)' != 'false' And '$(PackAsTool)' != 'true' And $(_BifrostProjectPath.StartsWith('src/'))">
     <GlobalAnalyzerConfigFiles Include="$(MSBuildThisFileDirectory)eng/analyzers/api-conventions.globalconfig" />

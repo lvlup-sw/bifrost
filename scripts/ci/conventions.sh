@@ -13,7 +13,10 @@ subject=$(git rev-parse HEAD)
 report=${LVLUP_POLICY_REPORT:-artifacts/conventions.json}
 
 dotnet tool restore
-python3 tools/conventions/typescript/tests/comment-placement-dotnet.py dotnet tool run lvlup-policy --
+if ! git diff --quiet --no-renames "$base" "$subject" -- \
+  .config/dotnet-tools.json tools/conventions/ verification/policy/ scripts/ci/conventions.sh; then
+  python3 tools/conventions/typescript/tests/comment-placement-dotnet.py dotnet tool run lvlup-policy --
+fi
 dotnet tool run lvlup-policy -- check \
   --root "$PWD" --mode pr --base "$base" --subject "$subject" \
   --policy verification/policy/repository.json \

@@ -114,7 +114,7 @@ public sealed partial class WorkflowCoordinatorTests
             access.Revoked = true;
             await Assert.That(await client.OperateScheduleAsync(history, ct)).IsNull();
             await Assert.That(await client.OperateScheduleAsync(register with { TargetGeneration = 4 }, ct)).IsNull();
-            await first.StopAsync(ct);
+            await Bifrost.Tests.Shared.AsyncResourceStack.StopWebApplicationAsync(first);
         }
 
         access.Revoked = false;
