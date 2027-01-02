@@ -16,6 +16,8 @@ dotnet tool restore
 if ! git diff --quiet --no-renames "$base" "$subject" -- \
   .config/dotnet-tools.json tools/conventions/ verification/policy/ scripts/ci/conventions.sh; then
   python3 tools/conventions/typescript/tests/comment-placement-dotnet.py dotnet tool run lvlup-policy --
+else
+  dotnet tool run lvlup-policy -- prepare --root "$PWD" --policy verification/policy/repository.json
 fi
 dotnet tool run lvlup-policy -- check \
   --root "$PWD" --mode pr --base "$base" --subject "$subject" \

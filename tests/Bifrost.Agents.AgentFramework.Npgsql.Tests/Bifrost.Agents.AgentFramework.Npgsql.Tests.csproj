@@ -8,6 +8,7 @@
 
   <ItemGroup>
     <Compile Include="../Shared/AsyncResourceStack.Postgres.cs" Link="AsyncResourceStack.Postgres.cs" />
+    <Compile Include="../Shared/PostgresTestTemplateDatabase.cs" Link="PostgresTestTemplateDatabase.cs" />
     <Compile Include="../Shared/TestTiming.cs" Link="TestTiming.cs" />
     <Compile Include="../Shared/LockWaitHarness.cs" Link="LockWaitHarness.cs" />
     <Compile Include="../Shared/LockWaitFollower.cs" Link="LockWaitFollower.cs" />

@@ -64,7 +64,7 @@ mapfile -t FILES < <(
     find "$REPO_ROOT" -maxdepth 1 -type f -name '*.md'
     find "$REPO_ROOT/src" -type f -name '*.md' 2>/dev/null
     find "$REPO_ROOT/benchmarks/micro" -type f -name '*.md' 2>/dev/null
-    find "$REPO_ROOT/docs" -type f -name '*.md' 2>/dev/null
+    find "$REPO_ROOT/docs" -name node_modules -prune -o -type f -name '*.md' -print 2>/dev/null
   } | sort -u
 )
 
