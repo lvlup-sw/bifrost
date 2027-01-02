@@ -1,5 +1,6 @@
 using System.Collections.Frozen;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 using Bifrost.Collections;
 using Bifrost.Durable.Workflow.Recovery;
@@ -12,6 +13,16 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 
 namespace Bifrost.Durable.Workflow.Supervisor;
+
+/// <summary>Names the approved installation tenant and restricted runtime principal for an isolated job.</summary>
+public sealed class WorkerIsolationIdentity
+{
+    /// <summary>Gets the tenant that owns the deployment.</summary>
+    public required string Tenant { get; init; }
+
+    /// <summary>Gets the restricted worker identity from the deployment manifest.</summary>
+    public required string WorkerIdentity { get; init; }
+}
 
 /// <summary>Decides where one versioned job from the deployed catalog may execute.</summary>
 public sealed class WorkerPlacement
@@ -31,17 +42,27 @@ public sealed class WorkerPlacement
     public static WorkerPlacement Trusted(VersionedKey job) => new(job, null, null);
 
     /// <summary>Requires a pinned deployment for this tenant, executable and restricted worker identity.</summary>
-    public static WorkerPlacement Isolated(VersionedKey job, string tenant, string workerIdentity)
+    public static WorkerPlacement Isolated(VersionedKey job, WorkerIsolationIdentity identity)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(tenant);
-        ArgumentException.ThrowIfNullOrWhiteSpace(workerIdentity);
-        return new(job, tenant, workerIdentity);
+        ArgumentNullException.ThrowIfNull(identity);
+        ArgumentException.ThrowIfNullOrWhiteSpace(identity.Tenant);
+        ArgumentException.ThrowIfNullOrWhiteSpace(identity.WorkerIdentity);
+        return new(job, identity.Tenant, identity.WorkerIdentity);
     }
 }
 
 /// <summary>Composes one catalog with the existing durable worker and supervisor registrations.</summary>
 public static class WorkerPlacementRegistration
 {
+    /// <summary>Places jobs using the application's source-generated JSON metadata.</summary>
+    public static IServiceCollection AddBifrostWorkerPlacements(this IServiceCollection services, CompiledService service,
+        ActivationManifest activation, IEnumerable<WorkerPlacement> placements, JsonSerializerContext serializers,
+        Action<DurableWorkerHandlerBuilder>? bindTrusted, SupervisorPollingPolicy polling)
+    {
+        ArgumentNullException.ThrowIfNull(serializers);
+        return services.AddBifrostWorkerPlacements(service, activation, placements, serializers.Options, bindTrusted, polling);
+    }
+
     /// <summary>Assigns every job to a trusted handler or to the registered <see cref="TrustedWorkerRunner"/>.</summary>
     /// <remarks>
     /// Register durable storage, dispatcher routes, supervisor limits, effect and result policies first. For isolated work
@@ -58,12 +79,6 @@ public static class WorkerPlacementRegistration
         ArgumentNullException.ThrowIfNull(placements);
         ArgumentNullException.ThrowIfNull(serializers);
         ArgumentNullException.ThrowIfNull(polling);
-        if (services.Any(static descriptor => descriptor.ServiceType == typeof(PlacementPlan) || descriptor.ServiceType == typeof(IStepExecutor) ||
-            descriptor.ServiceType == typeof(IsolatedWorkerLauncherRoute) || descriptor.ServiceType == typeof(IsolatedWorkerLaunchers) ||
-            descriptor.ServiceType == typeof(IIsolatedWorkerLauncher) || descriptor.ServiceType == typeof(DurableWorkerHandlers)))
-        {
-            throw new InvalidOperationException("Only the placement plan can register workers and launchers for this host.");
-        }
 
         var plan = new PlacementPlan(service, activation, placements);
         if (plan.Trusted.Count == 0)
@@ -152,9 +167,10 @@ internal sealed class PlacementPlan
     internal async Task ValidateAsync(IServiceProvider services, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        if (services.GetRequiredService<IServiceProviderIsService>().IsService(typeof(IStepExecutor)))
+        if (services.GetServices<PlacementPlan>().Count() != 1 ||
+            services.GetRequiredService<IServiceProviderIsService>().IsService(typeof(IStepExecutor)))
         {
-            throw new InvalidOperationException("Do not register a direct executor alongside the supervised placement plan.");
+            throw new InvalidOperationException("Register one supervised placement plan without a direct executor.");
         }
 
         var routes = services.GetRequiredService<DurableDispatchRoutes>();
@@ -178,7 +194,8 @@ internal sealed class PlacementPlan
         var routed = services.GetServices<IsolatedWorkerLaunchers>().SingleOrDefault();
         var handlers = services.GetServices<DurableWorkerHandlers>().SingleOrDefault();
         var session = services.GetService<RecoveryRuntimeSession>();
-        if ((this.Trusted.Count != 0) != (handlers is not null) || (this.Trusted.Count != 0 && launcher is not InProcessWorkerLauncher) ||
+        if (services.GetServices<IsolatedWorkerLauncherRoute>().Count() != (this.Trusted.Count == 0 ? 0 : this.IsolatedNames.Count) ||
+            (this.Trusted.Count != 0) != (handlers is not null) || (this.Trusted.Count != 0 && launcher is not InProcessWorkerLauncher) ||
             (routed?.All.Count() ?? 0) != (this.Trusted.Count == 0 ? 0 : this.IsolatedNames.Count))
         {
             throw new InvalidOperationException("The registered handlers and launchers differ from their explicit placements.");

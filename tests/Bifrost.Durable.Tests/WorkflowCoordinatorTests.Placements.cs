@@ -29,7 +29,9 @@ public sealed partial class WorkflowCoordinatorTests
         var service = CompilePlacedJobs();
         var manifest = FixtureActivation(service, (_, _, _) => throw new InvalidOperationException()).Manifest;
         var trusted = WorkerPlacement.Trusted(PolicyKey);
-        var isolated = WorkerPlacement.Isolated(ExecuteKey, "tenant-test", PlacementIdentity);
+        var isolated = WorkerPlacement.Isolated(ExecuteKey, new() { Tenant = "tenant-test", WorkerIdentity = PlacementIdentity });
+        await Assert.ThrowsAsync<ArgumentException>(() => Task.FromResult(WorkerPlacement.Isolated(ExecuteKey,
+            new() { Tenant = "tenant-test", WorkerIdentity = " " })));
         await Assert.ThrowsAsync<ArgumentException>(() => Configure([trusted]));
         await Assert.ThrowsAsync<ArgumentException>(() => Configure([trusted, isolated, isolated]));
         await Assert.ThrowsAsync<ArgumentException>(() => Configure([trusted, isolated, WorkerPlacement.Trusted(new("wrong", 1))]));
@@ -75,8 +77,9 @@ public sealed partial class WorkflowCoordinatorTests
         var activation = FixtureActivation(service, (_, _, _) => throw new InvalidOperationException()).Manifest;
         WorkerPlacement[] placements = [WorkerPlacement.Trusted(ExecuteKey), WorkerPlacement.Trusted(PolicyKey)];
         var early = PlacementServices(service).AddSingleton<IStepExecutor>(static _ => throw new NotSupportedException());
-        await Assert.ThrowsAsync<InvalidOperationException>(() => Task.FromResult(early.AddBifrostWorkerPlacements(
-            service, activation, placements, FixtureFairnessJson.Default.Options, BindAll, PlacementPolling())));
+        early.AddBifrostWorkerPlacements(service, activation, placements, FixtureFairnessJson.Default, BindAll, PlacementPolling());
+        await using var earlyProvider = early.BuildServiceProvider();
+        await Assert.ThrowsAsync<InvalidOperationException>(() => ValidatePlacementsAsync(earlyProvider));
 
         var late = PlacementServices(service);
         late.AddBifrostWorkerPlacements(service, activation, placements, FixtureFairnessJson.Default.Options, BindAll, PlacementPolling());
@@ -171,10 +174,10 @@ public sealed partial class WorkflowCoordinatorTests
                 services.AddSingleton<IWorkerArtifactVerifier>(capture);
             }
 
-            var policy = allIsolated is null ? WorkerPlacement.Trusted(PolicyKey) :
-                WorkerPlacement.Isolated(PolicyKey, request.Address.Tenant, identity);
+            var principal = new WorkerIsolationIdentity { Tenant = request.Address.Tenant, WorkerIdentity = identity };
+            var policy = allIsolated is null ? WorkerPlacement.Trusted(PolicyKey) : WorkerPlacement.Isolated(PolicyKey, principal);
             services.AddBifrostWorkerPlacements(service, activation, [policy,
-                WorkerPlacement.Isolated(ExecuteKey, request.Address.Tenant, identity)], FixtureFairnessJson.Default.Options,
+                WorkerPlacement.Isolated(ExecuteKey, principal)], FixtureFairnessJson.Default,
                 allIsolated is null ? BindPolicy : null, PlacementPolling());
             if (duplicate)
             {

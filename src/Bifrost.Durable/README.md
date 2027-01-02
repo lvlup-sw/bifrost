@@ -249,15 +249,16 @@ builder.Services.AddBifrostWorkflowSupervisor();
 
 Use `AddBifrostWorkerPlacements` in a durable coordinator after registering storage, routes, limits, the result reader, effect reconciliation and any recovery session. A ServiceDefaults host can call it directly. The registration includes the workflow supervisor. Pass the complete service and its current activation, including the isolated executables.
 
+Pass the application's generated JSON context or its JSON options. The `bindStatus` callback binds the status handler with `For(...).Use<StatusHandler>()`.
+
+<!-- snippet: durable-mixed-placement -->
 ```csharp
 builder.Services.AddBifrostWorkerPlacements(service, activation,
     [
         WorkerPlacement.Trusted(new("status", 1)),
-        WorkerPlacement.Isolated(new("ocr", 1), tenant, "restricted-ocr"),
+        WorkerPlacement.Isolated(new("ocr", 1), new() { Tenant = tenant, WorkerIdentity = "restricted-ocr" }),
     ],
-    serializers,
-    handlers => handlers.For(Catalog.Jobs.StatusV1).Use<StatusHandler>(),
-    polling);
+    serializers, bindStatus, polling);
 ```
 
 Every placement goes through the supervisor, even a trusted job that could run as a direct step. The registration refuses a second direct executor. This keeps epoch checks and the on-demand dispatcher on the same execution path.
