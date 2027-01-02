@@ -60,6 +60,55 @@ public sealed partial class PostgresAllocator
         internal int Count(string tenant, string? key) => counts.GetValueOrDefault((tenant, key));
     }
 
+    // Keep each intent lookup on both parts of its primary key. Before ANALYZE the
+    // planner can otherwise start at intent and rescan a whole tenant per invocation.
+    // OFFSET 0 preserves the correlation with the pending or open row.
+    internal const string SelectCapacitySql = """
+        WITH ready AS (
+            SELECT DISTINCT ON (p.tenant, p.dispatch_key)
+                p.tenant, p.dispatch_key, i.scope, i.generation, i.invocation_id,
+                min(p.position) OVER (PARTITION BY p.tenant, p.dispatch_key) AS first_position
+            FROM bifrost_allocation.workflow_pending p
+            CROSS JOIN LATERAL (
+                SELECT tenant, invocation_id, scope, generation, is_continuation, work_id, pruned_at, first_grant_after
+                FROM bifrost_allocation.intent
+                WHERE tenant = p.tenant AND invocation_id = p.invocation_id
+                OFFSET 0
+            ) AS i
+            JOIN bifrost_allocation.generation g ON g.tenant = i.tenant AND g.scope = i.scope AND g.generation = i.generation
+            LEFT JOIN bifrost_allocation.workflow_key_turn k
+                ON k.pool=p.pool AND k.tenant=p.tenant AND k.key=p.dispatch_key AND $3 > 0
+            WHERE p.pool = $1 AND i.work_id IS NULL AND i.pruned_at IS NULL AND p.dispatch_deadline > statement_timestamp()
+              AND (i.first_grant_after IS NULL OR i.first_grant_after <= statement_timestamp())
+            ORDER BY p.tenant, p.dispatch_key, p.dispatch_rank,
+                CASE WHEN $3 > 0 THEN i.is_continuation <> (coalesce(k.continuation_streak, 0) < $3) ELSE false END,
+                p.position
+        )
+        SELECT r.tenant, r.dispatch_key, r.scope, r.generation, r.invocation_id
+        FROM ready r LEFT JOIN bifrost_allocation.workflow_key_turn t
+          ON t.pool = $1 AND t.tenant = r.tenant AND t.key = r.dispatch_key
+        ORDER BY CASE WHEN $2::text IS NULL OR r.tenant > $2 THEN 0 ELSE 1 END,
+                 r.tenant, greatest(r.first_position, t.last_turn), r.dispatch_key
+        """;
+
+    internal const string ClaimCapacitySql = """
+        SELECT i.work_id, i.tenant, coalesce(i.fairness_key, ''),
+               coalesce(i.lease_expires_at > statement_timestamp(), false)
+        FROM bifrost_allocation.open_work o
+        CROSS JOIN LATERAL (
+            SELECT tenant, invocation_id, scope, generation, work_id, fairness_key, lease_expires_at, outcome_kind,
+                   external_recheck_at, supervisor_retry_at, first_grant_after, ever_leased
+            FROM bifrost_allocation.intent
+            WHERE tenant = o.tenant AND invocation_id = o.invocation_id
+            OFFSET 0
+        ) AS i
+        JOIN bifrost_allocation.generation g ON g.tenant = i.tenant AND g.scope = i.scope AND g.generation = i.generation
+        WHERE o.pool = $1 AND i.outcome_kind IS NULL
+          AND (i.external_recheck_at IS NULL OR i.external_recheck_at <= statement_timestamp())
+          AND (i.supervisor_retry_at IS NULL OR i.supervisor_retry_at <= statement_timestamp())
+          AND (i.first_grant_after IS NULL OR i.ever_leased OR i.first_grant_after <= statement_timestamp())
+        """;
+
     private static async Task<DispatchAddress?> SelectCapacityAsync(NpgsqlTransaction tx, string pool, AllocationLimits limits,
         PoolRotationCursor cursor, CancellationToken token)
     {
@@ -72,28 +121,7 @@ public sealed partial class PostgresAllocator
             """);
         PgParamBuilder.For(usage.Parameters).Text(pool);
         batch.BatchCommands.Add(usage);
-        var command = new NpgsqlBatchCommand("""
-            WITH ready AS (
-                SELECT DISTINCT ON (p.tenant, p.dispatch_key)
-                    p.tenant, p.dispatch_key, i.scope, i.generation, i.invocation_id,
-                    min(p.position) OVER (PARTITION BY p.tenant, p.dispatch_key) AS first_position
-                FROM bifrost_allocation.workflow_pending p
-                JOIN bifrost_allocation.intent i USING (tenant, invocation_id)
-                JOIN bifrost_allocation.generation g ON g.tenant = i.tenant AND g.scope = i.scope AND g.generation = i.generation
-                LEFT JOIN bifrost_allocation.workflow_key_turn k
-                    ON k.pool=p.pool AND k.tenant=p.tenant AND k.key=p.dispatch_key AND $3 > 0
-                WHERE p.pool = $1 AND i.work_id IS NULL AND i.pruned_at IS NULL AND p.dispatch_deadline > statement_timestamp()
-                  AND (i.first_grant_after IS NULL OR i.first_grant_after <= statement_timestamp())
-                ORDER BY p.tenant, p.dispatch_key, p.dispatch_rank,
-                    CASE WHEN $3 > 0 THEN i.is_continuation <> (coalesce(k.continuation_streak, 0) < $3) ELSE false END,
-                    p.position
-            )
-            SELECT r.tenant, r.dispatch_key, r.scope, r.generation, r.invocation_id
-            FROM ready r LEFT JOIN bifrost_allocation.workflow_key_turn t
-              ON t.pool = $1 AND t.tenant = r.tenant AND t.key = r.dispatch_key
-            ORDER BY CASE WHEN $2::text IS NULL OR r.tenant > $2 THEN 0 ELSE 1 END,
-                     r.tenant, greatest(r.first_position, t.last_turn), r.dispatch_key
-            """);
+        var command = new NpgsqlBatchCommand(SelectCapacitySql);
         PgParamBuilder.For(command.Parameters)
             .Text(pool)
             .Text(cursor.LastTenant)
@@ -126,17 +154,7 @@ public sealed partial class PostgresAllocator
         var plan = deployed.Plan();
         var live = new CapacityUse();
         var waiting = new List<(Guid Work, string Tenant, string Key)>();
-        await using var command = Command(tx, """
-            SELECT i.work_id, i.tenant, coalesce(i.fairness_key, ''),
-                   coalesce(i.lease_expires_at > statement_timestamp(), false)
-            FROM bifrost_allocation.open_work o
-            JOIN bifrost_allocation.intent i USING (tenant, invocation_id)
-            JOIN bifrost_allocation.generation g ON g.tenant = i.tenant AND g.scope = i.scope AND g.generation = i.generation
-            WHERE o.pool = $1 AND i.outcome_kind IS NULL
-              AND (i.external_recheck_at IS NULL OR i.external_recheck_at <= statement_timestamp())
-              AND (i.supervisor_retry_at IS NULL OR i.supervisor_retry_at <= statement_timestamp())
-              AND (i.first_grant_after IS NULL OR i.ever_leased OR i.first_grant_after <= statement_timestamp())
-            """, pool);
+        await using var command = Command(tx, ClaimCapacitySql, pool);
         await using var rows = await command.ExecuteReaderAsync(token);
         while (await rows.ReadAsync(token))
         {

@@ -20,6 +20,7 @@ Bifrost.Architecture.Tests	Pg008_FixtureSql_WritesRunGatedTablesOnlyThroughTheRu
 Bifrost.Concurrency.Tests	ChurnNearEmpty_SingleItemInsertDrainStorm_NoFalseEmptyNoLostElement	concurrent near-empty insert/drain storm soak	25
 Bifrost.Durable.Net11.Tests	CompiledExtensionsCannotHideInvalidOperations	Roslyn compilation guard check under 4-lane CI contention	30
 Bifrost.Durable.Net11.Tests	PublicWorkflowSymbolsFollowVocabulary	Roslyn workflow vocabulary check under 4-lane CI contention	30
+Bifrost.Durable.Tests	ABlockedSignalLeavesTheSharedWriterFreeAndCancelsOnlyItsOwnRequest	PostgreSQL lock-wait blocked signal writer isolation test	30
 Bifrost.Durable.Tests	ACarriedStepThatFailsRetriesOnItsCarrierWithOneEffectId(True, False)	carried step failure retry and effect idempotency check	25
 Bifrost.Durable.Tests	ACatalogNotificationDropsTheStartViewOfItsTenantBeforeTheRefreshWindowEnds(False)	real-clock catalog refresh window notification test	30
 Bifrost.Durable.Tests	ALiveHostTakesBackALeaseThatAnotherHostLostWithNoRestart	multi-host lease takeover without restart	45
@@ -39,8 +40,10 @@ Bifrost.Durable.Tests	EvictionHonorsGracePeriod	real-clock eviction grace-period
 Bifrost.Durable.Tests	FifoClaimStreamsTheOrderedIndexBesideFinishedHistory	large-backlog ordered FIFO claim soak	240
 Bifrost.Durable.Tests	HostedRetentionArchivesOnlyAuthorizedBatchesAndStopsAtTheRecoveryFence	multi-batch hosted retention and recovery fence verification	60
 Bifrost.Durable.Tests	InProcessHandlerFaultIsLoggedOnceAndRecordedOnTheLaunchSpan	in-process handler fault logging and span telemetry test	25
+Bifrost.Durable.Tests	LostClaimReplyIsReconciled	lost claim reply reconciliation across hosts	45
 Bifrost.Durable.Tests	MaterializationsResumeAtScale	scale materialization resume soak	30
 Bifrost.Durable.Tests	NoStepLaunchAfterStop	host shutdown step launch fence verification	25
+Bifrost.Durable.Tests	OneOpenRunSurvivesReleaseWaitAndReacquisition(True)	open run release wait and reacquisition timing test	25
 Bifrost.Durable.Tests	OpenWorkReadersPerformZeroSequentialScansOfIntentAmongManyRetainedRows	8000-row retained intent zero-seq-scan soak	240
 Bifrost.Durable.Tests	OperationProcessDeathFencesUncertainSendsAndPreservesCommittedMemos	multi-process crash-fencing memo preservation test	60
 Bifrost.Durable.Tests	PeriodicPasswordDataSource_MigratesAndDeliversThroughTheQueue	real-clock password rotation and queue delivery verification	30
@@ -50,6 +53,7 @@ Bifrost.Durable.Tests	RecurringTracesStayBounded	recurring schedule trace-bound 
 Bifrost.Durable.Tests	StagedAdmissionSurvivesProcessDeathBetweenCommitAndWake	multi-process crash recovery between commit and wake	45
 Bifrost.Durable.Tests	StalledAttemptUsesOwnTimeout	real-clock stalled attempt timeout verification	30
 Bifrost.Durable.Tests	StartAsync_HighWaterWriteIgnoresCancellation_RefusedAtTheDeadlineAndNeverAdopted	real-clock high-water write cancellation deadline test	90
+Bifrost.Durable.Tests	TenThousandFusedStartsExecuteEachOfThreeVisitsExactlyOnce	10000-run fused start execution soak	45
 Bifrost.Durable.Tests	TerminalEmissionRecoversAcrossCoordinatorAndCaseProcessDeath	multi-process coordinator and case process crash recovery	120
 Bifrost.Durable.Tests	TheCarrierRouteRefusesWhatTheAllocatorRefusesAndWritesNothing(tenant, False)	carrier route refusal consistency verification under contention	30
 Bifrost.Durable.Tests	TimedAdmissionWakeKeepsOneReservationWhileAnotherTenantFinishes	timed admission reservation handoff across competing tenants	45
@@ -89,8 +93,8 @@ Bifrost.Server.Tests	FusedTwoThousandFortyEightRunBatchWithPeriodicSweepsHasZero
 Bifrost.Server.Tests	FusedWorkflowExecutionWithPeriodicRecoverySweepsRecordsZeroWorkflowRunSeqScansMaintainsHotRatioAndCachesDeployments	fused execution periodic recovery sweep soak	30
 Bifrost.Server.Tests	IndependentProbeRecoversCommittedTimerAfterProcessLoss	child-process timer loss and independent probe recovery test	30
 Bifrost.Server.Tests	RejectedOversizedUploadDoesNotWaitForThePeerToConsumeTheRequest	oversized HTTP/2 upload backpressure rejection check	30
-Bifrost.Server.Tests	RunsOfAReleasedStoreContinueAfterTheCutover	multi-store upgrade cutover and post-cutover continuation	30
 Bifrost.Server.Tests	RunWithMutualTlsOpensAsManyStreamsAsRunWithout	mutual-TLS vs plaintext concurrent HTTP/2 stream parity	30
+Bifrost.Server.Tests	RunsOfAReleasedStoreContinueAfterTheCutover	multi-store upgrade cutover and post-cutover continuation	30
 Bifrost.Server.Tests	TheDeadlineOfAStepStopsTheTypeScriptAttemptOnARealServer	Node TypeScript SDK step deadline cancellation on real server	30
 Bifrost.Server.Tests	TheInvoiceWorkflowOfEachAuthorRunsAcrossReplacedServersAndTwoVersions(csharp)	full two-version rolling server replacement acceptance test	45
 Bifrost.Server.Tests	TheInvoiceWorkflowOfEachAuthorRunsAcrossReplacedServersAndTwoVersions(typescript)	full two-version Node TypeScript SDK rolling replacement acceptance test	45

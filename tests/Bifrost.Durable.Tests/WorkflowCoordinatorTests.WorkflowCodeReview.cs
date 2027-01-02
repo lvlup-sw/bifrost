@@ -149,6 +149,7 @@ public sealed partial class WorkflowCoordinatorTests
             """,
             ct);
         await Assert.That(facts).IsEqualTo("1:slots=0");
+        Console.WriteLine($"scope={started.Receipt.Scope} review_records={facts}");
     }
 
     /// <summary>

@@ -34,6 +34,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
     }
 
     private int maxObservedDirectSlots;
+    private StartBatchWait? startBatchWait;
 
     internal string? OrdinaryTenantCursor { get; set; }
 
@@ -179,12 +180,87 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
 
     internal static int StartTarget(int previous) => Math.Min(MaxGroupCommitBatchSize, previous);
 
+    /// <summary>
+    /// A busy round can complete its last step before the callers of the previous batch get to submit again.
+    /// Let their starts share the terminal commit. A recovery, a full terminal batch or the deadline ends the wait.
+    /// Only the slot drainer registers a waiter. The slot gate covers registration and every queue change.
+    /// </summary>
+    internal sealed class StartBatchWait(int target)
+    {
+        private readonly TaskCompletionSource<bool> ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        internal static bool IsDue(int targetCount, int starts, int terminals, bool recovery) =>
+            starts >= targetCount || terminals >= MaxGroupCommitBatchSize || recovery;
+
+        internal void Observe(int starts, int terminals, bool recovery)
+        {
+            if (IsDue(target, starts, terminals, recovery))
+            {
+                this.ready.TrySetResult(true);
+            }
+        }
+
+        internal ValueTask WaitAsync(TimeProvider? clock = null) =>
+            WaitForRoundAsync(this.ready, 1, clock);
+    }
+
+    private static async ValueTask WaitForRoundAsync(TaskCompletionSource<bool> ready, int capMilliseconds, TimeProvider? clock = null)
+    {
+        Task round = ready.Task;
+        if (round.IsCompleted || capMilliseconds <= 0)
+        {
+            return;
+        }
+
+        using var delay = new CancellationTokenSource();
+        Task timeout = Task.Delay(TimeSpan.FromMilliseconds(capMilliseconds), clock ?? TimeProvider.System, delay.Token);
+        if (ReferenceEquals(await Task.WhenAny(round, timeout), round))
+        {
+            await delay.CancelAsync();
+        }
+    }
+
+    private void ObserveStartBatchLocked() =>
+        this.startBatchWait?.Observe(this.workflowStartQueue.Count, this.ordinaryTerminalQueue.Count, this.recoveryTerminalQueue.Count > 0);
+
+    private async ValueTask AwaitStartBatchAsync(int target)
+    {
+        StartBatchWait batch;
+        lock (this.workflowPoolSlotGate)
+        {
+            if (StartBatchWait.IsDue(
+                target,
+                this.workflowStartQueue.Count,
+                this.ordinaryTerminalQueue.Count,
+                this.recoveryTerminalQueue.Count > 0))
+            {
+                return;
+            }
+
+            batch = new StartBatchWait(target);
+            this.startBatchWait = batch;
+        }
+
+        await batch.WaitAsync();
+        lock (this.workflowPoolSlotGate)
+        {
+            this.startBatchWait = null;
+        }
+    }
+
     private async ValueTask PaceInProcessStartTargetAsync()
     {
         int waitCapUs = this.InProcessStartTargetWaitMicroseconds;
         int target = StartTarget(Volatile.Read(ref this.lastStartBatchCount));
         if (waitCapUs <= 0 || target <= 1 || this.IsActiveAndQueuedBelowRoundMinimum())
         {
+            return;
+        }
+
+        int minimum = this.EffectiveRoundCouplingMinimumStarts;
+        if (this.SignalLoadedStartBatches && minimum > 0 && target >= minimum)
+        {
+            await this.AwaitStartBatchAsync(target);
             return;
         }
 
@@ -334,10 +410,11 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
         return (terminalCount + actionableStarts, oldestOrd, oldestRec);
     }
 
-    private bool HasQueuedHandoffs()
+    private bool HasQueuedHandoffs(out bool hasRecovery)
     {
         lock (this.fusedHandoffGate)
         {
+            hasRecovery = this.recoveryHandoffQueue.Count != 0;
             int queued = this.ordinaryHandoffQueue.Count + this.recoveryHandoffQueue.Count;
             return queued > 0 && queued < MaxGroupCommitBatchSize;
         }
@@ -418,6 +495,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
         lock (this.workflowPoolSlotGate)
         {
             this.workflowStartQueue.Enqueue(item);
+            this.ObserveStartBatchLocked();
             this.EnsureSlotRoundLocked();
             if (!this.workflowPoolSlotActive)
             {
@@ -595,6 +673,8 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
             {
                 this.ordinaryTerminalQueue.Enqueue(item);
             }
+
+            this.ObserveStartBatchLocked();
 
             if (!this.workflowPoolSlotActive)
             {
@@ -929,6 +1009,16 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
         return false;
     }
 
+    /// <summary>Give a full in-process round time to complete its commit. Keep the short cap for recovery.</summary>
+    private int CoupledRoundCap(bool hasRecovery)
+    {
+        int minimum = this.EffectiveRoundCouplingMinimumStarts;
+        return minimum > 0 && LaneRoundCapMilliseconds > 0 &&
+            Volatile.Read(ref this.lastStartBatchCount) >= minimum && !hasRecovery
+                ? this.InProcessRoundCapMilliseconds
+                : LaneRoundCapMilliseconds;
+    }
+
     private async ValueTask PaceSlotLaneBeforeDequeueAsync()
     {
         await this.PaceAdaptiveLaneAsync(
@@ -941,20 +1031,13 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
             return;
         }
 
-        Task? inFlightHandoff = Volatile.Read(ref this.handoffRound)?.Task;
-        if (inFlightHandoff is not { IsCompleted: false })
+        var inFlightHandoff = Volatile.Read(ref this.handoffRound);
+        if (inFlightHandoff is not { Task.IsCompleted: false })
         {
             return;
         }
 
-        using (var handoffDelay = new CancellationTokenSource())
-        {
-            var completed = await Task.WhenAny(inFlightHandoff, Task.Delay(LaneRoundCapMilliseconds, handoffDelay.Token));
-            if (ReferenceEquals(completed, inFlightHandoff))
-            {
-                await handoffDelay.CancelAsync();
-            }
-        }
+        await WaitForRoundAsync(inFlightHandoff, this.CoupledRoundCap(hasRecovery: false));
 
         if (!this.IsActiveAndQueuedBelowRoundMinimum() && this.HasSlotRoomForHandoffRound())
         {
@@ -2063,7 +2146,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                 PooledUnnestColumn<DateTimeOffset?>.WrapBorrowed(wakeAts));
         }
 
-        cmd.CommandText = AdvanceLeasesCallSqlFor(hasSides, hasWakeAt);
+        cmd.CommandText = AdvanceLeasesCallSqlFor(hasSides, hasWakeAt, hasSides && state.SideRecords is { HasSettledArm: true });
         return setup.Transfer();
     }
 
@@ -2087,6 +2170,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
             int ord = row.Int32(1);
             if (resultKind == SlotResultFinish)
             {
+                terminalBatch[ord].Continuation.CommittedJoin = reader.FieldCount > 4 ? InlineJoin.Read(row) : null;
                 RecordAcceptedKernelFinish(ord, terminalBatch, state, accepted, appliedWithAttempts);
                 continue;
             }

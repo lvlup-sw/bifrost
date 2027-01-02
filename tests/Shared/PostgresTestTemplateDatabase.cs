@@ -30,10 +30,9 @@ internal static class PostgresTestTemplateDatabase
     private static readonly ConcurrentDictionary<(string Admin, string Key), TemplateEntry> Templates = new();
     private static readonly ConcurrentDictionary<(string Admin, string Key), ConcurrentBag<PooledDatabase>> DatabasePools = new();
     private static readonly ConcurrentDictionary<(string Connection, string Key), SharedMigrationEntry> SharedMigrations = new();
-    private static readonly ConcurrentDictionary<(string Connection, string PoolKey), ConcurrentBag<LeasedSchemaSlot>> SchemaPools = new();
+    private static readonly ConcurrentDictionary<(string Connection, string PoolKey), SchemaPool> SchemaPools = new();
     private static readonly ConcurrentBag<(string Admin, string DatabaseName)> CreatedTemplates = [];
     private static readonly ConcurrentBag<(string Admin, string DatabaseName)> CreatedLeasedDatabases = [];
-    private static readonly ConcurrentBag<(string Connection, string Prefix, string[] Suffixes)> CreatedSchemaSlots = [];
     private static readonly string ProcessRunTag = Guid.NewGuid().ToString("N")[..8];
     private static int schemaSlotSequence;
 
@@ -176,8 +175,8 @@ internal static class PostgresTestTemplateDatabase
         ArgumentNullException.ThrowIfNull(suffixes);
 
         string normalized = NormalizeConnectionString(connectionString);
-        var bag = SchemaPools.GetOrAdd((normalized, poolKey), static _ => []);
-        if (bag.TryTake(out var existing))
+        var pool = SchemaPools.GetOrAdd((normalized, poolKey), static _ => new SchemaPool());
+        if (pool.Available.TryTake(out var existing))
         {
             return existing;
         }
@@ -185,7 +184,7 @@ internal static class PostgresTestTemplateDatabase
         int number = Interlocked.Increment(ref schemaSlotSequence);
         string prefix = $"wp{ProcessRunTag}_{number}_";
         var created = new LeasedSchemaSlot(normalized, poolKey, prefix, suffixes);
-        CreatedSchemaSlots.Add((connectionString, prefix, suffixes));
+        pool.Created.Add((connectionString, prefix, suffixes));
         return created;
     }
 
@@ -213,22 +212,52 @@ internal static class PostgresTestTemplateDatabase
 
         if (await TryClearSlotTablesAsync(dataSource, slot.Prefix, slot.Suffixes, cancellationToken))
         {
-            var bag = SchemaPools.GetOrAdd((slot.NormalizedConnection, slot.PoolKey), static _ => []);
-            bag.Add(slot);
+            SchemaPools[(slot.NormalizedConnection, slot.PoolKey)].Available.Add(slot);
             return;
         }
 
         await DropSlotSchemasQuietlyAsync(dataSource, slot.Prefix, slot.Suffixes, cancellationToken);
     }
 
+    /// <summary>
+    /// Called only after a successful database drop. A drop removes the schemas, so retiring
+    /// their pool also retires the cleanup work. An unrelated fixture keeps its own slots.
+    /// </summary>
+    /// <param name="connectionString">Connection to the dropped database.</param>
+    internal static void RetireDroppedDatabase(string connectionString)
+    {
+        string dropped = NormalizeConnectionString(connectionString);
+        foreach (var key in SchemaPools.Keys)
+        {
+            if (key.Connection == dropped)
+            {
+                SchemaPools.TryRemove(key, out _);
+            }
+        }
+
+        foreach (var key in SharedMigrations.Keys)
+        {
+            if (key.Connection == dropped)
+            {
+                SharedMigrations.TryRemove(key, out _);
+            }
+        }
+    }
+
+    internal static bool HasSchemaPool(string connectionString, string poolKey) =>
+        SchemaPools.ContainsKey((NormalizeConnectionString(connectionString), poolKey));
+
     /// <summary>Drops all template databases, leased pooled databases, and pooled schemas created during the test assembly run.</summary>
     /// <returns>A task that completes after best-effort cleanup of every created database and pooled schema.</returns>
     [After(HookType.Assembly)]
     public static async Task DropAllTemplatesAsync()
     {
-        while (CreatedSchemaSlots.TryTake(out var slot))
+        foreach (var pool in SchemaPools.Values)
         {
-            await DropSchemaSlotWithTimeoutAsync(slot);
+            while (pool.Created.TryTake(out var slot))
+            {
+                await DropSchemaSlotWithTimeoutAsync(slot);
+            }
         }
 
         while (CreatedLeasedDatabases.TryTake(out var leased))
@@ -789,6 +818,13 @@ internal static class PostgresTestTemplateDatabase
         (QualifiedPgObject Table, string Checksum)[] SeededTables);
 
     private sealed record PooledDatabase(string DatabaseName, string ConnectionString);
+
+    private sealed class SchemaPool
+    {
+        internal ConcurrentBag<LeasedSchemaSlot> Available { get; } = [];
+
+        internal ConcurrentBag<(string Connection, string Prefix, string[] Suffixes)> Created { get; } = [];
+    }
 
     private sealed class TemplateEntry
     {

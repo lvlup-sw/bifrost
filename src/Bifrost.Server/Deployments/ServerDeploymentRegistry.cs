@@ -18,6 +18,7 @@ using Bifrost.Concurrency;
 using Bifrost.Conventions;
 using Bifrost.Contracts;
 using Bifrost.Contracts.Generated;
+using Bifrost.Discovery;
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow.Registry;
 using Bifrost.Postgres;
@@ -245,7 +246,7 @@ public sealed class ServerDeploymentRegistry : IDisposable
     private const string TenantFingerprintSql =
         "SELECT (count(*)::bigint << 48) # COALESCE(bit_xor(hashtextextended(deployment_id, CASE WHEN draining THEN 1 ELSE 0 END)), 0) FROM bifrost_server.deployment WHERE tenant = $1";
     private const string DeploymentWakePrefix = "deployment:";
-    private const string PortableJobsCapability = "portable-jobs.v1";
+    private const string PortableJobsCapability = DiscoveryContracts.PortableJobsCapability;
     private const int NegativeCacheCapacity = 4_096;
     private const int VersionedKeyCacheCapacity = 4_096;
     private static readonly TimeSpan SmallPoolFallbackTtl = TimeSpan.FromMilliseconds(100);
@@ -2045,61 +2046,20 @@ public sealed class ServerDeploymentRegistry : IDisposable
     /// <exception cref="DeploymentPreflightException">The manifest breaks one of these rules.</exception>
     private static Dictionary<string, JobContract> ReadJobContracts(HandlerDiscoveryManifestV1 manifest)
     {
+        if (DiscoveryContracts.Check(manifest) is { } problem)
+        {
+            throw new DeploymentPreflightException(problem);
+        }
+
         var contracts = new Dictionary<string, JobContract>(StringComparer.Ordinal);
-        if (manifest.JobContracts is not { Count: > 0 } stated)
+        foreach (var contract in manifest.JobContracts ?? [])
         {
-            return contracts;
-        }
-
-        if (manifest.Capabilities is null || !manifest.Capabilities.Contains(PortableJobsCapability, StringComparer.Ordinal))
-        {
-            throw new DeploymentPreflightException(
-                $"Worker deployment '{manifest.DeploymentName}' states job contracts without the capability '{PortableJobsCapability}'.");
-        }
-
-        foreach (var contract in stated)
-        {
-            if (contract is null ||
-                string.IsNullOrWhiteSpace(contract.JobName) ||
-                contract.JobVersion < 1 ||
-                string.IsNullOrWhiteSpace(contract.RequestSchemaId) ||
-                string.IsNullOrWhiteSpace(contract.ResultSchemaId) ||
-                !IsSchemaDigest(contract.RequestSchemaDigest) ||
-                !IsSchemaDigest(contract.ResultSchemaDigest))
-            {
-                throw new DeploymentPreflightException(
-                    $"Worker deployment '{manifest.DeploymentName}' states a job contract without a job key, schema ids, or two digests of 64 lowercase hexadecimal characters.");
-            }
-
-            string jobKey = FormatVersionedKey(contract.JobName, contract.JobVersion);
-            if (!contracts.TryAdd(
-                jobKey,
-                new JobContract(contract.RequestSchemaId, contract.RequestSchemaDigest, contract.ResultSchemaId, contract.ResultSchemaDigest)))
-            {
-                throw new DeploymentPreflightException(
-                    $"Worker deployment '{manifest.DeploymentName}' states the job contract of '{jobKey}' twice.");
-            }
+            contracts.Add(
+                FormatVersionedKey(contract.JobName, contract.JobVersion),
+                new JobContract(contract.RequestSchemaId, contract.RequestSchemaDigest, contract.ResultSchemaId, contract.ResultSchemaDigest));
         }
 
         return contracts;
-    }
-
-    private static bool IsSchemaDigest(string? text)
-    {
-        if (text is not { Length: 64 })
-        {
-            return false;
-        }
-
-        foreach (char ch in text)
-        {
-            if (!char.IsAsciiDigit(ch) && ch is not (>= 'a' and <= 'f'))
-            {
-                return false;
-            }
-        }
-
-        return true;
     }
 
     /// <summary>

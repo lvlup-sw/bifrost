@@ -36,8 +36,8 @@ internal readonly struct StepDispatchToken : IDisposable
     /// <summary>Marks this execution as yielded for a later recheck so a fresh lease may re-enter the same attempt.</summary>
     internal void MarkYielded() => this.entry?.MarkYielded();
 
-    internal bool IsValidFor(PoolGrantRegistry registry, Guid leaseId) =>
-        ReferenceEquals(this.owner, registry) && this.entry is { } active && active.IsActiveFor(leaseId);
+    internal bool TryConsume(PoolGrantRegistry registry, Guid leaseId) =>
+        ReferenceEquals(this.owner, registry) && this.entry is { } active && registry.TryEnter(active, leaseId);
 
     /// <inheritdoc/>
     public void Dispose() => this.owner?.Release(this.entry);
@@ -53,6 +53,7 @@ internal sealed class PoolGrantRegistry
     private const int RecentHighWaterCapacity = 65_536;
 
     private readonly ConcurrentDictionary<Guid, ActiveEntry> active = new();
+    private readonly ConcurrentDictionary<Guid, ActiveEntry> leases = new();
     private readonly ICache<Guid, CompletedHighWater> completed = BoundedCache.Lru<Guid, CompletedHighWater>(RecentHighWaterCapacity);
     private readonly ICache<Guid, byte> consumedLeases = BoundedCache.Lru<Guid, byte>(RecentHighWaterCapacity);
     private long duplicateRejections;
@@ -106,8 +107,9 @@ internal sealed class PoolGrantRegistry
             return default;
         }
 
-        if (this.IsStaleOrDuplicate(runId, revision, attempt, leaseId))
+        if (!this.leases.TryAdd(leaseId, entry) || this.IsStaleOrDuplicate(runId, revision, attempt, leaseId))
         {
+            this.leases.TryRemove(new KeyValuePair<Guid, ActiveEntry>(leaseId, entry));
             this.active.TryRemove(new KeyValuePair<Guid, ActiveEntry>(runId, entry));
             Interlocked.Increment(ref this.duplicateRejections);
             return default;
@@ -125,7 +127,7 @@ internal sealed class PoolGrantRegistry
     {
         ArgumentNullException.ThrowIfNull(executor);
         ArgumentNullException.ThrowIfNull(request);
-        if (!token.IsValidFor(this, request.LeaseId))
+        if (!token.TryConsume(this, request.LeaseId))
         {
             throw new InvalidOperationException("Step execution requires an active StepDispatchToken matching the request lease.");
         }
@@ -150,6 +152,9 @@ internal sealed class PoolGrantRegistry
         }
     }
 
+    internal bool TryEnter(ActiveEntry entry, Guid leaseId) =>
+        this.leases.TryGetValue(leaseId, out var owner) && ReferenceEquals(owner, entry) && entry.TryEnter();
+
     internal void Release(ActiveEntry? entry)
     {
         if (entry is null || !entry.TryComplete(out bool wasYielded))
@@ -169,6 +174,7 @@ internal sealed class PoolGrantRegistry
             this.completed.AddOrUpdate(entry.RunId, next);
         }
 
+        this.leases.TryRemove(new KeyValuePair<Guid, ActiveEntry>(entry.LeaseId, entry));
         this.active.TryRemove(new KeyValuePair<Guid, ActiveEntry>(entry.RunId, entry));
         entry.SignalReleased();
     }
@@ -219,6 +225,8 @@ internal sealed class PoolGrantRegistry
         private int state;
         private TaskCompletionSource? released;
 
+        private int entered;
+
         internal Guid RunId { get; } = runId;
 
         internal int Revision { get; } = revision;
@@ -227,8 +235,8 @@ internal sealed class PoolGrantRegistry
 
         internal Guid LeaseId { get; } = leaseId;
 
-        internal bool IsActiveFor(Guid leaseId) =>
-            this.LeaseId == leaseId && Volatile.Read(ref this.state) != StateCompleted;
+        internal bool TryEnter() =>
+            Interlocked.CompareExchange(ref this.entered, 1, 0) == 0 && Volatile.Read(ref this.state) == StateActive;
 
         internal void MarkYielded() =>
             Interlocked.CompareExchange(ref this.state, StateYielded, StateActive);

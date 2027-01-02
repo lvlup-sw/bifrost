@@ -10,6 +10,9 @@ facts(fact) AS (
  LEFT JOIN pg_attrdef d ON d.adrelid=t.oid AND d.adnum=a.attnum
  WHERE t.relkind IN ('r','p') AND a.attnum>0 AND NOT a.attisdropped
  UNION ALL
+ SELECT jsonb_build_array('view', t.relname, t.reloptions, pg_get_viewdef(t.oid, false))
+ FROM tables t WHERE t.relkind = 'v'
+ UNION ALL
  SELECT jsonb_build_array('constraint', t.relname, c.conname, pg_get_constraintdef(c.oid), c.convalidated)
  FROM tables t JOIN pg_constraint c ON c.conrelid=t.oid WHERE c.contype <> 'n'
  UNION ALL

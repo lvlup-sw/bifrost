@@ -108,7 +108,8 @@ namespace Bifrost.Durable.Workflow
             this WolverineOptions options,
             Action<DurableWorkflowOptions>? configureWorkflow,
             HostActivationCheck[] roles,
-            Action<WolverineOptions> useStorage)
+            Action<WolverineOptions> useStorage,
+            SupervisorPollingPolicy? polling = null)
         {
             ArgumentNullException.ThrowIfNull(options);
             ArgumentNullException.ThrowIfNull(roles);
@@ -131,11 +132,22 @@ namespace Bifrost.Durable.Workflow
                 options.Discovery.IncludeType(typeof(DurableAdmissionHandler));
                 options.ListenToPostgresqlQueue(DurableWorkflowRegistration.AdmissionQueue)
                     .PollingInterval(DurableWorkflowRegistration.DefaultQueuePollingInterval)
+                    .ScheduledMessagePollingInterval(ScheduledAdmissionInterval(polling?.Interval))
                     .UseDurableInbox();
             }
 
             return options;
         }
+
+        /// <summary>
+        /// Keep idle receives independent of moving delayed retries and removing expired messages.
+        /// A slow supervisor can run those two maintenance statements less often, at most 500 ms apart.
+        /// </summary>
+        internal static TimeSpan ScheduledAdmissionInterval(TimeSpan? supervisorInterval) =>
+            TimeSpan.FromTicks(Math.Clamp(
+                supervisorInterval?.Ticks ?? 0,
+                DurableWorkflowRegistration.DefaultQueuePollingInterval.Ticks,
+                TimeSpan.FromMilliseconds(500).Ticks));
 
         /// <summary>Enables supervisor-free background step execution using the registered <see cref="IStepExecutor"/>.</summary>
         public static WolverineOptions UseBifrostStepExecution(
@@ -307,30 +319,40 @@ namespace Bifrost.Durable.Workflow
             WolverineOptions options) =>
             (services, dataSource, dataSourceFactory, connectionString, configureDataSource, schemas, configureWorkflow, roleChecks, polling) =>
             {
+                var storage = WorkflowStorage(dataSource, dataSourceFactory, connectionString, configureDataSource, schemas, polling);
+                options.UseBifrostDurableWorkflow(configureWorkflow, roleChecks, storage, polling);
                 if (dataSource is { } callerDataSource)
                 {
-                    options.UseBifrostDurableWorkflow(_ => callerDataSource, schemas, configureWorkflow, roleChecks);
                     DurableWorkflowRegistration.UseCallerDataSource(services, callerDataSource);
-                }
-                else if (dataSourceFactory is { } containerFactory)
-                {
-                    options.UseBifrostDurableWorkflow(containerFactory, schemas, configureWorkflow, roleChecks);
-                }
-                else
-                {
-                    string connection = DurableWorkflowRegistration.SizeConnectionPool(connectionString!, Math.Min(128, polling.MaxOwned));
-                    if (configureDataSource is { } dataSourceCallback)
-                    {
-                        options.UseBifrostDurableWorkflow(connection, dataSourceCallback, schemas, configureWorkflow, roleChecks);
-                    }
-                    else
-                    {
-                        options.UseBifrostDurableWorkflow(connection, schemas, configureWorkflow, roleChecks);
-                    }
                 }
 
                 options.UseBifrostWorkflowSupervisor(polling);
             };
+
+        private static Action<WolverineOptions> WorkflowStorage(
+            NpgsqlDataSource? dataSource,
+            Func<IServiceProvider, NpgsqlDataSource>? dataSourceFactory,
+            string? connectionString,
+            Action<IServiceProvider, NpgsqlDataSourceBuilder>? configureDataSource,
+            DurableWorkflowSchemas schemas,
+            SupervisorPollingPolicy polling)
+        {
+            if (dataSource is not null)
+            {
+                dataSourceFactory = _ => dataSource;
+            }
+
+            if (dataSourceFactory is { } factory)
+            {
+                return storage => storage.UseBifrostWorkflowPostgresql(factory, schemas);
+            }
+
+            ArgumentNullException.ThrowIfNull(connectionString);
+            string connection = DurableWorkflowRegistration.SizeConnectionPool(connectionString, Math.Min(128, polling.MaxOwned));
+            return configureDataSource is { } configure
+                ? storage => storage.UseBifrostWorkflowPostgresql(connection, configure, schemas)
+                : storage => storage.UseBifrostWorkflowPostgresql(connection, schemas);
+        }
     }
 }
 

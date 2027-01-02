@@ -237,6 +237,26 @@ public sealed partial class ServerDeploymentRegistryTests
         await Assert.That(await CountAsync(db.ConnectionString, "SELECT count(*) FROM bifrost_server.workflow_slot WHERE tenant = $1", PortableTenant)).IsEqualTo(0L);
     }
 
+    /// <summary>Each pool registers its retry lane during construction. Its owner must exist
+    /// before the first lane is created and support shutdown before the host starts.</summary>
+    [Test]
+    public async Task RuntimeOwnsEveryRetryLaneBeforeStartingTheFirstDispatcher()
+    {
+        await using var services = new ServiceCollection()
+            .AddLogging()
+            .AddBifrostServer("Host=127.0.0.1;Database=unused", static options =>
+            {
+                options.AllowEphemeralSigningKey = true;
+                options.AddPool("side", 2);
+            })
+            .BuildServiceProvider();
+        var runtime = services.GetRequiredService<ServerWorkflowRuntime>();
+
+        await Assert.That(runtime.ServedPools.ToArray()).IsEquivalentTo(new[] { "default", "side" });
+        await runtime.DisposeTimersAsync();
+        await runtime.DisposeTimersAsync();
+    }
+
     /// <summary>
     /// A pool is added once, with a capacity of at least one, and the default pool cannot be added again: the server
     /// refuses such options when it registers.

@@ -198,7 +198,12 @@ internal sealed class ServerProgram
         this.Activation = activation;
         this.Catalog = catalog;
         this.functions = functions;
+        this.UsesSleepTargets = service.Graph.Workflows.Any(static workflow =>
+            workflow.Nodes.Any(static node => node is { Kind: NodeKind.Sleep, Function.OutputSchema: PlatformSchemas.Instant }));
     }
+
+    /// <summary>Gets a value indicating whether this program must plan against a database clock sample.</summary>
+    internal bool UsesSleepTargets { get; }
 
     /// <summary>Gets the tenant that published the program.</summary>
     internal string Tenant { get; }
@@ -291,7 +296,7 @@ internal sealed class ServerProgram
         var planned = DurableCoordinator.PlanResolvedKernelCursorStatic(
             execution, routes: null, expectedRunRevision: 0, run, cursor.Node, cursor.State, cursor.Iterations, now, terminalEndNode: cursor.End)
             ?? throw new InvalidOperationException("The entry of the workflow has no plan.");
-        return this.AttachTerminalEmission(run, expectedRevision: 0, planned, now, throwOnProjectionFailure: true)!;
+        return this.AttachTerminalEmission(run, expectedRevision: 0, planned, now)!;
     }
 
     /// <summary>
@@ -359,12 +364,14 @@ internal sealed class ServerProgram
             using var budget = DurableCoordinator.BeginTransitionBudget(execution.Bindings);
             if (node is not null)
             {
-                return DurableCoordinator.PlanResolvedKernelCursorStatic(execution, routes: null, expectedRevision, run, node, state, loops, now);
+                var positioned = DurableCoordinator.PlanResolvedKernelCursorStatic(execution, routes: null, expectedRevision, run, node, state, loops, now);
+                return this.AttachTerminalEmission(run, expectedRevision, positioned, now);
             }
 
             var entry = DurableCoordinator.ResolveKernelCursorStatic(execution, execution.Table.Entry, state, loops);
-            return DurableCoordinator.PlanResolvedKernelCursorStatic(
+            var first = DurableCoordinator.PlanResolvedKernelCursorStatic(
                 execution, routes: null, expectedRevision, run, entry.Node, entry.State, entry.Iterations, now, terminalEndNode: entry.End);
+            return this.AttachTerminalEmission(run, expectedRevision, first, now);
         }
         catch (Exception error) when (error is not OperationCanceledException)
         {
@@ -480,7 +487,7 @@ internal sealed class ServerProgram
             transition.Carry([record]);
         }
 
-        return this.AttachTerminalEmission(run, expectedRevision, transition, now, throwOnProjectionFailure: false);
+        return this.AttachTerminalEmission(run, expectedRevision, transition, now, WorkflowKernel.DecisionInputKind.Job, invocationId.ToString("N"));
     }
 
     /// <summary>
@@ -578,9 +585,7 @@ internal sealed class ServerProgram
             run,
             expectedRevision,
             DurableCoordinator.PlanEmbeddedKernelSignalConsumed(
-                this.Catalog, routes: null, run, expectedRevision, node, state, loops, runOriginJson: null, payload, now, deliveryId),
-            now,
-            throwOnProjectionFailure: false);
+                this.Catalog, routes: null, run, expectedRevision, node, state, loops, runOriginJson: null, payload, now, deliveryId), now, WorkflowKernel.DecisionInputKind.Signal, deliveryId);
 
     /// <summary>Plans the transition of an approval decision or of an approval timeout (DR-4, DR-5).</summary>
     /// <param name="run">The run.</param>
@@ -597,9 +602,7 @@ internal sealed class ServerProgram
             run,
             expectedRevision,
             DurableCoordinator.PlanEmbeddedKernelApprovalDecision(
-                this.Catalog, routes: null, run, expectedRevision, node, state, loops, runOriginJson: null, outcome, now),
-            now,
-            throwOnProjectionFailure: false);
+                this.Catalog, routes: null, run, expectedRevision, node, state, loops, runOriginJson: null, outcome, now), now, WorkflowKernel.DecisionInputKind.Approval, node);
 
     /// <summary>Plans the transition of a due sleep or of a signal timeout (DR-4, DR-5).</summary>
     /// <param name="due">The claimed wake, with the deployment id that the run stores.</param>
@@ -621,7 +624,7 @@ internal sealed class ServerProgram
         {
             ActivationId = this.Activation.Manifest.Identity,
         };
-        return this.AttachTerminalEmission(identity, due.Revision, transition, now, throwOnProjectionFailure: true);
+        return this.AttachTerminalEmission(identity, due.Revision, transition, now, WorkflowKernel.DecisionInputKind.Timer);
     }
 
     private DurableCoordinator.EmbeddedKernelTransition? AttachTerminalEmission(
@@ -629,7 +632,8 @@ internal sealed class ServerProgram
         int expectedRevision,
         DurableCoordinator.EmbeddedKernelTransition? transition,
         DateTimeOffset now,
-        bool throwOnProjectionFailure)
+        WorkflowKernel.DecisionInputKind kind = WorkflowKernel.DecisionInputKind.Position,
+        string? inputId = null)
     {
         if (transition is null
             || transition.Failure is not null
@@ -641,42 +645,42 @@ internal sealed class ServerProgram
             return transition;
         }
 
-        int committedRevision = expectedRevision + 1;
-        Guid emissionId = WorkflowEmissionReceipt.Key(run, committedRevision, endNode, arm: null);
-        Guid runDocId = WorkflowRunDocument.Key(run);
-        var completion = new CompletionReceipt(
-            emissionId,
-            runDocId,
-            run.Tenant,
-            run.Scope,
-            run.Generation,
-            run.Workflow,
-            run.GraphDigest,
-            this.Activation.Manifest.Identity,
-            endNode,
-            committedRevision,
-            Approval: null,
-            InvocationId: null,
-            WorkId: null,
-            OutcomeRevision: null,
-            ChildCallId: null);
+        try
+        {
+            var execution = DurableCoordinator.CreateKernelExecutionStatic(this.Catalog, run, null, now)
+                ?? throw new InvalidOperationException("The terminal program is no longer available.");
+            var arrival = EmbeddedWorkflowKernelStore.BuildKernelTerminalArrival(
+                execution, run, checked(expectedRevision + 1), transition.StateElement, transition.LoopIterations,
+                endNode, transition.TerminalApproval, transition.TerminalApprovalGrant, transition.TerminalDispatch, transition.TerminalChildCall);
+            var completion = arrival.ToCompletion(this.Activation, portable: true);
+            transition.Carry([this.ProjectEmission(transition, emit, completion)]);
+            return transition;
+        }
+        catch (Exception error) when (error is not OperationCanceledException)
+        {
+            return transition.ToReviewDecision(
+                expectedRevision, runOriginJson: null,
+                WorkflowKernel.DecisionFailure.Of(error, kind, endNode, inputId ?? endNode), now);
+        }
+    }
+
+    private WorkflowKernel.KernelSideRecord ProjectEmission(
+        DurableCoordinator.EmbeddedKernelTransition transition, TerminalEmission emit, CompletionReceipt completion)
+    {
+        Guid emissionId = completion.EmissionId;
         JsonElement receiptArg = PortableInputs.Receipt(completion);
         var (projected, projectionError) = WorkflowCodeGateway.Invoke(this.functions, emit.Projection, [transition.StateElement, receiptArg], "terminal-projection").Match(
             static value => (value, (WorkflowCodeFailure?)null),
             static failure => (default(JsonElement), (WorkflowCodeFailure?)failure));
         if (projectionError is { } failed)
         {
-            if (throwOnProjectionFailure)
-            {
-                failed.Throw();
-            }
-
-            return BuildProjectionReviewTransition(expectedRevision, committedRevision, endNode, transition, failed, now);
+            failed.Throw();
         }
 
         string payloadJson = projected.GetRawText();
         string payloadDigest = Utf8Sha256.HexLower(payloadJson);
-        string codecDigest = this.SchemaDigest(emit.Projection.OutputSchema) ?? string.Empty;
+        string codecDigest = this.SchemaDigest(emit.Projection.OutputSchema)
+            ?? throw new InvalidOperationException("The terminal projection has no registered schema.");
         var receipt = new WorkflowEmissionReceipt(
             emissionId,
             completion,
@@ -686,33 +690,15 @@ internal sealed class ServerProgram
             payloadDigest,
             payloadJson);
         string receiptJson = JsonSerializer.Serialize(receipt, DurableWebJsonContext.Default.WorkflowEmissionReceipt);
-        transition.Carry([WorkflowKernel.KernelSideRecord.TerminalMessage(
+        return WorkflowKernel.KernelSideRecord.TerminalMessage(
             emissionId,
             emit.MessageVersion,
-            endNode,
+            completion.End,
             emit.Projection.OutputSchema,
             codecDigest,
             payloadDigest,
-            receiptJson)]);
-        return transition;
+            receiptJson);
     }
-
-    private static DurableCoordinator.EmbeddedKernelTransition BuildProjectionReviewTransition(
-        int expectedRevision,
-        int committedRevision,
-        string endNode,
-        DurableCoordinator.EmbeddedKernelTransition transition,
-        WorkflowCodeFailure failed,
-        DateTimeOffset now) =>
-        transition.ToReviewDecision(
-            expectedRevision,
-            runOriginJson: null,
-            WorkflowKernel.DecisionFailure.Of(
-                failed.Exception,
-                WorkflowKernel.DecisionInputKind.Position,
-                endNode,
-                "terminal-projection:" + committedRevision.ToString(CultureInfo.InvariantCulture)),
-            now);
 
     /// <summary>
     /// Decides on the payload of a signal for a run of the program (DR-5): it must fit the payload schema that the

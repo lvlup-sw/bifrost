@@ -217,6 +217,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
         var deferredOrd = new List<PendingFusedStepHandoff>();
         var deferredRec = new List<PendingFusedStepHandoff>();
         var seenKeys = new HashSet<(string, string, int, string)>();
+        bool previousSlotLate = false;
         while (true)
         {
             if (!this.IsActiveAndQueuedBelowRoundMinimum())
@@ -226,7 +227,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                     SampleHandoffLane);
             }
 
-            await this.PaceHandoffRoundCouplingAsync();
+            previousSlotLate = await this.PaceHandoffRoundCouplingAsync(previousSlotLate);
 
             if (!this.TryDequeueFusedHandoffBatch(batch, deferredOrd, deferredRec, seenKeys, out bool shouldExit))
             {
@@ -254,32 +255,49 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
         }
     }
 
-    private async Task PaceHandoffRoundCouplingAsync()
+    /// <summary>
+    /// When a loaded embedded slot commit outlasts its window, the step lane can flush two small groups
+    /// instead of one. Give the next such commit one extra window. A completed commit resets the hint,
+    /// and the short limit for recovery and server traffic never grows.
+    /// </summary>
+    internal static async ValueTask<bool> WaitForHandoffSlotAsync(
+        TaskCompletionSource<bool> slot,
+        int capMilliseconds,
+        bool previousLate,
+        TimeProvider? clock = null)
+    {
+        bool loaded = capMilliseconds > LaneRoundCapMilliseconds;
+        int limit = loaded && previousLate ? checked(2 * capMilliseconds) : capMilliseconds;
+        await WaitForRoundAsync(slot, limit, clock);
+        return loaded && !slot.Task.IsCompleted;
+    }
+
+    private async Task<bool> PaceHandoffRoundCouplingAsync(bool previousSlotLate)
     {
         if (this.IsActiveAndQueuedBelowRoundCoupling())
         {
-            return;
+            return false;
         }
 
-        Task? roundTask = Volatile.Read(ref this.slotRound)?.Task;
-        if (roundTask is not { IsCompleted: false } || !this.HasQueuedHandoffs())
+        var inFlightSlot = Volatile.Read(ref this.slotRound);
+        if (inFlightSlot is not { Task.IsCompleted: false } || !this.HasQueuedHandoffs(out bool hasRecovery))
         {
-            return;
+            return false;
         }
 
-        using var roundDelayCts = new CancellationTokenSource();
-        Task completedRound = await Task.WhenAny(roundTask, Task.Delay(LaneRoundCapMilliseconds, roundDelayCts.Token));
-        if (ReferenceEquals(completedRound, roundTask))
-        {
-            await roundDelayCts.CancelAsync();
-        }
+        bool late = await WaitForHandoffSlotAsync(
+            inFlightSlot,
+            this.CoupledRoundCap(hasRecovery),
+            previousSlotLate);
 
-        if (!this.IsActiveAndQueuedBelowRoundMinimum() && this.HasQueuedHandoffs())
+        if (!this.IsActiveAndQueuedBelowRoundMinimum() && this.HasQueuedHandoffs(out _))
         {
             await this.PaceAdaptiveLaneAsync(
                 Volatile.Read(ref this.lastHandoffBatchCount),
                 SampleHandoffLane);
         }
+
+        return late;
     }
 
     private bool TryDequeueFusedHandoffBatch(

@@ -142,6 +142,80 @@ public sealed class WorkflowKernelLaneProtocolTests
         await Assert.That(next[0].CurrentNode).IsEqualTo("nap");
     }
 
+    /// <summary>Returning starts can join a terminal commit even if the start queue was empty at the flush boundary.</summary>
+    [Test]
+    public async Task ReturningStartsWakeTheBatchAndAnEarlierWakeCannotReleaseItsSuccessor()
+    {
+        var clock = new Microsoft.Extensions.Time.Testing.FakeTimeProvider();
+        var first = new WorkflowKernel<LanePayload, LaneSnapshot>.StartBatchWait(16);
+        var fill = first.WaitAsync(clock).AsTask();
+        first.Observe(0, 16, recovery: false);
+        first.Observe(15, 16, recovery: false);
+        await Assert.That(fill.IsCompleted).IsFalse();
+        first.Observe(16, 16, recovery: false);
+        await fill.WaitAsync(TestTiming.Deadline(TimeSpan.FromSeconds(10)));
+
+        var next = new WorkflowKernel<LanePayload, LaneSnapshot>.StartBatchWait(16);
+        var deadline = next.WaitAsync(clock).AsTask();
+        first.Observe(16, 16, recovery: true);
+        clock.Advance(TimeSpan.FromMicroseconds(900));
+        await Assert.That(deadline.IsCompleted).IsFalse();
+        clock.Advance(TimeSpan.FromMicroseconds(100));
+        await deadline.WaitAsync(TestTiming.Deadline(TimeSpan.FromSeconds(10)));
+    }
+
+    /// <summary>Only a late loaded commit can extend the next wait. Completion and a recovery round clear the hint.</summary>
+    [Test]
+    public async Task HandoffWaitAdaptsOnlyAfterALateLoadedSlotCommit()
+    {
+        var clock = new Microsoft.Extensions.Time.Testing.FakeTimeProvider();
+        var limit = TestTiming.Deadline(TimeSpan.FromSeconds(10));
+        var first = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var ordinary = WorkflowKernel<LanePayload, LaneSnapshot>.WaitForHandoffSlotAsync(first, 12, false, clock).AsTask();
+        clock.Advance(TimeSpan.FromMilliseconds(11));
+        await Assert.That(ordinary.IsCompleted).IsFalse();
+        clock.Advance(TimeSpan.FromMilliseconds(1));
+        bool late = await ordinary.WaitAsync(limit);
+        await Assert.That(late).IsTrue();
+        await Assert.That(first.Task.IsCompleted).IsFalse();
+
+        var second = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var joined = WorkflowKernel<LanePayload, LaneSnapshot>.WaitForHandoffSlotAsync(second, 12, late, clock).AsTask();
+        first.SetResult(true);
+        clock.Advance(TimeSpan.FromMilliseconds(13));
+        await Assert.That(joined.IsCompleted).IsFalse();
+        second.SetResult(true);
+        await Assert.That(await joined.WaitAsync(limit)).IsFalse();
+
+        var pending = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var capped = WorkflowKernel<LanePayload, LaneSnapshot>.WaitForHandoffSlotAsync(pending, 12, late, clock).AsTask();
+        clock.Advance(TimeSpan.FromMilliseconds(23));
+        await Assert.That(capped.IsCompleted).IsFalse();
+        clock.Advance(TimeSpan.FromMilliseconds(1));
+        await Assert.That(await capped.WaitAsync(limit)).IsTrue();
+
+        int shortCap = WorkflowKernel.LaneRoundCapMilliseconds;
+        var urgent = WorkflowKernel<LanePayload, LaneSnapshot>.WaitForHandoffSlotAsync(pending, shortCap, late, clock).AsTask();
+        clock.Advance(TimeSpan.FromMilliseconds(shortCap));
+        await Assert.That(await urgent.WaitAsync(limit)).IsFalse();
+        await Assert.That(pending.Task.IsCompleted).IsFalse();
+    }
+
+    /// <summary>Do not hold recovered work or a full batch behind new arrivals. A wake before awaiting is retained.</summary>
+    /// <param name="terminals">The number of ordinary completions waiting.</param>
+    /// <param name="recovery">Whether a recovered attempt is waiting.</param>
+    [Test]
+    [Arguments(1, true)]
+    [Arguments(128, false)]
+    public async Task RecoveryOrFullTerminalBatchWakesTheSlotWriterImmediately(int terminals, bool recovery)
+    {
+        var wait = new WorkflowKernel<LanePayload, LaneSnapshot>.StartBatchWait(16);
+        wait.Observe(0, terminals, recovery);
+        var ready = wait.WaitAsync(new Microsoft.Extensions.Time.Testing.FakeTimeProvider());
+        await Assert.That(ready.IsCompletedSuccessfully).IsTrue();
+        await ready;
+    }
+
     /// <summary>
     /// The depth test of lane pacing returns while another thread holds the lock of each of the four lanes. The earlier
     /// form took three of those locks, so it waited here. Detects: a lane that holds its lock delays the pacing of the
@@ -202,14 +276,15 @@ public sealed class WorkflowKernelLaneProtocolTests
     /// <summary>
     /// Thirty-two fork arms finish in one slot-lane flush, each with its settlement as a side record. The flush is one
     /// exchange. The barrier counts the batch one time and reaches zero, each arm has one outcome row, and the parent
-    /// gets one run-ready row. The broken control uses a store copy that counts a batch as one arm: the barrier then
+    /// gets one inline claim or one remote run-ready row. The broken control counts the batch as one arm. Its barrier
     /// stays at 31 and the parent is never woken, so the same checks fail. Detects: arms that settle together are
     /// counted one by one against one snapshot, and the parent never joins (defect B-2 for forks).
     /// </summary>
     [Test]
-    [Arguments(false)]
-    [Arguments(true)]
-    public async Task ThirtyTwoArmsThatSettleInOneFlushJoinOnce(bool brokenStore)
+    [Arguments(false, false)]
+    [Arguments(false, true)]
+    [Arguments(true, false)]
+    public async Task ThirtyTwoArmsThatSettleInOneFlushJoinOnce(bool brokenStore, bool remoteParent)
     {
         await using var db = await LaneDatabase.CreateAsync();
         if (brokenStore)
@@ -237,6 +312,11 @@ public sealed class WorkflowKernelLaneProtocolTests
                 ARRAY(SELECT kt.u(2000 + i) FROM unnest(arms.idx) AS i), array_fill('p1'::text, ARRAY[32]), array_fill(''::text, ARRAY[32]),
                 array_fill(''::text, ARRAY[32]), NULL)
             """)).IsEqualTo("1:2:32");
+        if (remoteParent)
+        {
+            await db.ExecuteAsync("UPDATE bifrost_server.workflow_join_barrier SET pool = 'p2'");
+        }
+
         await Assert.That(await db.TextAsync(
             "SELECT count(*)::text FROM bifrost_server.claim_queued_leases_v2('p1', 100, 100, 64, 64, interval '1 minute', 64, 'fifo:1', false, '')"))
             .IsEqualTo("32");
@@ -274,14 +354,23 @@ public sealed class WorkflowKernelLaneProtocolTests
                 || ' ' || COALESCE((SELECT string_agg(scope || '=' || queue_kind, ',') FROM bifrost_server.workflow_queue), 'none')
                 || ' ' || (SELECT count(*) FROM bifrost_server.workflow_run WHERE scope LIKE 'p/%' AND status = 'Completed')
             """);
-        if (brokenStore)
+        if (brokenStore || remoteParent)
         {
-            await Assert.That(settled).IsEqualTo("31/false 32 none 32");
+            await Assert.That(settled).IsEqualTo(brokenStore ? "31/false 32 none 32" : "0/false 32 p=6 32");
+            await Assert.That(kernel.InlineJoins).IsEmpty();
+            await Assert.That(await db.TextAsync(
+                "SELECT count(*)::text FROM bifrost_server.workflow_join_barrier WHERE inline_claim_until IS NOT NULL")).IsEqualTo("0");
+            return;
         }
-        else
-        {
-            await Assert.That(settled).IsEqualTo("0/false 32 p=6 32");
-        }
+
+        await Assert.That(settled).IsEqualTo("0/false 32 none 32");
+        await Assert.That(kernel.InlineJoins.Count).IsEqualTo(1);
+        var claim = kernel.InlineJoins.Single();
+        await Assert.That(claim.Parent.Scope).IsEqualTo("p");
+        await Assert.That(claim.Barrier).IsEqualTo(barrier);
+        await Assert.That(claim.Revision).IsEqualTo(2);
+        await Assert.That(await db.TextAsync(
+            "SELECT count(*)::text FROM bifrost_server.workflow_join_barrier WHERE inline_claim_until > clock_timestamp()")).IsEqualTo("1");
     }
 
     /// <summary>
@@ -1918,6 +2007,8 @@ public sealed class WorkflowKernelLaneProtocolTests
 
         internal bool ReturnedFaulted { get; private set; }
 
+        internal ConcurrentQueue<WorkflowKernel.InlineJoin> InlineJoins { get; } = new();
+
         internal int FlushCount => Volatile.Read(ref this.flushCount);
 
         /// <summary>Gets a value indicating whether the continuation lane runs in wait mode: the broken control.</summary>
@@ -2009,18 +2100,25 @@ public sealed class WorkflowKernelLaneProtocolTests
             return next?.NextGrant;
         }
 
-        internal Task<bool> FinishAsync(LeasedRun run, IReadOnlyList<WorkflowKernel.KernelSideRecord>? sideRecords)
+        internal async Task<bool> FinishAsync(LeasedRun run, IReadOnlyList<WorkflowKernel.KernelSideRecord>? sideRecords)
         {
             var (grant, lease) = Claim(run, token: null);
-            return this.EnqueueFusedTerminalStepAsync(
+            var transition = new LaneTransition(run.Revision, nextNode: null, "Completed", sideRecords);
+            bool applied = await this.EnqueueFusedTerminalStepAsync(
                 grant,
                 grant,
                 lease,
                 new Run(Workflow, 1, run.Scope, "dep", "digest", run.Generation),
                 previousResultReference: string.Empty,
-                new LaneTransition(run.Revision, nextNode: null, "Completed", sideRecords),
+                transition,
                 fromDispatcherWorker: false,
                 CancellationToken.None);
+            if (applied && transition.CommittedJoin is { } claim)
+            {
+                this.InlineJoins.Enqueue(claim);
+            }
+
+            return applied;
         }
 
         /// <summary>Finishes a run that holds a local place: the root grant carries the place, so the finish gives it back or passes it on.</summary>

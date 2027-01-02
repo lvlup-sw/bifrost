@@ -456,11 +456,17 @@ public sealed class ZeroArrowPrimitivesTests
     public async Task BoundedJsonChargesCommittedBytesAndRejectsTheNextByte()
     {
         using var exact = PooledJsonWriterScope.RentBounded(8);
-        exact.Writer.WriteStringValue("<");
+        exact.Writer.WriteStringValue("\u0001");
         exact.Writer.Flush();
-        await Assert.That(Encoding.UTF8.GetString(exact.WrittenSpan)).IsEqualTo("\"\\u003C\"");
+        await Assert.That(Encoding.UTF8.GetString(exact.WrittenSpan)).IsEqualTo("\"\\u0001\"");
         await Assert.That(Overflow).Throws<InvalidDataException>();
         await Assert.That(exact.WrittenCount).IsEqualTo(8);
+
+        using var literal = PooledJsonWriterScope.RentBounded(8);
+        literal.Writer.WriteStringValue("<");
+        literal.Writer.Flush();
+        await Assert.That(Encoding.UTF8.GetString(literal.WrittenSpan)).IsEqualTo("\"\\u003C\"");
+        await Assert.That(literal.WrittenCount).IsEqualTo(8);
 
         using var small = PooledJsonWriterScope.RentBounded(1);
         small.Writer.WriteNumberValue(1);
@@ -470,7 +476,7 @@ public sealed class ZeroArrowPrimitivesTests
         static void Overflow()
         {
             using var overflow = PooledJsonWriterScope.RentBounded(7);
-            overflow.Writer.WriteStringValue("<");
+            overflow.Writer.WriteStringValue("\u0001");
             overflow.Writer.Flush();
         }
     }
@@ -1168,6 +1174,33 @@ public sealed class ZeroArrowPrimitivesTests
         await Assert.That(waiting.IsCompleted).IsFalse();
         signal.Notify();
         await Assert.That(await waiting).IsEqualTo(1L);
+    }
+
+    [Test]
+    public async Task KeyedAsyncMutex_TryAcquireShardsBusyPoolsAndEvictsFailedAttempts()
+    {
+        using var keyed = new KeyedAsyncMutex<string>(StringComparer.Ordinal);
+        using (var busy = await keyed.AcquireAsync("slow"))
+        {
+            await Assert.That(keyed.TryAcquire("slow", out _)).IsFalse();
+            bool separate = keyed.TryAcquire("fast", out var fast);
+            using (fast)
+            {
+                await Assert.That(separate).IsTrue();
+                await Assert.That(keyed.ActiveKeyCount).IsEqualTo(2);
+            }
+
+            await Assert.That(keyed.ActiveKeyCount).IsEqualTo(1);
+        }
+
+        await Assert.That(keyed.ActiveKeyCount).IsEqualTo(0);
+        bool returned = keyed.TryAcquire("slow", out var next);
+        using (next)
+        {
+            await Assert.That(returned).IsTrue();
+        }
+
+        await Assert.That(keyed.ActiveKeyCount).IsEqualTo(0);
     }
 
     [Test]

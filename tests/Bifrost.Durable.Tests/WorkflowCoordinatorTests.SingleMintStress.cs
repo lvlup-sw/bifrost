@@ -21,13 +21,14 @@ public sealed partial class WorkflowCoordinatorTests
     /// <summary>
     /// Races concurrent 3-step fused runs against continuous reclaim sweeps on a pure-kernel pool,
     /// proving zero duplicate handler entries, zero dual-pump slot steals, and clean token release (PR 0.2, #770 Rank 1).
+    /// The release check sets BIFROST_SINGLE_MINT_STRESS=1 to verify 10,000 runs on one live host.
     /// </summary>
     [Test]
     [NotInParallel]
     [Timeout(120_000)]
     public async Task FusedThreeStepRunsUnderConcurrentReclaimSweepsHaveZeroDuplicateEntries(CancellationToken token)
     {
-        const int runCount = 256;
+        int runCount = Environment.GetEnvironmentVariable("BIFROST_SINGLE_MINT_STRESS") == "1" ? 10_000 : 256;
         string schema = "p" + Guid.NewGuid().ToString("N");
         var stepEntries = new ConcurrentDictionary<Guid, int>();
         int[] duplicateEntries = [0];
@@ -53,6 +54,7 @@ public sealed partial class WorkflowCoordinatorTests
             var handle = new WorkflowHandle<int>("durable-proof", "flow", 1, Schema);
             await RunSingleMintWorkloadUnderSweepStormAsync(host, kernel, handle, runCount, token);
 
+            await WriteSingleMintEvidenceAsync(runCount, stepEntries.Count, duplicateEntries[0], kernel.GrantRegistry.ActiveCount, token);
             await Assert.That(Volatile.Read(ref duplicateEntries[0])).IsEqualTo(0);
             await Assert.That(stepEntries.Count).IsEqualTo(runCount * 3);
             await Assert.That(kernel.GrantRegistry.ActiveCount).IsEqualTo(0);
@@ -97,6 +99,18 @@ public sealed partial class WorkflowCoordinatorTests
             await Assert.That(settled.TerminalOutcome).IsEqualTo(EdgeKind.Success);
             await Assert.That(settled.State.GetInt32()).IsEqualTo(RunIndexInitial(i) + 30);
         }
+    }
+
+    private static async Task WriteSingleMintEvidenceAsync(int runs, int entries, int duplicates, int active, CancellationToken token)
+    {
+        if (Environment.GetEnvironmentVariable("BIFROST_EVIDENCE") is not { Length: > 0 } output)
+        {
+            return;
+        }
+
+        Directory.CreateDirectory(output);
+        await File.WriteAllTextAsync(Path.Combine(output, "single-mint.csv"),
+            FormattableString.Invariant($"runs,steps,duplicates,active\n{runs},{entries},{duplicates},{active}\n"), token);
     }
 
     private static ValueTask<int> RecordStepEntry(

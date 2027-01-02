@@ -507,8 +507,8 @@ internal abstract partial class WorkflowKernel
             this.ExecuteRetryRotationBatchAsync,
             maxBatchSize: 64,
             maxConcurrency: 2,
-            minLinger: TimeSpan.Zero,
-            maxLinger: TimeSpan.FromMicroseconds(500));
+            minLinger: TimeSpan.FromMilliseconds(1),
+            maxLinger: TimeSpan.FromMilliseconds(1));
 
     internal ValueTask<AllocationLease?> TryRotateKernelLeaseForRetryAsync(
         AllocatedWorkGrant grant,

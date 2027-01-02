@@ -448,6 +448,12 @@ internal static partial class EmbeddedWorkflowKernelStore
             return true;
         }
 
+        await using var gate = new NpgsqlCommand(
+            "SELECT pg_advisory_xact_lock(hashtextextended('workflow/admission/' || $1::text, 0))",
+            connection,
+            transaction);
+        PgParamBuilder.For(gate.Parameters).Text(pool);
+        await gate.ExecuteNonQueryAsync(cancellationToken);
         await using var poolLock = new NpgsqlCommand(
             "SELECT 1 FROM bifrost_allocation.pool WHERE pool = $1 FOR NO KEY UPDATE",
             connection,

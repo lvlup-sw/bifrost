@@ -877,7 +877,7 @@ internal static class LockWaitHarness
     /// the write's blocker. Follow the chain back to the holder, retaining the original writer and its SQL.
     /// The union visits each writer and blocker pair once, even if the server is resolving a deadlock.
     /// </summary>
-    private static async Task<(IReadOnlyList<int> ProcessIds, IReadOnlyList<string> Statements)> BlockedByAsync(
+    internal static async Task<(IReadOnlyList<int> ProcessIds, IReadOnlyList<string> Statements)> BlockedByAsync(
         NpgsqlConnection connection,
         int holderProcessId,
         string? blockedStatement,
