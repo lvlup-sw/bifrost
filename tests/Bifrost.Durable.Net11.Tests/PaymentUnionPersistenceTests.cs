@@ -101,7 +101,11 @@ public sealed class Net11PaymentWorkflow : Workflow<Net11PaymentOrder>
     ];
 
     private static Destination Choose(Net11PaymentOrder order) =>
+#if NET11_0_OR_GREATER
+        order.Decision switch
+#else
         order.Decision.Value switch
+#endif
         {
             Net11PaymentAuthorization => Destination.Accept,
             Net11PaymentDecline => Destination.Decline,
