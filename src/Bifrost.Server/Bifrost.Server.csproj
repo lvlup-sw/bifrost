@@ -13,6 +13,7 @@
   <ItemGroup>
     <None Include="README.md" Pack="true" PackagePath="/" />
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <PackageReference Include="Microsoft.Extensions.Caching.Hybrid" />
     <PackageReference Include="Microsoft.Extensions.Http.Resilience" />
     <ProjectReference Include="../Bifrost.Contracts/Bifrost.Contracts.csproj" />
     <ProjectReference Include="../Bifrost.Platform.Contracts/Bifrost.Platform.Contracts.csproj" PrivateAssets="all" />

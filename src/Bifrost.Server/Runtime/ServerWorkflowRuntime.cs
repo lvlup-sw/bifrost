@@ -2115,6 +2115,7 @@ public sealed partial class ServerWorkflowRuntime
 
     private void PulseAttachWaiters(string tenant, string workflowName, int workflowVersion, string scope)
     {
+        this.EvictObservedSnapshotDetached(tenant, workflowName, workflowVersion, scope);
         if (this.attachWaiters.TryRemove((tenant, workflowName, workflowVersion, scope), out var tcs))
         {
             tcs.TrySetResult(true);
@@ -2469,6 +2470,7 @@ public sealed partial class ServerWorkflowRuntime
         if (inserted)
         {
             this.RememberStartedWorkflowRun(tenant, workflowName, workflowVersion, scope);
+            await this.EvictObservedSnapshotAsync(tenant, workflowName, workflowVersion, scope);
             return (await this.QueryWorkflowStateAsync(tenant, workflowName, workflowVersion, scope, cancellationToken))!;
         }
 
@@ -2816,14 +2818,20 @@ public sealed partial class ServerWorkflowRuntime
             WorkflowKernel.StepLeaseClaim? claim = requiredWorkId is { } work && requiredLeaseId is { } lease
                 ? new WorkflowKernel.StepLeaseClaim(WorkflowKernel.WorkId.From(work), WorkflowKernel.LeaseId.From(lease))
                 : null;
-            return await this.EnterWaitAsync(tenant, run, expectedRevision, continuation, claim, cancellationToken, planned);
+            bool enteredWait = await this.EnterWaitAsync(tenant, run, expectedRevision, continuation, claim, cancellationToken, planned);
+            if (enteredWait)
+            {
+                await this.EvictObservedSnapshotAsync(tenant, run.WorkflowName, run.WorkflowVersion, run.Scope);
+            }
+
+            return enteredWait;
         }
 
         bool hasStagedDispatch = continuation.NextDispatch is not null && continuation.NextNode is not null;
         using var checkpoint = new CheckpointPublication(hasStagedDispatch);
         try
         {
-            return await this.LaneOf(planned?.Pool).Kernel.EnqueueContinuationCasCommitAsync(
+            bool committed = await this.LaneOf(planned?.Pool).Kernel.EnqueueContinuationCasCommitAsync(
                 tenant,
                 run,
                 expectedRevision,
@@ -2831,6 +2839,12 @@ public sealed partial class ServerWorkflowRuntime
                 requiredWorkId,
                 requiredLeaseId,
                 cancellationToken);
+            if (committed)
+            {
+                await this.EvictObservedSnapshotAsync(tenant, run.WorkflowName, run.WorkflowVersion, run.Scope);
+            }
+
+            return committed;
         }
         catch (Exception) when (hasStagedDispatch)
         {
@@ -3081,8 +3095,11 @@ public sealed partial class ServerWorkflowRuntime
     internal bool KnowsStartedWorkflowRun(string tenant, ServerWorkflowStartRequest request) =>
         this.knownStartedRuns.TryGet((tenant, request.WorkflowName, request.WorkflowVersion, request.Scope), out _);
 
-    internal void RememberStartedWorkflowRun(string tenant, string workflowName, int workflowVersion, string scope) =>
+    internal void RememberStartedWorkflowRun(string tenant, string workflowName, int workflowVersion, string scope)
+    {
         this.knownStartedRuns.AddOrUpdate((tenant, workflowName, workflowVersion, scope), 1);
+        this.EvictObservedSnapshotDetached(tenant, workflowName, workflowVersion, scope);
+    }
 
     /// <summary>
     /// Synthesizes step-level execution history for a workflow run directly from <c>bifrost_server.workflow_checkpoint</c>

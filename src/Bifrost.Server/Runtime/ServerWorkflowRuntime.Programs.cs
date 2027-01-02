@@ -491,21 +491,10 @@ public sealed partial class ServerWorkflowRuntime
         planned.WaitPool = ReferenceEquals(lane, this.defaultLane) ? null : lane.Name;
         for (int round = 1; ; round++)
         {
-            if (planned.Continuation is { NextNode: { Length: > 0 }, NextDispatch: { } nextDispatch } &&
-                string.IsNullOrEmpty(nextDispatch.FairnessKey) &&
-                (planned.SideRecords is { Count: > 0 } || !IsStagedDeadlinePassed(nextDispatch, this.clock.GetUtcNow())))
+            if (await this.TryHandOffPortableStepAsync(lane, grant, currentGrant, currentLease, run, planned, fromDispatcherWorker, cancellationToken) is { HandedOff: true } handoff)
             {
-                var target = this.LaneOf(planned.Pool);
-                bool sameLane = ReferenceEquals(target, lane);
-                if (sameLane && await lane.Kernel.EnqueueFusedStepHandoffAsync(currentGrant, currentLease, run, planned, cancellationToken) is { } next)
-                {
-                    return (outcome, next);
-                }
-
-                if (!sameLane && await this.HandOffToPoolAsync(lane, target, grant, currentGrant, currentLease, run, planned, fromDispatcherWorker, cancellationToken))
-                {
-                    return (outcome, null);
-                }
+                await this.EvictObservedSnapshotAsync(currentGrant.Tenant, run.WorkflowName, run.WorkflowVersion, run.Scope);
+                return (outcome, handoff.Next);
             }
 
             if (planned.IsSettled &&
@@ -513,6 +502,7 @@ public sealed partial class ServerWorkflowRuntime
                 await lane.Kernel.EnqueueFusedTerminalStepAsync(grant, currentGrant, currentLease, run, outcome.ResultReference ?? string.Empty, planned, fromDispatcherWorker, cancellationToken))
             {
                 grant.CompletedInline = true;
+                await this.EvictObservedSnapshotAsync(currentGrant.Tenant, run.WorkflowName, run.WorkflowVersion, run.Scope);
                 return (outcome, null);
             }
 
@@ -547,6 +537,34 @@ public sealed partial class ServerWorkflowRuntime
             await this.LeaveSettledStepAsync(lane, grant, currentGrant, currentLease, settled, fromDispatcherWorker);
             return (settled, null);
         }
+    }
+
+    private async ValueTask<(bool HandedOff, ServerKernel.FusedNextStepGrant? Next)> TryHandOffPortableStepAsync(
+        ServerPoolLane lane,
+        AllocatedWorkGrant grant,
+        AllocatedWorkGrant currentGrant,
+        AllocationLease currentLease,
+        WorkflowKernel.Run run,
+        ServerTransition planned,
+        bool fromDispatcherWorker,
+        CancellationToken cancellationToken)
+    {
+        if (planned.Continuation is not { NextNode: { Length: > 0 }, NextDispatch: { } nextDispatch }
+            || !string.IsNullOrEmpty(nextDispatch.FairnessKey)
+            || (planned.SideRecords is not { Count: > 0 } && IsStagedDeadlinePassed(nextDispatch, this.clock.GetUtcNow())))
+        {
+            return (false, null);
+        }
+
+        var target = this.LaneOf(planned.Pool);
+        if (ReferenceEquals(target, lane))
+        {
+            var next = await lane.Kernel.EnqueueFusedStepHandoffAsync(currentGrant, currentLease, run, planned, cancellationToken);
+            return (next is not null, next);
+        }
+
+        bool handedOff = await this.HandOffToPoolAsync(lane, target, grant, currentGrant, currentLease, run, planned, fromDispatcherWorker, cancellationToken);
+        return (handedOff, null);
     }
 
     /// <summary>

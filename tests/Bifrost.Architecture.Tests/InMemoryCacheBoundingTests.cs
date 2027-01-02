@@ -95,4 +95,27 @@ public sealed class InMemoryCacheBoundingTests
                 .Because($"PortableProgramCache must use {required} to bound its entries.");
         }
     }
+
+    /// <summary>
+    /// Verifies that <c>ServerProgramPlanner</c> and <c>WorkflowProgramResolver</c> bound their program,
+    /// owner, pointer, and retirement caches through <c>BoundedCache</c> (<c>BitFaster.Caching</c>) per U-21.
+    /// </summary>
+    /// <returns>A task representing the asynchronous test.</returns>
+    [Test]
+    public async Task DurableRegistryProgramCaches_UseBoundedBitFasterCaches()
+    {
+        var planner = RepoTree.RequireFile("src/Bifrost.Durable/Workflow/Registry/ServerProgramPlanner.cs");
+        var resolver = RepoTree.RequireFile("src/Bifrost.Durable/Workflow/Registry/WorkflowProgramResolver.cs");
+
+        var plannerDicts = RepoTree.Grep([planner], ConcurrentDictionaryPattern, SourceText.StripCSharpCommentsAndStrings);
+        await Assert.That(plannerDicts).IsEmpty()
+            .Because($"ServerProgramPlanner must use BoundedCache instead of unbounded ConcurrentDictionary:\n{RepoTree.Format(plannerDicts)}");
+
+        foreach (var file in new[] { planner, resolver })
+        {
+            var bitFasterHits = RepoTree.Grep([file], BitFasterUsagePattern, SourceText.StripCSharpCommentsAndStrings);
+            await Assert.That(bitFasterHits).IsNotEmpty()
+                .Because($"{RepoTree.Relative(file)} must use BitFaster.Caching via BoundedCache.");
+        }
+    }
 }
