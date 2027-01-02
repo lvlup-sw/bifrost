@@ -27,9 +27,6 @@ source "$(dirname "$0")/lib.sh"
 export DOTNET_HOSTBUILDER__RELOADCONFIGONCHANGE=false
 
 coverage_dll=eng/Bifrost.Coverage/bin/Release/net10.0/Bifrost.Coverage.dll
-if [[ ! -f "$coverage_dll" ]]; then
-  dotnet build eng/Bifrost.Coverage --configuration Release
-fi
 coverage_gate=(dotnet "$coverage_dll")
 
 THRESHOLD=80
@@ -41,9 +38,7 @@ GENERATOR_PARALLELISM=2
 DURABLE_PARALLELISM=4
 SERVER_PARALLELISM=3
 BEHAVIORAL_PARALLELISM=2
-parallel_generators=false
 if command -v nproc >/dev/null && (( $(nproc) >= 8 )); then
-  parallel_generators=true
   GENERATOR_PARALLELISM=4
   DURABLE_PARALLELISM=8
   SERVER_PARALLELISM=4
@@ -289,26 +284,17 @@ project_index() {
 }
 
 # Transport and Concurrency have one-second deadlines. Redis measures an
-# 800 ms fallback with the wake suppressed. Run each before the busy lanes.
-# - durable: keep the allocation suites in order. Smaller runners run Scenarios
-#   and Durable before the other lanes to avoid competing with Server for the database.
-# - roslyn: the analyzer and in-memory suites use private binaries and no database.
-# - behavioral: the PostgreSQL generator suite, then the small suites.
-# - core: the remaining larger suites.
-# Every roster project must be in exactly one lane; run_tests checks that.
+# 800 ms fallback with the wake suppressed. Run only those short deadline-sensitive
+# suites before the four parallel lanes:
+# - durable: Scenarios, Durable, Net11, Wolverine, Quartz and Templates share the allocation database.
+# - roslyn: Generators, Analyzers, Services and Ontology use private binaries and no database.
+# - behavioral: AgentFramework, Architecture and the remaining small suites.
+# - core: Server and the remaining larger suites.
+# Every roster project must be in exactly one lane, and heavy suites never serialize into SOLO;
+# coverage_roster.py --schedule enforces both here and in PipelineCostGuardTests.
 SOLO=(Bifrost.Concurrency.Tests Bifrost.Transport.Tests Bifrost.Durable.Redis.Tests)
-ALLOCATION=(Bifrost.Scenarios Bifrost.Durable.Tests)
-LANE_DURABLE=(Bifrost.Durable.Net11.Tests Bifrost.Durable.Wolverine.Tests Bifrost.Quartz.Tests Bifrost.Templates.Tests)
-LANE_ROSLYN=(Bifrost.Analyzers.Tests Bifrost.Services.Tests Bifrost.Ontology.Tests)
-# The consumer probe builds both target frameworks and three invalid roles.
-# On smaller runners this competes with the database suites for the full
-# four-minute build deadline. Keep the same probe and its original timeout.
-if [[ $parallel_generators == true ]]; then
-  LANE_DURABLE=("${ALLOCATION[@]}" "${LANE_DURABLE[@]}")
-  LANE_ROSLYN=(Bifrost.Generators.Tests "${LANE_ROSLYN[@]}")
-else
-  SOLO+=(Bifrost.Generators.Tests "${ALLOCATION[@]}")
-fi
+LANE_DURABLE=(Bifrost.Scenarios Bifrost.Durable.Tests Bifrost.Durable.Net11.Tests Bifrost.Durable.Wolverine.Tests Bifrost.Quartz.Tests Bifrost.Templates.Tests)
+LANE_ROSLYN=(Bifrost.Generators.Tests Bifrost.Analyzers.Tests Bifrost.Services.Tests Bifrost.Ontology.Tests)
 LANE_BEHAVIORAL=(Bifrost.Agents.AgentFramework.Npgsql.Tests Bifrost.Agents.AgentFramework.Tests Bifrost.Agents.Mcp.Tests Bifrost.Agents.Tests
   Bifrost.Architecture.Tests Bifrost.Caching.Fusion.Tests Bifrost.EnumJson.SourceGeneration.Tests
   Bifrost.Inspector.Tests Bifrost.Infrastructure.Tests Bifrost.Ontology.Embeddings.Tests
@@ -317,14 +303,34 @@ LANE_BEHAVIORAL=(Bifrost.Agents.AgentFramework.Npgsql.Tests Bifrost.Agents.Agent
 LANE_CORE=(Bifrost.Server.Tests Bifrost.Tests Bifrost.Ontology.Generators.Tests
   Bifrost.Ontology.MCP.Hosting.Tests Bifrost.Ontology.MCP.Tests Bifrost.Ontology.Npgsql.Tests Bifrost.SampleCatalogs.Tests)
 
+join_csv() {
+  local IFS=,
+  echo "$*"
+}
+
+validate_schedule() {
+  python3 -I scripts/ci/coverage_roster.py --schedule \
+    "PROJECTS=$(join_csv "${PROJECTS[@]}")" \
+    "SOLO=$(join_csv "${SOLO[@]}")" \
+    "LANE_DURABLE=$(join_csv "${LANE_DURABLE[@]}")" \
+    "LANE_ROSLYN=$(join_csv "${LANE_ROSLYN[@]}")" \
+    "LANE_BEHAVIORAL=$(join_csv "${LANE_BEHAVIORAL[@]}")" \
+    "LANE_CORE=$(join_csv "${LANE_CORE[@]}")"
+}
+
+print_schedule() {
+  validate_schedule
+  printf 'PROJECTS=%s\n' "$(join_csv "${PROJECTS[@]}")"
+  printf 'SOLO=%s\n' "$(join_csv "${SOLO[@]}")"
+  printf 'LANE_DURABLE=%s\n' "$(join_csv "${LANE_DURABLE[@]}")"
+  printf 'LANE_ROSLYN=%s\n' "$(join_csv "${LANE_ROSLYN[@]}")"
+  printf 'LANE_BEHAVIORAL=%s\n' "$(join_csv "${LANE_BEHAVIORAL[@]}")"
+  printf 'LANE_CORE=%s\n' "$(join_csv "${LANE_CORE[@]}")"
+}
+
 run_tests() {
   local results=$1 project
-  local scheduled
-  scheduled=$(printf '%s\n' "${SOLO[@]}" "${LANE_DURABLE[@]}" "${LANE_ROSLYN[@]}" "${LANE_BEHAVIORAL[@]}" \
-    "${LANE_CORE[@]}" | LC_ALL=C sort)
-  if [[ "$scheduled" != "$(printf '%s\n' "${PROJECTS[@]}" | sed 's#.*/##; s#\.csproj$##' | LC_ALL=C sort)" ]]; then
-    die 'the coverage lanes in scripts/ci/coverage.sh do not schedule every roster project exactly once'
-  fi
+  validate_schedule
 
   for project in "${SOLO[@]}"; do
     run_project "$(project_index "$project")" "$results"
@@ -376,8 +382,17 @@ kill_tree() {
 }
 
 main() {
+  if [[ "${1:-}" == "--print-schedule" && $# -eq 1 ]]; then
+    print_schedule
+    return 0
+  fi
+
+  if [[ ! -f "$coverage_dll" ]]; then
+    dotnet build eng/Bifrost.Coverage --configuration Release
+  fi
   full_history
   check_roster
+  validate_schedule
 
   local results="$OUT/coverage" scope="$SOLUTION" full=false phase=all argument
   local -a projects=("${PROJECTS[@]}")
@@ -396,7 +411,7 @@ main() {
         ;;
       --build-only) phase='build' ;;
       --test-only) phase='test' ;;
-      *) die 'Usage: coverage.sh [--full-solution|--validation] [--build-only|--test-only]' ;;
+      *) die 'Usage: coverage.sh [--full-solution|--validation] [--build-only|--test-only] | --print-schedule' ;;
     esac
   done
   if [[ "$full" == false ]]; then

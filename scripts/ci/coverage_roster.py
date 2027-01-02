@@ -29,6 +29,19 @@ REQUIRED = {
 }
 
 
+ALLOWED_SOLO = {
+    "Bifrost.Concurrency.Tests",
+    "Bifrost.Transport.Tests",
+    "Bifrost.Durable.Redis.Tests",
+}
+
+PARALLEL_HEAVY_SUITES = (
+    "Bifrost.Durable.Tests",
+    "Bifrost.Server.Tests",
+    "Bifrost.Generators.Tests",
+)
+
+
 def test_project(project):
     tree = ET.parse(project)
     return (any((node.text or "").strip().lower() == "true" for node in tree.findall(".//{*}IsTestProject"))
@@ -49,6 +62,46 @@ def check(root, paths, coverage, separate):
             raise ValueError(f"Missing separate test command for {path} in {script}")
 
 
+def check_schedule(projects, solo, lanes):
+    expected = {Path(path).stem for path in projects}
+    all_scheduled = [*solo, *(name for members in lanes.values() for name in members)]
+    counts = Counter(all_scheduled)
+    mismatched = [name for name in sorted(expected | counts.keys()) if counts[name] != int(name in expected)]
+    if mismatched:
+        raise ValueError("Coverage lanes must schedule every roster project exactly once. Check " + ", ".join(mismatched))
+
+    disallowed_solo = sorted(name for name in solo if name not in ALLOWED_SOLO)
+    if disallowed_solo:
+        raise ValueError(
+            "SOLO is restricted to short deadline-sensitive suites; move out of SOLO: "
+            + ", ".join(disallowed_solo)
+        )
+
+    heavy_lanes = {}
+    for suite in PARALLEL_HEAVY_SUITES:
+        owners = [lane for lane, members in lanes.items() if suite in members]
+        if len(owners) != 1:
+            raise ValueError(f"Heavy suite {suite} must run in a parallel lane, not SOLO.")
+        heavy_lanes[suite] = owners[0]
+
+    if len(set(heavy_lanes.values())) != len(PARALLEL_HEAVY_SUITES):
+        raise ValueError(f"Heavy suites must run in distinct parallel lanes; got {heavy_lanes}.")
+
+
+def parse_schedule_args(args):
+    parsed = {}
+    for item in args:
+        if "=" not in item:
+            raise ValueError(f"Invalid schedule argument '{item}': expected KEY=value1,value2")
+        key, raw = item.split("=", 1)
+        parsed[key] = [part for part in raw.split(",") if part]
+    projects = parsed.pop("PROJECTS", None)
+    solo = parsed.pop("SOLO", None)
+    if projects is None or solo is None or not parsed:
+        raise ValueError("Schedule validation requires PROJECTS, SOLO, and at least one LANE_* group.")
+    return projects, solo, parsed
+
+
 def scenarios(trx):
     results = ET.parse(trx).findall(".//{*}UnitTestResult")
     counts = Counter(row.get("testName") for row in results if row.get("outcome") == "Passed")
@@ -62,6 +115,9 @@ if __name__ == "__main__":
     if sys.argv[1:2] == ["--scenarios"]:
         total = scenarios(sys.argv[2])
         print(f"Verified {total} Bifrost.Scenarios cases including PostgreSQL reconnect and README snippets.")
+    elif sys.argv[1:2] == ["--schedule"]:
+        projects, solo, lanes = parse_schedule_args(sys.argv[2:])
+        check_schedule(projects, solo, lanes)
     else:
         files = subprocess.check_output(["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard",
                                          "--", "tests/**/*.csproj"], text=True)

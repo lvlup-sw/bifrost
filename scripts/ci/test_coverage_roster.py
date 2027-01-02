@@ -38,6 +38,56 @@ class TestCoverageRoster(unittest.TestCase):
         path.write_text("<Results>" + "".join(rows) + "</Results>")
         roster.scenarios(path)
 
+    def test_schedule_rejects_heavy_or_unallowlisted_solo_and_colocated_heavy_suites(self):
+        projects = [
+            "tests/Bifrost.Concurrency.Tests/Bifrost.Concurrency.Tests.csproj",
+            "tests/Bifrost.Transport.Tests/Bifrost.Transport.Tests.csproj",
+            "tests/Bifrost.Durable.Redis.Tests/Bifrost.Durable.Redis.Tests.csproj",
+            "tests/Bifrost.Scenarios/Bifrost.Scenarios.csproj",
+            "tests/Bifrost.Durable.Tests/Bifrost.Durable.Tests.csproj",
+            "tests/Bifrost.Generators.Tests/Bifrost.Generators.Tests.csproj",
+            "tests/Bifrost.Server.Tests/Bifrost.Server.Tests.csproj",
+        ]
+        valid_solo = ["Bifrost.Concurrency.Tests", "Bifrost.Transport.Tests", "Bifrost.Durable.Redis.Tests"]
+        valid_lanes = {
+            "LANE_DURABLE": ["Bifrost.Scenarios", "Bifrost.Durable.Tests"],
+            "LANE_ROSLYN": ["Bifrost.Generators.Tests"],
+            "LANE_CORE": ["Bifrost.Server.Tests"],
+        }
+        roster.check_schedule(projects, valid_solo, valid_lanes)
+
+        with self.assertRaisesRegex(ValueError, "SOLO"):
+            roster.check_schedule(
+                projects,
+                [*valid_solo, "Bifrost.Durable.Tests"],
+                {"LANE_DURABLE": ["Bifrost.Scenarios"], "LANE_ROSLYN": ["Bifrost.Generators.Tests"], "LANE_CORE": ["Bifrost.Server.Tests"]},
+            )
+
+        with self.assertRaisesRegex(ValueError, "SOLO"):
+            roster.check_schedule(
+                projects,
+                [*valid_solo, "Bifrost.Scenarios"],
+                {"LANE_DURABLE": ["Bifrost.Durable.Tests"], "LANE_ROSLYN": ["Bifrost.Generators.Tests"], "LANE_CORE": ["Bifrost.Server.Tests"]},
+            )
+
+        with self.assertRaisesRegex(ValueError, "distinct parallel lanes"):
+            roster.check_schedule(
+                projects,
+                valid_solo,
+                {
+                    "LANE_DURABLE": ["Bifrost.Scenarios", "Bifrost.Durable.Tests", "Bifrost.Server.Tests"],
+                    "LANE_ROSLYN": ["Bifrost.Generators.Tests"],
+                    "LANE_CORE": [],
+                },
+            )
+
+        with self.assertRaisesRegex(ValueError, "exactly once"):
+            roster.check_schedule(
+                projects,
+                valid_solo,
+                {"LANE_DURABLE": ["Bifrost.Durable.Tests"], "LANE_ROSLYN": ["Bifrost.Generators.Tests"], "LANE_CORE": ["Bifrost.Server.Tests"]},
+            )
+
 
 if __name__ == "__main__":
     unittest.main()
