@@ -85,6 +85,20 @@ public sealed class PinnedWorkerIsolationDeployments : IWorkerIsolationDeploymen
         }
     }
 
+    internal bool Matches(string tenant, string activation, ActivatedJobExecutable executable, string identity)
+    {
+        foreach (var key in this.bindings.Keys)
+        {
+            if (key.ActivationId == activation && key.Job == executable.Job && key.Tenant != tenant)
+            {
+                return false;
+            }
+        }
+
+        return this.bindings.TryGetValue((tenant, activation, executable.Job), out var binding) &&
+            binding.Executable == executable && binding.WorkerIdentity == identity;
+    }
+
     /// <inheritdoc/>
     public WorkerIsolationDeployment? Resolve(IsolatedWorkerRequest request)
     {

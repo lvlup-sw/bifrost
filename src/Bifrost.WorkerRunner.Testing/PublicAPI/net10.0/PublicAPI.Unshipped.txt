@@ -1,1 +1,2 @@
 #nullable enable
+virtual Bifrost.WorkerRunner.Testing.WorkerIsolationConformanceTarget.Epoch.get -> Bifrost.Durable.Workflow.Recovery.RecoveryEpoch?

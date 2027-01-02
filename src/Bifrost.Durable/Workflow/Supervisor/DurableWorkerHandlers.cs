@@ -62,6 +62,7 @@ public static class DurableWorkerRegistration
 public sealed partial class DurableWorkerHandlerBuilder
 {
     private readonly List<ServedActivation> activations = [];
+    internal FrozenSet<VersionedKey>? TrustedJobs { get; set; }
     private readonly JsonSerializerOptions serializers;
     private IReadOnlySet<string>? capabilities;
     private readonly Dictionary<(VersionedKey Key, string Input, string Result), IHandlerBinding> registrations = [];
@@ -94,6 +95,11 @@ public sealed partial class DurableWorkerHandlerBuilder
         ArgumentNullException.ThrowIfNull(role);
         ArgumentNullException.ThrowIfNull(activation);
         ArgumentNullException.ThrowIfNull(deployed);
+        if (this.TrustedJobs is not null)
+        {
+            throw new InvalidOperationException("A retained deployment needs its own explicit worker placements.");
+        }
+
         var current = this.activations[0];
         if (role.Header.ServiceKey != current.Role.Header.ServiceKey || activation.Service != current.Activation.Service)
         {
@@ -185,7 +191,7 @@ public sealed partial class DurableWorkerHandlerBuilder
             BoundWorker built;
             try
             {
-                built = worker.Build();
+                built = worker.Build(this.TrustedJobs);
             }
             catch (InvalidOperationException missing) when (!ReferenceEquals(served, this.activations[0]))
             {
@@ -207,10 +213,17 @@ public sealed partial class DurableWorkerHandlerBuilder
     {
         foreach (var served in this.activations)
         {
-            if (Declared(served.Role, handle.Key.Job, handle.Key.Version, handle.InputSchema, handle.ResultSchema) is { } contract)
+            if (Declared(served.Role, handle.Key.Job, handle.Key.Version, handle.InputSchema, handle.ResultSchema) is not { } contract)
             {
-                return contract;
+                continue;
             }
+
+            if (this.TrustedJobs is not null && !this.TrustedJobs.Contains(contract.Key))
+            {
+                throw new InvalidOperationException("Do not bind an isolated job in the coordinator.");
+            }
+
+            return contract;
         }
 
         return null;
@@ -290,9 +303,10 @@ public sealed class ScopedDurableJobBinding<TRequest, TResult>
     /// <summary>Invokes the worker in the scope of each issued launch, registering it as scoped unless the application already registered it.</summary>
     public DurableWorkerHandlerBuilder Use<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] TWorker>() where TWorker : class, IJobHandler<TRequest, TResult>
     {
-        this.builder.Services.TryAddScoped<TWorker>();
-        return this.builder.Bind(this.job, static (services, request, context, ct) =>
+        this.builder.Bind(this.job, static (services, request, context, ct) =>
             services.GetRequiredService<TWorker>().HandleAsync(request, context, ct));
+        this.builder.Services.TryAddScoped<TWorker>();
+        return this.builder;
     }
 }
 

@@ -94,12 +94,12 @@ public sealed partial class ManagedRecoveryRuntimeGate : IRecoveryRuntimeGate
         return await this.EnterCheckedAsync(epoch, worker: false, cancellationToken);
     }
 
-    /// <summary>Admits trusted handlers only after the independent floor and the installation row agree.</summary>
+    /// <summary>Admits worker operations only after the independent floor and the installation row agree.</summary>
     internal async ValueTask<IRecoveryMutationPermit> EnterWorkerAsync(RecoveryEpoch epoch, CancellationToken cancellationToken)
     {
         if (epoch != this.CurrentEpoch || await this.highWater.ReadAsync(epoch.Installation, cancellationToken) != epoch.Value)
         {
-            throw new RecoveryGateException("The local worker requires the current independent recovery epoch.");
+            throw new RecoveryGateException("The worker requires the current independent recovery epoch.");
         }
 
         return await this.EnterCheckedAsync(epoch, worker: true, cancellationToken);
@@ -113,7 +113,7 @@ public sealed partial class ManagedRecoveryRuntimeGate : IRecoveryRuntimeGate
             var (stale, restored) = await this.CheckAsync(epoch, cancellationToken);
             if (worker && restored)
             {
-                throw new RecoveryGateException("Reconcile the restore before running a local worker.");
+                throw new RecoveryGateException("Reconcile the restore before accepting worker operations.");
             }
 
             if (stale is null)

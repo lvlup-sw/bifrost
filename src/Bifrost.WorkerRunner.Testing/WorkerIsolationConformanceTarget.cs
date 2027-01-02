@@ -1,3 +1,4 @@
+using Bifrost.Durable.Workflow.Recovery;
 using Bifrost.Durable.Workflow.Supervisor;
 using Bifrost.Durable.Workflow.Supervisor.Runner;
 
@@ -41,6 +42,10 @@ public abstract class WorkerIsolationConformanceTarget
     /// <param name="request">The request that the case starts.</param>
     /// <returns>The deployment for the launch.</returns>
     public abstract WorkerIsolationDeployment Deployment(WorkerConformanceBehavior behavior, IsolatedWorkerRequest request);
+
+    /// <summary>Gets the fixed recovery epoch for one managed case, or null for a backend without recovery.</summary>
+    /// <remarks>The kit uses it for every launch and stop, including refused stops and cleanup after failure.</remarks>
+    public virtual RecoveryEpoch? Epoch => null;
 
     /// <summary>Gets the longest time a case waits for a worker to reach a state.</summary>
     public virtual TimeSpan Timeout => TimeSpan.FromSeconds(60);

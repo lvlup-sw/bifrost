@@ -4,6 +4,7 @@ using System.Text.Json;
 using Bifrost.Buffers;
 using Bifrost.Concurrency;
 using Bifrost.Conventions;
+using Bifrost.Durable.Workflow.Recovery;
 using Bifrost.Durable.Workflow.Supervisor;
 using Bifrost.Durable.Workflow.Supervisor.Runner;
 using Bifrost.Execution.Continuation;
@@ -79,7 +80,7 @@ public static class WorkerIsolationConformance
         {
             Body = async run =>
             {
-                var observed = await run.Backend().LookupAsync(Guid.NewGuid(), run.Token);
+                var observed = run.Check(await run.Backend().LookupAsync(Guid.NewGuid(), run.Token));
                 run.Expect(observed.State == IsolatedWorkerState.Missing, $"lookup reported {observed.State}, not Missing");
             },
         },
@@ -89,11 +90,11 @@ public static class WorkerIsolationConformance
             {
                 var launch = run.Launch(WorkerConformanceBehavior.Wait);
                 var acceptance = new AcceptanceProbe();
-                var first = await run.Backend().StartAsync(launch, acceptance.Allow, run.Token);
+                var first = run.Check(await run.Backend().StartAsync(launch, acceptance.Allow, run.Token));
                 run.Expect(first.State is IsolatedWorkerState.Running or IsolatedWorkerState.Unknown,
                     $"the first start reported {first.State}");
                 await run.WaitForAsync(run.Backend(), launch, IsolatedWorkerState.Running);
-                var second = await run.Backend(fresh: true).StartAsync(launch, acceptance.Allow, run.Token);
+                var second = run.Check(await run.Backend(fresh: true).StartAsync(launch, acceptance.Allow, run.Token));
                 run.Expect(second.State == IsolatedWorkerState.Running, $"the second start reported {second.State}, not Running");
                 run.Expect(acceptance.Calls == 1, $"the backend asked for acceptance {acceptance.Calls} times, not once");
                 if (first.ExternalReference is { } a && second.ExternalReference is { } b)
@@ -109,11 +110,11 @@ public static class WorkerIsolationConformance
             Body = async run =>
             {
                 var launch = run.Launch(WorkerConformanceBehavior.Succeed);
-                var observed = await run.Backend().StartAsync(launch, Refuse, run.Token);
+                var observed = run.Check(await run.Backend().StartAsync(launch, Refuse, run.Token));
                 run.Expect(observed.State is IsolatedWorkerState.Unknown or IsolatedWorkerState.Missing,
                     $"a refused start reported {observed.State}");
                 await Task.Delay(run.Target.PollInterval * 2, run.Token);
-                var after = await run.Backend().LookupAsync(launch.Request.LaunchId, run.Token);
+                var after = run.Check(await run.Backend().LookupAsync(launch.Request.LaunchId, run.Token));
                 run.Expect(after.State == IsolatedWorkerState.Missing, $"after a refused start the lookup reported {after.State}");
             },
         },
@@ -122,7 +123,7 @@ public static class WorkerIsolationConformance
             Body = async run =>
             {
                 var launch = run.Launch(WorkerConformanceBehavior.Succeed);
-                await run.Backend().StartAsync(launch, AcceptanceProbe.AllowAll, run.Token);
+                run.Check(await run.Backend().StartAsync(launch, AcceptanceProbe.AllowAll, run.Token));
                 var done = await run.WaitForAsync(run.Backend(), launch, IsolatedWorkerState.Succeeded);
                 run.Expect(done.Result.ValueKind == JsonValueKind.Object &&
                     done.Result.TryGetProperty("echo", out var echo) && echo.ValueKind == JsonValueKind.String &&
@@ -141,7 +142,7 @@ public static class WorkerIsolationConformance
             Body = async run =>
             {
                 var launch = run.Launch(WorkerConformanceBehavior.Fail);
-                await run.Backend().StartAsync(launch, AcceptanceProbe.AllowAll, run.Token);
+                run.Check(await run.Backend().StartAsync(launch, AcceptanceProbe.AllowAll, run.Token));
                 await run.WaitForAsync(run.Backend(), launch, IsolatedWorkerState.Failed);
                 await run.StopAsync(launch);
             },
@@ -151,12 +152,12 @@ public static class WorkerIsolationConformance
             Body = async run =>
             {
                 var launch = run.Launch(WorkerConformanceBehavior.Wait);
-                await run.Backend().StartAsync(launch, AcceptanceProbe.AllowAll, run.Token);
+                run.Check(await run.Backend().StartAsync(launch, AcceptanceProbe.AllowAll, run.Token));
                 await run.WaitForAsync(run.Backend(), launch, IsolatedWorkerState.Running);
                 var stopped = await run.StopAsync(launch);
                 run.Expect(stopped.ActualSpend is >= 0 && stopped.ActualSpend <= launch.Request.SpendLimit,
                     "the stop reports no spend within the limit");
-                var after = await run.Backend().LookupAsync(launch.Request.LaunchId, run.Token);
+                var after = run.Check(await run.Backend().LookupAsync(launch.Request.LaunchId, run.Token));
                 run.Expect(after.State == IsolatedWorkerState.Stopped, $"after the stop the lookup reported {after.State}");
             },
         },
@@ -167,11 +168,11 @@ public static class WorkerIsolationConformance
                 var launch = run.Launch(WorkerConformanceBehavior.Succeed);
                 await run.StopAsync(launch);
                 var acceptance = new AcceptanceProbe();
-                var started = await run.Backend().StartAsync(launch, acceptance.Allow, run.Token);
+                var started = run.Check(await run.Backend().StartAsync(launch, acceptance.Allow, run.Token));
                 run.Expect(started.State is not (IsolatedWorkerState.Running or IsolatedWorkerState.Succeeded),
                     $"a start after the stop reported {started.State}");
                 run.Expect(acceptance.Calls == 0, "a start after the stop asked for acceptance");
-                var after = await run.Backend().LookupAsync(launch.Request.LaunchId, run.Token);
+                var after = run.Check(await run.Backend().LookupAsync(launch.Request.LaunchId, run.Token));
                 run.Expect(after.State == IsolatedWorkerState.Stopped, $"after the fenced start the lookup reported {after.State}");
             },
         },
@@ -180,16 +181,16 @@ public static class WorkerIsolationConformance
             Body = async run =>
             {
                 var launch = run.Launch(WorkerConformanceBehavior.Wait);
-                await run.Backend().StartAsync(launch, AcceptanceProbe.AllowAll, run.Token);
+                run.Check(await run.Backend().StartAsync(launch, AcceptanceProbe.AllowAll, run.Token));
                 await run.WaitForAsync(run.Backend(), launch, IsolatedWorkerState.Running);
                 await run.StopAsync(launch);
                 var restarted = run.Backend(fresh: true);
                 var acceptance = new AcceptanceProbe();
-                var started = await restarted.StartAsync(launch, acceptance.Allow, run.Token);
+                var started = run.Check(await restarted.StartAsync(launch, acceptance.Allow, run.Token));
                 run.Expect(started.State is not (IsolatedWorkerState.Running or IsolatedWorkerState.Succeeded),
                     $"a start after the restart reported {started.State}");
                 run.Expect(acceptance.Calls == 0, "a start after the restart asked for acceptance");
-                var after = await restarted.LookupAsync(launch.Request.LaunchId, run.Token);
+                var after = run.Check(await restarted.LookupAsync(launch.Request.LaunchId, run.Token));
                 run.Expect(after.State == IsolatedWorkerState.Stopped, $"after the restart the lookup reported {after.State}");
             },
         },
@@ -198,7 +199,7 @@ public static class WorkerIsolationConformance
             Body = async run =>
             {
                 var launch = run.Launch(WorkerConformanceBehavior.Wait);
-                await run.Backend().StartAsync(launch, AcceptanceProbe.AllowAll, run.Token);
+                run.Check(await run.Backend().StartAsync(launch, AcceptanceProbe.AllowAll, run.Token));
                 await run.WaitForAsync(run.Backend(), launch, IsolatedWorkerState.Running);
                 var first = await run.StopAsync(launch);
                 var second = await run.StopAsync(launch, run.Backend(fresh: true));
@@ -210,11 +211,11 @@ public static class WorkerIsolationConformance
             Body = async run =>
             {
                 var launch = run.Launch(WorkerConformanceBehavior.Wait);
-                await run.Backend().StartAsync(launch, AcceptanceProbe.AllowAll, run.Token);
+                run.Check(await run.Backend().StartAsync(launch, AcceptanceProbe.AllowAll, run.Token));
                 await run.WaitForAsync(run.Backend(), launch, IsolatedWorkerState.Running);
-                var refused = await run.Backend().StopAsync(launch.Request.LaunchId, null, Refuse, run.Token);
+                var refused = run.Check(await run.Backend().StopAsync(launch.Request.LaunchId, launch.Request.RecoveryEpoch, Refuse, run.Token));
                 run.Expect(refused.State != IsolatedWorkerState.Stopped, "a refused stop reported Stopped");
-                var after = await run.Backend().LookupAsync(launch.Request.LaunchId, run.Token);
+                var after = run.Check(await run.Backend().LookupAsync(launch.Request.LaunchId, run.Token));
                 run.Expect(after.State == IsolatedWorkerState.Running, $"after a refused stop the lookup reported {after.State}");
                 await run.StopAsync(launch);
             },
@@ -224,11 +225,11 @@ public static class WorkerIsolationConformance
             Body = async run =>
             {
                 var launch = run.Launch(WorkerConformanceBehavior.Succeed, expired: true);
-                var observed = await run.Backend().StartAsync(launch, AcceptanceProbe.AllowAll, run.Token);
+                var observed = run.Check(await run.Backend().StartAsync(launch, AcceptanceProbe.AllowAll, run.Token));
                 run.Expect(observed.State is not (IsolatedWorkerState.Running or IsolatedWorkerState.Succeeded),
                     $"a start after the deadline reported {observed.State}");
                 await Task.Delay(run.Target.PollInterval * 2, run.Token);
-                var after = await run.Backend().LookupAsync(launch.Request.LaunchId, run.Token);
+                var after = run.Check(await run.Backend().LookupAsync(launch.Request.LaunchId, run.Token));
                 run.Expect(after.State is IsolatedWorkerState.Missing or IsolatedWorkerState.Failed,
                     $"after a start past the deadline the lookup reported {after.State}");
             },
@@ -239,7 +240,7 @@ public static class WorkerIsolationConformance
             {
                 var backend = run.Backend();
                 var launch = run.Launch(WorkerConformanceBehavior.Defer);
-                var started = await backend.StartAsync(launch, AcceptanceProbe.AllowAll, run.Token);
+                var started = run.Check(await backend.StartAsync(launch, AcceptanceProbe.AllowAll, run.Token));
                 var observed = started.State == IsolatedWorkerState.Deferred
                     ? started
                     : await run.WaitForAsync(backend, launch, IsolatedWorkerState.Deferred);
@@ -254,7 +255,7 @@ public static class WorkerIsolationConformance
             {
                 var backend = run.Backend();
                 var launch = run.Launch(WorkerConformanceBehavior.FinalFailure);
-                var started = await backend.StartAsync(launch, AcceptanceProbe.AllowAll, run.Token);
+                var started = run.Check(await backend.StartAsync(launch, AcceptanceProbe.AllowAll, run.Token));
                 var observed = started.State == IsolatedWorkerState.Failed
                     ? started
                     : await run.WaitForAsync(backend, launch, IsolatedWorkerState.Failed);
@@ -297,6 +298,7 @@ internal sealed class ConformanceRun(string name, WorkerIsolationConformanceTarg
     : IAsyncDisposable
 {
     private bool passed;
+    private readonly RecoveryEpoch? epoch = target.Epoch;
     private readonly List<IWorkerIsolationBackend> backends = [];
     private readonly List<WorkerIsolationLaunch> launches = [];
     private readonly Dictionary<Guid, string> nonces = [];
@@ -326,7 +328,9 @@ internal sealed class ConformanceRun(string name, WorkerIsolationConformanceTarg
                 throw new WorkerIsolationConformanceException($"{name}: the target created no backend."));
         }
 
-        return this.backends[^1];
+        var backend = this.backends[^1];
+        this.Expect(this.epoch is null || backend.EnforcesRecoveryEpoch, "the backend does not enforce the requested recovery epoch");
+        return backend;
     }
 
     internal string Nonce(WorkerIsolationLaunch launch) => this.nonces[launch.Request.LaunchId];
@@ -350,6 +354,7 @@ internal sealed class ConformanceRun(string name, WorkerIsolationConformanceTarg
             expired ? now - TimeSpan.FromMinutes(1) : now + this.Target.Timeout + TimeSpan.FromMinutes(5), 1000)
         {
             WorkId = Guid.NewGuid(),
+            RecoveryEpoch = this.epoch,
             OperationKey = "conformance:" + launchId.ToString("N", CultureInfo.InvariantCulture),
         };
         var deployment = this.Target.Deployment(behavior, request) ??
@@ -358,6 +363,13 @@ internal sealed class ConformanceRun(string name, WorkerIsolationConformanceTarg
         this.nonces[launchId] = nonce;
         this.launches.Add(launch);
         return launch;
+    }
+
+    internal IsolatedWorkerObservation Check(IsolatedWorkerObservation observation)
+    {
+        this.Expect(this.epoch is null || observation.State is IsolatedWorkerState.Missing or IsolatedWorkerState.Unknown ||
+            observation.RecoveryEpoch == this.epoch, "the backend returned an observation for a different recovery epoch");
+        return observation;
     }
 
     internal void Expect(bool condition, string breach)
@@ -376,7 +388,7 @@ internal sealed class ConformanceRun(string name, WorkerIsolationConformanceTarg
         IsolatedWorkerObservation observed;
         do
         {
-            observed = await this.BoundedAsync(limit, "a lookup", ct => backend.LookupAsync(launch.Request.LaunchId, ct));
+            observed = this.Check(await this.BoundedAsync(limit, "a lookup", ct => backend.LookupAsync(launch.Request.LaunchId, ct)));
             if (observed.State == expected)
             {
                 return observed;
@@ -407,8 +419,8 @@ internal sealed class ConformanceRun(string name, WorkerIsolationConformanceTarg
         IsolatedWorkerObservation stopped;
         do
         {
-            stopped = await this.BoundedAsync(limit, "a stop",
-                ct => stopper.StopAsync(launch.Request.LaunchId, null, AcceptanceProbe.AllowAll, ct));
+            stopped = this.Check(await this.BoundedAsync(limit, "a stop",
+                ct => stopper.StopAsync(launch.Request.LaunchId, this.epoch, AcceptanceProbe.AllowAll, ct)));
             if (stopped.State == IsolatedWorkerState.Stopped)
             {
                 this.Expect(stopped.ActualSpend is not null, "the stop reported no actual spend");
@@ -458,7 +470,7 @@ internal sealed class ConformanceRun(string name, WorkerIsolationConformanceTarg
         {
             while (!limit.Token.IsCancellationRequested)
             {
-                state = (await backend.StopAsync(launchId, null, AcceptanceProbe.AllowAll, limit.Token)).State;
+                state = this.Check(await backend.StopAsync(launchId, this.epoch, AcceptanceProbe.AllowAll, limit.Token)).State;
                 if (state == IsolatedWorkerState.Stopped)
                 {
                     return null;

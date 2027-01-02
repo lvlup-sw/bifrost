@@ -245,6 +245,25 @@ builder.Services.AddBifrostWorkflowSupervisor();
 - Register an `IWorkerEffectReconciler` and an `IDurableResultReader`, as for any supervised host.
 - Jobs routed with `AddBifrostIsolatedWorkerLauncher` keep their own launcher. The supervisor checks each result with the launcher that ran it when that launcher implements `IWorkerArtifactVerifier`, and with the host's verifier otherwise. To verify routed results that way, register your own `IWorkerArtifactVerifier`, before or after `AddBifrostInProcessWorker`. The in-process launcher still verifies its own launches.
 
+### Place trusted and isolated jobs from one catalog
+
+Use `AddBifrostWorkerPlacements` in a durable coordinator after registering storage, routes, limits, the result reader, effect reconciliation and any recovery session. A ServiceDefaults host can call it directly. The registration includes the workflow supervisor. Pass the complete service and its current activation, including the isolated executables.
+
+```csharp
+builder.Services.AddBifrostWorkerPlacements(service, activation,
+    [
+        WorkerPlacement.Trusted(new("status", 1)),
+        WorkerPlacement.Isolated(new("ocr", 1), tenant, "restricted-ocr"),
+    ],
+    serializers,
+    handlers => handlers.For(Catalog.Jobs.StatusV1).Use<StatusHandler>(),
+    polling);
+```
+
+For all-local execution mark every job trusted and bind every handler. For all-isolated execution mark every job isolated and pass null for the callback. Only explicitly trusted handlers enter the host. Do not register other worker launchers or a second supervisor. This API accepts one activation. Every version of a given job name must share its launcher because the supervisor routes by name.
+
+For any isolated job, register a singleton `TrustedWorkerRunner` with the workload store, a separately provisioned ledger, a backend and `PinnedWorkerIsolationDeployments.LoadAsync` using the operator-approved manifest SHA-256. Register a separate `IWorkerArtifactVerifier`. The host verifies the placement, routes, activation, executable, restricted identity and recovery session before polling. Managed local execution uses the existing managed gate. A protected session requires exclusively isolated handlers and an independent runner cluster. A missing pin or an incompatible recovery profile stops startup. A replacement needs the same activation, approved manifest and durable stores. Reconcile the restore mark and independent floor before resuming intake.
+
 ### Health checks
 
 `AddBifrostDurableHealth` on an `IHealthChecksBuilder` registers one check named `bifrost.durable` by default. It opens a read-only transaction and reports:
