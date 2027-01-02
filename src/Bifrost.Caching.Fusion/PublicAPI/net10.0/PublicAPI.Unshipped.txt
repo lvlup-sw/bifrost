@@ -1,1 +1,25 @@
 #nullable enable
+*REMOVED*Bifrost.Caching.Fusion.BifrostFusionCacheOptions.MemoryCacheSizeLimit.get -> long?
+Bifrost.Caching.Fusion.BifrostFusionCacheOptions.AutoRecoveryDelay.get -> System.TimeSpan
+Bifrost.Caching.Fusion.BifrostFusionCacheOptions.AutoRecoveryDelay.set -> void
+Bifrost.Caching.Fusion.BifrostFusionCacheOptions.AutoRecoveryMaxItems.get -> int
+Bifrost.Caching.Fusion.BifrostFusionCacheOptions.AutoRecoveryMaxItems.set -> void
+Bifrost.Caching.Fusion.BifrostFusionCacheOptions.BackplaneCircuitBreakerDuration.get -> System.TimeSpan?
+Bifrost.Caching.Fusion.BifrostFusionCacheOptions.BackplaneCircuitBreakerDuration.set -> void
+Bifrost.Caching.Fusion.BifrostFusionCacheOptions.DisableTagging.get -> bool
+Bifrost.Caching.Fusion.BifrostFusionCacheOptions.DisableTagging.set -> void
+Bifrost.Caching.Fusion.BifrostFusionCacheOptions.DistributedCacheCircuitBreakerDuration.get -> System.TimeSpan?
+Bifrost.Caching.Fusion.BifrostFusionCacheOptions.DistributedCacheCircuitBreakerDuration.set -> void
+Bifrost.Caching.Fusion.BifrostFusionCacheOptions.MemoryCacheCompactionPercentage.get -> double
+Bifrost.Caching.Fusion.BifrostFusionCacheOptions.MemoryCacheCompactionPercentage.set -> void
+Bifrost.Caching.Fusion.BifrostFusionCacheOptions.MemoryCacheSizeLimit.get -> long
+Bifrost.Caching.Fusion.ImmutableCacheBytes
+Bifrost.Caching.Fusion.ImmutableCacheBytes.Bytes.get -> System.ReadOnlyMemory<byte>
+Bifrost.Caching.Fusion.ImmutableCacheBytes.ImmutableCacheBytes(System.ReadOnlyMemory<byte> bytes) -> void
+Bifrost.Caching.Fusion.ImmutableCacheBytes.Length.get -> int
+const Bifrost.Caching.Fusion.BifrostFusionCacheOptions.DefaultAutoRecoveryMaxItems = 10000 -> int
+const Bifrost.Caching.Fusion.BifrostFusionCacheOptions.DefaultMemoryCacheCompactionPercentage = 0.1 -> double
+const Bifrost.Caching.Fusion.BifrostFusionCacheOptions.DefaultMemoryCacheSizeLimit = 10000 -> long
+static Bifrost.Caching.Fusion.ImmutableCacheBytes.CopyFrom(System.ReadOnlySpan<byte> source) -> Bifrost.Caching.Fusion.ImmutableCacheBytes!
+static Bifrost.Caching.Fusion.ImmutableCacheBytes.Empty.get -> Bifrost.Caching.Fusion.ImmutableCacheBytes!
+static Bifrost.Caching.Fusion.ImmutableCacheBytes.FromDetached(byte[]! ownedBytes) -> Bifrost.Caching.Fusion.ImmutableCacheBytes!

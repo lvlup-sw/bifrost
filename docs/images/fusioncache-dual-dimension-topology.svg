@@ -1,0 +1,264 @@
+<svg viewBox="0 0 1280 780" width="1280" height="780" role="img" aria-labelledby="fc1-title fc1-desc" xmlns="http://www.w3.org/2000/svg">
+  <title id="fc1-title">Bifrost.Server + FusionCache: external and internal topology</title>
+  <desc id="fc1-desc">Four horizontal swimlanes showing external callers and read facade on top, stateless Bifrost.Server internal cache tiers in lane two, HTTP/2 handler pods in lane three, and PostgreSQL beside the ephemeral RESP cache and backplane server on the bottom.</desc>
+  <style>
+    .paper { fill: #FCF9F4; }
+    .mask { fill: #FCF9F4; }
+    .zone { fill: none; stroke-width: 1.1; }
+    .zone-o { stroke: #C9CDE0; stroke-opacity: 0.95; }
+    .zone-b { stroke: #DF752C; stroke-width: 1.5; stroke-dasharray: 5 4; }
+    .zone-h { stroke: #212E5E; stroke-opacity: 0.65; stroke-dasharray: 5 4; }
+    .zone-c { stroke: #A9AFCB; stroke-opacity: 0.9; stroke-dasharray: 4 4; }
+    .n { fill: #FFFFFF; stroke: #212E5E; stroke-width: 1.2; }
+    .n-input { fill: #F7F2EA; stroke: #4A5478; stroke-width: 1.1; }
+    .n-opt { fill: #FCF9F4; stroke: #7A82A3; stroke-width: 1.15; stroke-dasharray: 4 3; }
+    .n-store { fill: #F2ECE2; stroke: #212E5E; stroke-width: 1.3; }
+    .n-resp { fill: #FBE7D6; stroke: #DF752C; stroke-width: 1.5; }
+    .n-focal { fill: #FBE7D6; stroke: #DF752C; stroke-width: 1.6; }
+    .n-new { fill: #FFFFFF; stroke: #DF752C; stroke-width: 1.6; stroke-dasharray: 6 3; }
+    .tt { font: 600 20px Georgia, serif; fill: #212E5E; letter-spacing: -0.015em; }
+    .kicker { font: 700 11px "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace; fill: #B85A1C; letter-spacing: 0.12em; }
+    .pill-bg { fill: #F2ECE2; }
+    .pill-num { font: 700 11px "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace; fill: #B85A1C; text-anchor: middle; }
+    .stg { font: 700 11px "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace; fill: #B85A1C; letter-spacing: 0.08em; }
+    .zl { font: 700 12px "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace; fill: #212E5E; letter-spacing: 0.09em; }
+    .zsub { font: 11px "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace; fill: #4A5478; }
+    .eb { font: 700 10.5px "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace; fill: #B85A1C; text-anchor: middle; letter-spacing: 0.04em; }
+    .eb-navy { font: 700 10.5px "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace; fill: #212E5E; text-anchor: middle; letter-spacing: 0.04em; }
+    .nm { font: 700 14.5px "Figtree", ui-sans-serif, system-ui, -apple-system, sans-serif; fill: #212E5E; text-anchor: middle; }
+    .sb { font: 11px "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace; fill: #4A5478; text-anchor: middle; }
+    .lb { font: 600 10px "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace; fill: #4A5478; letter-spacing: 0.05em; }
+    .lb-main { font: 700 10px "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace; fill: #B85A1C; letter-spacing: 0.05em; }
+    .lg { font: 11.5px "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace; fill: #4A5478; }
+    .ar-main { fill: none; stroke: #DF752C; stroke-width: 1.85; }
+    .ar-navy { fill: none; stroke: #212E5E; stroke-width: 1.65; }
+    .ar-sec { fill: none; stroke: #7A82A3; stroke-width: 1.25; stroke-dasharray: 5 4; }
+    .ah-main { fill: #DF752C; }
+    .ah-navy { fill: #212E5E; }
+    .ah-sec { fill: #7A82A3; }
+    .hair { stroke: #C9CDE0; stroke-width: 1; }
+    .bd-t0 { fill: #212E5E; }
+    .bd-l2 { fill: #DF752C; }
+    .bd-pg { fill: #FCF9F4; stroke: #212E5E; stroke-width: 1; }
+    .bt { font: 700 9px "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace; letter-spacing: 0.07em; text-anchor: middle; }
+    .bt-light { fill: #FFFFFF; }
+    .bt-dark { fill: #212E5E; }
+    .lvlup-body { fill: #2E2438; }
+    .lvlup-shade { fill: #1A1023; }
+    .lvlup-wing { fill: #E45A22; }
+    .lvlup-wing-shade { fill: #C0450C; }
+  </style>
+
+  <defs>
+    <marker id="fc1-arrow-main" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon class="ah-main" points="0 0, 8 3, 0 6"/></marker>
+    <marker id="fc1-arrow-navy" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon class="ah-navy" points="0 0, 8 3, 0 6"/></marker>
+    <marker id="fc1-arrow-sec" markerWidth="7" markerHeight="5" refX="6" refY="2.5" orient="auto"><polygon class="ah-sec" points="0 0, 7 2.5, 0 5"/></marker>
+    <clipPath id="fc1-lvlup-body-clip"><path d="M14.23 40.23L7.77 33.77Q6 32 7.77 30.23L15.73 22.27Q17.5 20.5 19.27 22.27L38.23 41.23Q40 43 40 45.5L40 55.5Q40 58 37.5 58L26.5 58Q24 58 24 55.5L24 36.5Q24 34 22.23 35.77L17.77 40.23Q16 42 14.23 40.23Z"/></clipPath>
+    <clipPath id="fc1-lvlup-underside-zone"><path d="M-8 -8L72 -8L72 72L-8 72ZM-8 72L-8 55L19 28L24 33L24 72Z" clip-rule="evenodd"/></clipPath>
+    <clipPath id="fc1-lvlup-wing-clip"><path d="M23.77 14.23L30.23 7.77Q32 6 33.77 7.77L56.23 30.23Q58 32 56.23 33.77L49.77 40.23Q48 42 46.23 40.23L23.77 17.77Q22 16 23.77 14.23Z"/></clipPath>
+  </defs>
+
+  <rect class="paper" width="1280" height="780"/>
+
+  <!-- Masthead -->
+  <g transform="translate(16, 12) scale(0.25)">
+    <rect width="128" height="128" rx="28" fill="#212E5E"/>
+    <path fill="#ED8236" d="M 16.2 47.2 Q 64 31.2 111.8 47.2 Q 114.5 48.1 113.5 50.8 L 111.8 56.6 Q 111.0 59.2 108.3 58.3 Q 64 43.6 19.7 58.3 Q 17.0 59.2 16.2 56.6 L 14.5 50.8 Q 13.5 48.1 16.2 47.2 Z"/>
+    <path fill="#FCF9F4" fill-rule="evenodd" d="M 15 66.5 Q 15 64.2 17.2 63.5 Q 64 48.5 110.8 63.5 Q 113 64.2 113 66.5 L 113 97.5 Q 113 101 109.5 101 L 97.5 101 Q 94.2 101 93.7 97.8 C 89 72, 39 72, 34.3 97.8 Q 33.8 101 30.5 101 L 18.5 101 Q 15 101 15 97.5 Z M 24.5 70.2 Q 34 66.8 44 64.8 L 44 75.5 C 36.2 78.5, 29.5 83.8, 24.5 90.5 Z M 103.5 70.2 Q 94 66.8 84 64.8 L 84 75.5 C 91.8 78.5, 98.5 83.8, 103.5 90.5 Z"/>
+  </g>
+  <text class="tt" x="60" y="35">Bifrost.Server + FusionCache: Dual-Dimension Caching Topology</text>
+  <text class="kicker" x="1232" y="32" text-anchor="end">BIFROST BY LVLUP</text>
+  <g transform="translate(1242, 16) scale(0.34375)">
+    <path class="lvlup-body" d="M14.23 40.23L7.77 33.77Q6 32 7.77 30.23L15.73 22.27Q17.5 20.5 19.27 22.27L38.23 41.23Q40 43 40 45.5L40 55.5Q40 58 37.5 58L26.5 58Q24 58 24 55.5L24 36.5Q24 34 22.23 35.77L17.77 40.23Q16 42 14.23 40.23Z"/>
+    <path class="lvlup-wing" d="M23.77 14.23L30.23 7.77Q32 6 33.77 7.77L56.23 30.23Q58 32 56.23 33.77L49.77 40.23Q48 42 46.23 40.23L23.77 17.77Q22 16 23.77 14.23Z"/>
+    <g clip-path="url(#fc1-lvlup-body-clip)" class="lvlup-shade">
+      <path d="M-8 -8L72 -8L72 72L-8 72ZM3.77 30.77L10.23 37.23Q12 39 13.77 37.23L18.23 32.77Q20 31 20 33.5L20 52.5Q20 55 22.5 55L33.5 55Q36 55 36 52.5L36 42.5Q36 40 34.23 38.23L15.27 19.27Q13.5 17.5 11.73 19.27L3.77 27.23Q2 29 3.77 30.77Z" fill-rule="evenodd" clip-path="url(#fc1-lvlup-underside-zone)"/>
+      <path d="M12.5 38.5L18.73 32.27Q20.5 30.5 22.27 32.27L22.94 32.94Q24 34 24 35.5L24 46L4 46Z"/>
+    </g>
+    <path class="lvlup-wing-shade" d="M-8 -8L72 -8L72 72L-8 72ZM26.23 4.77L19.77 11.23Q18 13 19.77 14.77L42.23 37.23Q44 39 45.77 37.23L52.23 30.77Q54 29 52.23 27.23L29.77 4.77Q28 3 26.23 4.77Z" fill-rule="evenodd" clip-path="url(#fc1-lvlup-wing-clip)"/>
+  </g>
+  <line class="hair" x1="16" y1="54" x2="1264" y2="54"/>
+
+  <!-- Column headers -->
+  <rect class="pill-bg" x="176" y="68" width="26" height="17" rx="8.5"/>
+  <text class="pill-num" x="189" y="80">01</text>
+  <text class="stg" x="209" y="80">FENCED OLTP (NO CACHE)</text>
+
+  <rect class="pill-bg" x="456" y="68" width="26" height="17" rx="8.5"/>
+  <text class="pill-num" x="469" y="80">02</text>
+  <text class="stg" x="489" y="80">TIER 0 IN-PROCESS (NS)</text>
+
+  <rect class="pill-bg" x="726" y="68" width="26" height="17" rx="8.5"/>
+  <text class="pill-num" x="739" y="80">03</text>
+  <text class="stg" x="759" y="80">IMMUTABLE DIGEST L1+L2</text>
+
+  <rect class="pill-bg" x="1002" y="68" width="26" height="17" rx="8.5"/>
+  <text class="pill-num" x="1015" y="80">04</text>
+  <text class="stg" x="1035" y="80">MUTABLE L1 + BACKPLANE</text>
+
+  <!-- Swimlane 1: External Edge -->
+  <rect class="zone zone-o" x="16" y="96" width="1248" height="106" rx="10"/>
+  <text class="zl" x="30" y="136">EXTERNAL</text>
+  <text class="zl" x="30" y="152">CALLERS</text>
+  <text class="zsub" x="30" y="169">Bifrost.Client</text>
+  <text class="zsub" x="30" y="184">UI / BFF edge</text>
+
+  <!-- Swimlane 2: Internal Bifrost.Server -->
+  <rect class="zone zone-b" x="16" y="222" width="1248" height="156" rx="10"/>
+  <text class="zl" x="30" y="276">INTERNAL</text>
+  <text class="zl" x="30" y="292">BIFROST.SERVER</text>
+  <text class="zsub" x="30" y="310">stateless pods</text>
+  <text class="zsub" x="30" y="325">optional</text>
+  <text class="zsub" x="30" y="340">HybridCache?</text>
+
+  <!-- Swimlane 3: External Handler Fleet -->
+  <rect class="zone zone-h" x="16" y="398" width="1248" height="142" rx="10"/>
+  <text class="zl" x="30" y="446">EXTERNAL</text>
+  <text class="zl" x="30" y="462">HANDLER PODS</text>
+  <text class="zsub" x="30" y="480">Server.Sdk</text>
+  <text class="zsub" x="30" y="495">worker fleet</text>
+
+  <!-- Swimlane 4: Storage & RESP Planes -->
+  <rect class="zone zone-c" x="16" y="560" width="1248" height="122" rx="10"/>
+  <text class="zl" x="30" y="608">STATE &amp;</text>
+  <text class="zl" x="30" y="624">CACHE PLANES</text>
+  <text class="zsub" x="30" y="642">PG durable vs.</text>
+  <text class="zsub" x="30" y="657">RESP ephemeral</text>
+
+  <!-- Connectors (drawn before cards/masks) -->
+  <!-- Caller commands -> Server Kernel -->
+  <path class="ar-navy" d="M298,184 V254" marker-end="url(#fc1-arrow-navy)"/>
+  <!-- Caller :query -> Read Edge -> Class D -->
+  <path class="ar-main" d="M1124,184 V254" marker-end="url(#fc1-arrow-main)"/>
+  <!-- Server Kernel <-> PostgreSQL -->
+  <path class="ar-navy" d="M260,348 V584" marker-end="url(#fc1-arrow-navy)"/>
+  <!-- Server Kernel <-> Handler SDK -->
+  <path class="ar-navy" d="M346,348 V428" marker-end="url(#fc1-arrow-navy)"/>
+  <!-- Server Kernel -> Tier 0 BoundedCache -->
+  <path class="ar-navy" d="M420,301 H456" marker-end="url(#fc1-arrow-navy)"/>
+  <!-- Tier 0 -> Class C Digest Seam on cold miss -->
+  <path class="ar-main" d="M694,301 H726" marker-end="url(#fc1-arrow-main)"/>
+  <!-- Class C Digest Seam <-> RESP L2 -->
+  <path class="ar-main" d="M848,348 V584" marker-end="url(#fc1-arrow-main)"/>
+  <!-- Class D Mutable Seam <-> RESP Backplane -->
+  <path class="ar-sec" d="M1124,348 V584" marker-end="url(#fc1-arrow-sec)"/>
+  <!-- Handler SDK fenced memos -> Server Kernel -->
+  <path class="ar-sec" d="M214,428 V348" marker-end="url(#fc1-arrow-sec)"/>
+  <!-- Handler Embeddings L1 -> HybridCache L2 -> RESP -->
+  <path class="ar-main" d="M694,469 H726" marker-end="url(#fc1-arrow-main)"/>
+  <path class="ar-main" d="M910,514 V584" marker-end="url(#fc1-arrow-main)"/>
+  <!-- Read Edge -> RESP (optional BFF cache) -->
+  <path class="ar-sec" d="M1244,150 H1254 V620 H1246" marker-end="url(#fc1-arrow-sec)"/>
+
+  <!-- Connector Masks & Labels -->
+  <rect class="mask" x="254" y="206" width="88" height="15" rx="2"/>
+  <text class="lb" x="298" y="217" text-anchor="middle">START / SIGNAL</text>
+
+  <rect class="mask" x="1076" y="206" width="96" height="15" rx="2"/>
+  <text class="lb-main" x="1124" y="217" text-anchor="middle">GET :QUERY</text>
+
+  <rect class="mask" x="174" y="379" width="80" height="15" rx="2"/>
+  <text class="lb" x="214" y="390" text-anchor="middle">MEMO / PERMIT</text>
+
+  <rect class="mask" x="308" y="379" width="82" height="15" rx="2"/>
+  <text class="lb" x="349" y="390" text-anchor="middle">STEPS:EXECUTE</text>
+
+  <rect class="mask" x="196" y="543" width="128" height="15" rx="2"/>
+  <text class="lb" x="260" y="554" text-anchor="middle">UNNEST + LEASE CAS</text>
+
+  <rect class="mask" x="774" y="543" width="148" height="15" rx="2"/>
+  <text class="lb-main" x="848" y="554" text-anchor="middle">UTF-8 BYTE[] (IBuffer)</text>
+
+  <rect class="mask" x="1044" y="543" width="160" height="15" rx="2"/>
+  <text class="lb-main" x="1124" y="554" text-anchor="middle">POST-COMMIT INVALIDATE</text>
+
+  <!-- Lane 1 Cards -->
+  <rect class="n-input" x="176" y="116" width="244" height="68" rx="8"/>
+  <text class="eb-navy" x="298" y="135">COMMANDS &amp; MUTATIONS</text>
+  <text class="nm" x="298" y="155">Workflow &amp; Job Ingress</text>
+  <text class="sb" x="298" y="172">start, signal, pause, migrate</text>
+
+  <rect class="n-opt" x="1002" y="116" width="242" height="68" rx="8"/>
+  <text class="eb" x="1123" y="135">OPTIONAL BFF COALESCING</text>
+  <text class="nm" x="1123" y="155">Read / UI Poll Facade</text>
+  <text class="sb" x="1123" y="172">100-500ms stampede collapse</text>
+
+  <!-- Lane 2 Cards (Bifrost.Server Internal) -->
+  <!-- Class A -->
+  <rect class="n" x="176" y="254" width="244" height="94" rx="8"/>
+  <text class="eb-navy" x="298" y="274">CLASS A · BFI001 STORES</text>
+  <text class="nm" x="298" y="296">Runtime &amp; Step Kernel</text>
+  <text class="sb" x="298" y="314">GroupCommitLane, leases,</text>
+  <text class="sb" x="298" y="330">memos, effect permits</text>
+  <rect class="bd-pg" x="348" y="246" width="64" height="16" rx="8"/>
+  <text class="bt bt-dark" x="380" y="257">PG ONLY</text>
+
+  <!-- Class B -->
+  <rect class="n" x="456" y="254" width="238" height="94" rx="8"/>
+  <text class="eb-navy" x="575" y="274">CLASS B · 20-100 NS HITS</text>
+  <text class="nm" x="575" y="296">BoundedCache &amp; IR</text>
+  <text class="sb" x="575" y="314">scope/run hints (0B alloc),</text>
+  <text class="sb" x="575" y="330">PortableProgramCache</text>
+  <rect class="bd-t0" x="622" y="246" width="64" height="16" rx="8"/>
+  <text class="bt bt-light" x="654" y="257">U-21 L1</text>
+
+  <!-- Class C -->
+  <rect class="n-focal" x="726" y="254" width="244" height="94" rx="8"/>
+  <text class="eb" x="848" y="274">CLASS C · SHA-256 DIGESTS</text>
+  <text class="nm" x="848" y="296">Immutable Bytes Seam</text>
+  <text class="sb" x="848" y="314">ProgramDigest &amp; StateDigest</text>
+  <text class="sb" x="848" y="330">raw UTF-8, FailSafe = true</text>
+  <rect class="bd-l2" x="898" y="246" width="64" height="16" rx="8"/>
+  <text class="bt bt-light" x="930" y="257">L1 + L2</text>
+
+  <!-- Class D -->
+  <rect class="n-new" x="1002" y="254" width="242" height="94" rx="8"/>
+  <text class="eb" x="1123" y="274">CLASS D · FAILSAFE = FALSE</text>
+  <text class="nm" x="1123" y="296">Pointers &amp; :query L1</text>
+  <text class="sb" x="1123" y="314">activation pointers + external</text>
+  <text class="sb" x="1123" y="330">:query snapshot (no step L2)</text>
+  <rect class="bd-l2" x="1158" y="246" width="78" height="16" rx="8"/>
+  <text class="bt bt-light" x="1197" y="257">BACKPLANE</text>
+
+  <!-- Lane 3 Cards (Handler Pods) -->
+  <rect class="n" x="176" y="428" width="244" height="86" rx="8"/>
+  <text class="eb-navy" x="298" y="448">DURABLE RETRY FENCING</text>
+  <text class="nm" x="298" y="469">RemoteAttemptStepMemoizer</text>
+  <text class="sb" x="298" y="487">inline retry snapshot + signed</text>
+  <text class="sb" x="298" y="502">lease-fenced server writes</text>
+  <rect class="bd-pg" x="348" y="420" width="64" height="16" rx="8"/>
+  <text class="bt bt-dark" x="380" y="431">NO REDIS</text>
+
+  <rect class="n" x="456" y="428" width="238" height="86" rx="8"/>
+  <text class="eb-navy" x="575" y="448">WORKER TIER 0 · FP16</text>
+  <text class="nm" x="575" y="469">BoundedCache.Lfu L1</text>
+  <text class="sb" x="575" y="487">Half[] vectors (~48ns hit)</text>
+  <text class="sb" x="575" y="502">+ async single-flight map</text>
+  <rect class="bd-t0" x="622" y="420" width="64" height="16" rx="8"/>
+  <text class="bt bt-light" x="654" y="431">U-21 L1</text>
+
+  <rect class="n-focal" x="726" y="428" width="518" height="86" rx="8"/>
+  <text class="eb" x="985" y="448">ADD BIFROST FUSION CACHE (2.11.0 + IBUFFERDISTRIBUTEDCACHE)</text>
+  <text class="nm" x="985" y="469">Worker HybridCache &amp; Heavy-Compute IFusionCache</text>
+  <text class="sb" x="985" y="487">Embeddings L2 (7d TTL, DistLock=off) · HybridStepExecutionLedger (MemoryPack L2, DistLock=on for LLM/IO)</text>
+  <text class="sb" x="985" y="502">Note: multi-pod agent beliefs use AddPostgresBeliefStore (atomic SQL increment), not HybridBeliefStore</text>
+
+  <!-- Lane 4 Cards (PostgreSQL vs RESP) -->
+  <rect class="n-store" x="176" y="584" width="460" height="80" rx="8"/>
+  <text class="eb-navy" x="406" y="604">SOLE SYSTEM OF RECORD (INVARIANT U-1 · U-10 · U-12)</text>
+  <text class="nm" x="406" y="626">PostgreSQL 16 / 17 / 18</text>
+  <text class="sb" x="406" y="645">workflow_run, intent, memos, effects, program_catalog, beliefs</text>
+
+  <rect class="n-resp" x="684" y="584" width="560" height="80" rx="8"/>
+  <text class="eb" x="964" y="604">EPHEMERAL L2 + PUB/SUB BACKPLANE + OPTIONAL WAKE HINTS</text>
+  <text class="nm" x="964" y="626">Dragonfly 2.1 (--cache_mode=true) / Valkey 8 / Redis 8</text>
+  <text class="sb" x="964" y="645">1 shared IConnectionMultiplexer/host · isolated BackplaneChannelPrefix per fleet</text>
+
+  <!-- Footer Legend -->
+  <line class="hair" x1="16" y1="702" x2="1264" y2="702"/>
+  <text class="lg" x="16" y="728" letter-spacing="0.1em">KEY</text>
+  <path class="ar-navy" d="M64,724 H96"/><text class="lg" x="104" y="728">durable / fenced path (U-1, U-10)</text>
+  <path class="ar-main" d="M376,724 H408"/><text class="lg" x="416" y="728">zero-copy L1/L2 cache read/write</text>
+  <path class="ar-sec" d="M684,724 H716"/><text class="lg" x="724" y="728">post-commit backplane invalidation / fenced callback</text>
+  <text class="lg" x="16" y="756">Losing the RESP cluster loses zero durable state (U-1): Class A stays in PostgreSQL, Class B stays in BoundedCache, and Classes C &amp; D degrade cleanly to SQL.</text>
+</svg>

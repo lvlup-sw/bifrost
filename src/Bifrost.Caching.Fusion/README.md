@@ -10,10 +10,13 @@ Default distributed `HybridCache` implementation for Bifrost, powered by `ZiggyC
 - Soft and hard factory / distributed cache timeouts
 - Jittered TTLs to avoid synchronized cache-expiry avalanches
 - Optional Redis pub/sub backplane for multi-node L1 invalidation, with auto-recovery
+- Three-lane pooled `IBufferFusionCacheSerializer` (`0x01` raw binary/UTF-8 via `ImmutableCacheBytes`/`byte[]`/`string`, `0x02` MemoryPack, `0x03` `System.Text.Json`) over `IBufferDistributedCache`
+- Zero-clone L1 hits for `[ImmutableObject(true)]` types (`ImmutableCacheBytes`)
+- Key-prefix workload profiles via `DefaultEntryOptionsProvider` (`imm:`/`emb:`/`step-json:`/`step-mp:` skip backplane; `ptr:` fail-safe off with 250 ms L2 hard timeout; `qry:` L1 + backplane only)
 - One shared `IConnectionMultiplexer` per registration for L2, backplane and the opt-in distributed locker
 - Tested against Redis 8, Valkey 8 and Dragonfly 2.1 (RESP3 by default, RESP2 via `Protocol`)
 
-> Redis is strictly an ephemeral L2 cache and backplane invalidation layer. PostgreSQL + Marten + Wolverine remain the sole system of record for workflow durability (Invariant U-1).
+> Redis is strictly an ephemeral L2 cache and backplane invalidation layer. PostgreSQL remains the sole system of record for workflow durability (Invariant U-1).
 
 ## Usage
 
@@ -33,9 +36,14 @@ services.AddBifrostFusionCache(options =>
 
 | Option | Default |
 |---|---|
+| `MemoryCacheSizeLimit` / `MemoryCacheCompactionPercentage` | `10_000` / `0.10` |
+| `CacheKeyPrefix` / `RedisInstanceName` | `null` / `bifrost:` |
 | `DistributedCacheSoftTimeout` / `DistributedCacheHardTimeout` | 100 ms / 1 s |
+| `DistributedCacheCircuitBreakerDuration` / `BackplaneCircuitBreakerDuration` | 2 s / 2 s |
 | `AllowBackgroundDistributedCacheOperations` / `AllowBackgroundBackplaneOperations` | `true` |
-| `EnableAutoRecovery` / `WaitForInitialBackplaneSubscribe` | `true` |
+| `EnableAutoRecovery` / `AutoRecoveryMaxItems` / `AutoRecoveryDelay` | `true` / `10_000` / 2.5 s |
+| `WaitForInitialBackplaneSubscribe` | `true` |
+| `DisableTagging` | `false` |
 | `BackplaneChannelPrefix` | `bifrost:{ServiceName}` (entry assembly name when `ServiceName` is unset) |
 | `Protocol` | StackExchange.Redis default (RESP3) |
 | `EnableDistributedLocker` / `DistributedLockTimeout` | `false` / 2 s |

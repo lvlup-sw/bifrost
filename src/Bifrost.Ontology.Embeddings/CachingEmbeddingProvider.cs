@@ -520,7 +520,7 @@ public sealed class CachingEmbeddingProvider : IEmbeddingProvider
                 continue;
             }
 
-            var halfVector = ConvertFromHalfBytes(l2Bytes);
+            var halfVector = ConvertFromHalfBytes(l2Bytes.Span);
             _l1Cache.AddOrUpdate(miss.Key, halfVector);
             Detach(miss.Key, miss.Entry);
             miss.Entry.Completion.TrySetResult(ConvertToSingle(halfVector));
@@ -540,7 +540,7 @@ public sealed class CachingEmbeddingProvider : IEmbeddingProvider
             _l1Cache.AddOrUpdate(miss.Key, halfVector);
             await hybridCache.SetAsync(
                 FormatL2Key(miss.Key),
-                ConvertToHalfBytes(halfVector),
+                ImmutableCacheBytes.FromDetached(ConvertToHalfBytes(halfVector)),
                 _l2EntryOptions,
                 cancellationToken: batchToken);
             floatVector = ConvertToSingle(halfVector);
@@ -737,7 +737,7 @@ public sealed class CachingEmbeddingProvider : IEmbeddingProvider
         }
 
         var l2Key = FormatL2Key(key);
-        byte[] bytes;
+        ImmutableCacheBytes bytes;
         try
         {
             bytes = await _hybridCache.GetOrCreateAsync(
@@ -753,7 +753,7 @@ public sealed class CachingEmbeddingProvider : IEmbeddingProvider
                         throw new UncacheableVectorException(floatVector);
                     }
 
-                    return ConvertToHalfBytes(halfVector);
+                    return ImmutableCacheBytes.FromDetached(ConvertToHalfBytes(halfVector));
                 },
                 _l2EntryOptions,
                 cancellationToken: cancellationToken);
@@ -769,7 +769,7 @@ public sealed class CachingEmbeddingProvider : IEmbeddingProvider
                 $"Cached embedding has {bytes.Length / 2} dimensions; expected {Dimensions}.");
         }
 
-        var cachedHalf = ConvertFromHalfBytes(bytes);
+        var cachedHalf = ConvertFromHalfBytes(bytes.Span);
         _l1Cache.AddOrUpdate(key, cachedHalf);
         return ConvertToSingle(cachedHalf);
     }
@@ -798,16 +798,16 @@ public sealed class CachingEmbeddingProvider : IEmbeddingProvider
         }
     }
 
-    private async ValueTask<byte[]?> TryGetFromL2Async(EmbeddingCacheKey key, CancellationToken cancellationToken)
+    private async ValueTask<ImmutableCacheBytes?> TryGetFromL2Async(EmbeddingCacheKey key, CancellationToken cancellationToken)
     {
         if (_hybridCache is null)
         {
             return null;
         }
 
-        return await _hybridCache.GetOrCreateAsync<byte[]?>(
+        return await _hybridCache.GetOrCreateAsync<ImmutableCacheBytes?>(
             FormatL2Key(key),
-            static _ => ValueTask.FromResult<byte[]?>(null),
+            static _ => ValueTask.FromResult<ImmutableCacheBytes?>(null),
             ReadOnlyProbeOptions,
             cancellationToken: cancellationToken);
     }
@@ -896,7 +896,7 @@ public sealed class CachingEmbeddingProvider : IEmbeddingProvider
         return bytes;
     }
 
-    private static Half[] ConvertFromHalfBytes(byte[] bytes)
+    private static Half[] ConvertFromHalfBytes(ReadOnlySpan<byte> bytes)
     {
         if (bytes.Length == 0)
         {
@@ -907,13 +907,13 @@ public sealed class CachingEmbeddingProvider : IEmbeddingProvider
         var destination = new Half[count];
         if (BitConverter.IsLittleEndian)
         {
-            MemoryMarshal.Cast<byte, Half>(bytes.AsSpan(0, count * 2)).CopyTo(destination);
+            MemoryMarshal.Cast<byte, Half>(bytes[..(count * 2)]).CopyTo(destination);
         }
         else
         {
             for (var i = 0; i < count; i++)
             {
-                destination[i] = BinaryPrimitives.ReadHalfLittleEndian(bytes.AsSpan(i * 2, 2));
+                destination[i] = BinaryPrimitives.ReadHalfLittleEndian(bytes.Slice(i * 2, 2));
             }
         }
 

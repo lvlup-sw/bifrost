@@ -44,6 +44,8 @@ internal sealed class BoundedBufferChecks
 
     private const string CacheDropIn = "BoundedCache.Lru<TKey, TValue>(capacity) or BoundedCache.Lfu<TKey, TValue>(capacity)";
 
+    private const string ManagedCacheDropIn = "BoundedCache.Lru<TKey, TValue>(capacity), BoundedCache.Lfu<TKey, TValue>(capacity), or services.AddBifrostFusionCache()";
+
     private const string HttpBodyDropIn =
         "BoundedIngress.ReadAsync<T>, Http2RelayClient, BoundedStreamReader.ReadJsonAsync(content, typeInfo, maxBytes, cancellationToken), or BoundedStreamReader.ReadToPooledWriterAsync(stream, maxBytes, cancellationToken)";
 
@@ -198,21 +200,29 @@ internal sealed class BoundedBufferChecks
         }
     }
 
-    /// <summary>Checks one object creation: a cache, a cache builder or a scheduler of the cache package.</summary>
+    /// <summary>Checks one object creation: a BitFaster cache type, raw MemoryCache, or raw FusionCache.</summary>
     /// <param name="context">The operation context of an <see cref="IObjectCreationOperation"/>.</param>
     public void CheckObjectCreation(OperationAnalysisContext context)
     {
         var created = ((IObjectCreationOperation)context.Operation).Type;
-        if (!BoundedBufferNames.IsCachePackageType(created) || IsOwner(context, this.cacheOwners))
+        if (BoundedBufferNames.IsCachePackageType(created) && !IsOwner(context, this.cacheOwners))
         {
+            this.ReportBuffer(
+                context,
+                context.Operation.Syntax.GetLocation(),
+                "new " + created?.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat),
+                CacheDropIn);
             return;
         }
 
-        this.ReportBuffer(
-            context,
-            context.Operation.Syntax.GetLocation(),
-            "new " + created?.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat),
-            CacheDropIn);
+        if (BoundedBufferNames.IsRawMemoryOrFusionCache(created) && !IsOwner(context, this.cacheOwners))
+        {
+            this.ReportBuffer(
+                context,
+                context.Operation.Syntax.GetLocation(),
+                "new " + created?.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat),
+                ManagedCacheDropIn);
+        }
     }
 
     /// <summary>Checks one declared type: a class or struct that brings its own <c>IBufferWriter&lt;byte&gt;</c>.</summary>

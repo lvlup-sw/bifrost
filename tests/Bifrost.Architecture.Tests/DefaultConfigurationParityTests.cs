@@ -44,6 +44,16 @@ public sealed class DefaultConfigurationParityTests
         var fusion = new BifrostFusionCacheOptions();
         await Assert.That(fusion.MemoryCacheSizeLimit >= 1_000L).IsTrue()
             .Because("BifrostFusionCacheOptions.MemoryCacheSizeLimit must bound L1 MemoryCache out of the box.");
+        await Assert.That(fusion.CacheKeyPrefix).IsNull()
+            .Because("BifrostFusionCacheOptions.CacheKeyPrefix must default to null to avoid double prefixing with RedisInstanceName.");
+        await Assert.That(fusion.MemoryCacheCompactionPercentage).IsEqualTo(BifrostFusionCacheOptions.DefaultMemoryCacheCompactionPercentage)
+            .Because("BifrostFusionCacheOptions.MemoryCacheCompactionPercentage must default to 0.10 to limit L1 compaction spikes.");
+        await Assert.That(fusion.DistributedCacheCircuitBreakerDuration > TimeSpan.Zero).IsTrue()
+            .Because("BifrostFusionCacheOptions.DistributedCacheCircuitBreakerDuration must fail fast during Redis outages.");
+        await Assert.That(fusion.BackplaneCircuitBreakerDuration > TimeSpan.Zero).IsTrue()
+            .Because("BifrostFusionCacheOptions.BackplaneCircuitBreakerDuration must fail fast during backplane outages.");
+        await Assert.That(fusion.AutoRecoveryMaxItems >= 1_000).IsTrue()
+            .Because("BifrostFusionCacheOptions.AutoRecoveryMaxItems must bound the auto-recovery queue out of the box.");
 
         var ledger = new StepExecutionLedgerOptions();
         await Assert.That(ledger.CacheCapacity >= 1_000).IsTrue()

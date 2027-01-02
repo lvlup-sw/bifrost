@@ -4,6 +4,7 @@
     <PackageId>LevelUp.Bifrost.Caching.Fusion</PackageId>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <Description>Default distributed HybridCache implementation for Bifrost powered by ZiggyCreatures.FusionCache (.AsHybridCache()) with L1 memory, optional L2 StackExchange.Redis, single-flight stampede protection, fail-safe stale-on-error fallback, soft/hard timeouts, jittered TTLs, and optional Redis pub/sub backplane invalidation.</Description>
+    <DefineConstants>$(DefineConstants);BIFROST_CACHING_FUSION</DefineConstants>
   </PropertyGroup>
 
   <ItemGroup>
@@ -11,6 +12,12 @@
   </ItemGroup>
 
   <ItemGroup>
+    <Compile Include="../Shared/Buffers/PooledByteBufferWriter.cs" Link="Shared/Buffers/PooledByteBufferWriter.cs" />
+    <Compile Include="../Shared/Caching/ImmutableCacheBytes.cs" Link="ImmutableCacheBytes.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="MemoryPack" />
     <PackageReference Include="Microsoft.Extensions.Caching.Hybrid" />
     <PackageReference Include="Microsoft.Extensions.Caching.Memory" />
     <PackageReference Include="Microsoft.Extensions.Caching.StackExchangeRedis" />
@@ -20,6 +27,7 @@
     <PackageReference Include="ZiggyCreatures.FusionCache" />
     <PackageReference Include="ZiggyCreatures.FusionCache.Backplane.StackExchangeRedis" />
     <PackageReference Include="ZiggyCreatures.FusionCache.Locking.Distributed.Redis" />
+    <PackageReference Include="ZiggyCreatures.FusionCache.Serialization.CysharpMemoryPack" />
     <PackageReference Include="ZiggyCreatures.FusionCache.Serialization.SystemTextJson" />
   </ItemGroup>
 

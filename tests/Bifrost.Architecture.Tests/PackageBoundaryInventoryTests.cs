@@ -37,6 +37,7 @@ public sealed class PackageBoundaryInventoryTests
     [
         "benchmarks/micro/Bifrost.Benchmarks.csproj",
         "src/Bifrost.Agents/Bifrost.Agents.csproj",
+        "src/Bifrost.Caching.Fusion/Bifrost.Caching.Fusion.csproj",
         "src/Bifrost.Infrastructure/Bifrost.Infrastructure.csproj",
         "tests/Bifrost.Infrastructure.Tests/Bifrost.Infrastructure.Tests.csproj",
     ];
