@@ -318,8 +318,9 @@ internal static class CountGates
             await make.ExecuteNonQueryAsync();
         }
 
+        long previous = -1;
         long buffers = 0;
-        for (int pass = 0; pass < 2; pass++)
+        for (int pass = 0; pass < 4; pass++)
         {
             await using var transaction = await connection.BeginTransactionAsync();
             string sql = $$"""
@@ -341,6 +342,12 @@ internal static class CountGates
             using var document = System.Text.Json.JsonDocument.Parse(json);
             var plan = document.RootElement[0].GetProperty("Plan");
             buffers = plan.GetProperty("Shared Hit Blocks").GetInt64() + plan.GetProperty("Shared Read Blocks").GetInt64();
+            if (pass > 0 && buffers == previous)
+            {
+                break;
+            }
+
+            previous = buffers;
         }
 
         return buffers;

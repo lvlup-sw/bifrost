@@ -67,6 +67,7 @@ Bifrost.Durable.Wolverine.Tests	ExtractedWolverinePackageDeliversKernelTerminalE
 Bifrost.Durable.Wolverine.Tests	VisitAndResultStoreAndPostgresTransportPersistAndDeduplicateInSql	Wolverine PostgreSQL transport persistence and SQL deduplication test	30
 Bifrost.Generators.Tests	Stamping_EveryEmittedTopLevelType_HasBothAttributes	full Roslyn generator stamping verification across emitted types	25
 Bifrost.Generators.Tests	UnionPaymentConsumerPreservesCasesAcrossTargets	multi-TFM C# 15 union consumer build and execution probe	45
+Bifrost.Inspector.Tests	DevelopmentAutoEnablesUiSvgPoolsAndApprovalDecisionLifecycle	ASP.NET Core Kestrel host startup and inspector approval lifecycle under 4-lane CI contention	25
 Bifrost.Quartz.Tests	ClusteredPollAndPrimaryWakeAgreeAfterFiveMissedTicks(False)	real-clock clustered Quartz missed-tick wake agreement test	25
 Bifrost.Quartz.Tests	ClusteredPollAndPrimaryWakeAgreeAfterFiveMissedTicks(True)	real-clock clustered Quartz missed-tick wake agreement test	25
 Bifrost.Quartz.Tests	JitteredOccurrenceKeepsItsNominalKeyAcrossNormalLocalAndQuartzDelivery	real-clock jittered Quartz delivery parity test	25
@@ -105,8 +106,13 @@ Bifrost.Server.Tests	TwentyThousandInProcessKernelRunsOnOneHostHaveZeroPoolRowLo
 Bifrost.Server.Tests	TwoHostsOnAFullPoolKeepTheCountersEqualToCarriersPlusSlotsAndNeverPassTheCap(False)	two-host saturated pool counter conservation stress test	45
 Bifrost.Server.Tests	TwoHostsOnAFullPoolKeepTheCountersEqualToCarriersPlusSlotsAndNeverPassTheCap(True)	two-host saturated pool counter conservation stress test	60
 Bifrost.Server.Tests	UnterminatedResponsesStopAtTheFirstExcessByteInBindingsAndBothStepTransports	unterminated streaming response bounded ingress test	30
-Bifrost.Services.Tests	AFoldThatIgnoresTheBudgetMeetsTheLimit	portable expression fold budget stress test	30
+Bifrost.Services.Tests	AFoldThatIgnoresTheBudgetMeetsTheLimit	portable expression fold budget stress test under 4-lane CI contention	45
 Bifrost.Services.Tests	EveryPortableExpressionV1PropertyInSchemaHasValidAndTypeErrorFixturesAndBindsInReader	portable expression v1 schema fixture coverage matrix	30
-Bifrost.Services.Tests	NoAcceptedProgramPassesTheLimitAtRunTime	portable program runtime budget stress test	30
+Bifrost.Services.Tests	NoAcceptedProgramPassesTheLimitAtRunTime	portable program runtime budget stress test under 4-lane CI contention	45
 Bifrost.Templates.Tests	Delivery_EndToEnd_PublishesOnceOnTheHeadAndFencesTheNextHead	end-to-end template build and delivery fencing test	60
 Bifrost.Tests	Gate_FailsClosedWithVerbatimRemediation_OnDrift_ThenPassesOnRestoredBaseline	public API placement drift negative control probe	30
+Bifrost.WorkerRunner.Docker.Tests	Case_DockerBackend_Passes(failure-reports-failed)	real Docker container lifecycle conformance test under 4-lane CI contention	25
+Bifrost.WorkerRunner.Docker.Tests	Case_DockerBackend_Passes(refused-stop-leaves-launch)	real Docker container lifecycle conformance test under 4-lane CI contention	25
+Bifrost.WorkerRunner.Docker.Tests	Case_DockerBackend_Passes(repeated-stop-returns-tombstone)	real Docker container lifecycle conformance test under 4-lane CI contention	25
+Bifrost.WorkerRunner.Docker.Tests	Case_DockerBackend_Passes(stop-running-launch-tombstones)	real Docker container lifecycle conformance test under 4-lane CI contention	25
+Bifrost.WorkerRunner.Docker.Tests	Case_DockerBackend_Passes(tombstone-survives-restart)	real Docker container lifecycle conformance test under 4-lane CI contention	25
