@@ -35,8 +35,8 @@ case "$profile" in
   product)
     # The tag must list its whole public API as shipped, or every later PR fails the placement gate.
     bash scripts/check-public-api-rolled.sh
-    dotnet restore bifrost.slnx
-    dotnet pack bifrost.slnx -c Release --no-restore -p:MinVerVersionOverride="$version" -o "$scratch"
+    dotnet restore eng/release/pack.slnf
+    dotnet pack eng/release/pack.slnf -c Release --no-restore -p:MinVerVersionOverride="$version" -o "$scratch"
     # Verify the SDK offline. Only the certified roster below can select archives for the handoff.
     npm --prefix contracts ci
     npm --prefix src/Bifrost.Platform.Contracts ci

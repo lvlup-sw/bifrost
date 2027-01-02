@@ -5,7 +5,7 @@
 // =============================================================================
 
 using System.Diagnostics;
-using System.Text;
+using Bifrost.Tests.Shared;
 
 namespace Bifrost.Analyzers.Tests.Fixtures;
 
@@ -15,15 +15,19 @@ namespace Bifrost.Analyzers.Tests.Fixtures;
 internal sealed record CliResult(int ExitCode, string Output);
 
 /// <summary>
-/// Thin wrapper for running external CLI tools (<c>dotnet</c>, <c>npm</c>,
-/// <c>tsp</c>, <c>git</c>) from tests, capturing merged stdout/stderr.
+/// Thin wrapper routing external CLI executions strictly through
+/// <see cref="AsyncResourceStack.RunProcessAsync"/> so profiler environment variables
+/// are stripped and every subprocess carries a mandatory timeout (U-24, BFI013).
 /// </summary>
 internal static class Cli
 {
+    private static readonly TimeSpan DefaultTimeout = TimeSpan.FromMinutes(2);
+
     /// <summary>Runs a command in the given working directory (defaults to the repo root).</summary>
     /// <param name="fileName">Executable name.</param>
     /// <param name="arguments">Command-line arguments string.</param>
     /// <param name="workingDirectory">Working directory; defaults to the repository root.</param>
+    /// <returns>The process exit code and merged stdout/stderr output.</returns>
     public static async Task<CliResult> RunAsync(
         string fileName,
         string arguments,
@@ -34,34 +38,12 @@ internal static class Cli
             FileName = fileName,
             Arguments = arguments,
             WorkingDirectory = workingDirectory ?? RepoRoot.Path,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            UseShellExecute = false,
         };
 
-        using var process = new Process { StartInfo = psi };
-        var output = new StringBuilder();
-        process.OutputDataReceived += (_, e) => AppendLine(output, e.Data);
-        process.ErrorDataReceived += (_, e) => AppendLine(output, e.Data);
-
-        Bifrost.Tests.Shared.AsyncResourceStack.StartTrackedProcess(process);
-        process.BeginOutputReadLine();
-        process.BeginErrorReadLine();
-        await process.WaitForExitAsync();
-
-        return new CliResult(process.ExitCode, output.ToString());
-    }
-
-    private static void AppendLine(StringBuilder output, string? data)
-    {
-        if (data is null)
-        {
-            return;
-        }
-
-        lock (output)
-        {
-            output.AppendLine(data);
-        }
+        var (exitCode, stdout, stderr) = await AsyncResourceStack.RunProcessAsync(psi, DefaultTimeout);
+        var merged = string.IsNullOrEmpty(stderr)
+            ? stdout
+            : string.Concat(stdout, Environment.NewLine, stderr);
+        return new CliResult(exitCode, merged);
     }
 }

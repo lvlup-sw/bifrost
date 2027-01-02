@@ -649,41 +649,30 @@ public sealed class ServerSharedDatabaseAdmissionTests
 
         public async ValueTask DisposeAsync()
         {
-            await app.StopAsync();
+            await Bifrost.Tests.Shared.AsyncResourceStack.StopWebApplicationAsync(app);
             await app.DisposeAsync();
         }
     }
 
     private sealed class PrivateDatabase : IAsyncDisposable
     {
-        private readonly string adminConnectionString;
-        private readonly string dbName;
+        private readonly PostgresTestTemplateDatabase.LeasedTestDatabase leased;
 
-        private PrivateDatabase(string adminConnectionString, string dbName, string connectionString)
+        private PrivateDatabase(PostgresTestTemplateDatabase.LeasedTestDatabase leased)
         {
-            this.adminConnectionString = adminConnectionString;
-            this.dbName = dbName;
-            this.ConnectionString = connectionString;
+            this.leased = leased;
         }
 
-        public string ConnectionString { get; }
+        public string ConnectionString => this.leased.ConnectionString;
 
         public static async Task<PrivateDatabase> CreateAsync(string baseConnectionString)
         {
-            var (dbName, connectionString, adminConnectionString) = await ServerTemplateDatabase.CreateMigratedAsync(
+            var leased = await ServerTemplateDatabase.LeaseMigratedAsync(
                 baseConnectionString,
                 "bifrost_adm");
-            return new PrivateDatabase(adminConnectionString, dbName, connectionString);
+            return new PrivateDatabase(leased);
         }
 
-        public async ValueTask DisposeAsync()
-        {
-            WorkflowConnectionScope.ClearPool(this.ConnectionString);
-
-            await using var connScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(this.adminConnectionString);
-            var conn = connScope.Connection;
-            await using var cmd = new NpgsqlCommand($"DROP DATABASE IF EXISTS {PgIdentifier.Quote(this.dbName)} WITH (FORCE)", conn);
-            await cmd.ExecuteNonQueryAsync();
-        }
+        public ValueTask DisposeAsync() => this.leased.DisposeAsync();
     }
 }

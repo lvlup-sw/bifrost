@@ -91,45 +91,12 @@ internal static class AnalyzerTestHelper
         }
     }
 
-    // Get references from the Bifrost.Ontology assembly
-    //
-    // Add System.Runtime and other needed assemblies
-    //
-    // Add Microsoft.Extensions.DependencyInjection.Abstractions if available
-    private static CSharpCompilation CreateCompilation(string source)
-    {
-        var syntaxTree = CSharpSyntaxTree.ParseText(source);
+    private static readonly CSharpCompilationOptions LibraryOptions =
+        new(OutputKind.DynamicallyLinkedLibrary);
 
-        var ontologyAssembly = typeof(Bifrost.Ontology.OntologyGraph).Assembly;
-        var references = new List<MetadataReference>
-        {
-            MetadataReference.CreateFromFile(typeof(object).Assembly.Location),
-            MetadataReference.CreateFromFile(typeof(Console).Assembly.Location),
-            MetadataReference.CreateFromFile(typeof(Enumerable).Assembly.Location),
-            MetadataReference.CreateFromFile(typeof(System.Numerics.BigInteger).Assembly.Location),
-            MetadataReference.CreateFromFile(typeof(ImmutableArray<>).Assembly.Location),
-            MetadataReference.CreateFromFile(ontologyAssembly.Location),
-        };
-
-        var runtimeDir = System.IO.Path.GetDirectoryName(typeof(object).Assembly.Location)!;
-        references.Add(MetadataReference.CreateFromFile(
-            System.IO.Path.Combine(runtimeDir, "System.Runtime.dll")));
-        references.Add(MetadataReference.CreateFromFile(
-            System.IO.Path.Combine(runtimeDir, "System.Collections.dll")));
-        references.Add(MetadataReference.CreateFromFile(
-            System.IO.Path.Combine(runtimeDir, "System.Linq.Expressions.dll")));
-
-        var diAbstractionsAssembly = AppDomain.CurrentDomain.GetAssemblies()
-            .FirstOrDefault(a => a.GetName().Name == "Microsoft.Extensions.DependencyInjection.Abstractions");
-        if (diAbstractionsAssembly != null)
-        {
-            references.Add(MetadataReference.CreateFromFile(diAbstractionsAssembly.Location));
-        }
-
-        return CSharpCompilation.Create(
+    private static CSharpCompilation CreateCompilation(string source) =>
+        Bifrost.Tests.Shared.InMemoryCompilationHost.CreateFromHost(
             "TestCompilation",
-            syntaxTrees: [syntaxTree],
-            references: references,
-            options: new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
-    }
+            syntaxTrees: [CSharpSyntaxTree.ParseText(source)],
+            options: LibraryOptions);
 }

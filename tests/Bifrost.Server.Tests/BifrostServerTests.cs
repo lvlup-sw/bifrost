@@ -2760,17 +2760,21 @@ public sealed partial class BifrostServerTests
 
     private sealed record RunningApp(WebApplication App, Uri BaseUri) : IAsyncDisposable
     {
-        public async ValueTask DisposeAsync()
-        {
-            await this.App.StopAsync();
-            await this.App.DisposeAsync();
-        }
+        public ValueTask DisposeAsync() =>
+            Bifrost.Tests.Shared.AsyncResourceStack.StopAndDisposeWebApplicationAsync(this.App);
     }
 
     internal sealed class PrivateDatabase : IAsyncDisposable
     {
-        private readonly string adminConnectionString;
-        private readonly string dbName;
+        private readonly string? adminConnectionString;
+        private readonly string? dbName;
+        private readonly PostgresTestTemplateDatabase.LeasedTestDatabase? leased;
+
+        private PrivateDatabase(PostgresTestTemplateDatabase.LeasedTestDatabase leased)
+        {
+            this.leased = leased;
+            this.ConnectionString = leased.ConnectionString;
+        }
 
         private PrivateDatabase(string adminConnectionString, string dbName, string connectionString)
         {
@@ -2783,10 +2787,10 @@ public sealed partial class BifrostServerTests
 
         public static async Task<PrivateDatabase> CreateAsync(string baseConnectionString)
         {
-            var (dbName, connectionString, adminConnectionString) = await ServerTemplateDatabase.CreateMigratedAsync(
+            var leased = await ServerTemplateDatabase.LeaseMigratedAsync(
                 baseConnectionString,
                 "bifrost_srv");
-            return new PrivateDatabase(adminConnectionString, dbName, connectionString);
+            return new PrivateDatabase(leased);
         }
 
         public static async Task<PrivateDatabase> CreateEmptyAsync(string baseConnectionString)
@@ -2811,11 +2815,12 @@ public sealed partial class BifrostServerTests
         {
             WorkflowConnectionScope.ClearPool(source.ConnectionString);
 
+            string sourceDbName = source.dbName ?? source.leased?.DatabaseName ?? throw new InvalidOperationException("Source database name is unavailable.");
             string dbName = $"bifrost_srv_restore_{Guid.NewGuid():N}";
             await using (var connScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(baseConnectionString))
             {
                 var conn = connScope.Connection;
-                await using var cmd = new NpgsqlCommand(Bifrost.Tests.Shared.AsyncResourceStack.CreateDatabaseSql(dbName, source.dbName), conn);
+                await using var cmd = new NpgsqlCommand(Bifrost.Tests.Shared.AsyncResourceStack.CreateDatabaseSql(dbName, sourceDbName), conn);
                 await cmd.ExecuteNonQueryAsync();
             }
 
@@ -2828,6 +2833,17 @@ public sealed partial class BifrostServerTests
 
         public async ValueTask DisposeAsync()
         {
+            if (this.leased is not null)
+            {
+                await this.leased.DisposeAsync();
+                return;
+            }
+
+            if (this.adminConnectionString is null || this.dbName is null)
+            {
+                return;
+            }
+
             WorkflowConnectionScope.ClearPool(this.ConnectionString);
 
             await using var connScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(this.adminConnectionString);

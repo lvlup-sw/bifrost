@@ -603,7 +603,6 @@
         }
       ]
     },
-
     "BFI004": {
       "projects": [
         "Bifrost.Durable",
@@ -642,7 +641,6 @@
         "Bifrost.Durable.Workflow.Kernel.WorkflowKernel+RecoveryEpochClaim"
       ]
     },
-
     "BFI005": {
       "projects": [
         "Bifrost",
@@ -681,7 +679,6 @@
         "System.Environment.TickCount64"
       ]
     },
-
     "BFI007": {
       "projects": [
         "Bifrost.Durable",
@@ -692,7 +689,6 @@
         "Bifrost.Durable.Workflow.WorkflowSuccessor"
       ]
     },
-
     "BFI009": {
       "projects": [
         "Bifrost.Durable",
@@ -717,7 +713,6 @@
         "Bifrost.Server.LeaseFenceStatus"
       ]
     },
-
     "BFI002": {
       "projects": [
         "Bifrost.Durable",
@@ -735,7 +730,6 @@
       ],
       "entryPoint": "caller-owned transaction commit boundary (DirectoryTransaction / CellTransaction)"
     },
-
     "BFI003": {
       "projects": [
         "Bifrost.Durable",
@@ -751,7 +745,6 @@
       ],
       "entryPoint": "CommittedMoveReceipt or AuthorizedEscrowCertificate post-commit witness"
     },
-
     "BFI006": {
       "projects": [
         "Bifrost.Durable",
@@ -788,7 +781,6 @@
         }
       ]
     },
-
     "BFI008": {
       "projects": [
         "Bifrost",
@@ -845,7 +837,6 @@
       ],
       "entryPoint": "TrackedLoopOwner.StartLoop / BatchDrainRunner.ForEachIsolatedAsync"
     },
-
     "BFI010": {
       "projects": [
         "Bifrost",
@@ -859,7 +850,6 @@
       ],
       "entryPoint": "[ProviderCapability] / [WorkflowVerb] with RequiredMember and TestBinding"
     },
-
     "BFI011": {
       "projects": [
         "Bifrost",
@@ -906,7 +896,6 @@
       ],
       "entryPoint": "using var, await using var, immediate ownership transfer, or a single WorkflowConnectionScope"
     },
-
     "BFI012": {
       "projects": [
         "Bifrost.Server"
@@ -917,7 +906,6 @@
       ],
       "entryPoint": "BoundedIngress.ReadAsync or Http2RelayClient"
     },
-
     "BFI013": {
       "projects": [
         "Bifrost.Agents.AgentFramework.Npgsql.Tests",
@@ -930,6 +918,7 @@
         "Bifrost.Caching.Fusion.Tests",
         "Bifrost.Concurrency.Tests",
         "Bifrost.Contracts.Tests",
+        "Bifrost.Durable.Net11.Tests",
         "Bifrost.Durable.Redis.Tests",
         "Bifrost.Durable.Tests",
         "Bifrost.Durable.Wolverine.Tests",
@@ -962,7 +951,6 @@
       ],
       "entryPoint": "DeterministicLatch, async/await, StrictSequenceAssert, and AsyncResourceStack"
     },
-
     "BFI014": {
       "projects": [
         "AgenticCoder",
@@ -1054,7 +1042,6 @@
       ],
       "entryPoint": "declaration XML doc rationale, null-check guard, or eliminate postfix !"
     },
-
     "BFI015": {
       "projects": [
         "Bifrost.Durable",
@@ -1062,7 +1049,6 @@
       ],
       "entryPoint": "[CanonicalTransition] primary constructor or [ClosedOutcome]"
     },
-
     "BFI016": {
       "projects": [
         "Bifrost.Durable",
@@ -1070,7 +1056,6 @@
       ],
       "entryPoint": "ContentCheckedOperation<TDecision> or IdentityOnlyOperation"
     },
-
     "BFI017": {
       "projects": [
         "Bifrost.Server"
@@ -1080,7 +1065,6 @@
       ],
       "entryPoint": "AuthenticatedRouteBuilders (MapPeer/Worker/Operator/ExplicitlyPublicHealth)"
     },
-
     "BFI018": {
       "projects": [
         "Bifrost",
@@ -1124,6 +1108,7 @@
         "Bifrost.DispatchBenchmarks.Tests",
         "Bifrost.Durable",
         "Bifrost.Durable.EntityFrameworkCore",
+        "Bifrost.Durable.Net11.Tests",
         "Bifrost.Durable.RabbitMQ",
         "Bifrost.Durable.Redis",
         "Bifrost.Durable.Redis.Tests",
@@ -1225,6 +1210,7 @@
         "Bifrost.DispatchBenchmarks.Tests",
         "Bifrost.Durable",
         "Bifrost.Durable.EntityFrameworkCore",
+        "Bifrost.Durable.Net11.Tests",
         "Bifrost.Durable.RabbitMQ",
         "Bifrost.Durable.Redis",
         "Bifrost.Durable.Redis.Tests",
@@ -1950,6 +1936,7 @@
         "Bifrost.DispatchBenchmarks.Tests",
         "Bifrost.Durable",
         "Bifrost.Durable.EntityFrameworkCore",
+        "Bifrost.Durable.Net11.Tests",
         "Bifrost.Durable.RabbitMQ",
         "Bifrost.Durable.Redis",
         "Bifrost.Durable.Redis.Tests",
@@ -2077,6 +2064,7 @@
       },
       "entryPoint": "a single clean-break declaration without [Obsolete], Legacy* naming, coexisting V1/V2 types, or out-discarding forwarding shims"
     },
+
     "BFI033": {
       "projects": [
         "Bifrost",
@@ -2117,6 +2105,7 @@
       ],
       "entryPoint": "a live production caller, deletion of dead code, or a read-only [TestSeam(Reason = \"...\")] inspection probe"
     },
+
     "BFI034": {
       "projects": [
         "Bifrost",
@@ -2156,6 +2145,105 @@
         "Bifrost.WorkerRunner.Testing"
       ],
       "entryPoint": "unconditional optimal defaults, positive non-nullable cache limits, and batched GroupCommitLane settings"
+    },
+
+    "BFI035": {
+      "projects": [
+        "AgenticCoder",
+        "AgenticCoder.Tests",
+        "AgentsAndHttpIngress.Benchmarks",
+        "Bifrost.AgentFramework",
+        "Bifrost.Agents.AgentFramework.Npgsql.Tests",
+        "Bifrost.Agents.AgentFramework.Tests",
+        "Bifrost.Agents.Mcp.Tests",
+        "Bifrost.Agents.Tests",
+        "Bifrost.Analyzers.Tests",
+        "Bifrost.Architecture.Tests",
+        "Bifrost.Benchmarks",
+        "Bifrost.Benchmarks.Tests",
+        "Bifrost.Caching.Fusion.Tests",
+        "Bifrost.Concurrency.Tests",
+        "Bifrost.Contracts.Tests",
+        "Bifrost.Coverage",
+        "Bifrost.DbsfOracle",
+        "Bifrost.DispatchBenchmarks.Tests",
+        "Bifrost.Durable.Net11.Tests",
+        "Bifrost.Durable.Redis.Tests",
+        "Bifrost.Durable.Tests",
+        "Bifrost.Durable.Wolverine.Tests",
+        "Bifrost.EntityFrameworkCore",
+        "Bifrost.EnumJson.SourceGeneration.Tests",
+        "Bifrost.Generators.Tests",
+        "Bifrost.IncidentMcp",
+        "Bifrost.Infrastructure.Tests",
+        "Bifrost.Inspector.Tests",
+        "Bifrost.ManagedWork",
+        "Bifrost.Ontology.Embeddings.Tests",
+        "Bifrost.Ontology.Generators.Tests",
+        "Bifrost.Ontology.MCP.Hosting.Tests",
+        "Bifrost.Ontology.MCP.Tests",
+        "Bifrost.Ontology.Npgsql.Tests",
+        "Bifrost.Ontology.Tests",
+        "Bifrost.PackageConsumers",
+        "Bifrost.Platform.Contracts.Tests",
+        "Bifrost.PrAssurance",
+        "Bifrost.Quartz.Tests",
+        "Bifrost.QueueMutationProof",
+        "Bifrost.Recovery.Rehearsal",
+        "Bifrost.RelaxedDispatch",
+        "Bifrost.Release",
+        "Bifrost.Release.Verification",
+        "Bifrost.RuntimeParity",
+        "Bifrost.SampleCatalogs.Tests",
+        "Bifrost.Scenarios",
+        "Bifrost.Server.Sdk.Tests",
+        "Bifrost.Server.Tests",
+        "Bifrost.Services.Tests",
+        "Bifrost.SleepAndSignals",
+        "Bifrost.Templates.Tests",
+        "Bifrost.Testing.Tests",
+        "Bifrost.Tests",
+        "Bifrost.Transport.Tests",
+        "Bifrost.Wolverine",
+        "Bifrost.WorkerRunner.Docker.Tests",
+        "Bifrost.WorkerRunner.Testing.Tests",
+        "BifrostBench",
+        "BifrostServerBench",
+        "BifrostSubsystemsBench",
+        "BifrostWolverineBench",
+        "BifrostWorkflowBench",
+        "CachePolicyBenchmarks",
+        "CancellationDrain",
+        "CombinerBench",
+        "ContentPipeline",
+        "ContentPipeline.Tests",
+        "DispatchPolicies",
+        "MultiModelRouter",
+        "MultiModelRouter.Tests",
+        "OrderExport",
+        "PrAssurance.AppHost",
+        "bifrost-recovery"
+      ],
+      "owners": [
+        "Bifrost.Analyzers.Tests.AnalyzerWiringTests",
+        "Bifrost.Architecture.Tests.VerificationCostArchitectureTests",
+        "Bifrost.Benchmarks.Subsystems.ActionProofs.ActionCompositionProofBenchmarks",
+        "Bifrost.Benchmarks.Subsystems.Compilation.IncrementalGeneratorCachingBenchmarks",
+        "Bifrost.Contracts.Tests.BuilderFixtures",
+        "Bifrost.Contracts.Tests.CodegenToolchain",
+        "Bifrost.Contracts.Tests.PackagingTests",
+        "Bifrost.Contracts.Tests.Pipeline.CodegenGuardTests",
+        "Bifrost.Contracts.Tests.Pipeline.ContractFamilyBundleTests",
+        "Bifrost.Contracts.Tests.Workflow.ServiceDefinitionV4FixtureTests",
+        "Bifrost.Generators.Tests.Services.ServiceDeclarationTests",
+        "Bifrost.PackageConsumers.HistoricalAot",
+        "Bifrost.PackageConsumers.RevisionTwoConsumers",
+        "Bifrost.PackageConsumers.RevisionTwoFeed",
+        "Bifrost.QueueMutationProof.Program",
+        "Bifrost.Tests.PublicApi.SyntheticApiGateProbe",
+        "Bifrost.Tests.Shared.InMemoryCompilationHost"
+      ],
+      "entryPoint": "InMemoryCompilationHost or a declared verification owner with AsyncResourceStack.RunProcessAsync"
     }
   }
 }

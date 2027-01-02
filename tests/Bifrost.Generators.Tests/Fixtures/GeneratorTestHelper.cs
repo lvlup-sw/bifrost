@@ -4,21 +4,22 @@
 // </copyright>
 // -----------------------------------------------------------------------
 
-using System.Collections.Concurrent;
 using System.Collections.Immutable;
-using System.Reflection;
-using System.Runtime.CompilerServices;
-
-using Microsoft.CodeAnalysis.Text;
+using Bifrost.Tests.Shared;
 
 namespace Bifrost.Generators.Tests.Fixtures;
 
 /// <summary>
-/// Provides test infrastructure for running source generators in tests.
+/// Provides test infrastructure for running source generators in tests backed by
+/// the shared <see cref="InMemoryCompilationHost"/> reference manager (U-24, BFI035).
 /// </summary>
 public static class GeneratorTestHelper
 {
-    private static readonly ConcurrentDictionary<string, PortableExecutableReference> MetadataByPath = new(StringComparer.Ordinal);
+    private static readonly CSharpCompilationOptions LibraryOptions =
+        new(OutputKind.DynamicallyLinkedLibrary);
+
+    private static readonly SyntaxTree GlobalUsingCollectionsTree =
+        CSharpSyntaxTree.ParseText("global using System.Collections.Generic;");
 
     /// <summary>
     /// Runs the workflow generator against the provided source code.
@@ -34,14 +35,14 @@ public static class GeneratorTestHelper
     /// Runs the workflow generator only after proving that the authored fixture itself compiles.
     /// </summary>
     /// <param name="source">The source code to compile and run the generator against.</param>
+    /// <param name="allowedGeneratorErrorIds">
+    /// Generator error identifiers that the calling negative test will assert explicitly.
+    /// </param>
     /// <returns>The generator driver run result containing generated output and diagnostics.</returns>
     /// <exception cref="InvalidOperationException">
     /// Thrown when the authored source or generated output has compiler errors, or when the
     /// generator reports an unexpected error.
     /// </exception>
-    /// <param name="allowedGeneratorErrorIds">
-    /// Generator error identifiers that the calling negative test will assert explicitly.
-    /// </param>
     public static GeneratorDriverRunResult RunGeneratorWithValidInput(
         string source,
         params string[] allowedGeneratorErrorIds) =>
@@ -96,16 +97,12 @@ public static class GeneratorTestHelper
         ArgumentNullException.ThrowIfNull(source, nameof(source));
 
         var syntaxTree = CSharpSyntaxTree.ParseText(source);
-        var references = GetMetadataReferences();
-
-        var compilation = CSharpCompilation.Create(
+        var compilation = InMemoryCompilationHost.CreateFromHost(
             assemblyName: "Bifrost.Generators.Tests",
             syntaxTrees: [syntaxTree],
-            references: references,
-            options: new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+            options: LibraryOptions);
 
         var generator = new TGenerator();
-
         GeneratorDriver driver = CSharpGeneratorDriver.Create(generator);
         driver = driver.RunGeneratorsAndUpdateCompilation(
             compilation,
@@ -142,16 +139,12 @@ public static class GeneratorTestHelper
         ArgumentNullException.ThrowIfNull(source, nameof(source));
 
         var syntaxTree = CSharpSyntaxTree.ParseText(source);
-        var references = GetMetadataReferences();
-
-        var compilation = CSharpCompilation.Create(
+        var compilation = InMemoryCompilationHost.CreateFromHost(
             assemblyName: "Bifrost.Generators.Tests",
             syntaxTrees: [syntaxTree],
-            references: references,
-            options: new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+            options: LibraryOptions);
 
         var generator = new WorkflowIncrementalGenerator();
-
         GeneratorDriver driver = CSharpGeneratorDriver.Create(generator);
         driver.RunGeneratorsAndUpdateCompilation(
             compilation,
@@ -168,15 +161,14 @@ public static class GeneratorTestHelper
     {
         ArgumentNullException.ThrowIfNull(source, nameof(source));
 
-        var compilation = CSharpCompilation.Create(
+        var compilation = InMemoryCompilationHost.CreateFromHost(
             assemblyName: "Bifrost.Generators.Tests",
             syntaxTrees:
             [
                 CSharpSyntaxTree.ParseText(source),
-                CSharpSyntaxTree.ParseText("global using System.Collections.Generic;"),
+                GlobalUsingCollectionsTree,
             ],
-            references: GetMetadataReferences(),
-            options: new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+            options: LibraryOptions);
 
         return compilation.GetDiagnostics();
     }
@@ -205,6 +197,77 @@ public static class GeneratorTestHelper
             allowInvalidOutputAfterExpectedError: false,
             globalProperties);
 
+    /// <summary>
+    /// Runs <see cref="WorkflowIncrementalGenerator"/> over <paramref name="source"/> under the
+    /// given compilation options and returns the generator diagnostics as the consumer build
+    /// sees them.
+    /// </summary>
+    /// <param name="source">The C# source to compile.</param>
+    /// <param name="options">The compilation options, including any specific diagnostic options.</param>
+    /// <returns>The generator diagnostics that survive the compilation options.</returns>
+    public static ImmutableArray<Diagnostic> RunWorkflowGeneratorThroughDriverFilter(
+        string source,
+        CSharpCompilationOptions options) =>
+        RunWorkflowGeneratorThroughDriverFilter(source, options, globalProperties: null);
+
+    /// <summary>
+    /// Runs the workflow generator through the driver's diagnostic filter with MSBuild
+    /// properties visible to it.
+    /// </summary>
+    /// <param name="source">The C# source to compile.</param>
+    /// <param name="options">The compilation options, including diagnostic options.</param>
+    /// <param name="globalProperties">
+    /// MSBuild property names (without the <c>build_property.</c> prefix) and values.
+    /// </param>
+    /// <returns>The generator diagnostics that survive the compilation options.</returns>
+    public static ImmutableArray<Diagnostic> RunWorkflowGeneratorThroughDriverFilter(
+        string source,
+        CSharpCompilationOptions options,
+        IReadOnlyDictionary<string, string>? globalProperties)
+    {
+        ArgumentNullException.ThrowIfNull(source, nameof(source));
+        ArgumentNullException.ThrowIfNull(options, nameof(options));
+
+        var compilation = InMemoryCompilationHost.CreateFromHost(
+            assemblyName: "Bifrost.Generators.Tests",
+            syntaxTrees: [CSharpSyntaxTree.ParseText(source)],
+            options: options);
+
+        EnsureNoCompilerErrors(
+            compilation.GetDiagnostics(),
+            "The fixture source does not compile before generation");
+
+        GeneratorDriver driver = CSharpGeneratorDriver.Create(
+            generators: [new WorkflowIncrementalGenerator().AsSourceGenerator()],
+            additionalTexts: [],
+            parseOptions: null,
+            optionsProvider: globalProperties is null
+                ? null
+                : new GlobalPropertyOptionsProvider(globalProperties));
+        driver = driver.RunGeneratorsAndUpdateCompilation(
+            compilation,
+            out _,
+            out var diagnostics);
+
+        var driverCrashes = diagnostics
+            .Where(static diagnostic => diagnostic.Id is "CS8784" or "CS8785")
+            .ToArray();
+        if (driverCrashes.Length > 0)
+        {
+            throw new InvalidOperationException(
+                "The generator crashed inside the driver: " + DescribeDiagnostics(driverCrashes));
+        }
+
+        return diagnostics;
+    }
+
+    /// <summary>
+    /// Gets the ambient compile graph every fixture compilation references.
+    /// </summary>
+    /// <returns>The metadata references for a fixture compilation.</returns>
+    internal static List<MetadataReference> GetCompileGraphReferences() =>
+        new(InMemoryCompilationHost.HostReferences);
+
     private static GeneratorDriverRunResult RunGeneratorWithValidInput(
         string source,
         IEnumerable<IIncrementalGenerator> generators,
@@ -218,18 +281,14 @@ public static class GeneratorTestHelper
         ArgumentNullException.ThrowIfNull(additionalTexts, nameof(additionalTexts));
         ArgumentNullException.ThrowIfNull(allowedGeneratorErrorIds, nameof(allowedGeneratorErrorIds));
 
-        var compilation = CSharpCompilation.Create(
+        var compilation = InMemoryCompilationHost.CreateFromHost(
             assemblyName: "Bifrost.Generators.Tests",
             syntaxTrees:
             [
                 CSharpSyntaxTree.ParseText(source),
-                CSharpSyntaxTree.ParseText("global using System.Collections.Generic;"),
+                GlobalUsingCollectionsTree,
             ],
-            references: GetMetadataReferences(),
-            options: new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
-        EnsureNoCompilerErrors(
-            compilation.GetDiagnostics(),
-            "The generator fixture does not compile before generation");
+            options: LibraryOptions);
 
         GeneratorDriver driver = CSharpGeneratorDriver.Create(
             generators: generators.Select(static generator => generator.AsSourceGenerator()),
@@ -265,77 +324,13 @@ public static class GeneratorTestHelper
             EnsureNoCompilerErrors(
                 outputCompilation.GetDiagnostics(),
                 "The generated output does not compile");
+            return driver.GetRunResult();
         }
-
-        return driver.GetRunResult();
-    }
-
-    /// <summary>
-    /// Runs <see cref="WorkflowIncrementalGenerator"/> over <paramref name="source"/> under the
-    /// given compilation options and returns the generator diagnostics as the consumer build
-    /// sees them: the driver applies the compilation's diagnostic options (<c>/nowarn</c>,
-    /// <c>#pragma warning</c>, rulesets) before recording them, so a suppressed diagnostic is
-    /// absent here. The fixture must compile on its own; a driver crash (CS8784/CS8785) is a
-    /// harness failure, never a result.
-    /// </summary>
-    /// <param name="source">The C# source to compile.</param>
-    /// <param name="options">The compilation options, including any specific diagnostic options.</param>
-    /// <returns>The generator diagnostics that survive the compilation options.</returns>
-    public static ImmutableArray<Diagnostic> RunWorkflowGeneratorThroughDriverFilter(
-        string source,
-        CSharpCompilationOptions options) =>
-        RunWorkflowGeneratorThroughDriverFilter(source, options, globalProperties: null);
-
-    /// <summary>
-    /// Runs the workflow generator through the driver's diagnostic filter with MSBuild
-    /// properties visible to it.
-    /// </summary>
-    /// <param name="source">The C# source to compile.</param>
-    /// <param name="options">The compilation options, including diagnostic options.</param>
-    /// <param name="globalProperties">
-    /// MSBuild property names (without the <c>build_property.</c> prefix) and values.
-    /// </param>
-    /// <returns>The generator diagnostics that survive the compilation options.</returns>
-    public static ImmutableArray<Diagnostic> RunWorkflowGeneratorThroughDriverFilter(
-        string source,
-        CSharpCompilationOptions options,
-        IReadOnlyDictionary<string, string>? globalProperties)
-    {
-        ArgumentNullException.ThrowIfNull(source, nameof(source));
-        ArgumentNullException.ThrowIfNull(options, nameof(options));
-
-        var compilation = CSharpCompilation.Create(
-            assemblyName: "Bifrost.Generators.Tests",
-            syntaxTrees: [CSharpSyntaxTree.ParseText(source)],
-            references: GetMetadataReferences(),
-            options: options);
 
         EnsureNoCompilerErrors(
             compilation.GetDiagnostics(),
-            "The fixture source does not compile before generation");
-
-        GeneratorDriver driver = CSharpGeneratorDriver.Create(
-            generators: [new WorkflowIncrementalGenerator().AsSourceGenerator()],
-            additionalTexts: [],
-            parseOptions: null,
-            optionsProvider: globalProperties is null
-                ? null
-                : new GlobalPropertyOptionsProvider(globalProperties));
-        driver = driver.RunGeneratorsAndUpdateCompilation(
-            compilation,
-            out _,
-            out var diagnostics);
-
-        var driverCrashes = diagnostics
-            .Where(static diagnostic => diagnostic.Id is "CS8784" or "CS8785")
-            .ToArray();
-        if (driverCrashes.Length > 0)
-        {
-            throw new InvalidOperationException(
-                "The generator crashed inside the driver: " + DescribeDiagnostics(driverCrashes));
-        }
-
-        return diagnostics;
+            "The generator fixture does not compile before generation");
+        return driver.GetRunResult();
     }
 
     private static void EnsureNoCompilerErrors(
@@ -354,103 +349,4 @@ public static class GeneratorTestHelper
     private static string DescribeDiagnostics(IEnumerable<Diagnostic> diagnostics) =>
         string.Join(" | ", diagnostics.Select(static diagnostic =>
             diagnostic.Id + ": " + diagnostic.GetMessage()));
-
-    /// <summary>
-    /// Gets the ambient compile graph every fixture compilation references — the test host's
-    /// dependencies, the target-framework surface, and the Bifrost authoring assemblies.
-    /// </summary>
-    /// <remarks>
-    /// Internal so the two-assembly harness builds its producer and consumer compilations from
-    /// the SAME reference set as every single-assembly fixture. A harness that assembled its own
-    /// set could differ from the rest of the suite in ways that hide, or invent, a cross-assembly
-    /// failure.
-    /// </remarks>
-    /// <returns>The metadata references for a fixture compilation.</returns>
-    internal static List<MetadataReference> GetCompileGraphReferences() => GetMetadataReferences();
-
-    // Reference every dependency copied beside the test host. This is the consumer
-    // compile graph for the generated Wolverine/Marten saga, including assemblies
-    // that the current test has not happened to load yet.
-    //
-    // Reference the complete target-framework surface, including assemblies such as
-    // System.Text.Json and DiagnosticSource that generated code uses but the test host
-    // may not have loaded.
-    //
-    // Add loaded assemblies (filtering out dynamic ones)
-    //
-    // Ignore assemblies that can't be loaded as references
-    //
-    // Add the Workflow library reference
-    //
-    // #167 workflow-binding proof reads ontology declarations from the same
-    // compilation as the workflow. Keep the test compilation representative
-    // by making the public ontology authoring surface resolvable.
-    //
-    // In local function AddReference:
-    // Native or otherwise non-managed binaries are not metadata references.
-    private static List<MetadataReference> GetMetadataReferences()
-    {
-        var references = new List<MetadataReference>();
-        var paths = new HashSet<string>(StringComparer.Ordinal);
-        var fileNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-
-        if (AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES") is string platformAssemblies)
-        {
-            foreach (var path in platformAssemblies.Split(Path.PathSeparator))
-            {
-                AddReference(path);
-            }
-        }
-
-        foreach (var path in Directory.EnumerateFiles(AppContext.BaseDirectory, "*.dll"))
-        {
-            AddReference(path);
-        }
-
-        foreach (var assembly in AppDomain.CurrentDomain.GetAssemblies())
-        {
-            if (assembly.IsDynamic || string.IsNullOrEmpty(assembly.Location))
-            {
-                continue;
-            }
-
-            try
-            {
-                AddReference(assembly.Location);
-            }
-            catch
-            {
-            }
-        }
-
-        var workflowAssembly = typeof(Bifrost.Abstractions.IWorkflowState).Assembly;
-        if (!string.IsNullOrEmpty(workflowAssembly.Location))
-        {
-            AddReference(workflowAssembly.Location);
-        }
-
-        var ontologyAssembly = typeof(Bifrost.Ontology.DomainOntology).Assembly;
-        if (!string.IsNullOrEmpty(ontologyAssembly.Location))
-        {
-            AddReference(ontologyAssembly.Location);
-        }
-
-        return references;
-
-        void AddReference(string path)
-        {
-            if (!File.Exists(path) || !paths.Add(path) || !fileNames.Add(Path.GetFileName(path)))
-            {
-                return;
-            }
-
-            try
-            {
-                references.Add(MetadataByPath.GetOrAdd(path, static file => MetadataReference.CreateFromFile(file)));
-            }
-            catch (BadImageFormatException)
-            {
-            }
-        }
-    }
 }

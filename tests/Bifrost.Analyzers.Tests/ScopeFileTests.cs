@@ -731,6 +731,24 @@ public sealed class ScopeFileTests
         }
         """;
 
+    private static readonly Lazy<string> RepositoryExceptionText =
+        new(() => File.ReadAllText(RepoRoot.File(ExceptionFile.RelativePath)));
+
+    private static readonly Lazy<Dictionary<string, IReadOnlyList<string>>> CachedRepositoryTables =
+        new(LoadRepositoryTables);
+
+    private static readonly Lazy<Dictionary<string, string>> CachedDurableSources =
+        new(() => Sources(DurableProject));
+
+    private static readonly Lazy<Dictionary<string, string>> CachedServerSources =
+        new(() => Sources(ServerProject));
+
+    private static readonly Lazy<Dictionary<string, string>> CachedWorkflowPathSources =
+        new(LoadWorkflowPathSources);
+
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, (Regex Declaration, Regex InSpace)> OwnerRegexCache =
+        new(StringComparer.Ordinal);
+
     /// <summary>
     /// Compiles a fixture against the real <c>Bifrost.Durable</c> assembly, under the real scope entry of one rule and
     /// the real exception list. Only the project of the entry changes, to the fixture assembly.
@@ -753,13 +771,16 @@ public sealed class ScopeFileTests
         return await AnalyzerHarness.RunAsync(
             source,
             scope,
-            exceptions: File.ReadAllText(RepoRoot.File(ExceptionFile.RelativePath)),
+            exceptions: RepositoryExceptionText.Value,
             sourcePath: path,
             assemblyName: assembly,
             productReferences: true);
     }
 
-    private static Dictionary<string, IReadOnlyList<string>> RepositoryTables()
+    private static Dictionary<string, IReadOnlyList<string>> RepositoryTables() =>
+        CachedRepositoryTables.Value;
+
+    private static Dictionary<string, IReadOnlyList<string>> LoadRepositoryTables()
     {
         var restriction = JsonNode.Parse(RepositoryScope.Text)!["rules"]![BfiCatalog.Bfi001]!["restrictions"]!.AsArray().Single()!;
         return restriction["tables"]!.AsObject().ToDictionary(
@@ -768,11 +789,16 @@ public sealed class ScopeFileTests
             StringComparer.Ordinal);
     }
 
-    private static Dictionary<string, string> DurableSources() => Sources(DurableProject);
+    private static Dictionary<string, string> DurableSources() =>
+        new(CachedDurableSources.Value, StringComparer.Ordinal);
 
-    private static Dictionary<string, string> ServerSources() => Sources(ServerProject);
+    private static Dictionary<string, string> ServerSources() =>
+        new(CachedServerSources.Value, StringComparer.Ordinal);
 
-    private static Dictionary<string, string> WorkflowPathSources()
+    private static Dictionary<string, string> WorkflowPathSources() =>
+        new(CachedWorkflowPathSources.Value, StringComparer.Ordinal);
+
+    private static Dictionary<string, string> LoadWorkflowPathSources()
     {
         var bfi001Projects = JsonNode.Parse(RepositoryScope.Text)!["rules"]![BfiCatalog.Bfi001]!["projects"]!
             .AsArray()
@@ -855,14 +881,24 @@ public sealed class ScopeFileTests
 
     private static IEnumerable<string> FilesDeclaring(string owner, IReadOnlyDictionary<string, string> sources)
     {
+        var (declaration, inSpace) = OwnerRegexCache.GetOrAdd(owner, BuildOwnerRegexPair);
+        return sources.Where(pair => declaration.IsMatch(pair.Value) && inSpace.IsMatch(pair.Value)).Select(pair => pair.Key);
+    }
+
+    private static (Regex Declaration, Regex InSpace) BuildOwnerRegexPair(string owner)
+    {
         int dot = owner.LastIndexOf('.');
         string space = owner[..dot];
         string name = owner[(dot + 1)..];
         bool generic = name.Contains('`', StringComparison.Ordinal);
         string simple = generic ? name[..name.IndexOf('`', StringComparison.Ordinal)] : name;
-        var declaration = new Regex(@"\b(class|record|struct|interface)\s+" + Regex.Escape(simple) + (generic ? "<" : @"(?![<\w])"), RegexOptions.CultureInvariant);
-        var inSpace = new Regex(@"\bnamespace\s+" + Regex.Escape(space) + @"\s*[;{]", RegexOptions.CultureInvariant);
-        return sources.Where(pair => declaration.IsMatch(pair.Value) && inSpace.IsMatch(pair.Value)).Select(pair => pair.Key);
+        var declaration = new Regex(
+            @"\b(class|record|struct|interface)\s+" + Regex.Escape(simple) + (generic ? "<" : @"(?![<\w])"),
+            RegexOptions.Compiled | RegexOptions.CultureInvariant);
+        var inSpace = new Regex(
+            @"\bnamespace\s+" + Regex.Escape(space) + @"\s*[;{]",
+            RegexOptions.Compiled | RegexOptions.CultureInvariant);
+        return (declaration, inSpace);
     }
 
     private static IEnumerable<string> TablesNamedIn(string text) =>

@@ -71,7 +71,7 @@ public sealed partial class ScheduleJournalTests
         }
 
         await Assert.That(await journal.ReadScheduleAsync(new(fixture.ServiceKey, fixture.Tenant, "daily"))).IsNull();
-        await host.StopAsync();
+        await Bifrost.Tests.Shared.AsyncResourceStack.StopWebApplicationAsync(host);
     }
 
     [Test]

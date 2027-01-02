@@ -1228,6 +1228,31 @@ public class DeterministicChecksTests
             .Because("Check 23.5: DefaultConfigurationParityTests must verify zero-config runtime option defaults");
     }
 
+    /// <summary>
+    /// Checks 24.1–24.6 (U-24): <c>BFI035</c> is bound to <c>U-24</c> and enrolled across Rings 2–3,
+    /// <c>BFI013</c> bans raw <c>WebApplication.StopAsync</c>, dynamic coverage settings exclude static
+    /// rewriting, and the architecture and pipeline verification-cost test suites are present.
+    /// </summary>
+    [Test]
+    public async Task Check24_BoundedVerificationCostAndAmortizedCiEnrolled()
+    {
+        var catalogText = File.ReadAllText(RepoTree.RequireFile("eng/Bifrost.Analyzers/BfiCatalog.cs"));
+        var scopesText = File.ReadAllText(RepoTree.RequireFile("eng/Bifrost.Analyzers/scopes.json"));
+        var coverageSettingsText = File.ReadAllText(RepoTree.RequireFile("scripts/ci/coverage-settings.xml"));
+        var pipelineTestsText = File.ReadAllText(RepoTree.RequireFile("scripts/ci/test_local_pipeline.py"));
+
+        await Assert.That(catalogText.Contains("\"U-24\"", StringComparison.Ordinal)).IsTrue()
+            .Because("Check 24: BfiCatalog.cs must bind BFI035 to U-24");
+        await Assert.That(catalogText.Contains("\"BFI035\"", StringComparison.Ordinal)).IsTrue()
+            .Because("Check 24: BfiCatalog.cs must define BFI035");
+        await Assert.That(scopesText.Contains("\"BFI035\"", StringComparison.Ordinal)).IsTrue()
+            .Because("Check 24: scopes.json must activate BFI035 across Rings 2 and 3");
+        await Assert.That(coverageSettingsText.Contains("<EnableStaticManagedInstrumentation>False</EnableStaticManagedInstrumentation>", StringComparison.Ordinal)).IsTrue()
+            .Because("Check 24.6: coverage-settings.xml must disable static Mono.Cecil rewriting");
+        await Assert.That(pipelineTestsText.Contains("class PipelineCostGuardTests", StringComparison.Ordinal)).IsTrue()
+            .Because("Check 24.5: scripts/ci/test_local_pipeline.py must define PipelineCostGuardTests");
+    }
+
     private static readonly Regex CSharpWordPattern = new(@"\b[A-Za-z_][A-Za-z0-9_]*\b", RegexOptions.CultureInvariant);
 
     private static readonly Regex SharedInternalMethodPattern = new(

@@ -1,0 +1,29 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <IsTestProject>true</IsTestProject>
+    <TargetFrameworks Condition="'$(HasNet11Sdk)' == 'true'">net10.0;net11.0</TargetFrameworks>
+    <TargetFramework Condition="'$(HasNet11Sdk)' == 'true'" />
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../Shared/AsyncResourceStack.Postgres.cs" Link="AsyncResourceStack.Postgres.cs" />
+    <Compile Include="../Shared/PostgresTestTemplateDatabase.cs" Link="PostgresTestTemplateDatabase.cs" />
+    <Compile Include="../Shared/TestTiming.cs" Link="TestTiming.cs" />
+    <Using Include="Bifrost.Tests.Shared" />
+    <ProjectReference Include="../../src/Bifrost.Generators/Bifrost.Generators.csproj" Targets="GetBifrostAnalyzerFiles" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
+    <None Include="../../contracts/tests/payment-union.json" Link="payment-union.json" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../../eng/api/workflow-vocabulary.yml" Link="workflow-vocabulary.yml" CopyToOutputDirectory="PreserveNewest" />
+    <PackageReference Include="TUnit" />
+    <PackageReference Include="Microsoft.Extensions.Hosting" />
+    <ProjectReference Include="../../src/Bifrost.Durable/Bifrost.Durable.csproj" />
+    <ProjectReference Include="../../src/Bifrost.Durable.EntityFrameworkCore/Bifrost.Durable.EntityFrameworkCore.csproj" />
+    <ProjectReference Include="../../src/Bifrost.Durable.RabbitMQ/Bifrost.Durable.RabbitMQ.csproj" />
+    <ProjectReference Include="../../src/Bifrost.Durable.Wolverine/Bifrost.Durable.Wolverine.csproj" />
+    <ProjectReference Include="../../src/Bifrost.Server/Bifrost.Server.csproj" />
+    <ProjectReference Include="../../src/Bifrost.Agents/Bifrost.Agents.csproj" />
+    <ProjectReference Include="../../src/Bifrost.Testing/Bifrost.Testing.csproj" />
+    <ProjectReference Include="../../src/Bifrost.WorkerRunner.Hosting/Bifrost.WorkerRunner.Hosting.csproj" />
+    <ProjectReference Include="../../src/Bifrost.AspNetCore/Bifrost.AspNetCore.csproj" />
+    <ProjectReference Include="../../src/Bifrost.Client/Bifrost.Client.csproj" />
+    <ProjectReference Include="../../src/Bifrost.Platform.Contracts/Bifrost.Platform.Contracts.csproj" />
+  </ItemGroup>
+</Project>

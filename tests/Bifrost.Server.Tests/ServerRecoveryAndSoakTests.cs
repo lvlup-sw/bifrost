@@ -995,10 +995,7 @@ public sealed class ServerRecoveryAndSoakTests
             await StartAsync(runtimeOne, "control");
             await Assert.That(await ScalarAsync("SELECT count(*)::int FROM bifrost_server.workflow_queue WHERE tenant = $1 AND queue_kind = 0")).IsEqualTo(2);
 
-            using (var stop = new CancellationTokenSource(TimeSpan.FromSeconds(2)))
-            {
-                await hostOne.App.StopAsync(stop.Token);
-            }
+            await Bifrost.Tests.Shared.AsyncResourceStack.StopWebApplicationAsync(hostOne.App, ShutdownMode.SimulatedCrash);
 
             await Assert.That(await ScalarAsync("SELECT count(*)::int FROM bifrost_server.workflow_run WHERE tenant = $1 AND status = 'Succeeded'")).IsEqualTo(0);
             await Assert.That(await ScalarAsync("DELETE FROM bifrost_server.workflow_queue WHERE tenant = $1 AND scope = 'control' AND queue_kind = 0 RETURNING 1")).IsEqualTo(1);
@@ -1180,10 +1177,7 @@ public sealed class ServerRecoveryAndSoakTests
         await barrier.Reached.WaitAsync(TimeSpan.FromSeconds(10));
         await Assert.That(step2MemoRuns).IsEqualTo(1);
 
-        using (var stopServerOne = new CancellationTokenSource(TimeSpan.FromSeconds(2)))
-        {
-            await serverOne.App.StopAsync(stopServerOne.Token);
-        }
+        await Bifrost.Tests.Shared.AsyncResourceStack.StopWebApplicationAsync(serverOne.App, ShutdownMode.SimulatedCrash);
 
         await using (var forceExpireConnScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(db.ConnectionString))
         {
@@ -1329,7 +1323,7 @@ public sealed class ServerRecoveryAndSoakTests
         cancelled.Cancel();
         await Assert.ThrowsAsync<OperationCanceledException>(() => runtime.RecoverInFlightWorkflowsAsync(cancelled.Token));
         await Task.WhenAll(runtime.RecoverInFlightWorkflowsAsync(default), runtime.RecoverInFlightWorkflowsAsync(default));
-        await server.App.StopAsync();
+        await Bifrost.Tests.Shared.AsyncResourceStack.StopWebApplicationAsync(server.App);
         await using var restarted = await StartServerHostAsync(db.ConnectionString, endpoint);
         await restarted.App.Services.GetRequiredService<ServerWorkflowRuntime>().RecoverInFlightWorkflowsAsync(default);
 
@@ -1530,6 +1524,7 @@ public sealed class ServerRecoveryAndSoakTests
         string baseConn = GetBaseConnectionString()!;
 
         await using var db = await PrivateDatabase.CreateAsync(baseConn);
+        long baselineOpenWorkWrites = await ReadOpenWorkWriteCountAsync(db.ConnectionString);
         var parkedCancelStep = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         var releaseCancelStep = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -1672,7 +1667,7 @@ public sealed class ServerRecoveryAndSoakTests
             await Assert.That(reader.GetInt32(0)).IsEqualTo(0);
             await Assert.That(reader.GetInt32(1)).IsEqualTo(0);
             await Assert.That(reader.GetInt64(2)).IsEqualTo(0L);
-            await Assert.That(reader.GetInt64(3)).IsEqualTo(0L);
+            await Assert.That(reader.GetInt64(3) - baselineOpenWorkWrites).IsEqualTo(0L);
             await Assert.That(reader.GetInt64(4)).IsEqualTo(0L).Because("the pause released the slot of the kernel lease in its transaction");
             await Assert.That(reader.GetInt64(5)).IsEqualTo(0L).Because("the pause cleared the lease on the run row");
         }
@@ -1697,6 +1692,20 @@ public sealed class ServerRecoveryAndSoakTests
 
             await Assert.That(receipt?.Status).IsEqualTo("Succeeded");
         }
+    }
+
+    private static async Task<long> ReadOpenWorkWriteCountAsync(string connectionString)
+    {
+        await using var connScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(connectionString);
+        await using var cmd = new NpgsqlCommand(
+            """
+            SELECT pg_stat_force_next_flush(), pg_stat_clear_snapshot();
+            SELECT coalesce((SELECT n_tup_ins + n_tup_del FROM pg_stat_user_tables WHERE schemaname = 'bifrost_allocation' AND relname = 'open_work'), 0)::bigint;
+            """,
+            connScope.Connection);
+        await using var reader = await cmd.ExecuteReaderAsync();
+        await reader.NextResultAsync();
+        return await reader.ReadAsync() ? reader.GetInt64(0) : 0L;
     }
 
     [Test]
@@ -3470,6 +3479,8 @@ public sealed class ServerRecoveryAndSoakTests
     {
         private int disposed;
 
+        public ShutdownMode ShutdownMode { get; set; } = ShutdownMode.GracefulBounded;
+
         public async ValueTask DisposeAsync()
         {
             if (Interlocked.Exchange(ref this.disposed, 1) != 0)
@@ -3477,41 +3488,30 @@ public sealed class ServerRecoveryAndSoakTests
                 return;
             }
 
-            await this.App.StopAsync();
+            await Bifrost.Tests.Shared.AsyncResourceStack.StopWebApplicationAsync(this.App, this.ShutdownMode);
             await this.App.DisposeAsync();
         }
     }
 
     private sealed class PrivateDatabase : IAsyncDisposable
     {
-        private readonly string adminConnectionString;
-        private readonly string dbName;
+        private readonly PostgresTestTemplateDatabase.LeasedTestDatabase leased;
 
-        private PrivateDatabase(string adminConnectionString, string dbName, string connectionString)
+        private PrivateDatabase(PostgresTestTemplateDatabase.LeasedTestDatabase leased)
         {
-            this.adminConnectionString = adminConnectionString;
-            this.dbName = dbName;
-            this.ConnectionString = connectionString;
+            this.leased = leased;
         }
 
-        public string ConnectionString { get; }
+        public string ConnectionString => this.leased.ConnectionString;
 
         public static async Task<PrivateDatabase> CreateAsync(string baseConnectionString)
         {
-            var (dbName, connectionString, adminConnectionString) = await ServerTemplateDatabase.CreateMigratedAsync(
+            var leased = await ServerTemplateDatabase.LeaseMigratedAsync(
                 baseConnectionString,
                 "bifrost_rec");
-            return new PrivateDatabase(adminConnectionString, dbName, connectionString);
+            return new PrivateDatabase(leased);
         }
 
-        public async ValueTask DisposeAsync()
-        {
-            WorkflowConnectionScope.ClearPool(this.ConnectionString);
-
-            await using var connScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(this.adminConnectionString);
-            var conn = connScope.Connection;
-            await using var drop = new NpgsqlCommand($"DROP DATABASE IF EXISTS {PgIdentifier.Quote(this.dbName)} WITH (FORCE)", conn);
-            await drop.ExecuteNonQueryAsync();
-        }
+        public ValueTask DisposeAsync() => this.leased.DisposeAsync();
     }
 }

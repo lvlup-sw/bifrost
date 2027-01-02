@@ -64,7 +64,7 @@ public sealed partial class WorkflowCoordinatorTests
         }
         finally
         {
-            await app.StopAsync(CancellationToken.None);
+            await Bifrost.Tests.Shared.AsyncResourceStack.StopWebApplicationAsync(app);
             scratch.Delete(recursive: true);
         }
 
@@ -133,7 +133,7 @@ public sealed partial class WorkflowCoordinatorTests
         }
         finally
         {
-            await app.StopAsync(CancellationToken.None);
+            await Bifrost.Tests.Shared.AsyncResourceStack.StopWebApplicationAsync(app);
             scratch.Delete(recursive: true);
         }
 

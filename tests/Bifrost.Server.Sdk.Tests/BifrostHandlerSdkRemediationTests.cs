@@ -348,7 +348,7 @@ public sealed class BifrostHandlerSdkRemediationTests
         }
         finally
         {
-            await workerApp.StopAsync();
+            await Bifrost.Tests.Shared.AsyncResourceStack.StopWebApplicationAsync(workerApp);
             await workerApp.DisposeAsync();
         }
     }
@@ -521,7 +521,7 @@ public sealed class BifrostHandlerSdkRemediationTests
     {
         public async ValueTask DisposeAsync()
         {
-            await this.App.StopAsync();
+            await Bifrost.Tests.Shared.AsyncResourceStack.StopWebApplicationAsync(this.App);
             await this.App.DisposeAsync();
         }
     }

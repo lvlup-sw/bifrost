@@ -39,7 +39,7 @@ public sealed class ServerStartupTests
         await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(db.ConnectionString);
         await using var query = source.CreateCommand("SELECT count(*) FROM pg_namespace WHERE nspname LIKE 'bifrost_%'");
         await Assert.That((long)((await query.ExecuteScalarAsync(token)) ?? throw new InvalidOperationException("Expected non-null value."))).IsEqualTo(0L);
-        await app.StopAsync(token);
+        await Bifrost.Tests.Shared.AsyncResourceStack.StopWebApplicationAsync(app);
     }
 
     [Test]
@@ -84,7 +84,7 @@ public sealed class ServerStartupTests
             token);
         await Assert.That(await ReadyAsync(token)).IsEqualTo(HttpStatusCode.OK);
         await Assert.That(await WriteAsync(token)).IsEqualTo(HttpStatusCode.Accepted);
-        await app.StopAsync(token);
+        await Bifrost.Tests.Shared.AsyncResourceStack.StopWebApplicationAsync(app);
 
         async Task<HttpStatusCode> ReadyAsync(CancellationToken ct)
         {

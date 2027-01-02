@@ -129,6 +129,9 @@ internal static class BfiCatalog
     /// <summary>The id of the rule enforcing optimal-by-default options, bounded cache capacities, and group-commit batching across Ring 1 assemblies.</summary>
     public const string Bfi034 = "BFI034";
 
+    /// <summary>The id of the rule enforcing bounded verification cost: shared Roslyn hosts and no unowned nested dotnet build/test/pack subprocesses across Rings 2–3.</summary>
+    public const string Bfi035 = "BFI035";
+
     /// <summary>The diagnostic category of every BFI rule.</summary>
     public const string Category = "Bifrost.Conventions";
 
@@ -147,6 +150,11 @@ internal static class BfiCatalog
     /// The invariant of BFI032 to BFI034: U-23, <c>single-path-cutover-live-wiring-and-optimal-defaults</c>.
     /// </summary>
     public const string CutoverInvariant = "U-23";
+
+    /// <summary>
+    /// The invariant of BFI035: U-24, <c>bounded-verification-cost</c>.
+    /// </summary>
+    public const string VerificationCostInvariant = "U-24";
 
     /// <summary>Gets the configuration entry, which reports an invalid scope file or exception list.</summary>
     public static BfiRule Configuration { get; } = new(
@@ -463,6 +471,15 @@ internal static class BfiCatalog
         "unconditional optimal defaults, positive non-nullable cache limits, and batched GroupCommitLane settings",
         implemented: true);
 
+    /// <summary>Gets BFI035, the bounded verification cost rule for U-24.</summary>
+    public static BfiRule VerificationCost { get; } = new(
+        Bfi035,
+        VerificationCostInvariant,
+        "Raw CSharpCompilation.Create or unowned nested dotnet build/msbuild/pack/publish/run/test subprocess in verification code",
+        "'{0}' adds avoidable verification cost in {1}; use {2} instead",
+        "InMemoryCompilationHost or a declared verification owner with AsyncResourceStack.RunProcessAsync",
+        implemented: true);
+
     /// <summary>Gets every entry, in id order.</summary>
     public static ImmutableArray<BfiRule> All { get; } = ImmutableArray.Create(
         Configuration,
@@ -499,7 +516,8 @@ internal static class BfiCatalog
         DigestMatchAndValidatedIdentity,
         CleanBreak,
         LiveProductionWiring,
-        OptimalDefaults);
+        OptimalDefaults,
+        VerificationCost);
 
     /// <summary>Gets the descriptors of every implemented entry.</summary>
     public static ImmutableArray<DiagnosticDescriptor> Supported { get; } =

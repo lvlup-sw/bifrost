@@ -214,11 +214,12 @@ public sealed partial class ServerDeploymentRegistryTests
             calls,
             context => delayed && context.OperationKey == "undo-s1",
             hold: (context, ct) => !delayed && context.OperationKey == "undo-s1" ? release.Task.WaitAsync(ct) : Task.CompletedTask);
-        string workflows = SagaFlow(3, delayed ? """{"maxAttempts":2,"delay":"PT2S"}""" : null);
+        string workflows = SagaFlow(3, delayed ? """{"maxAttempts":2,"delay":"PT0.5S"}""" : null);
         string rollback;
         await using (var first = await StartRetryHostAsync(
-            db.ConnectionString, worker, workflows, static opts => opts.StepLeaseDuration = TimeSpan.FromSeconds(2)))
+            db.ConnectionString, worker, workflows, static opts => opts.StepLeaseDuration = TimeSpan.FromMilliseconds(500)))
         {
+            first.ShutdownMode = ShutdownMode.SimulatedCrash;
             await first.App.Services.GetRequiredService<ServerWorkflowRuntime>()
                 .StartWorkflowAsync(PortableTenant, PortableStart("saga-flow", "restarted", count: 5));
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));

@@ -117,7 +117,7 @@ public sealed partial class ServerRemediationClustersTests
         }
         finally
         {
-            await secureApp.StopAsync();
+            await Bifrost.Tests.Shared.AsyncResourceStack.StopWebApplicationAsync(secureApp);
         }
     }
 
@@ -898,8 +898,8 @@ public sealed partial class ServerRemediationClustersTests
         }
         finally
         {
-            await serverApp.StopAsync();
-            await workerApp.StopAsync();
+            await Bifrost.Tests.Shared.AsyncResourceStack.StopWebApplicationAsync(serverApp);
+            await Bifrost.Tests.Shared.AsyncResourceStack.StopWebApplicationAsync(workerApp);
         }
 
         static PostgresWorkDispatcher ResolveCreateCommittedPoolDispatcher(AllocationLimits limits, IServiceProvider provider)
@@ -1131,10 +1131,10 @@ public sealed partial class ServerRemediationClustersTests
 
     private static async Task<PrivateDb> CreatePrivateDatabaseAsync(string baseConn)
     {
-        var (dbName, connectionString, adminConnectionString) = await ServerTemplateDatabase.CreateMigratedAsync(
+        var leased = await ServerTemplateDatabase.LeaseMigratedAsync(
             baseConn,
             "bifrost_srv_rem");
-        return new PrivateDb(adminConnectionString, dbName, connectionString);
+        return new PrivateDb(leased);
     }
 
     private sealed class MultiIdentityAuthHandler(
@@ -1176,23 +1176,15 @@ public sealed partial class ServerRemediationClustersTests
     {
         public async ValueTask DisposeAsync()
         {
-            await this.App.StopAsync();
+            await Bifrost.Tests.Shared.AsyncResourceStack.StopWebApplicationAsync(this.App);
             await this.App.DisposeAsync();
         }
     }
 
-    private sealed class PrivateDb(string adminConn, string dbName, string connectionString) : IAsyncDisposable
+    private sealed class PrivateDb(PostgresTestTemplateDatabase.LeasedTestDatabase leased) : IAsyncDisposable
     {
-        public string ConnectionString => connectionString;
+        public string ConnectionString => leased.ConnectionString;
 
-        public async ValueTask DisposeAsync()
-        {
-            WorkflowConnectionScope.ClearPool(connectionString);
-
-            await using var connScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(adminConn);
-            var conn = connScope.Connection;
-            await using var cmd = new NpgsqlCommand($"DROP DATABASE IF EXISTS {PgIdentifier.Quote(dbName)} WITH (FORCE)", conn);
-            await cmd.ExecuteNonQueryAsync();
-        }
+        public ValueTask DisposeAsync() => leased.DisposeAsync();
     }
 }

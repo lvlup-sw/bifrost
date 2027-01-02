@@ -54,7 +54,7 @@ public sealed partial class ProducerTests
         await Assert.That(await CountsAsync(first)).IsEqualTo("1/1/1");
         await Assert.That(await CountsAsync(second)).IsEqualTo("1/1/1");
         await Assert.That(await DeliveryIdAsync(first)).IsNotEqualTo(await DeliveryIdAsync(second));
-        await host.StopAsync();
+        await Bifrost.Tests.Shared.AsyncResourceStack.StopWebApplicationAsync(host);
     }
 
     private static async Task ValidateOwnersAsync(NpgsqlDataSource source)

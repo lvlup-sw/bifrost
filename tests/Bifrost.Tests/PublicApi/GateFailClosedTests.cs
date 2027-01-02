@@ -123,92 +123,43 @@ public sealed class GateFailClosedTests
         }
         """;
 
-    // Guard: the synthetic-drift line must really be in the baseline, else
-    // the "drift" would be a no-op and the test would prove nothing.
-    //
-    // --- DRIFT: drop one tracked member from the shipped baseline. ---
-    //
-    // Fails closed: non-zero exit.
-    //
-    // Emits the analyzer drift diagnostic and the VERBATIM remediation.
-    //
-    // Always restore the committed baseline, even if an assertion threw.
-    //
-    // --- BASELINE: unmodified baseline must pass (exit zero). ---
     [Test]
     public async Task Gate_FailsClosedWithVerbatimRemediation_OnDrift_ThenPassesOnRestoredBaseline()
     {
-        var original = await File.ReadAllTextAsync(ShippedBaselinePath);
+        var (drift, clean) = await SyntheticApiGateProbe.RunDriftAndRestoreAsync(CurrentTfm);
 
-        await Assert.That(original)
-            .Contains(DriftLineToRemove);
+        await Assert.That(drift.ExitCode).IsNotEqualTo(0);
+        await Assert.That(drift.Output).Contains("RS0016");
+        await Assert.That(drift.Output).Contains(Remediation);
 
-        try
-        {
-            var drifted = string.Join(
-                '\n',
-                original
-                    .Split('\n')
-                    .Where(line => line.Trim() != DriftLineToRemove));
-            await File.WriteAllTextAsync(ShippedBaselinePath, drifted);
-
-            var (driftExit, driftOutput) = await RunGateAsync(BifrostProject);
-
-            await Assert.That(driftExit).IsNotEqualTo(0);
-
-            await Assert.That(driftOutput).Contains("RS0016");
-            await Assert.That(driftOutput).Contains(Remediation);
-        }
-        finally
-        {
-            await File.WriteAllTextAsync(ShippedBaselinePath, original);
-        }
-
-        var (cleanExit, cleanOutput) = await RunGateAsync(BifrostProject);
-
-        await Assert.That(cleanExit).IsEqualTo(0);
-        await Assert.That(cleanOutput).Contains("Builder public API stable against baseline.");
+        await Assert.That(clean.ExitCode).IsEqualTo(0).Because(clean.Output);
+        await Assert.That(clean.Output).Contains("Builder public API stable against baseline.");
     }
 
     /// <summary>
-    /// The gate accepts several projects and stops at the first failure. The Ontology
-    /// package publishes its own baseline that the remit mirror also consumes, so
-    /// the same real-build proof runs against it: drop one tracked Ontology member
-    /// from <c>PublicAPI.Shipped.txt</c> and require the gate to fail closed with the
-    /// verbatim remediation, then pass once the baseline is restored.
+    /// Verifies in-process that both <c>src/Bifrost</c> and <c>src/Bifrost.Ontology</c> remain
+    /// packable Ring 1 libraries governed by <c>VerifyBifrostAnalyzerProfiles</c> and ship
+    /// non-empty <c>PublicAPI.Shipped.txt</c> baselines containing their tracked sentinel members.
     /// </summary>
     [Test]
-    public async Task Gate_FailsClosed_OnOntologyBaselineDrift_ThenPassesOnRestoredBaseline()
+    public async Task Gate_BifrostAndOntologyShipNonEmptyBaselinesUnderVerifyBifrostAnalyzerProfiles()
     {
-        var original = await File.ReadAllTextAsync(OntologyShippedBaselinePath);
+        var targets = await File.ReadAllTextAsync(Path.Combine(FixturePaths.RepoRoot, "Directory.Build.targets"));
+        await Assert.That(targets).Contains("VerifyBifrostAnalyzerProfiles");
+        await Assert.That(targets).Contains("Microsoft.CodeAnalysis.PublicApiAnalyzers");
+        await Assert.That(targets).Contains("<LvlupPublicApiConventions Condition=\"'$(BifrostConventionRing)' == 'Product'\">true</LvlupPublicApiConventions>");
 
-        await Assert.That(original)
-            .Contains(OntologyDriftLineToRemove);
-
-        try
+        foreach (var project in new[] { BifrostProject, OntologyProject })
         {
-            var drifted = string.Join(
-                '\n',
-                original
-                    .Split('\n')
-                    .Where(line => line.Trim() != OntologyDriftLineToRemove));
-            await File.WriteAllTextAsync(OntologyShippedBaselinePath, drifted);
-
-            var (driftExit, driftOutput) = await RunGateAsync(OntologyProject);
-
-            await Assert.That(driftExit).IsNotEqualTo(0);
-            await Assert.That(driftOutput).Contains("RS0016");
-            await Assert.That(driftOutput).Contains(Remediation);
-        }
-        finally
-        {
-            await File.WriteAllTextAsync(OntologyShippedBaselinePath, original);
+            var csproj = await File.ReadAllTextAsync(Path.Combine(FixturePaths.RepoRoot, project));
+            await Assert.That(csproj).DoesNotContain("<IsPackable>false</IsPackable>");
         }
 
-        var (cleanExit, cleanOutput) = await RunGateAsync(OntologyProject);
+        var bifrostShipped = await File.ReadAllTextAsync(ShippedBaselinePath);
+        await Assert.That(bifrostShipped).Contains(DriftLineToRemove);
 
-        await Assert.That(cleanExit).IsEqualTo(0);
-        await Assert.That(cleanOutput).Contains("Builder public API stable against baseline (" + OntologyProject + ").");
+        var ontologyShipped = await File.ReadAllTextAsync(OntologyShippedBaselinePath);
+        await Assert.That(ontologyShipped).Contains(OntologyDriftLineToRemove);
     }
 
     /// <summary>
@@ -477,24 +428,6 @@ public sealed class GateFailClosedTests
         await Assert.That(output).Contains("the release PR for v1.1.0 lists its whole surface as shipped");
     }
 
-    private static async Task<(int ExitCode, string Output)> RunGateAsync(params string[] projects)
-    {
-        var probeOut = Directory.CreateTempSubdirectory("bifrost-builder-api-gate-").FullName;
-        try
-        {
-            var env = new Dictionary<string, string>
-            {
-                ["BIFROST_BUILDER_API_TARGET_FRAMEWORK"] = CurrentTfm,
-                ["BIFROST_BUILDER_API_OUTPUT_DIR"] = probeOut,
-            };
-            return await RunScriptWithEnvAsync(FixturePaths.RepoRoot, GateScriptPath, env, projects);
-        }
-        finally
-        {
-            Directory.Delete(probeOut, recursive: true);
-        }
-    }
-
     private static Task<(int ExitCode, string Output)> RunScriptAsync(
         string workingDirectory,
         string scriptPath,
@@ -512,9 +445,6 @@ public sealed class GateFailClosedTests
         return RunScriptWithEnvAsync(workingDirectory, scriptPath, null, arguments, interpreter);
     }
 
-    // Bound the wait so a wedged gate (e.g. a hung `dotnet build`) fails the
-    // test deterministically instead of hanging CI. 5 min comfortably covers
-    // a cold restore+build while still being a hard ceiling.
     private static async Task<(int ExitCode, string Output)> RunScriptWithEnvAsync(
         string workingDirectory,
         string scriptPath,
@@ -524,9 +454,6 @@ public sealed class GateFailClosedTests
     {
         var psi = new ProcessStartInfo(interpreter)
         {
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            UseShellExecute = false,
             WorkingDirectory = workingDirectory,
         };
         psi.ArgumentList.Add(scriptPath);
@@ -543,27 +470,10 @@ public sealed class GateFailClosedTests
             }
         }
 
-        using var proc = Bifrost.Tests.Shared.AsyncResourceStack.StartTrackedProcess(psi)!;
-        var stdoutTask = proc.StandardOutput.ReadToEndAsync();
-        var stderrTask = proc.StandardError.ReadToEndAsync();
-
-        using var cts = new CancellationTokenSource(TimeSpan.FromMinutes(5));
-        try
-        {
-            await proc.WaitForExitAsync(cts.Token);
-        }
-        catch (OperationCanceledException)
-        {
-            proc.Kill(entireProcessTree: true);
-            var timedOutStdout = await stdoutTask;
-            var timedOutStderr = await stderrTask;
-            return (-1, $"TIMEOUT: gate did not exit within 5 minutes.\n{timedOutStdout}{timedOutStderr}");
-        }
-
-        var stdout = await stdoutTask;
-        var stderr = await stderrTask;
-
-        return (proc.ExitCode, stdout + stderr);
+        var (exitCode, stdout, stderr) = await Bifrost.Tests.Shared.AsyncResourceStack.RunProcessAsync(
+            psi,
+            TimeSpan.FromMinutes(2));
+        return (exitCode, stdout + stderr);
     }
 
     /// <summary>

@@ -402,7 +402,7 @@ public sealed partial class ServerDeploymentRegistryTests
         await using (var holderScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(db.ConnectionString))
         {
             var holder = holderScope.Connection;
-            await using var first = await StartRetryHostAsync(db.ConnectionString, worker, workflows, static opts => opts.StepLeaseDuration = TimeSpan.FromSeconds(3));
+            await using var first = await StartRetryHostAsync(db.ConnectionString, worker, workflows, static opts => opts.StepLeaseDuration = TimeSpan.FromMilliseconds(500));
             await first.App.Services.GetRequiredService<ServerWorkflowRuntime>()
                 .StartWorkflowAsync(PortableTenant, PortableStart(workflow, "restarted", count: 5));
             await using var hold = await holder.BeginTransactionAsync();
@@ -415,7 +415,7 @@ public sealed partial class ServerDeploymentRegistryTests
 
             release.TrySetResult();
             await WaitForCountAsync(db.ConnectionString, settled, workflow == "fork-flow" ? 4 : 1);
-            await first.App.StopAsync();
+            await Bifrost.Tests.Shared.AsyncResourceStack.StopWebApplicationAsync(first.App);
             await hold.RollbackAsync();
         }
 
@@ -444,8 +444,9 @@ public sealed partial class ServerDeploymentRegistryTests
             return new ValueTask(release.Task.WaitAsync(ct));
         });
         await using (var first = await StartRetryHostAsync(
-            db.ConnectionString, worker, ForkFlow(4, asEntry: true), static opts => opts.StepLeaseDuration = TimeSpan.FromSeconds(2)))
+            db.ConnectionString, worker, ForkFlow(4, asEntry: true), static opts => opts.StepLeaseDuration = TimeSpan.FromMilliseconds(500)))
         {
+            first.ShutdownMode = ShutdownMode.SimulatedCrash;
             await first.App.Services.GetRequiredService<ServerWorkflowRuntime>()
                 .StartWorkflowAsync(PortableTenant, PortableStart("fork-flow", "restarted", count: 5));
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
@@ -1138,7 +1139,10 @@ public sealed partial class ServerDeploymentRegistryTests
             _ = await runtime.RestartWorkflowAsync(PortableTenant, target[0], 1, target[1], new ServerWorkflowRestartRequest { FromNode = node });
             await WaitForCallsAsync(2);
 
-            var stopping = first.App.StopAsync();
+            var stopping = Bifrost.Tests.Shared.AsyncResourceStack.StopWebApplicationAsync(
+                first.App,
+                ShutdownMode.GracefulBounded,
+                TimeSpan.FromSeconds(5));
             await Task.Delay(TimeSpan.FromSeconds(1));
             release.TrySetResult();
             await stopping;

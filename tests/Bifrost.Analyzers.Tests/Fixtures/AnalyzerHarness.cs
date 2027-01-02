@@ -5,6 +5,7 @@
 // =============================================================================
 
 using System.Collections.Immutable;
+using Bifrost.Tests.Shared;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.Diagnostics;
@@ -18,7 +19,7 @@ namespace Bifrost.Analyzers.Tests.Fixtures;
 internal sealed record FixtureResult(ImmutableArray<Diagnostic> CompilerErrors, ImmutableArray<Diagnostic> Diagnostics)
 {
     /// <summary>Gets the ids of the analyzer diagnostics, in order.</summary>
-    public IReadOnlyList<string> Ids => this.Diagnostics.Select(diagnostic => diagnostic.Id).ToList();
+    public IReadOnlyList<string> Ids => this.Diagnostics.Select(static diagnostic => diagnostic.Id).ToList();
 }
 
 /// <summary>The effective build settings of a fixture compilation, as the compiler gets them from the project and its configuration files.</summary>
@@ -41,6 +42,7 @@ internal sealed record BuildSettings
 /// Compiles a fixture in memory the way a product project builds: the analyzer gets the
 /// scope file and the exception list as additional files under a repository root, and the
 /// fixture source sits at a repo-relative path so recorded exceptions can match it.
+/// Backed by <see cref="InMemoryCompilationHost"/> to share Roslyn's reference manager (U-24, BFI035).
 /// </summary>
 internal static class AnalyzerHarness
 {
@@ -56,9 +58,16 @@ internal static class AnalyzerHarness
     /// <summary>An exception list without entries.</summary>
     public const string NoExceptions = """{ "exceptions": [] }""";
 
-    private static readonly Lazy<ImmutableArray<MetadataReference>> References = new(LoadReferences);
+    private static readonly HashSet<string> AnalyzerIds =
+        new(BfiCatalog.All.Select(static rule => rule.Id), StringComparer.Ordinal);
 
-    private static readonly Lazy<ImmutableArray<MetadataReference>> HostReferences = new(LoadHostReferences);
+    private static readonly ImmutableArray<DiagnosticAnalyzer> Analyzers =
+        ImmutableArray.Create<DiagnosticAnalyzer>(new ConventionAnalyzer());
+
+    private static readonly SyntaxTree MarkersTree =
+        CSharpSyntaxTree.ParseText(
+            File.ReadAllText(RepoRoot.File("eng/Bifrost.Analyzers/Markers/ConventionMarkers.cs")),
+            path: Root + "/src/Fixture.Product/ConventionMarkers.cs");
 
     /// <summary>Gets the marker attributes that later product projects link in, read from the analyzer directory.</summary>
     public static string Markers { get; } = File.ReadAllText(RepoRoot.File("eng/Bifrost.Analyzers/Markers/ConventionMarkers.cs"));
@@ -103,22 +112,14 @@ internal static class AnalyzerHarness
 
         if (markers)
         {
-            trees.Add(CSharpSyntaxTree.ParseText(Markers, path: Root + "/src/Fixture.Product/ConventionMarkers.cs"));
+            trees.Add(MarkersTree);
         }
 
         settings ??= new BuildSettings();
-        var options = new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, nullableContextOptions: NullableContextOptions.Enable)
-            .WithSpecificDiagnosticOptions(settings.SpecificDiagnosticOptions);
-        if (settings.GlobalSeverities.Count > 0 || settings.TreeSeverities.Count > 0)
-        {
-            options = options.WithSyntaxTreeOptionsProvider(new FixedTreeOptions(settings.GlobalSeverities, settings.TreeSeverities));
-        }
-
-        var compilation = CSharpCompilation.Create(
-            assemblyName,
-            trees,
-            productReferences ? HostReferences.Value : References.Value,
-            options);
+        var options = BuildOptions(settings);
+        var compilation = productReferences
+            ? InMemoryCompilationHost.CreateFromHost(assemblyName, trees, options: options)
+            : InMemoryCompilationHost.CreateFromCore(assemblyName, trees, options: options);
 
         var additional = ImmutableArray.CreateBuilder<AdditionalText>();
         if (scope is not null)
@@ -133,30 +134,37 @@ internal static class AnalyzerHarness
 
         var diagnostics = await compilation
             .WithAnalyzers(
-                ImmutableArray.Create<DiagnosticAnalyzer>(new ConventionAnalyzer()),
+                Analyzers,
                 new AnalyzerOptions(additional.ToImmutable(), new FixedConfigOptions(settings.GlobalOptions)))
             .GetAllDiagnosticsAsync();
 
-        var analyzerIds = new HashSet<string>(BfiCatalog.All.Select(rule => rule.Id), StringComparer.Ordinal);
         return new FixtureResult(
-            diagnostics.Where(d => d.Severity == DiagnosticSeverity.Error && !analyzerIds.Contains(d.Id)).ToImmutableArray(),
-            diagnostics.Where(d => analyzerIds.Contains(d.Id) || d.Id == "AD0001").ToImmutableArray());
+            diagnostics.Where(static d => d.Severity == DiagnosticSeverity.Error && !AnalyzerIds.Contains(d.Id)).ToImmutableArray(),
+            diagnostics.Where(static d => AnalyzerIds.Contains(d.Id) || d.Id == "AD0001").ToImmutableArray());
     }
 
-    private static ImmutableArray<MetadataReference> LoadReferences() =>
-        (AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES") as string
-            ?? throw new InvalidOperationException("AppContext data 'TRUSTED_PLATFORM_ASSEMBLIES' is not available."))
-            .Split(Path.PathSeparator)
-            .Where(path => Path.GetFileName(path).StartsWith("System", StringComparison.Ordinal)
-                || Path.GetFileName(path) is "mscorlib.dll" or "netstandard.dll")
-            .Select(path => (MetadataReference)MetadataReference.CreateFromFile(path))
-            .ToImmutableArray();
+    private static CSharpCompilationOptions? BuildOptions(BuildSettings settings)
+    {
+        var hasSpecific = !settings.SpecificDiagnosticOptions.IsEmpty;
+        var hasTrees = settings.GlobalSeverities.Count > 0 || settings.TreeSeverities.Count > 0;
+        if (!hasSpecific && !hasTrees)
+        {
+            return null;
+        }
 
-    private static ImmutableArray<MetadataReference> LoadHostReferences() =>
-        ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!)
-            .Split(Path.PathSeparator)
-            .Select(path => (MetadataReference)MetadataReference.CreateFromFile(path))
-            .ToImmutableArray();
+        var options = InMemoryCompilationHost.DefaultOptions;
+        if (hasSpecific)
+        {
+            options = options.WithSpecificDiagnosticOptions(settings.SpecificDiagnosticOptions);
+        }
+
+        if (hasTrees)
+        {
+            options = options.WithSyntaxTreeOptionsProvider(new FixedTreeOptions(settings.GlobalSeverities, settings.TreeSeverities));
+        }
+
+        return options;
+    }
 
     private sealed class FixedTreeOptions(
         IReadOnlyDictionary<string, ReportDiagnostic> global,

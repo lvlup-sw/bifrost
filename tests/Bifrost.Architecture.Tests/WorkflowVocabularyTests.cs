@@ -25,11 +25,8 @@ public sealed class WorkflowVocabularyTests
 
     internal static readonly WorkflowVocabularyChecker Checker = new(JsonNode.Parse(Source)!);
 
-    internal static readonly CSharpCompilation Compilation = CSharpCompilation.Create(
-        "VocabularyConsumer",
-        references: ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!).Split(Path.PathSeparator)
-            .Distinct(StringComparer.Ordinal).Select(path => MetadataReference.CreateFromFile(path)),
-        options: new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, nullableContextOptions: NullableContextOptions.Enable));
+    internal static readonly CSharpCompilation Compilation =
+        Bifrost.Tests.Shared.InMemoryCompilationHost.CreateFromHost("VocabularyConsumer");
 
     [Test]
     public async Task GeneratedCatalogsExposeOnlyValidWorkflowHandles()

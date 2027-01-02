@@ -31,9 +31,8 @@ public sealed partial class PlPgSqlProtocolChecksTests
 
     private const string RunTable = "workflow_run";
 
-    private static readonly CSharpCompilation FixtureStrings = CSharpCompilation.Create(
-        "FixtureStrings",
-        references: [MetadataReference.CreateFromFile(typeof(string).Assembly.Location)]);
+    private static readonly CSharpCompilation FixtureStrings =
+        Bifrost.Tests.Shared.InMemoryCompilationHost.CreateFromCore("FixtureStrings");
 
     /// <summary>
     /// PG008: no SQL string outside the owner writes rows of two or more run-gated tables, or the run row after a row of
@@ -120,19 +119,38 @@ public sealed partial class PlPgSqlProtocolChecksTests
 
     private static IEnumerable<RunGatedWrite> FindRunGatedWrites(string file, string source)
     {
-        if (!source.Contains("workflow_", StringComparison.OrdinalIgnoreCase))
+        if (!source.Contains("workflow_", StringComparison.OrdinalIgnoreCase)
+            || (!source.Contains("UPDATE", StringComparison.OrdinalIgnoreCase)
+                && !source.Contains("DELETE", StringComparison.OrdinalIgnoreCase)
+                && !source.Contains("MERGE", StringComparison.OrdinalIgnoreCase)))
         {
             return [];
         }
 
         var root = SourceText.ParseEveryBranch(source);
+        var candidates = root.DescendantNodes().OfType<ExpressionSyntax>()
+            .Where(static node => IsText(node) && !(node.Parent is ExpressionSyntax parent && IsText(parent)))
+            .ToArray();
         var constants = root.DescendantTokens().Any(static token => token.IsKind(SyntaxKind.ConstKeyword))
             ? FixtureStrings.AddSyntaxTrees(root.SyntaxTree).GetSemanticModel(root.SyntaxTree)
             : null;
-        return root.DescendantNodes().OfType<ExpressionSyntax>()
-            .Where(static node => IsText(node) && !(node.Parent is ExpressionSyntax parent && IsText(parent)))
+        return candidates
+            .Where(node => HasSqlWriteHint(node, constants))
             .Select(node => RunGatedWrite.Of(file, node.GetLocation().GetLineSpan().StartLinePosition.Line + 1, Render(node, constants)))
             .Where(static write => write.RunRowIsLate || write.Tables.Any(static table => !table.Contains('{', StringComparison.Ordinal)));
+    }
+
+    private static bool HasSqlWriteHint(ExpressionSyntax node, SemanticModel? constants)
+    {
+        if (constants is not null && !node.IsKind(SyntaxKind.StringLiteralExpression) && !node.IsKind(SyntaxKind.Utf8StringLiteralExpression))
+        {
+            return true;
+        }
+
+        string raw = node.ToString();
+        return raw.Contains("UPDATE", StringComparison.OrdinalIgnoreCase)
+            || raw.Contains("DELETE", StringComparison.OrdinalIgnoreCase)
+            || raw.Contains("MERGE", StringComparison.OrdinalIgnoreCase);
     }
 
     private static bool IsText(ExpressionSyntax node) => node.Kind()

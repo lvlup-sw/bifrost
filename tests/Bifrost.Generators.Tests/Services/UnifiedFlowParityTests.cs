@@ -1005,17 +1005,13 @@ public sealed class UnifiedFlowParityTests
         params AdditionalText[] additionalFiles)
     {
         var parse = CSharpParseOptions.Default.WithLanguageVersion(LanguageVersion.Preview);
-        var files = ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!).Split(Path.PathSeparator)
-            .Append(typeof(ServiceDefinition).Assembly.Location)
-            .Distinct(StringComparer.Ordinal);
         var syntaxTrees = string.IsNullOrEmpty(source)
             ? Array.Empty<SyntaxTree>()
             : [CSharpSyntaxTree.ParseText(source, parse, "AuthoredService.cs")];
-        var compilation = CSharpCompilation.Create(
+        var compilation = Bifrost.Tests.Shared.InMemoryCompilationHost.CreateFromHost(
             "Bifrost.UnifiedFlowFixture",
             syntaxTrees,
-            files.Select(path => MetadataReference.CreateFromFile(path)),
-            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+            options: new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
         var driver = CSharpGeneratorDriver.Create(
             [new WorkflowIncrementalGenerator().AsSourceGenerator()],
             additionalFiles,

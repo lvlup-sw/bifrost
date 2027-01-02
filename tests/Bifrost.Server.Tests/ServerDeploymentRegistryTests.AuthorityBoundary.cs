@@ -307,17 +307,7 @@ public sealed partial class ServerDeploymentRegistryTests
         await hostOne.App.Services.GetRequiredService<ServerWorkflowRuntime>().StartWorkflowAsync(PortableTenant, PortableStart("chain-flow", "cut", count: 0));
         await entered.Task.WaitAsync(TimeSpan.FromSeconds(30));
 
-        using (var elapsed = new CancellationTokenSource())
-        {
-            await elapsed.CancelAsync();
-            try
-            {
-                await hostOne.App.StopAsync(elapsed.Token);
-            }
-            catch (OperationCanceledException)
-            {
-            }
-        }
+        await Bifrost.Tests.Shared.AsyncResourceStack.StopWebApplicationAsync(hostOne.App, ShutdownMode.SimulatedCrash);
 
         await hostOne.App.DisposeAsync();
         await Assert.That(await ScalarTextAsync(db.ConnectionString, "SELECT status FROM bifrost_server.workflow_run WHERE tenant = $1 AND scope = 'cut'")).IsEqualTo("Running")

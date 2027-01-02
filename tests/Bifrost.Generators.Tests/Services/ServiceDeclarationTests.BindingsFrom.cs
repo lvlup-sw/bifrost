@@ -116,8 +116,10 @@ public sealed partial class ServiceDeclarationTests
     private static MetadataReference EmitLibrary(string source, out byte[] image)
     {
         var parse = CSharpParseOptions.Default.WithLanguageVersion(LanguageVersion.Preview);
-        var library = CSharpCompilation.Create("Shared.Bindings", [CSharpSyntaxTree.ParseText(source, parse, "SharedRules.cs")],
-            PlatformReferences(), new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+        var library = Bifrost.Tests.Shared.InMemoryCompilationHost.CreateFromHost(
+            "Shared.Bindings",
+            [CSharpSyntaxTree.ParseText(source, parse, "SharedRules.cs")],
+            options: new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
         using var stream = new MemoryStream();
         var emitted = library.Emit(stream);
         if (!emitted.Success)
@@ -132,16 +134,12 @@ public sealed partial class ServiceDeclarationTests
     private static GeneratorDriverRunResult GenerateWithReference(MetadataReference library, string source, out Compilation output)
     {
         var parse = CSharpParseOptions.Default.WithLanguageVersion(LanguageVersion.Preview);
-        var compilation = CSharpCompilation.Create("Bifrost.ServiceFixture", [CSharpSyntaxTree.ParseText(source, parse, "Shipping.cs")],
-            PlatformReferences().Append(library), new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+        var compilation = Bifrost.Tests.Shared.InMemoryCompilationHost.CreateFromHost(
+            "Bifrost.ServiceFixture",
+            [CSharpSyntaxTree.ParseText(source, parse, "Shipping.cs")],
+            extraReferences: [library],
+            options: new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
         return CSharpGeneratorDriver.Create([new WorkflowIncrementalGenerator().AsSourceGenerator()], [], parse, new RoleOptions("Coordinator"))
             .RunGeneratorsAndUpdateCompilation(compilation, out output, out _).GetRunResult();
     }
-
-    private static IEnumerable<MetadataReference> PlatformReferences() =>
-        ((string)(AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES") ?? throw new InvalidOperationException("Expected non-null value."))).Split(Path.PathSeparator)
-            .Append(typeof(ServiceDefinition).Assembly.Location)
-            .Append(typeof(Bifrost.Ontology.DomainOntology).Assembly.Location)
-            .Distinct(StringComparer.Ordinal)
-            .Select(path => MetadataReference.CreateFromFile(path));
 }
